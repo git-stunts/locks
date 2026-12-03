@@ -4,6 +4,8 @@ All notable changes to this project are recorded here. The format follows Keep a
 
 ## [Unreleased]
 
+- Add the Taskalisk issue templates (feature, bug, decision, research, investigation, spike, task) under `.github/ISSUE_TEMPLATE/`. Each opens with `issue-dag/2` frontmatter so `taskalisk plan` can compile the issue dependency graph; CONTRIBUTING.md describes the fields.
+
 - Add the hardening roadmap, typed task cards, common execution prompts, and a versioned dependency graph.
 
 - Keep semaphore release record and acquisition guards separate. Every supplied guard must match its own field, in either option order.
