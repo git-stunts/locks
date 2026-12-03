@@ -235,6 +235,15 @@ jfields "the hidden invalid component cannot appear absent" "${out}" 'event="err
 test -e "${nested_missing}"
 check "checking an invalid component creates no parent" "$?" "1"
 
+inventory_siblings="${HOME}/inventory-siblings"
+mkdir -p "${inventory_siblings}"
+ln -s "${inventory_siblings}/${oversized_component}" "${inventory_siblings}/store.git"
+out="$(GIT_LOCKS_STORE="${inventory_siblings}/missing/store.git" git-locks list --no-init 2>&1)"
+check "an unrelated sibling symlink cannot invalidate an absent store" "$?" "1"
+jfields "a valid path beside the unrelated symlink reports absence" "${out}" 'event="store-missing"'
+test -e "${inventory_siblings}/missing"
+check "a sibling probe creates no directories" "$?" "1"
+
 # Git's diagnostic buffer can be shorter than a valid pathname on Linux.
 path_max="$(getconf PATH_MAX "${HOME}")"
 long_inventory="${HOME}/missing-inventory"
