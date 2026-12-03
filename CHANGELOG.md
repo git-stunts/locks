@@ -4,6 +4,10 @@ All notable changes to this project are recorded here. The format follows Keep a
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-03
+
+This release adds read-only lock inventory via `git locks list --no-init`. It also changes the storage format. Before upgrading an existing store, stop all older clients and follow the offline migration procedure. [Upgrade instructions](https://github.com/git-stunts/locks/blob/v0.8.0/docs/state-protocol.md#upgrade)
+
 - Add the hardening roadmap, typed task cards, common execution prompts, and a versioned dependency graph.
 
 - Keep semaphore release record and acquisition guards separate. Every supplied guard must match its own field, in either option order.
