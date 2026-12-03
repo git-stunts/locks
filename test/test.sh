@@ -828,12 +828,25 @@ git-locks sem release weighted-b --job occupied >/dev/null
 
 # The inner shell expands the observations it reads inside the acquired lease.
 # shellcheck disable=SC2016
-out="$(git-locks with --sem 'weighted-a*2' --job refreshed --holder alice -- bash -c '
-  previous="$(git-locks sem show weighted-a)"
-  refreshed="$(git-locks sem acquire weighted-a --job refreshed --holder alice)"
-  export previous refreshed
-  python3 -c "import json, os; old=json.loads(os.environ[\"previous\"])[\"slots\"][0]; new=json.loads(os.environ[\"refreshed\"]); assert new[\"count\"] == new[\"live\"] == old[\"count\"] == 2 and old[\"acquisition\"] == new[\"acquisition\"]" || exit 9
-  acquisition="$(python3 -c "import json, os; print(json.loads(os.environ[\"refreshed\"])[\"acquisition\"])")"
+out="$(git-locks with --sem 'weighted-a*2' --job refreshed --holder alice --ttl 60 -- bash -c '
+  previous="$(git-locks sem show weighted-a)" || exit 9
+  refreshed="$(git-locks sem acquire weighted-a --job refreshed --holder alice --ttl 120)" || exit 9
+  stored="$(git-locks sem show weighted-a)" || exit 9
+  export previous refreshed stored
+  acquisition="$(python3 -c "
+import json
+import os
+
+old = json.loads(os.environ[\"previous\"])[\"slots\"][0]
+new = json.loads(os.environ[\"refreshed\"])
+inventory = json.loads(os.environ[\"stored\"])
+slot = inventory[\"slots\"][0]
+assert old[\"count\"] == new[\"count\"] == slot[\"count\"] == inventory[\"live\"] == 2
+assert old[\"acquisition\"] == new[\"acquisition\"] == slot[\"acquisition\"]
+assert old[\"record\"] != new[\"record\"] == slot[\"record\"]
+assert old[\"expires\"] + 60 == new[\"expires\"] == slot[\"expires\"]
+print(slot[\"acquisition\"])
+")" || exit 9
   git-locks sem release weighted-a --job refreshed --acquisition "${acquisition}"
 ' 2>/dev/null)"
 check "wrapper detects a weighted slot released by its child" "$?" "125"
