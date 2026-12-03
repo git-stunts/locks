@@ -237,7 +237,11 @@ check "checking an invalid component creates no parent" "$?" "1"
 
 inventory_siblings="${HOME}/inventory-siblings"
 mkdir -p "${inventory_siblings}"
+check "create the directory for the sibling symlink fixture" "$?" "0"
 ln -s "${inventory_siblings}/${oversized_component}" "${inventory_siblings}/store.git"
+check "create the unrelated sibling symlink" "$?" "0"
+test -L "${inventory_siblings}/store.git"
+check "the unrelated fixture really is a symlink" "$?" "0"
 out="$(GIT_LOCKS_STORE="${inventory_siblings}/missing/store.git" git-locks list --no-init 2>&1)"
 check "an unrelated sibling symlink cannot invalidate an absent store" "$?" "1"
 jfields "a valid path beside the unrelated symlink reports absence" "${out}" 'event="store-missing"'
