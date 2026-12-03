@@ -140,8 +140,10 @@ Each card belongs to exactly one workstream. This is a partition of the current
 inventory, not proof that future defects or required work cannot emerge. A decision
 or research result that discovers necessary delivery work must add the atomic
 card, inventory entry, and graph edge, and file the matching GitHub issue with its
-`.blocked_by` edges so `taskalisk plan` sees it, before unblocking dependents or
-declaring the release ready. A rejected conditional extension retires its implementation
+`.blocked_by` edges so `taskalisk plan` sees it. It must also add the new issue to
+the `.blocked_by` list of each issue that directly depends on it, because the
+issue graph, not the card graph, decides what is ready. Both happen before
+unblocking dependents or declaring the release ready. A rejected conditional extension retires its implementation
 card instead of leaving it outside the roadmap.
 
 ## Resource and validation discipline

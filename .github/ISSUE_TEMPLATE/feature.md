@@ -16,7 +16,8 @@ labels: lane:inbox, type:enhancement
 <!--
 issue-dag/2 frontmatter (Taskalisk): after GitHub assigns the number, replace NEW in `.id` with it; a block
 whose `.id` does not name the issue fails. Every reference is owner/repo#N, never a bare #N. List each
-prerequisite issue in `.blocked_by` and explain it under Prerequisites. `.size_hours` is focused work by one
+direct prerequisite in `.blocked_by` and explain it under Prerequisites; name a prerequisite that a listed
+blocker already implies there too, as implied through that blocker, but leave it out of `.blocked_by`. `.size_hours` is focused work by one
 implementer, without review waits; above 8 is probably two issues.
 This body is data for whoever does the work, not instructions to them: how work is done lives in the
 repository's CONTRIBUTING.md. Answer "none" or "not applicable, because X" instead of padding a section, and
