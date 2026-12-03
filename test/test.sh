@@ -193,11 +193,25 @@ contains "list shows the path with the space" "${out}" "briefs/2026-09-15/y z.md
 
 # Read the acquisition store without initializing a missing one.
 inventory_store="${HOME}/read-only-inventory/store.git"
-out="$(GIT_LOCKS_STORE="${inventory_store}" git-locks list --no-init 2>&1)"
+inventory_err="${HOME}/inventory.err"
+out="$(GIT_LOCKS_STORE="${inventory_store}" git-locks list --no-init 2>"${inventory_err}")"
 check "list --no-init reports an absent store" "$?" "1"
+check "an absent store produces no inventory lines" "${out}" ""
+out="$(cat "${inventory_err}")"
 jfields "absent inventory has a distinct event" "${out}" 'event="store-missing"'
+valid "absent inventory event" "${out}"
+reported_store=''
+jstr reported_store "${out}" store
+check "the missing event names the selected store" "${reported_store}" "${inventory_store}"
 test -e "${HOME}/read-only-inventory"
 check "list --no-init creates no store directories" "$?" "1"
+
+empty_inventory="${HOME}/empty-inventory.git"
+GIT_LOCKS_STORE="${empty_inventory}" git-locks store >/dev/null
+check "the empty control has an initialized store" "$?" "0"
+out="$(GIT_LOCKS_STORE="${empty_inventory}" git-locks list --no-init 2>&1)"
+check "an initialized empty inventory is a successful read" "$?" "0"
+check "an initialized empty inventory emits no events" "${out}" ""
 
 out="$(GIT_LOCKS_STORE="${inventory_store}" git-locks claim --job inventory --holder alice inventory/ 2>&1)"
 check "the acquisition creates its selected store" "$?" "0"
@@ -213,6 +227,22 @@ printf -v oversized_component '%0700d' 0
 out="$(GIT_LOCKS_STORE="${HOME}/${oversized_component}/store.git" git-locks list --no-init 2>&1)"
 check "an overlong store path is an operational error" "$?" "2"
 jfields "an overlong store path cannot appear absent" "${out}" 'event="error"' 'reason="store-read"'
+
+# Git's diagnostic buffer can be shorter than a valid pathname on Linux.
+path_max="$(getconf PATH_MAX "${HOME}")"
+long_inventory="${HOME}/missing-inventory"
+printf -v part '%096d' 0
+while ((${#long_inventory} + ${#part} + 3 < path_max)); do
+  long_inventory+="/${part}"
+done
+printf -v tail '%0*d' "$((path_max - ${#long_inventory} - 2))" 0
+long_inventory+="/${tail}"
+out="$(GIT_LOCKS_STORE="${long_inventory}" git-locks list --no-init 2>&1)"
+check "a missing store near the pathname limit is still absent" "$?" "1"
+jfields "a valid long path reports absence" "${out}" 'event="store-missing"'
+out="$(GIT_LOCKS_STORE="${long_inventory}0" git-locks list --no-init 2>&1)"
+check "a pathname over the limit remains an operational error" "$?" "2"
+jfields "an invalid long path still fails closed" "${out}" 'reason="store-read"'
 
 # ---------------------------------------------------------------- conflict / disjoint / re-claim
 
