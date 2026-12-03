@@ -12,6 +12,12 @@ All notable changes to this project are recorded here. The format follows Keep a
 
 - Split every issue sized above eight hours into issues of eight hours or less, and remove the `.blocked_by` edges another path already implies, so `taskalisk doctor` and `taskalisk plan` report no warnings. Each Prerequisites section keeps the reason for a removed edge.
 
+## [0.9.0] - 2026-12-03
+
+### Added
+
+- Acquire multiple semaphores, weighted slot counts, and path holds in one `git locks with` publication (#126). Upgrade all clients sharing a store before using weighted slots. Older clients refuse the weighted slot record.
+
 ## [0.8.0] - 2026-12-03
 
 This release adds read-only lock inventory via `git locks list --no-init`. It also changes the storage format. Before upgrading an existing store, stop all older clients and follow the offline migration procedure. [Upgrade instructions](https://github.com/git-stunts/locks/blob/v0.8.0/docs/state-protocol.md#upgrade)

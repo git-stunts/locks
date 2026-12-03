@@ -48,7 +48,9 @@ DEFAULT_TTL=14400
 SCHEMA='git-locks/1'
 SEM_SCHEMA='git-locks-sem/1'
 SLOT_SCHEMA='git-locks-slot/1'
-VERSION='0.8.0'
+WEIGHTED_SLOT_SCHEMA='git-locks-slot/2'
+SLOT_COUNT_MAX=4294967295
+VERSION='0.9.0'
 RETRIES=200   # a plan refused for a stale expectation is re-read and re-planned this many times
 NOW_CACHED='' # the clock, read once per snapshot by now()
 
@@ -79,15 +81,15 @@ show     one lock in full; exit 1 if there is none
 ttl      the seconds a lock has left; exit 1 if there is none
 extend   move a live lock's expiry to now + ttl, keeping its paths and family; expired locks are refused.
          --acquisition guards against a replaced owner; without it, renewal addresses the current job
-with     acquire paths and a requested semaphore slot in one publication, verify, run, then release the
-         still-owned acquisitions. A live job or slot with that name is refused. --wait retries the whole
+with     acquire paths and all requested semaphore claims in one publication, verify, run, then release
+         the still-owned acquisitions. A live job or slot with that name is refused. --wait retries the whole
          admission once a second. The command owns stdin/stdout/stderr; lifecycle JSON goes to stderr.
          Return the command's status after healthy cleanup, 125 on lost ownership or lifecycle failure,
          or 130/143 on INT/TERM. Signals reach the command's group; after two seconds it is killed.
          with does not renew or fence writes at expiry; give --ttl the command's worst case.
-sem      capacity, not exclusivity: up to <n> jobs hold a named semaphore at once; a slot expires like a
-         lock; acquire is one transaction with a compare-and-swap on the semaphore's generation, so racers
-         beyond capacity fail and exactly <n> win
+sem      count slot units against a named capacity; a slot expires like a lock
+         acquire publishes with one compare-and-swap of the store root
+         requests fail if they would put the semaphore over capacity
 doctor   read-only invariant check of the store: one finding line per problem, then a doctor line with the
          basis (refs and records read, the clock) and the verdict; exit 1 on findings, 2 when the store
          cannot be read (an unreadable store is never healthy). Diagnosis only: nothing is repaired
@@ -145,7 +147,7 @@ sub_usage_text() {
     show) printf 'usage: git locks show --job <id>\n' ;;
     ttl) printf 'usage: git locks ttl --job <id>\n' ;;
     extend) printf 'usage: git locks extend --job <id> --ttl <seconds> [--acquisition <id>]\n' ;;
-    with) printf 'usage: git locks with --job <id> --holder <name> [--ttl <seconds>] [--wait <seconds>] [--sem <name>] [--parent <id>] [--note <text>] [<path>...] -- <command>...\n' ;;
+    with) printf 'usage: git locks with --job <id> --holder <name> [--ttl <seconds>] [--wait <seconds>] [--sem <name[*count]>]... [--parent <id>] [--note <text>] [<path>...] -- <command>...\n' ;;
     doctor) printf 'usage: git locks doctor\n' ;;
     migrate) printf 'usage: git locks migrate --offline\n' ;;
     sem) printf 'usage: git locks sem create <name> --capacity <n> | acquire <name> --job <id> --holder <name> [--ttl <s>] [--wait <s>] | release <name> --job <id> [--record <oid>] [--acquisition <id>] | show <name> | list | delete <name>\n' ;;

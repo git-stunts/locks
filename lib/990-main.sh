@@ -48,7 +48,7 @@ main() {
   if [[ -n "${GIT_LOCKS_NOW+x}" ]]; then
     decimal_uint GIT_LOCKS_NOW "${GIT_LOCKS_NOW}" || fail 'GIT_LOCKS_NOW must be a decimal epoch from 0 through 9223372036854775807' 2
   fi
-  resolve_store "${no_init}"
+  [[ "${cmd}" == with ]] || resolve_store "${no_init}"
   case "${cmd}" in store | migrate | with) ;; *) ensure_snapshot ;; esac # once, in this shell: subshells inherit it instead of re-reading
   "cmd_${cmd}" "$@"
 }

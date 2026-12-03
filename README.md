@@ -7,7 +7,7 @@ tags: [git, locking, bash, concurrency, jsonl]
 draft: false
 status: published
 project: git-stunts/locks
-version: 0.8.0
+version: 0.9.0
 ---
 ```
      ▄▄▄▄▄▄▄    ▄▄▄▄▄▄    ▄▄▄▄▄▄▄▄▄▄         ▄▄▄▄▄▄            ▄▄▄▄▄▄           ▄▄▄▄▄▄ ▄▄▄▄▄▄   ▄▄▄▄▄▄      ▄▄▄▄▄▄▄▄▄▄
@@ -66,8 +66,19 @@ creating it. An absent store produces a `store-missing` event on stderr and exit
 1. An existing empty store exits 0 with no lease lines. Invalid or inaccessible
 stores exit 2.
 
+`with` can acquire several semaphores and the path holds in one operation.
+Use `--sem NAME` for one slot, or `--sem 'NAME*COUNT'` for a count from one
+through 4,294,967,295. Supply each name once. Capacity refusal publishes no
+reservations and leaves the command unstarted.
+
+Weighted slots use the `git-locks-slot/2` record format. Upgrade every
+client that accesses a shared store before using weighted slots. A client
+that reads only the old one-slot format rejects a weighted record instead
+of counting it as one slot.
+
 **TTL is the reservation lifetime, in seconds.** `with` does not renew automatically or stop the command at expiry.
-Keep work within its TTL, or use [guarded renewal](docs/time.md#renewal).
+Keep work that holds semaphore slots within its TTL. Path reservations can use
+[acquisition-guarded renewal](docs/time.md#renewal).
 `check` only reports state; it does not grant a lock.
 
 Workers must use the same store and path names.

@@ -75,14 +75,14 @@ See [time and integer boundaries](time.md).
 
 ```text
 git locks with --job <id> --holder <name> [--ttl <s>] [--wait <s>]
-  [--sem <name>] [--parent <id>] [--note <text>] [<path>...] -- <command>...
+  [--sem <name[*count]>]... [--parent <id>] [--note <text>] [<path>...] -- <command>...
 ```
 
 Put the actual command on one shell line, or use shell continuation characters.
-`with` acquires all paths and the optional semaphore slot in one publication.
+`with` acquires all paths and all named semaphore slots in one publication. Repeat `--sem` for distinct names and append `*COUNT` to request multiple slots.
 A live job or slot with the same name causes refusal. The wrapper checks ownership before it starts the command.
 
-`--wait` retries contention once a second within one deadline. A failed attempt holds no partial reservation.
+`--wait` checks the deadline after a refusal, then sleeps one second before retrying. A sleep can cross the deadline and start a late retry. A failed attempt holds no partial reservation. [Deadline tracking](https://github.com/git-stunts/locks/issues/151)
 Without it, refusal exits immediately and the command does not start.
 
 The command retains stdin, stdout, and stderr. git-locks sends its lifecycle JSON to stderr.
@@ -96,7 +96,7 @@ SIGKILL or store failures can prevent cleanup.
 
 **The wrapper neither renews automatically nor terminates work at TTL expiry.**
 Another worker can acquire after expiry while the first command still runs.
-Use a deadline below TTL or guarded renewal with a supervisor that stops work when renewal fails.
+Keep work that holds semaphore slots within its TTL. For path reservations, use a deadline below TTL or guarded renewal with a supervisor that stops work when renewal fails.
 No reservation can undo writes after ownership loss. See [wrapper lifetime](wrapper-lifetime.md) for the complete boundary.
 
 ## Families and batches
@@ -172,7 +172,7 @@ The tables summarize syntax; the sections above explain lifetime and identity co
 | `extend --job <id> --ttl <s> [--acquisition <id>]` | Renew a live reservation. |
 | `release --job <id> [--record <oid>] [--acquisition <id>] [--job <id>...]` | Release jobs and descendants. Conditions apply to the preceding job; both must match if both are supplied. |
 | `batch < records` | Acquire the input records together, or none. |
-| `with --job <id> --holder <name> [--ttl <s>] [--wait <s>] [--sem <name>] [--parent <id>] [--note <text>] [<path>...] -- <command>...` | Acquire, run, and attempt release. See the wrapper syntax above. |
+| `with --job <id> --holder <name> [--ttl <s>] [--wait <s>] [--sem <name[*count]>]... [--parent <id>] [--note <text>] [<path>...] -- <command>...` | Acquire, run, and attempt release. See the wrapper syntax above. |
 | `sweep` | Remove expired reservations. |
 | `store` | Report the resolved store location. |
 | `doctor` | Check one snapshot without repair. Report findings and the inspected basis. |

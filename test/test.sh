@@ -842,6 +842,111 @@ check "twenty racers on capacity three: exactly three win" "${wins}" "3"
 out="$(git-locks sem show race 2>&1)"
 jfields "and the semaphore agrees" "${out}" 'capacity=3' 'live=3'
 
+# Atomic admission binds all requested semaphore counts and paths to one root.
+previous_store="${GIT_LOCKS_STORE-}"
+export GIT_LOCKS_STORE="${HOME}/weighted-wrapper.git"
+git-locks sem create weighted-a --capacity 2 >/dev/null
+git-locks sem create weighted-b --capacity 1 >/dev/null
+git --git-dir="${GIT_LOCKS_STORE}" config core.logAllRefUpdates always
+git-locks claim --job unrelated --holder alice unrelated/ >/dev/null
+weighted_log="${GIT_LOCKS_STORE}/logs/refs/locks/state"
+before="$(wc -l <"${weighted_log}" | tr -d ' ')"
+weighted_err="${R}/weighted.err"
+out="$(git-locks with --sem 'weighted-a*2' --sem weighted-b --job weighted --holder alice batch/ -- sh -c '
+  git-locks sem show weighted-a
+  git-locks sem show weighted-b
+  git-locks sem acquire weighted-a --job competing --holder bob 2>&1
+  git-locks list
+  exit 7
+' 2>"${weighted_err}")"
+check "weighted multi-semaphore with preserves its child's failure" "$?" "7"
+after="$(wc -l <"${weighted_log}" | tr -d ' ')"
+check "weighted admission and cleanup each publish one root" "$((after - before))" "2"
+contains "child sees two occupied slots in the first semaphore" "${out}" '"semaphore":"weighted-a","capacity":2,"live":2'
+contains "child sees the second semaphore" "${out}" '"semaphore":"weighted-b","capacity":1,"live":1'
+contains "weighted occupancy blocks another slot" "${out}" '"reason":"capacity","semaphore":"weighted-a"'
+contains "child sees the requested path under the same job" "${out}" '"paths":["batch/"]'
+contains "show includes the weighted record's count" "${out}" '"count":2'
+weighted_events="$(cat "${weighted_err}")"
+valid "weighted wrapper lifecycle" "${weighted_events}"
+valid "weighted child observations" "${out}"
+contains "acquisition includes the number of slots" "${weighted_events}" '"count":2'
+out="$(git-locks sem show weighted-a 2>&1)"
+jfields "weighted slots are released together" "${out}" 'live=0'
+out="$(git-locks sem show weighted-b 2>&1)"
+jfields "the second semaphore is released together" "${out}" 'live=0'
+git-locks check batch/ >/dev/null
+check "cleanup releases the path" "$?" "0"
+git-locks check unrelated/ >/dev/null
+check "cleanup preserves the unrelated reservation" "$?" "1"
+
+marker="${R}/unexpected-weighted-child"
+out="$(git-locks with --sem missing-first --sem weighted-b --job refused-weighted --holder alice -- touch "${marker}" 2>&1)"
+check "a missing first semaphore refuses the entire invocation" "$?" "1"
+jfields "failure names the missing first semaphore" "${out}" 'event="missing"' 'semaphore="missing-first"'
+test -e "${marker}"
+check "a missing semaphore never starts the child" "$?" "1"
+
+git-locks sem acquire weighted-b --job occupied --holder bob >/dev/null
+out="$(git-locks with --sem 'weighted-a*2' --sem weighted-b --job denied --holder alice untouched/ -- touch "${marker}" 2>&1)"
+check "late capacity refusal rejects the entire request" "$?" "1"
+jfields "the late refusal names the full semaphore" "${out}" 'reason="capacity"' 'semaphore="weighted-b"'
+test -e "${marker}"
+check "late capacity refusal never starts the child" "$?" "1"
+out="$(git-locks sem show weighted-a 2>&1)"
+jfields "a late refusal leaves the first semaphore free" "${out}" 'live=0'
+git-locks check untouched/ >/dev/null
+check "a late refusal leaves the requested path free" "$?" "0"
+git-locks sem release weighted-b --job occupied >/dev/null
+
+# The inner shell expands the observations it reads inside the acquired lease.
+# shellcheck disable=SC2016
+out="$(git-locks with --sem 'weighted-a*2' --job refreshed --holder alice --ttl 60 -- bash -c '
+  previous="$(git-locks sem show weighted-a)" || exit 9
+  refreshed="$(git-locks sem acquire weighted-a --job refreshed --holder alice --ttl 120)" || exit 9
+  stored="$(git-locks sem show weighted-a)" || exit 9
+  export previous refreshed stored
+  acquisition="$(python3 -c "
+import json
+import os
+
+old = json.loads(os.environ[\"previous\"])[\"slots\"][0]
+new = json.loads(os.environ[\"refreshed\"])
+inventory = json.loads(os.environ[\"stored\"])
+slot = inventory[\"slots\"][0]
+assert old[\"count\"] == new[\"count\"] == slot[\"count\"] == 2
+assert new[\"live\"] == inventory[\"live\"] == 2
+assert old[\"acquisition\"] == new[\"acquisition\"] == slot[\"acquisition\"]
+assert old[\"record\"] != new[\"record\"] == slot[\"record\"]
+assert old[\"expires\"] + 60 == new[\"expires\"] == slot[\"expires\"]
+print(slot[\"acquisition\"])
+")" || exit 9
+  git-locks sem release weighted-a --job refreshed --acquisition "${acquisition}"
+' 2>/dev/null)"
+check "wrapper detects a weighted slot released by its child" "$?" "125"
+jfields "standalone refresh preserves weight and guarded release frees it" "${out}" 'event="released"' 'live=0'
+
+weighted_slot=$'schema: git-locks-slot/1\nsemaphore: weighted-a\njob: mixed\nholder: alice\nclaimed: 1000000\nexpires: 1014400\nacquisition: original\ncount: 2'
+weighted_oid="$(printf '%s' "${weighted_slot}" | git --git-dir="${GIT_LOCKS_STORE}" hash-object -w --stdin)"
+fixture_git --git-dir="${GIT_LOCKS_STORE}" update-ref refs/locks/sem/weighted-a/slots/mixed "${weighted_oid}"
+out="$(git-locks sem show weighted-a 2>&1)"
+check "ordinary reads reject a count on a version-one slot" "$?" "2"
+jfields "a malformed legacy slot fails closed" "${out}" 'reason="store-read"'
+out="$(git-locks doctor 2>&1)"
+check "doctor rejects a count on a version-one slot" "$?" "1"
+contains "doctor diagnoses the invalid count field" "${out}" 'an unweighted slot record declares a count'
+if [[ -n "${previous_store}" ]]; then
+  export GIT_LOCKS_STORE="${previous_store}"
+else
+  unset GIT_LOCKS_STORE
+fi
+
+invalid_store="${HOME}/invalid-wrapper-sem.git"
+out="$(GIT_LOCKS_STORE="${invalid_store}" git-locks with --sem weighted-a --sem 'weighted-a*2' --job invalid --holder alice -- true 2>&1)"
+check "duplicate semaphore names fail before store initialization" "$?" "2"
+test -e "${invalid_store}"
+check "duplicate claims leave the store absent" "$?" "1"
+
 # with --sem: take a slot, run, release
 git-locks sem create pool --capacity 1 >/dev/null 2>&1
 out="$(git-locks with --sem pool --job w --holder hw -- sh -c 'git-locks sem show pool; echo ran' 2>/dev/null)"

@@ -24,10 +24,13 @@ checks = 0
 failures = []
 
 
-def setup(base):
+def setup(base, weighted=False):
     env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
     env.update(GIT_LOCKS_STORE=str(base / 'store.git'), GIT_LOCKS_TEST_HOOKS='1', GIT_LOCKS_NOW='100')
-    assert invoke(env, 'sem', 'create', 'gpu', '--capacity', '1').returncode == 0
+    capacity = '2' if weighted else '1'
+    assert invoke(env, 'sem', 'create', 'gpu', '--capacity', capacity).returncode == 0
+    if weighted:
+        assert invoke(env, 'sem', 'create', 'auxiliary', '--capacity', '1').returncode == 0
     return env
 
 
@@ -88,9 +91,11 @@ child.wait()
 sys.exit(int(sys.argv[2]))
 ''')
     args = [CLI, 'with', '--job', 'w', '--holder', 'alice', '--ttl', '5']
-    if kind in ('sem', 'both'):
+    if kind == 'weighted':
+        args += ['--sem', 'gpu*2', '--sem', 'auxiliary']
+    elif kind in ('sem', 'both'):
         args += ['--sem', 'gpu']
-    if kind in ('path', 'both'):
+    if kind in ('path', 'both', 'weighted'):
         args += ['x.md']
     process = subprocess.Popen([*args, '--', 'python3', str(script), str(base), str(code), 'stubborn' if stubborn else 'normal'],
                                env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -411,8 +416,8 @@ def terminal_background(base):
 
 
 
-def publication_boundary(base, mode):
-    env = setup(base)
+def publication_boundary(base, mode, weighted=False):
+    env = setup(base, weighted)
     shim = base / 'shim'
     shim.mkdir()
     clock = base / 'clock'
@@ -453,10 +458,12 @@ sys.exit(result.returncode)
     env.pop('GIT_LOCKS_NOW')
     env.update(PATH=str(shim) + os.pathsep + env['PATH'], CLOCK_SAMPLE=str(clock), REAL_GIT=shutil.which('git'))
     gate = base / 'publication'
-    paused = dict(env, PUBLICATION_GATE=str(gate), PUBLICATION_TARGET='2' if mode == 'cleanup' else '1',
-                  PUBLICATION_PHASE='before' if mode == 'cleanup' else 'after', PUBLICATION_COUNT=str(base / 'count'))
+    during_cleanup = mode in ('cleanup', 'slot-cleanup')
+    paused = dict(env, PUBLICATION_GATE=str(gate), PUBLICATION_TARGET='2' if during_cleanup else '1',
+                  PUBLICATION_PHASE='before' if during_cleanup else 'after', PUBLICATION_COUNT=str(base / 'count'))
     ran = base / 'ran'
-    process = subprocess.Popen([CLI, 'with', '--job', 'w', '--holder', 'alice', '--ttl', '5', '--sem', 'gpu',
+    claims = ['--sem', 'gpu*2', '--sem', 'auxiliary'] if weighted else ['--sem', 'gpu']
+    process = subprocess.Popen([CLI, 'with', '--job', 'w', '--holder', 'alice', '--ttl', '5', *claims,
                                 'x.md', '--', 'touch', str(ran)], env=paused, text=True,
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
     try:
@@ -466,15 +473,23 @@ sys.exit(result.returncode)
         tree = subprocess.check_output([env['REAL_GIT'], '--git-dir=' + env['GIT_LOCKS_STORE'],
                                         'ls-tree', '-r', '--name-only', 'refs/locks/state'], text=True).splitlines()
         assert 'jobs/w' in tree and 'sem/gpu/slots/w' in tree, tree
+        if weighted:
+            assert 'sem/auxiliary/slots/w' in tree, tree
+            assert json.loads(invoke(env, 'sem', 'show', 'gpu').stdout)['live'] == 2
         if mode == 'expired':
             clock.write_text('105')
         elif mode in ('superseded', 'cleanup'):
             assert invoke(env, 'claim', '--job', 'w', '--holder', 'bob', 'x.md').returncode == 0
+        elif mode in ('slot-superseded', 'slot-cleanup'):
+            assert invoke(env, 'sem', 'release', 'gpu', '--job', 'w').returncode == 0
+            replacement = invoke(env, 'sem', 'acquire', 'gpu', '--job', 'w', '--holder', 'bob')
+            assert replacement.returncode == 0, replacement
+            replacement_record = json.loads(replacement.stdout)['record']
         elif mode == 'cancel':
             process.send_signal(signal.SIGTERM)
         elif mode == 'group-cancel':
             os.killpg(process.pid, signal.SIGTERM)
-        assert ran.exists() == (mode == 'cleanup')
+        assert ran.exists() == during_cleanup
         gate.touch()
         out, err = process.communicate(timeout=5)
         assert process.returncode == (143 if mode in ('cancel', 'group-cancel') else 125) and not out, (process.returncode, out, err)
@@ -482,9 +497,16 @@ sys.exit(result.returncode)
         if mode not in ('cancel', 'group-cancel'):
             losses = [row for row in events if row['event'] == 'lost']
             assert len(losses) == (2 if mode == 'expired' else 1), events
-            assert all(row['command_status'] == (0 if mode == 'cleanup' else None) for row in losses), events
-        assert ran.exists() == (mode == 'cleanup'), 'lost admission launched the command'
-        assert json.loads(invoke(env, 'sem', 'show', 'gpu').stdout)['live'] == 0
+            assert all(row['command_status'] == (0 if during_cleanup else None) for row in losses), events
+        assert ran.exists() == during_cleanup, 'lost admission launched the command'
+        gpu = json.loads(invoke(env, 'sem', 'show', 'gpu').stdout)
+        if mode in ('slot-superseded', 'slot-cleanup'):
+            assert gpu['live'] == 1 and gpu['slots'][0]['record'] == replacement_record, gpu
+            assert losses[0]['semaphore'] == 'gpu' and losses[0]['reason'] == 'superseded', losses
+        else:
+            assert gpu['live'] == 0, gpu
+        if weighted:
+            assert json.loads(invoke(env, 'sem', 'show', 'auxiliary').stdout)['live'] == 0
         if mode in ('superseded', 'cleanup'):
             assert json.loads(invoke(env, 'show', '--job', 'w').stdout)['holder'] == 'bob'
         else:
@@ -496,7 +518,8 @@ sys.exit(result.returncode)
 
 
 def admission_race(base, kind):
-    env = setup(base)
+    weighted = kind == 'weighted'
+    env = setup(base, weighted)
     racers = []
     try:
         for name in ('a', 'b'):
@@ -521,6 +544,9 @@ def admission_race(base, kind):
         loser = ended[0][1]
         out, err = loser.communicate(timeout=1)
         assert loser.returncode == 1 and not out and rows(err)[0]['reason'] == 'active', (loser.returncode, out, err)
+        if weighted:
+            assert json.loads(invoke(env, 'sem', 'show', 'gpu').stdout)['live'] == 2
+            assert json.loads(invoke(env, 'sem', 'show', 'auxiliary').stdout)['live'] == 1
         started[0][3].touch()
         winner = started[0][1]
         out, err = winner.communicate(timeout=5)
@@ -528,11 +554,41 @@ def admission_race(base, kind):
         rows(err)
         assert not invoke(env, 'list').stdout
         assert json.loads(invoke(env, 'sem', 'show', 'gpu').stdout)['live'] == 0
+        if weighted:
+            assert json.loads(invoke(env, 'sem', 'show', 'auxiliary').stdout)['live'] == 0
     finally:
         for directory, process, read_gate, command_gate in racers:
             read_gate.touch()
             command_gate.touch()
             stop(process, directory)
+
+
+def weighted_race_loses_late_capacity(base):
+    env = setup(base, weighted=True)
+    read_gate = base / 'read'
+    marker = base / 'disallowed'
+    command = [CLI, 'with', '--job', 'w', '--holder', 'alice', '--sem', 'gpu*2',
+               '--sem', 'auxiliary', 'x.md', '--', 'touch', str(marker)]
+    process = subprocess.Popen(command, env=dict(env, GIT_LOCKS_PAUSE_AFTER_READ=str(read_gate)),
+                               text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               start_new_session=True)
+    try:
+        await_file(Path(str(read_gate) + '.ready'), process)
+        occupied = invoke(env, 'sem', 'acquire', 'auxiliary', '--job', 'blocker', '--holder', 'bob')
+        assert occupied.returncode == 0, occupied
+        root = ['git', '--git-dir=' + env['GIT_LOCKS_STORE'], 'rev-parse', 'refs/locks/state']
+        occupied_root = subprocess.check_output(root)
+        read_gate.touch()
+        out, err = process.communicate(timeout=5)
+        assert process.returncode == 1 and not out and not marker.exists(), (process.returncode, out, err)
+        refusal = rows(err)[0]
+        assert refusal['reason'] == 'capacity' and refusal['semaphore'] == 'auxiliary', refusal
+        assert subprocess.check_output(root) == occupied_root
+        assert not invoke(env, 'list').stdout
+        assert json.loads(invoke(env, 'sem', 'show', 'gpu').stdout)['live'] == 0
+    finally:
+        read_gate.touch()
+        stop(process, base)
 
 
 def case(label, body):
@@ -561,7 +617,7 @@ for kind in ('path', 'sem', 'both'):
     case(f'active job {kind}', lambda base, k=kind: active_name(base, k))
 case('cleanup fails', cleanup_error)
 case('atomic resources while waiting', atomic_wait)
-for kind in ('path', 'sem', 'both'):
+for kind in ('path', 'sem', 'both', 'weighted'):
     case(f'stale admission race {kind}', lambda base, k=kind: admission_race(base, k))
 case('stdin and command status', pass_through)
 case('command exit statuses', command_statuses)
@@ -572,6 +628,9 @@ for mode in ('input', 'interrupt', 'terminate', 'suspend', 'caller', 'redirected
     case(f'terminal {mode}', lambda base, m=mode: terminal(base, m))
 for mode in ('expired', 'superseded', 'cancel', 'group-cancel', 'cleanup'):
     case(f'publication boundary {mode}', lambda base, m=mode: publication_boundary(base, m))
+for mode in ('slot-superseded', 'cancel', 'slot-cleanup'):
+    case(f'weighted publication boundary {mode}', lambda base, m=mode: publication_boundary(base, m, weighted=True))
+case('weighted stale admission refuses late capacity', weighted_race_loses_late_capacity)
 print(f'wrapper lifecycle: {checks} cases passed; {len(failures)} failed')
 assert checks or failures, 'no cases matched the requested patterns'
 assert not failures, failures
