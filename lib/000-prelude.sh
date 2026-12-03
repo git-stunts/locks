@@ -71,7 +71,8 @@ release  drop the named jobs' locks and all their descendants, in one transactio
          only if the record oid is exactly that one
 check    who holds each path, with the seconds left; exit 1 if any is held. A path covered by a prefix
          lock, or a prefix with a lock under it, is held via that other path
-list     every lock, live or expired, with its paths and the seconds left
+list     every lock, live or expired, with its paths and the seconds left;
+         --no-init reports a missing store with exit 1 and creates nothing
 sweep    delete expired locks, each with its descendants
 store    print the store this directory resolves to
 show     one lock in full; exit 1 if there is none
@@ -138,7 +139,7 @@ sub_usage_text() {
     batch) printf 'usage: git locks batch < records\n' ;;
     release) printf 'usage: git locks release --job <id> [--record <oid>] [--acquisition <id>] [--job <id>...]\n' ;;
     check) printf 'usage: git locks check <path>...\n' ;;
-    list) printf 'usage: git locks list\n' ;;
+    list) printf 'usage: git locks list [--no-init]\n' ;;
     sweep) printf 'usage: git locks sweep\n' ;;
     store) printf 'usage: git locks store\n' ;;
     show) printf 'usage: git locks show --job <id>\n' ;;

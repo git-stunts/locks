@@ -61,6 +61,11 @@ A trailing `/` reserves a directory prefix.
 `--wait 10` waits up to ten seconds for the locks.
 Without `--wait`, a conflict returns immediately.
 
+`git locks list --no-init` reads the same selected store as acquisition without
+creating it. An absent store produces a `store-missing` event on stderr and exits
+1. An existing empty store exits 0 with no lease lines. Invalid or inaccessible
+stores exit 2.
+
 **TTL is the reservation lifetime, in seconds.** `with` does not renew automatically or stop the command at expiry.
 Keep work within its TTL, or use [guarded renewal](docs/time.md#renewal).
 `check` only reports state; it does not grant a lock.

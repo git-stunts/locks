@@ -39,7 +39,8 @@ outside_repository() { # accept only Git's ordinary absence, never a failed repo
   done
 }
 
-resolve_store() { # sets STORE; creates the default or a custom store on first use
+resolve_store() { # no-init (0/1); select STORE and initialize only when allowed
+  local no_init="${1:-0}"
   local common='' sel key rc home_root
   # The sentinel preserves trailing newlines in paths, so they can be refused
   # instead of silently selecting a different path after command substitution.
@@ -100,9 +101,27 @@ resolve_store() { # sets STORE; creates the default or a custom store on first u
   # A trailing slash must not turn a missing destination into mv's directory form.
   while [[ "${STORE}" != / && "${STORE}" == */ ]]; do STORE="${STORE%/}"; done
   if [[ ! -e "${STORE}" && ! -L "${STORE}" ]]; then
+    if ((no_init)); then
+      store_missing
+    fi
     create_store || exit 2
   fi
   validate_store "${common}"
+}
+
+store_missing() {
+  local ancestor="${STORE}" _j1
+  # An unreachable descendant of a broken symlink, a file, or an
+  # unsearchable directory is an invalid inventory, not an absent store.
+  while [[ ! -e "${ancestor}" && ! -L "${ancestor}" ]]; do
+    ancestor="${ancestor%/*}"
+    ancestor="${ancestor:-/}"
+  done
+  [[ -d "${ancestor}" && -x "${ancestor}" ]] \
+    || store_error "cannot search the selected store path: ${ancestor}"
+  json_str _j1 "${STORE}"
+  printf '{"event":"store-missing","store":%s}\n' "${_j1}" >&2
+  exit 1
 }
 
 validate_store() { # common Git dir, or empty outside a repository
