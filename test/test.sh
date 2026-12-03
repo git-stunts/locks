@@ -228,6 +228,13 @@ out="$(GIT_LOCKS_STORE="${HOME}/${oversized_component}/store.git" git-locks list
 check "an overlong store path is an operational error" "$?" "2"
 jfields "an overlong store path cannot appear absent" "${out}" 'event="error"' 'reason="store-read"'
 
+nested_missing="${HOME}/missing-inventory-parent"
+out="$(GIT_LOCKS_STORE="${nested_missing}/${oversized_component}/store.git" git-locks list --no-init 2>&1)"
+check "an overlong component below an absent parent is an operational error" "$?" "2"
+jfields "the hidden invalid component cannot appear absent" "${out}" 'event="error"' 'reason="store-read"'
+test -e "${nested_missing}"
+check "checking an invalid component creates no parent" "$?" "1"
+
 # Git's diagnostic buffer can be shorter than a valid pathname on Linux.
 path_max="$(getconf PATH_MAX "${HOME}")"
 long_inventory="${HOME}/missing-inventory"
