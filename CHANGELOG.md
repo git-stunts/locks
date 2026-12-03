@@ -10,6 +10,8 @@ All notable changes to this project are recorded here. The format follows Keep a
 
 - Group the issues into seven milestones (Hardened Bash release, Contracts and operations, Rust core, Rust preview, Rust cutover and release, Gated extensions, Deferred ideas), each with an umbrella issue that Taskalisk reads as a container. ROADMAP.md lists them.
 
+- Split every issue sized above eight hours into issues of eight hours or less, and remove the `.blocked_by` edges another path already implies, so `taskalisk doctor` and `taskalisk plan` report no warnings. Each Prerequisites section keeps the reason for a removed edge.
+
 - Add the hardening roadmap, typed task cards, common execution prompts, and a versioned dependency graph.
 
 - Keep semaphore release record and acquisition guards separate. Every supplied guard must match its own field, in either option order.
