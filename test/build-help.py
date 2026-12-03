@@ -9,7 +9,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
 source = (ROOT / 'lib/000-prelude.sh').read_text()
-case = "    list) printf 'usage: git locks list\\n' ;;"
+case = "    list) printf 'usage: git locks list [--no-init]\\n' ;;"
 fixtures = {
     'missing header marker': source.replace('# @GIT_LOCKS_SYNOPSES@', ''),
     'duplicate usage marker': source.replace('@GIT_LOCKS_USAGE@', '@GIT_LOCKS_USAGE@\n@GIT_LOCKS_USAGE@'),

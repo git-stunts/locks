@@ -166,7 +166,7 @@ The tables summarize syntax; the sections above explain lifetime and identity co
 | --- | --- |
 | `claim --job <id> --holder <name> [--ttl <s>] [--parent <id>] [--note <text>] <path>...` | Acquire every path, or none. Reuse can replace the job unless it has stored descendants. |
 | `check <path>...` | Report each path as free or held. |
-| `list` | Report all reservations, including expired ones. |
+| `list [--no-init]` | Report all reservations, including expired ones. With `--no-init`, report a missing store without creating it. |
 | `show --job <id>` | Report one reservation and its remaining lifetime. |
 | `ttl --job <id>` | Report expiry and remaining seconds. |
 | `extend --job <id> --ttl <s> [--acquisition <id>]` | Renew a live reservation. |
