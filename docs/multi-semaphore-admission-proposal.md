@@ -1,12 +1,12 @@
 # Proposal for multiple semaphore claims in `git locks with`
 
-**Status** Draft implementation in the Bash CLI.
+**Status** Implemented in the Git Locks 0.9.0 release candidate.
 
-Taskalisk produces an exclusive hold set and a count for each named meter in a dispatch batch. That set needs one admission decision before the task's command can run. In the released Bash CLI, repeating `--sem` overwrites the preceding value. A job can claim one slot in a named semaphore. [Current wrapper](../lib/160-with.sh) · [Taskalisk requirement](https://github.com/flyingrobots/taskalisk/issues/187)
+Taskalisk produces an exclusive hold set and a count for each named meter in a dispatch batch. That set needs one admission decision before the task's command can run. In Git Locks 0.8.0, repeating `--sem` overwrites the preceding value. That release lets a job claim one slot in a named semaphore. [Current wrapper](../lib/160-with.sh) · [Taskalisk requirement](https://github.com/flyingrobots/taskalisk/issues/187)
 
 ## Command contract
 
-Retain `--sem NAME` as one slot. The draft accepts a separate `--sem` for each distinct semaphore, with `NAME*COUNT` for up to 4,294,967,295 slots. An integration supplies each claim as an argument. An example requests two compiler slots, one network slot, and an exclusive worktree hold.
+Retain `--sem NAME` as one slot. Git Locks 0.9.0 accepts a separate `--sem` for each distinct semaphore, with `NAME*COUNT` for up to 4,294,967,295 slots. An integration supplies each claim as an argument. An example requests two compiler slots, one network slot, and an exclusive worktree hold.
 
 ```sh
 git locks with --job task-42 --holder coordinator \
