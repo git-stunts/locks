@@ -7,7 +7,7 @@ tags: [git, locking, bash, concurrency, jsonl]
 draft: false
 status: published
 project: git-stunts/locks
-version: 0.8.0
+version: 0.9.0
 ---
 ```
      ▄▄▄▄▄▄▄    ▄▄▄▄▄▄    ▄▄▄▄▄▄▄▄▄▄         ▄▄▄▄▄▄            ▄▄▄▄▄▄           ▄▄▄▄▄▄ ▄▄▄▄▄▄   ▄▄▄▄▄▄      ▄▄▄▄▄▄▄▄▄▄

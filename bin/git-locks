@@ -66,7 +66,7 @@ SEM_SCHEMA='git-locks-sem/1'
 SLOT_SCHEMA='git-locks-slot/1'
 WEIGHTED_SLOT_SCHEMA='git-locks-slot/2'
 SLOT_COUNT_MAX=4294967295
-VERSION='0.8.0'
+VERSION='0.9.0'
 RETRIES=200   # a plan refused for a stale expectation is re-read and re-planned this many times
 NOW_CACHED='' # the clock, read once per snapshot by now()
 
