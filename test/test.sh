@@ -191,6 +191,24 @@ contains "list shows the holder" "${out}" "alice"
 contains "list shows the job" "${out}" "j1"
 contains "list shows the path with the space" "${out}" "briefs/2026-09-15/y z.md"
 
+# Read the acquisition store without initializing a missing one.
+inventory_store="${HOME}/read-only-inventory/store.git"
+out="$(GIT_LOCKS_STORE="${inventory_store}" git-locks list --no-init 2>&1)"
+check "list --no-init reports an absent store" "$?" "1"
+jfields "absent inventory has a distinct event" "${out}" 'event="store-missing"'
+test -e "${HOME}/read-only-inventory"
+check "list --no-init creates no store directories" "$?" "1"
+
+out="$(GIT_LOCKS_STORE="${inventory_store}" git-locks claim --job inventory --holder alice inventory/ 2>&1)"
+check "the acquisition creates its selected store" "$?" "0"
+out="$(GIT_LOCKS_STORE="${inventory_store}" git-locks list --no-init 2>&1)"
+check "list --no-init reads the same store as claim" "$?" "0"
+jfields "read-only inventory reports the live lease" "${out}" 'job="inventory"' 'state="live"'
+
+out="$(GIT_LOCKS_STORE="${inventory_store}/HEAD/no-store" git-locks list --no-init 2>&1)"
+check "an invalid store ancestor is an operational error" "$?" "2"
+jfields "an invalid store cannot appear empty" "${out}" 'event="error"' 'reason="store-read"'
+
 # ---------------------------------------------------------------- conflict / disjoint / re-claim
 
 out="$(git-locks claim --job j2 --holder bob notes/x.md 2>&1)"
