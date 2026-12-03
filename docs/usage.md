@@ -96,7 +96,7 @@ SIGKILL or store failures can prevent cleanup.
 
 **The wrapper neither renews automatically nor terminates work at TTL expiry.**
 Another worker can acquire after expiry while the first command still runs.
-Use a deadline below TTL or guarded renewal with a supervisor that stops work when renewal fails.
+Keep work that holds semaphore slots within its TTL. For path reservations, use a deadline below TTL or guarded renewal with a supervisor that stops work when renewal fails.
 No reservation can undo writes after ownership loss. See [wrapper lifetime](wrapper-lifetime.md) for the complete boundary.
 
 ## Families and batches

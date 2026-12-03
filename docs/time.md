@@ -73,8 +73,9 @@ changes, not the passage of time. It does not fence a command's filesystem write
 Each wait window uses the system wall clock. A wrapper waits for all requested
 resources together within that one window. Invalid samples,
 failed clock reads, and a detected backward step while retrying return a
-`clock` error. A forward step reaching the deadline ends the wait. A wrapper publishes paths and its semaphore slot together, so a failed
-wait does not leave a partially acquired slot.
+`clock` error. A forward step reaching the deadline ends the wait. A wrapper
+publishes its paths and all requested semaphore claims together, so a failed
+wait does not leave partially acquired reservations.
 
 This does not make lease time monotonic across processes, recheck the clock
 atomically with a Git ref update, renew a running command, or fence filesystem
