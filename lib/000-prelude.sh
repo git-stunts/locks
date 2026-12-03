@@ -88,7 +88,7 @@ with     acquire paths and all requested semaphore claims in one publication, ve
          with does not renew or fence writes at expiry; give --ttl the command's worst case.
 sem      count slot units against a named capacity; a slot expires like a lock
          acquire publishes with one compare-and-swap of the store root
-         requests that exceed the remaining capacity fail
+         requests fail if they would put the semaphore over capacity
 doctor   read-only invariant check of the store: one finding line per problem, then a doctor line with the
          basis (refs and records read, the clock) and the verdict; exit 1 on findings, 2 when the store
          cannot be read (an unreadable store is never healthy). Diagnosis only: nothing is repaired

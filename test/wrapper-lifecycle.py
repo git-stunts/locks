@@ -502,7 +502,7 @@ sys.exit(result.returncode)
         gpu = json.loads(invoke(env, 'sem', 'show', 'gpu').stdout)
         if mode in ('slot-superseded', 'slot-cleanup'):
             assert gpu['live'] == 1 and gpu['slots'][0]['record'] == replacement_record, gpu
-            assert losses[0]['semaphore'] == 'gpu', losses
+            assert losses[0]['semaphore'] == 'gpu' and losses[0]['reason'] == 'superseded', losses
         else:
             assert gpu['live'] == 0, gpu
         if weighted:
