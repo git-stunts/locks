@@ -38,8 +38,9 @@ anything inside them.
 Use `git locks list --no-init` for a read-only inventory. It uses the same
 store selection. An absent store stays absent and produces a
 `store-missing` JSON record on stderr with exit status 1. An initialized
-store without live path leases exits 0 with no inventory records. Invalid
-or inaccessible stores exit 2.
+store with no stored path reservations exits 0 with no inventory records.
+Expired reservations still appear in the inventory. Invalid or inaccessible
+stores exit 2.
 
 Initialization prepares a bare repository in a unique temporary directory beside
 the destination. Git templates are disabled so that a newly allocated store does
