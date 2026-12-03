@@ -70,12 +70,7 @@ changes, not the passage of time. It does not fence a command's filesystem write
 ## Waiting
 
 `--wait 08` means eight seconds; `--wait 010` means ten. Zero allows one attempt.
-Each wait window uses the system wall clock. A wrapper waits for all requested
-resources together within that one window. Invalid samples,
-failed clock reads, and a detected backward step while retrying return a
-`clock` error. A forward step reaching the deadline ends the wait. A wrapper
-publishes its paths and all requested semaphore claims together, so a failed
-wait does not leave partially acquired reservations.
+Each wait window uses the system wall clock. A wrapper waits for all requested resources together. Invalid samples, failed clock reads, and a detected backward step while retrying return a `clock` error. The wrapper ends the wait when it observes the deadline after a refusal. A sleep or an in-flight retry can cross that deadline. The wrapper publishes its paths and all requested semaphore claims together, so a failed wait leaves no partial reservations. [Deadline tracking](https://github.com/git-stunts/locks/issues/151)
 
 This does not make lease time monotonic across processes, recheck the clock
 atomically with a Git ref update, renew a running command, or fence filesystem

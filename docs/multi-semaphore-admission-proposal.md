@@ -15,11 +15,11 @@ git locks with --job task-42 --holder coordinator \
 
 Reject duplicate names, zero or unrepresentable counts, invalid names, and malformed claims before observing or changing the store. The current semaphore grammar remains the CLI boundary. Taskalisk documents how its broader meter-name grammar maps to semaphore names, including the reserved prefix for encoded names. [Taskalisk projection](https://github.com/flyingrobots/taskalisk/pull/175)
 
-An acquisition succeeds only when the same transaction reserves all path keys and slot counts against one observed Git root. A capacity refusal leaves the invocation with no reservations and does not start the child. A transient root conflict is retried under the existing admission deadline. Expansion into a series of independent `with` calls can hold only part of the set and has different contention behavior. [State protocol](state-protocol.md) · [Time and deadlines](time.md)
+An acquisition succeeds only when the same transaction reserves all path keys and slot counts against one observed Git root. A capacity refusal leaves the invocation with no reservations and does not start the child. A transient root conflict can trigger a fresh plan. The wrapper checks its wait deadline after a refusal, so a retry can start after the deadline if the preceding sleep crosses it. [Deadline tracking](https://github.com/git-stunts/locks/issues/151) Expansion into a series of independent `with` calls can hold only part of the set and has different contention behavior. [State protocol](state-protocol.md) · [Time and deadlines](time.md)
 
 ## State and supervision
 
-An acquisition identity covers the whole set. Verification immediately before launch checks ownership and liveness of every member. Cleanup releases only reservations still owned by that acquisition, with the existing guarded publication rules. Any planned renewal uses the same ownership predicate. [Acquisition identity](decisions/acquisition-identifiers.md) · [Wrapper lifetime](wrapper-lifetime.md)
+An acquisition identity covers the whole set. Verification immediately before launch checks ownership and liveness of every member. Cleanup checks the acquisition before releasing each requested reservation. Releasing an owned parent path retains the existing cascade to its descendants. Any planned renewal uses the same ownership predicate. [Acquisition identity](decisions/acquisition-identifiers.md) · [Wrapper lifetime](wrapper-lifetime.md)
 
 A weighted reservation uses one `git-locks-slot/2` record per job and
 semaphore. Its `count` field records the number of capacity units. Readers
