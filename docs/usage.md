@@ -75,11 +75,11 @@ See [time and integer boundaries](time.md).
 
 ```text
 git locks with --job <id> --holder <name> [--ttl <s>] [--wait <s>]
-  [--sem <name>] [--parent <id>] [--note <text>] [<path>...] -- <command>...
+  [--sem <name[*count]>]... [--parent <id>] [--note <text>] [<path>...] -- <command>...
 ```
 
 Put the actual command on one shell line, or use shell continuation characters.
-`with` acquires all paths and the optional semaphore slot in one publication.
+`with` acquires all paths and all named semaphore slots in one publication. Repeat `--sem` for distinct names and append `*COUNT` to request multiple slots.
 A live job or slot with the same name causes refusal. The wrapper checks ownership before it starts the command.
 
 `--wait` retries contention once a second within one deadline. A failed attempt holds no partial reservation.
@@ -172,7 +172,7 @@ The tables summarize syntax; the sections above explain lifetime and identity co
 | `extend --job <id> --ttl <s> [--acquisition <id>]` | Renew a live reservation. |
 | `release --job <id> [--record <oid>] [--acquisition <id>] [--job <id>...]` | Release jobs and descendants. Conditions apply to the preceding job; both must match if both are supplied. |
 | `batch < records` | Acquire the input records together, or none. |
-| `with --job <id> --holder <name> [--ttl <s>] [--wait <s>] [--sem <name>] [--parent <id>] [--note <text>] [<path>...] -- <command>...` | Acquire, run, and attempt release. See the wrapper syntax above. |
+| `with --job <id> --holder <name> [--ttl <s>] [--wait <s>] [--sem <name[*count]>]... [--parent <id>] [--note <text>] [<path>...] -- <command>...` | Acquire, run, and attempt release. See the wrapper syntax above. |
 | `sweep` | Remove expired reservations. |
 | `store` | Report the resolved store location. |
 | `doctor` | Check one snapshot without repair. Report findings and the inspected basis. |

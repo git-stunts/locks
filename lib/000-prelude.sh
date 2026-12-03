@@ -48,6 +48,8 @@ DEFAULT_TTL=14400
 SCHEMA='git-locks/1'
 SEM_SCHEMA='git-locks-sem/1'
 SLOT_SCHEMA='git-locks-slot/1'
+WEIGHTED_SLOT_SCHEMA='git-locks-slot/2'
+SLOT_COUNT_MAX=4294967295
 VERSION='0.7.0'
 RETRIES=200   # a plan refused for a stale expectation is re-read and re-planned this many times
 NOW_CACHED='' # the clock, read once per snapshot by now()
@@ -144,7 +146,7 @@ sub_usage_text() {
     show) printf 'usage: git locks show --job <id>\n' ;;
     ttl) printf 'usage: git locks ttl --job <id>\n' ;;
     extend) printf 'usage: git locks extend --job <id> --ttl <seconds> [--acquisition <id>]\n' ;;
-    with) printf 'usage: git locks with --job <id> --holder <name> [--ttl <seconds>] [--wait <seconds>] [--sem <name>] [--parent <id>] [--note <text>] [<path>...] -- <command>...\n' ;;
+    with) printf 'usage: git locks with --job <id> --holder <name> [--ttl <seconds>] [--wait <seconds>] [--sem <name[*count]>]... [--parent <id>] [--note <text>] [<path>...] -- <command>...\n' ;;
     doctor) printf 'usage: git locks doctor\n' ;;
     migrate) printf 'usage: git locks migrate --offline\n' ;;
     sem) printf 'usage: git locks sem create <name> --capacity <n> | acquire <name> --job <id> --holder <name> [--ttl <s>] [--wait <s>] | release <name> --job <id> [--record <oid>] [--acquisition <id>] | show <name> | list | delete <name>\n' ;;

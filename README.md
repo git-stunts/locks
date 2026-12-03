@@ -61,6 +61,16 @@ A trailing `/` reserves a directory prefix.
 `--wait 10` waits up to ten seconds for the locks.
 Without `--wait`, a conflict returns immediately.
 
+`with` can acquire several semaphores and the path holds in one operation.
+Use `--sem NAME` for one slot, or `--sem 'NAME*COUNT'` for a count from one
+through 4,294,967,295. Supply each name once. Capacity refusal leaves the
+store unchanged and the command unstarted.
+
+Weighted slots use the `git-locks-slot/2` record format. Upgrade every
+client that accesses a shared store before using weighted slots. A client
+that reads only the old one-slot format rejects a weighted record instead
+of counting it as one slot.
+
 **TTL is the reservation lifetime, in seconds.** `with` does not renew automatically or stop the command at expiry.
 Keep work within its TTL, or use [guarded renewal](docs/time.md#renewal).
 `check` only reports state; it does not grant a lock.

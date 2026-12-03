@@ -26,6 +26,12 @@ validate_record() { # oid lock|meta|slot: parsed values are safe before arithmet
     slot)
       schema="${SLOT_SCHEMA}"
       numbers='claimed expires'
+      if [[ "${R_FIELD["${oid} schema"]:-}" == "${WEIGHTED_SLOT_SCHEMA}" ]]; then
+        schema="${WEIGHTED_SLOT_SCHEMA}"
+        numbers+=' count'
+      else
+        R_FIELD["${oid} count"]=1
+      fi
       ;;
     *)
       record_invalid 'unknown record role'
@@ -48,6 +54,10 @@ validate_record() { # oid lock|meta|slot: parsed values are safe before arithmet
       record_invalid 'capacity must be positive'
       return 1
     }
+    if [[ "${key}" == count ]] && ((value < 2 || value > SLOT_COUNT_MAX)); then
+      record_invalid 'invalid weighted slot count'
+      return 1
+    fi
     R_FIELD["${oid} ${key}"]="${value}"
   done
   if [[ "${role}" != lock ]]; then

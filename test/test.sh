@@ -770,12 +770,13 @@ out="$(git-locks sem show race 2>&1)"
 jfields "and the semaphore agrees" "${out}" 'capacity=3' 'live=3'
 
 # Atomic admission binds all requested semaphore counts and paths to one root.
-git-locks sem create weighted-a --capacity 3 >/dev/null
+git-locks sem create weighted-a --capacity 2 >/dev/null
 git-locks sem create weighted-b --capacity 1 >/dev/null
-out="$(git-locks with --sem weighted-a*2 --sem weighted-b --job weighted --holder alice batch/ --   sh -c 'git-locks sem show weighted-a; git-locks sem show weighted-b; git-locks list' 2>/dev/null)"
+out="$(git-locks with --sem 'weighted-a*2' --sem weighted-b --job weighted --holder alice batch/ -- sh -c 'git-locks sem show weighted-a; git-locks sem show weighted-b; git-locks sem acquire weighted-a --job competing --holder bob 2>&1; git-locks list' 2>/dev/null)"
 check "weighted multi-semaphore with starts its child" "$?" "0"
-contains "child sees two occupied slots in the first semaphore" "${out}" '"semaphore":"weighted-a","capacity":3,"live":2'
+contains "child sees two occupied slots in the first semaphore" "${out}" '"semaphore":"weighted-a","capacity":2,"live":2'
 contains "child sees the second semaphore" "${out}" '"semaphore":"weighted-b","capacity":1,"live":1'
+contains "weighted occupancy blocks another slot" "${out}" '"reason":"capacity","semaphore":"weighted-a"'
 contains "child sees the path hold under the same job" "${out}" '"job":"weighted"'
 out="$(git-locks sem show weighted-a 2>&1)"
 jfields "weighted slots are released together" "${out}" 'live=0'
@@ -785,6 +786,22 @@ jfields "the second semaphore is released together" "${out}" 'live=0'
 out="$(git-locks with --sem missing-first --sem weighted-b --job refused-weighted --holder alice -- echo impossible 2>&1)"
 check "a missing first semaphore refuses the entire invocation" "$?" "1"
 jfields "failure names the missing first semaphore" "${out}" 'event="missing"' 'semaphore="missing-first"'
+
+git-locks sem acquire weighted-b --job occupied --holder bob >/dev/null
+out="$(git-locks with --sem 'weighted-a*2' --sem weighted-b --job denied --holder alice untouched/ -- echo impossible 2>&1)"
+check "late capacity refusal rejects the entire request" "$?" "1"
+jfields "the late refusal names the full semaphore" "${out}" 'reason="capacity"' 'semaphore="weighted-b"'
+out="$(git-locks sem show weighted-a 2>&1)"
+jfields "a late refusal leaves the first semaphore free" "${out}" 'live=0'
+git-locks check untouched/ >/dev/null
+check "a late refusal leaves the requested path free" "$?" "0"
+git-locks sem release weighted-b --job occupied >/dev/null
+
+invalid_store="${HOME}/invalid-wrapper-sem.git"
+out="$(GIT_LOCKS_STORE="${invalid_store}" git-locks with --sem weighted-a --sem 'weighted-a*2' --job invalid --holder alice -- true 2>&1)"
+check "duplicate semaphore names fail before store initialization" "$?" "2"
+test -e "${invalid_store}"
+check "duplicate claims leave the store absent" "$?" "1"
 
 # with --sem: take a slot, run, release
 git-locks sem create pool --capacity 1 >/dev/null 2>&1

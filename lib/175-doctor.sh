@@ -198,7 +198,7 @@ cmd_doctor() {
   done
 
   # Semaphores: meta and gen exist, records decode, live slots fit the capacity.
-  local cap live sjob soid slot_oids slot_jobs exp
+  local cap live sjob soid slot_oids slot_jobs exp count
   for name in "${sems[@]}"; do
     if [[ -z "${SEM_META[${name}]+x}" ]]; then
       finding sem-meta "${name}" 'no meta ref: the semaphore has no capacity'
@@ -224,7 +224,14 @@ cmd_doctor() {
       slot_jobs="${slot_jobs#* }"
       doctor_slot_record "${name}/${sjob}" "${soid}" "${name}" "${sjob}" || continue
       field_v exp "${soid}" expires
-      ((exp > at)) && live=$((live + 1))
+      if ((exp > at)); then
+        field_v count "${soid}" count
+        if ((live > INTEGER_MAX - count)); then
+          finding sem-capacity "${name}" 'live slot count overflows'
+          break
+        fi
+        live=$((live + count))
+      fi
     done
     if [[ -n "${cap}" ]] && ((live > cap)); then
       finding sem-capacity "${name}" "${live} live slots over a capacity of ${cap}"

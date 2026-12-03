@@ -793,6 +793,12 @@
               },
               "acquisition": {
                 "$ref": "#/$defs/acquisition"
+              },
+              "count": {
+                "type": "integer",
+                "minimum": 2,
+                "maximum": 4294967295,
+                "description": "Slot count for a weighted reservation. One-slot reservations omit it."
               }
             },
             "additionalProperties": false
@@ -873,6 +879,12 @@
             },
             "acquisition": {
               "$ref": "#/$defs/acquisition"
+            },
+            "count": {
+              "type": "integer",
+              "minimum": 2,
+              "maximum": 4294967295,
+              "description": "Slot count for a weighted reservation. One-slot reservations omit it."
             }
           },
           "additionalProperties": false

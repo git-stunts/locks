@@ -34,15 +34,28 @@ sem_acquire_with_wait() { # wait-seconds errfile -> 0 acquired (ACQUIRED_LINE se
   done
 }
 
+add_wrapper_semaphore() { # NAME or NAME*COUNT, before store discovery
+  local claim="$1" name="${1%%\**}" count=1
+  valid_job "${name}" || fail "semaphore name '${name}' must match [A-Za-z0-9][A-Za-z0-9._-]*" 2
+  if [[ "${claim}" == *\** ]]; then
+    if ! decimal_uint count "${claim#*\*}" || ((count < 1 || count > SLOT_COUNT_MAX)); then
+      fail "semaphore slot count must be from 1 through ${SLOT_COUNT_MAX}" 2
+    fi
+  fi
+  [[ -z "${W_SEM_COUNTS[${name}]+x}" ]] || fail "duplicate semaphore name '${name}'" 2
+  W_SEM_NAMES+=("${name}")
+  W_SEM_COUNTS["${name}"]="${count}"
+}
+
 cmd_with() {
   W_JOB=''
   W_HOLDER=''
   W_TTL="${DEFAULT_TTL}"
   W_PARENT=''
-  W_SEM=''
   W_NOTE=''
   W_PATHS=()
-  local wait=0 command=() seen_dashdash=0 a
+  local wait=0 command=() seen_dashdash=0 a W_SEM_NAMES=()
+  local -A W_SEM_COUNTS=()
   while (($# > 0)); do
     a="$1"
     if ((seen_dashdash)); then
@@ -78,7 +91,7 @@ cmd_with() {
         ;;
       --sem)
         [[ $# -ge 2 ]] || usage
-        W_SEM="$2"
+        add_wrapper_semaphore "$2"
         shift 2
         ;;
       --note)
@@ -99,15 +112,16 @@ cmd_with() {
   done
   [[ -n "${W_JOB}" && -n "${W_HOLDER}" ]] || usage
   ((${#command[@]} > 0)) || usage
-  [[ -n "${W_SEM}" || ${#W_PATHS[@]} -gt 0 ]] || usage
+  ((${#W_SEM_NAMES[@]} + ${#W_PATHS[@]} > 0)) || usage
   decimal_uint wait "${wait}" || fail '--wait is a decimal integer from 0 through 9223372036854775807 seconds' 2
   # Validate everything before acquiring anything: the semaphore path does not pass through claim_args or cmd_sem.
   valid_job "${W_JOB}" || fail "job id '${W_JOB}' must match [A-Za-z0-9][A-Za-z0-9._-]*" 2
   valid_holder "${W_HOLDER}" || fail 'holder must be one valid UTF-8 line' 2
   valid_ttl W_TTL "${W_TTL}" || fail '--ttl is a positive number of seconds' 2
   valid_note "${W_NOTE}" || fail '--note must be one valid UTF-8 line' 2
-  [[ -z "${W_SEM}" ]] || valid_job "${W_SEM}" || fail "semaphore name '${W_SEM}' must match [A-Za-z0-9][A-Za-z0-9._-]*" 2
   [[ -z "${W_PARENT}" ]] || valid_job "${W_PARENT}" || fail "parent id '${W_PARENT}' must match [A-Za-z0-9][A-Za-z0-9._-]*" 2
+
+  resolve_store
 
   local work result rc verify_rc status=0 input_fd error_fd supervisor_body report_lost=1
   work="$(mktemp -d "${TMPDIR:-/tmp}/git-locks-with.XXXXXXXX" 2>&1)" || store_write_error "cannot prepare wrapper scratch space: ${work}"
@@ -289,10 +303,11 @@ with_active_refusal() { # [semaphore] -> this job is already owned by a live inv
 }
 
 with_acquire_once() { # one root publication owns every requested resource
-  local attempt ref oid at
+  local attempt ref oid at name sem_lines=()
   for ((attempt = 0; attempt < RETRIES; attempt++)); do
     snapshot
     claim_reset
+    sem_lines=()
     now_v at
     if ((${#W_PATHS[@]})); then
       ref="$(job_ref "${W_JOB}")"
@@ -302,23 +317,24 @@ with_acquire_once() { # one root publication owns every requested resource
         return 1
       fi
     fi
-    if [[ -n "${W_SEM}" ]]; then
-      ref="$(sem_slot_ref "${W_SEM}" "${W_JOB}")"
+    for name in "${W_SEM_NAMES[@]}"; do
+      ref="$(sem_slot_ref "${name}" "${W_JOB}")"
       oid="${REF_OID[${ref}]:-}"
       if [[ -n "${oid}" ]] && record_live "${oid}" "${at}"; then
-        with_active_refusal "${W_SEM}"
+        with_active_refusal "${name}"
         return 1
       fi
-    fi
+    done
     if ((${#W_PATHS[@]})); then
       plan_claim "${W_JOB}" "${W_HOLDER}" "${W_TTL}" "${W_PARENT}" "${W_NOTE}" "${W_ACQUISITION}" "${W_PATHS[@]}"
       ((CONFLICTS == 0)) || return 1
     fi
-    if [[ -n "${W_SEM}" ]]; then
-      plan_sem_acquire "${W_SEM}" "${W_JOB}" "${W_HOLDER}" "${W_TTL}" "${W_ACQUISITION}" || return 1
-    fi
+    for name in "${W_SEM_NAMES[@]}"; do
+      plan_sem_acquire "${name}" "${W_JOB}" "${W_HOLDER}" "${W_TTL}" "${W_ACQUISITION}" "${W_SEM_COUNTS[${name}]}" || return 1
+      sem_lines+=("${SEM_ACQUIRED_LINE}")
+    done
     if transact; then
-      [[ -z "${W_SEM}" ]] || printf '%s\n' "${SEM_ACQUIRED_LINE}"
+      ((${#sem_lines[@]} == 0)) || printf '%s\n' "${sem_lines[@]}"
       ((${#W_PATHS[@]} == 0)) || printf '%s\n' "${CLAIM_LINE}"
       return 0
     fi
@@ -400,7 +416,7 @@ with_failed() { # cleanup|verification|launch -> lifecycle failed independently 
 }
 
 with_verify() { # check ownership and liveness once more before launching the command
-  local ref lost=0
+  local ref lost=0 name
   snapshot
   if ((${#W_PATHS[@]})); then
     ref="$(job_ref "${W_JOB}")"
@@ -410,19 +426,19 @@ with_verify() { # check ownership and liveness once more before launching the co
       lost=1
     fi
   fi
-  if [[ -n "${W_SEM}" ]]; then
-    ref="$(sem_slot_ref "${W_SEM}" "${W_JOB}")"
+  for name in "${W_SEM_NAMES[@]}"; do
+    ref="$(sem_slot_ref "${name}" "${W_JOB}")"
     with_reason "${ref}"
     if [[ -n "${W_REASON}" ]]; then
-      with_lost_line "${W_REASON}" "${W_SEM}"
+      with_lost_line "${W_REASON}" "${name}"
       lost=1
     fi
-  fi
+  done
   return "${lost}"
 }
 
 with_cleanup() { # report-lost (0/1) -> one guarded release of all still-owned resources
-  local attempt ref lost line _j1 _j2 live_after i
+  local attempt ref lost line _j1 _j2 live_after i name
   local lines=() losses=()
   json_str _j1 "${W_JOB}"
   for ((attempt = 0; attempt < RETRIES; attempt++)); do
@@ -445,27 +461,27 @@ with_cleanup() { # report-lost (0/1) -> one guarded release of all still-owned r
         lines+=("${line}}")
       fi
     fi
-    if [[ -n "${W_SEM}" ]]; then
-      ref="$(sem_slot_ref "${W_SEM}" "${W_JOB}")"
+    for name in "${W_SEM_NAMES[@]}"; do
+      ref="$(sem_slot_ref "${name}" "${W_JOB}")"
       with_reason "${ref}"
       if [[ -n "${W_REASON}" ]]; then
         lost=1
-        losses+=("$(with_lost_line "${W_REASON}" "${W_SEM}")")
+        losses+=("$(with_lost_line "${W_REASON}" "${name}")")
       fi
       if [[ -z "${W_REASON}" || "${W_REASON}" == expired ]]; then
-        sem_read "${W_SEM}" || sem_missing "${W_SEM}"
+        sem_read "${name}" || sem_missing "${name}"
         live_after="${SEM_LIVE}"
         for i in "${!SLOT_JOBS[@]}"; do
           if [[ "${SLOT_JOBS[${i}]}" == "${W_JOB}" ]] && ((SLOT_LIVE[i])); then
-            live_after=$((live_after - 1))
+            live_after=$((live_after - SLOT_COUNTS[i]))
           fi
         done
         plan_set "${ref}" "${W_OWN_OID}" '' || fail "${PLAN_CONFLICT}" 1
-        sem_plan_generation "${W_SEM}"
-        json_str _j2 "${W_SEM}"
+        sem_plan_generation "${name}"
+        json_str _j2 "${name}"
         lines+=("{\"event\":\"released\",\"semaphore\":${_j2},\"job\":${_j1},\"live\":${live_after},\"capacity\":${SEM_CAP}}")
       fi
-    fi
+    done
     if ((${#PLAN_ORDER[@]} > 0)) && ! transact; then
       sleep 0.01
       continue
