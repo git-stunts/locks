@@ -6,8 +6,8 @@ there is no daemon, external mutex, heartbeat service, or filesystem fence.
 ## Admission and cleanup
 
 The wrapper generates one acquisition identity and plans every requested path
-and optional semaphore slot against one state root. They publish together.
-Waiting holds no partial slot, and one `--wait` deadline covers the whole
+and semaphore claim against one state root. They publish together.
+Waiting holds no partial reservation, and one `--wait` deadline covers the whole
 admission. A live job or slot with the same name is refused with `reason: active`;
 a second wrapper cannot take over the first wrapper's running command.
 
@@ -68,8 +68,9 @@ outside this cancellation mechanism and must manage their own lifetime.
 
 There is no automatic renewal or termination at TTL expiry. A command that keeps
 writing after expiry may overlap a later owner; reporting that loss cannot undo
-its writes. Choose a suitable TTL and use acquisition-guarded renewal when the
-runner needs it. Clock changes, scheduling pauses, and the gap between verifying
+its writes. Keep work that holds semaphore slots within its TTL. The
+`extend --acquisition` operation renews path reservations. Clock changes,
+scheduling pauses, and the gap between verifying
 ownership and executing code cannot be made atomic with a Git ref publication.
 External writes require a resource that can enforce fencing if that guarantee is
 needed. An administrative release or replacement can also revoke ownership while
