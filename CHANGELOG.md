@@ -6,6 +6,8 @@ All notable changes to this project are recorded here. The format follows Keep a
 
 - Add the Taskalisk issue templates (feature, bug, decision, research, investigation, spike, task) under `.github/ISSUE_TEMPLATE/`. Each opens with `issue-dag/2` frontmatter so `taskalisk plan` can compile the issue dependency graph; CONTRIBUTING.md describes the fields.
 
+- Make the GitHub issues the task records. Every open issue now carries `issue-dag/2` frontmatter and follows its template; the roadmap cards that had no issue, and the pieces of cards that bundled several outcomes, became issues. ROADMAP.md states that the issue graph is authoritative for scheduling and keeps the cards as the 2026-10-05.3 planning record; `docs/planning/issue-map.md` maps every card and pre-existing issue to its current issue.
+
 - Add the hardening roadmap, typed task cards, common execution prompts, and a versioned dependency graph.
 
 - Keep semaphore release record and acquisition guards separate. Every supplied guard must match its own field, in either option order.

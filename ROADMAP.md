@@ -31,6 +31,12 @@ The checklist is the complete active task set. The [prior-task disposition](docs
 accounts for every old card. Removed cards remain recoverable from Git history;
 there are no duplicate archived task cards in the active task directory.
 
+## Issue authority
+
+Since 2026-12-03 the GitHub issues are the task records. Each open issue opens with `issue-dag/2` frontmatter, and `taskalisk plan` compiles those blocks into the dependency graph, the ready frontier and the critical path. That issue graph is authoritative for scheduling. The cards under `docs/tasks/`, `graph.json`, `DAG.md` and the checklist below are the 2026-10-05.3 planning record: they keep the rationale behind each edge and stay checked by `scripts/roadmap.py`, but they are not updated as work lands.
+
+The issue graph refines this record. Cards that failed the one-outcome test were split into several issues (GL-043, GL-044, GL-045, GL-026, GL-047), the Rust migration release audit (GL-030) moved to its own issue so that #41 keeps the hardened Bash release, and issues filed after this record (for example #125, #127, #129, #130) joined the graph. [Issue map](docs/planning/issue-map.md) maps every card and every pre-existing issue to its current issue.
+
 ## Delivery stages and safe intermediate states
 
 | Stage | Result | Main remains usable because |
@@ -101,7 +107,9 @@ publication approval, but the delivery remains incomplete.
 
 ## Dependency model and ownership
 
-Task frontmatter is authoritative. Edges are evidence-backed proposals in this
+Card frontmatter is authoritative for this 2026-10-05.3 planning record only;
+scheduling follows the issue graph described under [Issue authority](#issue-authority).
+Edges are evidence-backed proposals in this
 graph version, not claims about tracker-recorded blockers or approval of every
 future product decision. A shared file, worker, API, or topic creates resource
 coordination work rather than a correctness dependency. Antichain layers are not
