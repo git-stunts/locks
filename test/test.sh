@@ -841,7 +841,8 @@ old = json.loads(os.environ[\"previous\"])[\"slots\"][0]
 new = json.loads(os.environ[\"refreshed\"])
 inventory = json.loads(os.environ[\"stored\"])
 slot = inventory[\"slots\"][0]
-assert old[\"count\"] == new[\"count\"] == slot[\"count\"] == inventory[\"live\"] == 2
+assert old[\"count\"] == new[\"count\"] == slot[\"count\"] == 2
+assert new[\"live\"] == inventory[\"live\"] == 2
 assert old[\"acquisition\"] == new[\"acquisition\"] == slot[\"acquisition\"]
 assert old[\"record\"] != new[\"record\"] == slot[\"record\"]
 assert old[\"expires\"] + 60 == new[\"expires\"] == slot[\"expires\"]
