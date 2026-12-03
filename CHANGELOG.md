@@ -4,6 +4,14 @@ All notable changes to this project are recorded here. The format follows Keep a
 
 ## [Unreleased]
 
+### Added
+
+- Acquire multiple semaphores, weighted slot counts, and path holds in one `git locks with` publication (#126). Upgrade all clients sharing a store before using weighted slots. Older clients refuse the weighted slot record.
+
+## [0.8.0] - 2026-12-03
+
+This release adds read-only lock inventory via `git locks list --no-init`. It also changes the storage format. Before upgrading an existing store, stop all older clients and follow the offline migration procedure. [Upgrade instructions](https://github.com/git-stunts/locks/blob/v0.8.0/docs/state-protocol.md#upgrade)
+
 - Add the hardening roadmap, typed task cards, common execution prompts, and a versioned dependency graph.
 
 - Keep semaphore release record and acquisition guards separate. Every supplied guard must match its own field, in either option order.
@@ -12,7 +20,7 @@ All notable changes to this project are recorded here. The format follows Keep a
 
 ### Added
 
-- Acquire multiple semaphores, weighted slot counts, and path holds in one `git locks with` publication (#126). Upgrade all clients sharing a store before using weighted slots. Older clients refuse the weighted slot record.
+- Add `git locks list --no-init` for inventory reads without creating a missing store (#127). A `store-missing` event and exit 1 distinguish an absent store from an existing empty store.
 
 - Three audit reports under `docs/audit/` from the 2026-10-02 Internal Repository Survey: Day 0 DX and purity (20 findings, TTV 6.3/10), architecture and provenance (16), and ship readiness (15, one Critical: `transact()` retries permanent failures 200 times). Every finding carries an action prompt; the consolidated backlog is filed as #52–#86.
 - A calibrated historical directory-token benchmark (#39), comparing released prefix churn, repeated reuse, and live-lock controls. Small real-CLI calibration runs in the suite; large timing runs are informational. The retained macOS run contains 135 observations, including multi-second reads of a released wide-10k store, but it coincided with host memory and disk exhaustion and is kept as a record, not a baseline. The runner ignores inherited `GIT_LOCKS_TRACE`, `GIT_LOCKS_PAUSE_*`, and `GIT_LOCKS_HOME` so test hooks cannot reach timed commands.

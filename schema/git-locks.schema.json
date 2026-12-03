@@ -26,6 +26,9 @@
       "$ref": "#/$defs/store_line"
     },
     {
+      "$ref": "#/$defs/store_missing_line"
+    },
+    {
       "$ref": "#/$defs/version_line"
     },
     {
@@ -1297,6 +1300,24 @@
           ],
           "minimum": 0,
           "maximum": 255
+        }
+      },
+      "additionalProperties": false
+    },
+    "store_missing_line": {
+      "type": "object",
+      "description": "Reported on stderr by git locks list --no-init when the selected store is absent. Exit 1.",
+      "required": [
+        "event",
+        "store"
+      ],
+      "properties": {
+        "event": {
+          "const": "store-missing"
+        },
+        "store": {
+          "type": "string",
+          "minLength": 1
         }
       },
       "additionalProperties": false
