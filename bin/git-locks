@@ -636,11 +636,13 @@ resolve_store() { # no-init (0/1); select STORE and initialize only when allowed
 
 store_missing() {
   local ancestor="${STORE}" detail _j1
-  if detail="$(LC_ALL=C store_git -C "${STORE}" --version 2>&1)"; then
+  # Bash reports the lookup error without truncating it after a long path.
+  # The command substitution confines the directory change to a subshell.
+  if detail="$(LC_ALL=C builtin cd -P -- "${STORE}" 2>&1)"; then
     store_error 'selected store appeared during inventory lookup'
   fi
   case "${detail}" in
-    "fatal: cannot change to "*": No such file or directory") ;;
+    *": No such file or directory") ;;
     *) store_error "cannot search the selected store path: ${detail}" ;;
   esac
   # An unreachable descendant of a broken symlink, a file, or an
