@@ -37,6 +37,18 @@ Since 2026-12-03 the GitHub issues are the task records. Each open issue opens w
 
 The issue graph refines this record. Cards that failed the one-outcome test were split into several issues (GL-043, GL-044, GL-045, GL-026, GL-047), the Rust migration release audit (GL-030) moved to its own issue so that #41 keeps the hardened Bash release, and issues filed after this record (for example #125, #127, #129, #130) joined the graph. [Issue map](docs/planning/issue-map.md) maps every card and every pre-existing issue to its current issue.
 
+Every open issue belongs to exactly one GitHub milestone, and each milestone has an umbrella issue: a Taskalisk container whose `.children` lists the milestone's issues, which never blocks and is never blocked. No issue depends on an issue in a later milestone. The milestones follow the delivery stages below, with the hardened Bash release separated from the Rust migration release:
+
+| Milestone | Umbrella |
+| --- | --- |
+| Hardened Bash release | [#160](https://github.com/git-stunts/locks/issues/160) |
+| Contracts and operations | [#161](https://github.com/git-stunts/locks/issues/161) |
+| Rust core | [#162](https://github.com/git-stunts/locks/issues/162) |
+| Rust preview | [#163](https://github.com/git-stunts/locks/issues/163) |
+| Rust cutover and release | [#164](https://github.com/git-stunts/locks/issues/164) |
+| Gated extensions | [#165](https://github.com/git-stunts/locks/issues/165) |
+| Deferred ideas | [#166](https://github.com/git-stunts/locks/issues/166) |
+
 ## Delivery stages and safe intermediate states
 
 | Stage | Result | Main remains usable because |
