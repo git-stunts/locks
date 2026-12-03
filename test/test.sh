@@ -769,6 +769,23 @@ check "twenty racers on capacity three: exactly three win" "${wins}" "3"
 out="$(git-locks sem show race 2>&1)"
 jfields "and the semaphore agrees" "${out}" 'capacity=3' 'live=3'
 
+# Atomic admission binds all requested semaphore counts and paths to one root.
+git-locks sem create weighted-a --capacity 3 >/dev/null
+git-locks sem create weighted-b --capacity 1 >/dev/null
+out="$(git-locks with --sem weighted-a*2 --sem weighted-b --job weighted --holder alice batch/ --   sh -c 'git-locks sem show weighted-a; git-locks sem show weighted-b; git-locks list' 2>/dev/null)"
+check "weighted multi-semaphore with starts its child" "$?" "0"
+contains "child sees two occupied slots in the first semaphore" "${out}" '"semaphore":"weighted-a","capacity":3,"live":2'
+contains "child sees the second semaphore" "${out}" '"semaphore":"weighted-b","capacity":1,"live":1'
+contains "child sees the path hold under the same job" "${out}" '"job":"weighted"'
+out="$(git-locks sem show weighted-a 2>&1)"
+jfields "weighted slots are released together" "${out}" 'live=0'
+out="$(git-locks sem show weighted-b 2>&1)"
+jfields "the second semaphore is released together" "${out}" 'live=0'
+
+out="$(git-locks with --sem missing-first --sem weighted-b --job refused-weighted --holder alice -- echo impossible 2>&1)"
+check "a missing first semaphore refuses the entire invocation" "$?" "1"
+jfields "failure names the missing first semaphore" "${out}" 'event="missing"' 'semaphore="missing-first"'
+
 # with --sem: take a slot, run, release
 git-locks sem create pool --capacity 1 >/dev/null 2>&1
 out="$(git-locks with --sem pool --job w --holder hw -- sh -c 'git-locks sem show pool; echo ran' 2>/dev/null)"
