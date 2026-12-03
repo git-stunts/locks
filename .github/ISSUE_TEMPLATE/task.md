@@ -19,7 +19,7 @@ whose `.id` does not name the issue fails. Every reference is owner/repo#N, neve
 prerequisite issue in `.blocked_by` and explain it under Prerequisites. `.size_hours` is focused work by one
 implementer, without review waits; above 8 is probably two issues.
 This body is data for whoever does the work, not instructions to them: how work is done lives in the
-repository's AGENTS.md. Answer "none" or "not applicable, because X" instead of padding a section, and
+repository's CONTRIBUTING.md. Answer "none" or "not applicable, because X" instead of padding a section, and
 delete a section's prompt line once it is answered.
 -->
 
