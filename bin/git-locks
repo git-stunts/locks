@@ -989,8 +989,9 @@ validate_record() { # oid lock|meta|slot: parsed values are safe before arithmet
       if [[ "${R_FIELD["${oid} schema"]:-}" == "${WEIGHTED_SLOT_SCHEMA}" ]]; then
         schema="${WEIGHTED_SLOT_SCHEMA}"
         numbers+=' count'
-      else
-        R_FIELD["${oid} count"]=1
+      elif [[ -n "${R_FIELD["${oid} count"]+x}" ]]; then
+        record_invalid 'an unweighted slot record declares a count'
+        return 1
       fi
       ;;
     *)
@@ -1178,7 +1179,7 @@ validate_relations() {
         name="${rest%%/*}"
         semaphore_names["${name}"]=1
         if [[ "${rest#*/}" == slots/* ]] && ((${R_FIELD["${oid} expires"]} > at)); then
-          count="${R_FIELD["${oid} count"]}"
+          count="${R_FIELD["${oid} count"]:-1}"
           ((${live_counts[${name}]:-0} <= INTEGER_MAX - count)) \
             || store_error "semaphore ${name}: live slot count overflows"
           live_counts["${name}"]=$((${live_counts[${name}]:-0} + count))
@@ -2951,7 +2952,7 @@ sem_read() {      # name -> 0, or 1 when the semaphore does not exist
     exp="$(field "${oid}" expires)"
     exp="${exp:-0}"
     SLOT_EXPIRES+=("${exp}")
-    field_v slot_count "${oid}" count
+    slot_count="${R_FIELD["${oid} count"]:-1}"
     SLOT_COUNTS+=("${slot_count}")
     if ((exp > at)); then
       SLOT_LIVE+=(1)
@@ -3513,7 +3514,7 @@ cmd_doctor() {
       doctor_slot_record "${name}/${sjob}" "${soid}" "${name}" "${sjob}" || continue
       field_v exp "${soid}" expires
       if ((exp > at)); then
-        field_v count "${soid}" count
+        count="${R_FIELD["${soid} count"]:-1}"
         if ((live > INTEGER_MAX - count)); then
           finding sem-capacity "${name}" 'live slot count overflows'
           break

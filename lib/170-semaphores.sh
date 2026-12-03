@@ -71,7 +71,7 @@ sem_read() {      # name -> 0, or 1 when the semaphore does not exist
     exp="$(field "${oid}" expires)"
     exp="${exp:-0}"
     SLOT_EXPIRES+=("${exp}")
-    field_v slot_count "${oid}" count
+    slot_count="${R_FIELD["${oid} count"]:-1}"
     SLOT_COUNTS+=("${slot_count}")
     if ((exp > at)); then
       SLOT_LIVE+=(1)

@@ -29,8 +29,9 @@ validate_record() { # oid lock|meta|slot: parsed values are safe before arithmet
       if [[ "${R_FIELD["${oid} schema"]:-}" == "${WEIGHTED_SLOT_SCHEMA}" ]]; then
         schema="${WEIGHTED_SLOT_SCHEMA}"
         numbers+=' count'
-      else
-        R_FIELD["${oid} count"]=1
+      elif [[ -n "${R_FIELD["${oid} count"]+x}" ]]; then
+        record_invalid 'an unweighted slot record declares a count'
+        return 1
       fi
       ;;
     *)

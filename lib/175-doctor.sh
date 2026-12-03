@@ -225,7 +225,7 @@ cmd_doctor() {
       doctor_slot_record "${name}/${sjob}" "${soid}" "${name}" "${sjob}" || continue
       field_v exp "${soid}" expires
       if ((exp > at)); then
-        field_v count "${soid}" count
+        count="${R_FIELD["${soid} count"]:-1}"
         if ((live > INTEGER_MAX - count)); then
           finding sem-capacity "${name}" 'live slot count overflows'
           break

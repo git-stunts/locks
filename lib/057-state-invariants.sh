@@ -56,7 +56,7 @@ validate_relations() {
         name="${rest%%/*}"
         semaphore_names["${name}"]=1
         if [[ "${rest#*/}" == slots/* ]] && ((${R_FIELD["${oid} expires"]} > at)); then
-          count="${R_FIELD["${oid} count"]}"
+          count="${R_FIELD["${oid} count"]:-1}"
           ((${live_counts[${name}]:-0} <= INTEGER_MAX - count)) \
             || store_error "semaphore ${name}: live slot count overflows"
           live_counts["${name}"]=$((${live_counts[${name}]:-0} + count))
