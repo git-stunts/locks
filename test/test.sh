@@ -209,6 +209,11 @@ out="$(GIT_LOCKS_STORE="${inventory_store}/HEAD/no-store" git-locks list --no-in
 check "an invalid store ancestor is an operational error" "$?" "2"
 jfields "an invalid store cannot appear empty" "${out}" 'event="error"' 'reason="store-read"'
 
+printf -v oversized_component '%0700d' 0
+out="$(GIT_LOCKS_STORE="${HOME}/${oversized_component}/store.git" git-locks list --no-init 2>&1)"
+check "an overlong store path is an operational error" "$?" "2"
+jfields "an overlong store path cannot appear absent" "${out}" 'event="error"' 'reason="store-read"'
+
 # ---------------------------------------------------------------- conflict / disjoint / re-claim
 
 out="$(git-locks claim --job j2 --holder bob notes/x.md 2>&1)"

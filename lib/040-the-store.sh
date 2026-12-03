@@ -110,7 +110,14 @@ resolve_store() { # no-init (0/1); select STORE and initialize only when allowed
 }
 
 store_missing() {
-  local ancestor="${STORE}" _j1
+  local ancestor="${STORE}" detail _j1
+  if detail="$(LC_ALL=C store_git -C "${STORE}" --version 2>&1)"; then
+    store_error 'selected store appeared during inventory lookup'
+  fi
+  case "${detail}" in
+    "fatal: cannot change to "*": No such file or directory") ;;
+    *) store_error "cannot search the selected store path: ${detail}" ;;
+  esac
   # An unreachable descendant of a broken symlink, a file, or an
   # unsearchable directory is an invalid inventory, not an absent store.
   while [[ ! -e "${ancestor}" && ! -L "${ancestor}" ]]; do
