@@ -40,7 +40,8 @@ store selection. An absent store stays absent and produces a
 `store-missing` JSON record on stderr with exit status 1. An initialized
 store with no stored path reservations exits 0 with no inventory records.
 Expired reservations still appear in the inventory. Invalid or inaccessible
-stores exit 2.
+stores exit 2. If a parent is absent, the lookup checks remaining component
+lengths against the filesystem of the nearest existing ancestor.
 
 Initialization prepares a bare repository in a unique temporary directory beside
 the destination. Git templates are disabled so that a newly allocated store does

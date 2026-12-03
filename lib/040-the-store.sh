@@ -110,7 +110,8 @@ resolve_store() { # no-init (0/1); select STORE and initialize only when allowed
 }
 
 store_missing() {
-  local ancestor="${STORE}" detail _j1
+  local ancestor="${STORE}" component detail _j1
+  local -a missing_components=()
   # Bash reports the lookup error without truncating it after a long path.
   # The command substitution confines the directory change to a subshell.
   if detail="$(LC_ALL=C builtin cd -P -- "${STORE}" 2>&1)"; then
@@ -123,11 +124,21 @@ store_missing() {
   # An unreachable descendant of a broken symlink, a file, or an
   # unsearchable directory is an invalid inventory, not an absent store.
   while [[ ! -e "${ancestor}" && ! -L "${ancestor}" ]]; do
+    missing_components+=("${ancestor##*/}")
     ancestor="${ancestor%/*}"
     ancestor="${ancestor:-/}"
   done
+  [[ "${ancestor}" != "${STORE}" ]] || store_error 'selected store appeared during inventory lookup'
   [[ -d "${ancestor}" && -x "${ancestor}" ]] \
     || store_error "cannot search the selected store path: ${ancestor}"
+  # Lookup stops at the first missing parent. Probe each untraversed name
+  # against the current filesystem without creating any of the parents.
+  for component in "${missing_components[@]}"; do
+    if ! detail="$(LC_ALL=C builtin cd -P -- "${ancestor%/}/${component}" 2>&1)" \
+      && [[ "${detail}" == *": File name too long" ]]; then
+      store_error "cannot search the selected store path: ${detail}"
+    fi
+  done
   json_str _j1 "${STORE}"
   printf '{"event":"store-missing","store":%s}\n' "${_j1}" >&2
   exit 1
