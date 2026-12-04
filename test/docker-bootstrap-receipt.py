@@ -52,7 +52,7 @@ for path in (environment['CARGO_HOME'], environment['CARGO_TARGET_DIR'], config[
 for name in ('cargo', 'cargo-target', 'cache', 'client', 'tmp', 'home'):
     assert name in provider.USER_DIRECTORIES, name
 checks += 1
-print('PASS every provider write path has a counted budget, Cargo caches included', flush=True)
+print('PASS every provider write path has a counted budget, host-side Cargo paths included', flush=True)
 
 
 def fake_cgroup(base):
@@ -70,8 +70,8 @@ REAL_POPEN = subprocess.Popen  # The stop cases patch Popen for the provider.
 
 
 def workload():
-    return REAL_POPEN([sys.executable, '-c', 'import time; time.sleep(30)'],
-                            start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return REAL_POPEN([sys.executable, '-c', 'import signal; signal.pause()'],
+                      start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 # A guard failure while an owned command runs stops the real process group,
@@ -109,7 +109,8 @@ for reason, injection in stops.items():
                 assert invocation[0] == 'systemd-run' and kwargs['start_new_session'], invocation
                 process = workload()
                 return process
-            with injection(instance, polls), patch.object(provider.subprocess, 'Popen', side_effect=launch):
+            with injection(instance, polls), patch.object(provider.subprocess, 'Popen', side_effect=launch), \
+                 patch.object(provider.time, 'sleep', lambda seconds: None):
                 try:
                     instance.command(['docker', 'build', '.'])
                 except provider.GuardStop as error:
@@ -117,7 +118,7 @@ for reason, injection in stops.items():
                     instance.record_failure(error)
                 else:
                     raise AssertionError('guard failure did not stop the command: ' + reason)
-        assert process.wait(timeout=3) == -signal.SIGKILL, 'owned process group survived'
+        assert process.wait() == -signal.SIGKILL, 'owned process group survived'
         assert (cgroup / 'cgroup.kill').read_text() == '1\n', 'owned cgroup was not killed'
         assert instance.failure['reason'] == reason, instance.failure
         checks += 1

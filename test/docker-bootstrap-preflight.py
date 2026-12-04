@@ -69,14 +69,25 @@ cases = [
     ('overlay', 'filesystem: overlay'),
     ('loop-control', 'loop device support'),
     ('tool', 'missing bootstrap tool: mkfs.ext4'),
-    ('free space', 'less than 50 GiB'),
+    ('free space', 'needs 69.2 GiB'),
+    ('free space one byte short', 'needs 69.2 GiB'),
+    ('free space between floors', 'needs 69.2 GiB'),
     ('control', 'prior bootstrap resources exist'),
     ('unit', 'prior bootstrap resources exist'),
     ('slice', 'prior bootstrap resources exist'),
     ('cleanup-failed', 'previous bootstrap cleanup failed'),
     ('cleanup-pending', 'previous bootstrap cleanup failed'),
     ('prior receipt', 'earlier bootstrap receipt'),
+    ('bootstrap-daemon.log', 'earlier bootstrap evidence would be overwritten: bootstrap-daemon.log'),
+    ('bootstrap-command.log', 'earlier bootstrap evidence would be overwritten: bootstrap-command.log'),
+    ('bootstrap-launch.json', 'earlier bootstrap evidence would be overwritten: bootstrap-launch.json'),
 ]
+# The working floor is 50 GiB after the provider's own growth: the 19 GiB
+# quota image, the 64 MiB control reserve and the 128 MiB log budget.
+REQUIRED = (50 << 30) + (19 << 30) + (64 << 20) + (128 << 20)
+assert provider.REQUIRED_FREE_BYTES == REQUIRED, provider.REQUIRED_FREE_BYTES
+FREE = {'free space': 49 << 30, 'free space one byte short': REQUIRED - 1,
+        'free space between floors': 60 << 30}
 for missing, expected in cases:
     with tempfile.TemporaryDirectory(prefix='locks-preflight-') as scratch:
         base = Path(scratch)
@@ -96,6 +107,8 @@ for missing, expected in cases:
         if missing in ('cleanup-failed', 'cleanup-pending', 'prior receipt'):
             status = 'passed' if missing == 'prior receipt' else missing
             (receipts / 'bootstrap.json').write_text(json.dumps({'status': status}) + '\n')
+        if missing and missing.startswith('bootstrap-'):
+            (receipts / missing).write_text('earlier evidence\n')
         before = sorted(str(path.relative_to(base)) for path in base.rglob('*'))
         environment = dict(HOSTED)
         if missing == 'hosted':
@@ -103,7 +116,8 @@ for missing, expected in cases:
         if missing == 'owner':
             environment['SUDO_UID'] = '0'
         which = {tool: '/usr/bin/' + tool for tool in TOOLS if not (missing == 'tool' and tool == 'mkfs.ext4')}
-        free = (49 if missing == 'free space' else 70) << 30
+        # A qualifying host has exactly the required free space: the boundary.
+        free = FREE.get(missing, REQUIRED)
         created = []
 
         def forbidden(name):
