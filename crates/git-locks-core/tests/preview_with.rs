@@ -1,17 +1,20 @@
 //! `git-locks-preview with` without a terminal (git-stunts/locks#265): the
 //! preview admits, launches, supervises and cleans up; `bin/git-locks`
 //! creates the fixtures and observes the store. Every wait is an event: a
-//! FIFO the command or a test gate opens, or process exit. Lease time is
+//! line on a FIFO the test holds open, or process exit. When the wrapper
+//! exits, a watcher writes `exited` to every FIFO the test waits on, so a
+//! missing event fails the check instead of hanging it. Lease time is
 //! `GIT_LOCKS_NOW`, or a `GIT_LOCKS_CLOCK` file the test moves; no test
-//! sleeps or measures time.
+//! sleeps or measures time. Linux only, as the guarded runner is.
 
 use std::ffi::OsString;
-use std::fs;
+use std::fs::{self, File};
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Output, Stdio};
+use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread::JoinHandle;
 
 const PREVIEW: &str = env!("CARGO_BIN_EXE_git-locks-preview");
 
@@ -24,6 +27,53 @@ struct Fixture {
 impl Drop for Fixture {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+/// A FIFO the test holds open for reading and writing, so neither side's
+/// open ever blocks and a reader sees every line any writer sends.
+struct Fifo {
+    path: PathBuf,
+    lines: BufReader<File>,
+}
+
+impl Fifo {
+    /// The next line, without its newline; `exited` once the wrapper ended.
+    fn line(&mut self) -> String {
+        let mut line = String::new();
+        self.lines.read_line(&mut line).expect("read the FIFO");
+        line.trim_end().to_owned()
+    }
+
+    /// Write one line, which releases a command reading the FIFO.
+    fn send(&self, line: &str) {
+        let mut writer = fs::OpenOptions::new()
+            .write(true)
+            .open(&self.path)
+            .expect("open the FIFO for writing");
+        writeln!(writer, "{line}").expect("write the FIFO");
+    }
+}
+
+/// A running wrapper, watched until it exits.
+struct Running {
+    pid: u32,
+    watcher: JoinHandle<Output>,
+}
+
+impl Running {
+    /// Send `signal` (a `kill` name) to the wrapper.
+    fn signal(&self, signal: &str) {
+        let sent = Command::new("kill")
+            .arg(format!("-{signal}"))
+            .arg(self.pid.to_string())
+            .status()
+            .expect("run kill");
+        assert!(sent.success());
+    }
+
+    fn output(self) -> Output {
+        self.watcher.join().expect("the watcher")
     }
 }
 
@@ -53,12 +103,20 @@ impl Fixture {
         self.root.join(name)
     }
 
-    /// A FIFO under the fixture.
-    fn fifo(&self, name: &str) -> PathBuf {
+    /// A FIFO under the fixture, held open.
+    fn fifo(&self, name: &str) -> Fifo {
         let path = self.path(name);
         let made = Command::new("mkfifo").arg(&path).status().expect("mkfifo");
         assert!(made.success());
-        path
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .expect("hold the FIFO");
+        Fifo {
+            path,
+            lines: BufReader::new(file),
+        }
     }
 
     fn environment(&self) -> Vec<(OsString, OsString)> {
@@ -90,6 +148,11 @@ impl Fixture {
             .expect("run bin/git-locks")
     }
 
+    fn ok(&self, args: &[&str]) {
+        let output = self.reference(args);
+        assert!(output.status.success(), "{args:?}: {output:?}");
+    }
+
     /// The preview's `with ARGS`, unstarted, every stream piped.
     fn with(&self, args: &[&str]) -> Command {
         let mut command = Command::new(PREVIEW);
@@ -105,44 +168,35 @@ impl Fixture {
         command
     }
 
+    /// Start `command` and write `exited` to each of `fifos` when it ends.
+    fn watch(command: &mut Command, fifos: &[&Fifo]) -> Running {
+        let child = command.spawn().expect("spawn with");
+        let pid = child.id();
+        let paths: Vec<PathBuf> = fifos.iter().map(|fifo| fifo.path.clone()).collect();
+        let watcher = std::thread::spawn(move || {
+            let output = child.wait_with_output().expect("wait for with");
+            for path in paths {
+                if let Ok(mut writer) = fs::OpenOptions::new().write(true).open(path) {
+                    let _ = writeln!(writer, "exited");
+                }
+            }
+            output
+        });
+        Running { pid, watcher }
+    }
+
     /// Nothing is held: no path reservation and no live slot of `gpu`.
     fn assert_empty(&self) {
         let list = self.reference(&["list"]);
         assert!(list.status.success() && list.stdout.is_empty(), "{list:?}");
-        if self.path("store").join("refs/locks/state").exists() {
-            let gpu = self.reference(&["sem", "show", "gpu"]);
-            if gpu.status.success() {
-                assert!(
-                    String::from_utf8_lossy(&gpu.stdout).contains("\"live\":0"),
-                    "{gpu:?}"
-                );
-            }
+        let gpu = self.reference(&["sem", "show", "gpu"]);
+        if gpu.status.success() {
+            assert!(
+                String::from_utf8_lossy(&gpu.stdout).contains("\"live\":0"),
+                "{gpu:?}"
+            );
         }
     }
-}
-
-/// The lines a FIFO receives from one writer, read to its end.
-fn read_fifo(path: &Path) -> String {
-    fs::read_to_string(path).expect("read the FIFO")
-}
-
-/// Open the FIFO for writing and write one line: releases a reader.
-fn release_fifo(path: &Path) {
-    let mut gate = fs::OpenOptions::new()
-        .write(true)
-        .open(path)
-        .expect("open the gate");
-    gate.write_all(b"go\n").expect("write the gate");
-}
-
-/// Send `signal` (a `kill` name) to `child`.
-fn send(child: &Child, signal: &str) {
-    let sent = Command::new("kill")
-        .arg(format!("-{signal}"))
-        .arg(child.id().to_string())
-        .status()
-        .expect("run kill");
-    assert!(sent.success());
 }
 
 fn stderr_lines(output: &Output) -> Vec<String> {
@@ -152,20 +206,12 @@ fn stderr_lines(output: &Output) -> Vec<String> {
         .collect()
 }
 
-/// Whether process `pid` still runs (a zombie has stopped running).
+/// Whether process `pid` still runs; a zombie has stopped running.
 fn running(pid: &str) -> bool {
-    let stat = PathBuf::from(format!("/proc/{pid}/stat"));
-    if Path::new("/proc/self/stat").exists() {
-        return fs::read_to_string(stat).is_ok_and(|text| {
-            text.rsplit_once(')')
-                .is_some_and(|(_, rest)| rest.split_whitespace().next() != Some("Z"))
-        });
-    }
-    Command::new("kill")
-        .args(["-0", pid])
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
+    fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|text| {
+        text.rsplit_once(')')
+            .is_some_and(|(_, rest)| rest.split_whitespace().next() != Some("Z"))
+    })
 }
 
 #[test]
@@ -209,18 +255,8 @@ fn the_command_keeps_its_streams_and_status() {
 #[test]
 fn a_full_semaphore_never_starts_the_command() {
     let fixture = Fixture::new();
-    assert!(
-        fixture
-            .reference(&["sem", "create", "gpu", "--capacity", "1"])
-            .status
-            .success()
-    );
-    assert!(
-        fixture
-            .reference(&["sem", "acquire", "gpu", "--job", "other", "--holder", "o"])
-            .status
-            .success()
-    );
+    fixture.ok(&["sem", "create", "gpu", "--capacity", "1"]);
+    fixture.ok(&["sem", "acquire", "gpu", "--job", "other", "--holder", "o"]);
     let marker = fixture.path("marker");
     let output = fixture
         .with(&[
@@ -254,10 +290,9 @@ fn a_failing_ps_on_path_does_not_matter() {
     fs::create_dir(&shim).expect("create the shim directory");
     fs::write(shim.join("ps"), "#!/bin/sh\nexit 1\n").expect("write the ps shim");
     fs::set_permissions(shim.join("ps"), fs::Permissions::from_mode(0o755)).expect("chmod");
-    let path = std::env::join_paths(std::iter::once(shim).chain(std::env::split_paths(
-        &std::env::var_os("PATH").unwrap_or_default(),
-    )))
-    .expect("join PATH");
+    let inherited = std::env::var_os("PATH").unwrap_or_default();
+    let path = std::env::join_paths(std::iter::once(shim).chain(std::env::split_paths(&inherited)))
+        .expect("join PATH");
     let output = fixture
         .with(&[
             "--job", "w", "--holder", "h", "x/", "--", "sh", "-c", "exit 7",
@@ -270,45 +305,34 @@ fn a_failing_ps_on_path_does_not_matter() {
     fixture.assert_empty();
 }
 
-/// The command reports `ready` on one FIFO and waits on another; returns the
-/// running wrapper and the gate.
-fn held(fixture: &Fixture, claims: &[&str]) -> (Child, PathBuf) {
-    let ready = fixture.fifo("ready");
+/// A wrapper whose command says `ready` and then waits for `go`.
+fn held(fixture: &Fixture, claims: &[&str]) -> (Running, Fifo, Fifo) {
+    let mut ready = fixture.fifo("ready");
     let gate = fixture.fifo("gate");
     let script = format!(
         "echo ready > '{}'; read -r _ < '{}'",
-        ready.display(),
-        gate.display()
+        ready.path.display(),
+        gate.path.display()
     );
     let mut args = vec!["--job", "w", "--holder", "alice"];
     args.extend_from_slice(claims);
     args.extend_from_slice(&["--", "sh", "-c", &script]);
-    let child = fixture.with(&args).spawn().expect("spawn with");
-    assert_eq!(read_fifo(&ready), "ready\n");
-    (child, gate)
+    let running = Fixture::watch(&mut fixture.with(&args), &[&ready]);
+    assert_eq!(ready.line(), "ready");
+    (running, ready, gate)
 }
 
 #[test]
 fn an_administrative_release_is_lost_and_a_replacement_survives() {
     for replace in [false, true] {
         let fixture = Fixture::new();
-        let (child, gate) = held(&fixture, &["x.md"]);
-        assert!(
-            fixture
-                .reference(&["release", "--job", "w"])
-                .status
-                .success()
-        );
+        let (running, _ready, gate) = held(&fixture, &["x.md"]);
+        fixture.ok(&["release", "--job", "w"]);
         if replace {
-            assert!(
-                fixture
-                    .reference(&["claim", "--job", "w", "--holder", "bob", "x.md"])
-                    .status
-                    .success()
-            );
+            fixture.ok(&["claim", "--job", "w", "--holder", "bob", "x.md"]);
         }
-        release_fifo(&gate);
-        let output = child.wait_with_output().expect("wait for with");
+        gate.send("go");
+        let output = running.output();
         assert_eq!(output.status.code(), Some(125), "{output:?}");
         let lost: Vec<String> = stderr_lines(&output)
             .into_iter()
@@ -337,17 +361,12 @@ fn an_administrative_release_is_lost_and_a_replacement_survives() {
 #[test]
 fn a_failed_cleanup_is_never_success() {
     let fixture = Fixture::new();
-    assert!(
-        fixture
-            .reference(&["sem", "create", "gpu", "--capacity", "1"])
-            .status
-            .success()
-    );
-    let (child, gate) = held(&fixture, &["--sem", "gpu", "x.md"]);
+    fixture.ok(&["sem", "create", "gpu", "--capacity", "1"]);
+    let (running, _ready, gate) = held(&fixture, &["--sem", "gpu", "x.md"]);
     let lock = fixture.path("store").join("refs/locks/state.lock");
     fs::write(&lock, "owned fault fixture").expect("write the lock");
-    release_fifo(&gate);
-    let output = child.wait_with_output().expect("wait for with");
+    gate.send("go");
+    let output = running.output();
     assert_eq!(output.status.code(), Some(125), "{output:?}");
     let lines = stderr_lines(&output);
     assert!(
@@ -357,10 +376,8 @@ fn a_failed_cleanup_is_never_success() {
         "{lines:?}"
     );
     assert!(
-        lines.contains(
-            &r#"{"event":"with-failed","reason":"cleanup","job":"w","command_status":0}"#
-                .to_owned()
-        ),
+        lines.iter().any(|line| line
+            == r#"{"event":"with-failed","reason":"cleanup","job":"w","command_status":0}"#),
         "{lines:?}"
     );
     assert_eq!(
@@ -393,28 +410,23 @@ fn a_background_descendant_is_gone_when_with_returns() {
 #[test]
 fn int_during_the_command_ends_with_130_after_cleanup() {
     let fixture = Fixture::new();
-    assert!(
-        fixture
-            .reference(&["sem", "create", "gpu", "--capacity", "1"])
-            .status
-            .success()
-    );
-    let ready = fixture.fifo("ready");
+    fixture.ok(&["sem", "create", "gpu", "--capacity", "1"]);
+    let mut ready = fixture.fifo("ready");
     let marker = fixture.path("interrupted");
     let script = format!(
         "trap 'touch \"{}\"; exit 130' INT; sleep 300 & echo ready > '{}'; wait",
         marker.display(),
-        ready.display()
+        ready.path.display()
     );
-    let child = fixture
-        .with(&[
+    let running = Fixture::watch(
+        &mut fixture.with(&[
             "--job", "w", "--holder", "h", "--sem", "gpu", "x.md", "--", "sh", "-c", &script,
-        ])
-        .spawn()
-        .expect("spawn with");
-    assert_eq!(read_fifo(&ready), "ready\n");
-    send(&child, "INT");
-    let output = child.wait_with_output().expect("wait for with");
+        ]),
+        &[&ready],
+    );
+    assert_eq!(ready.line(), "ready");
+    running.signal("INT");
+    let output = running.output();
     assert_eq!(output.status.code(), Some(130), "{output:?}");
     assert!(marker.exists(), "INT never reached the command");
     let lines = stderr_lines(&output);
@@ -434,8 +446,8 @@ fn int_during_the_command_ends_with_130_after_cleanup() {
 #[test]
 fn a_term_resistant_command_is_killed_after_the_grace() {
     let fixture = Fixture::new().with_clock_file();
-    let ready = fixture.fifo("ready");
-    let stopping = fixture.fifo("stopping");
+    let mut ready = fixture.fifo("ready");
+    let mut stopping = fixture.fifo("stopping");
     let pidfile = fixture.path("pid");
     // TERM is ignored, by the shell and the sleeps it starts. The supervisor
     // sends CONT only after its grace has started, so the CONT trap is the
@@ -443,31 +455,21 @@ fn a_term_resistant_command_is_killed_after_the_grace() {
     let script = format!(
         "trap '' TERM; trap 'echo cont > \"{stopping}\"' CONT; echo $$ > '{pid}'; \
          echo ready > '{ready}'; while :; do sleep 300 & wait; done",
-        stopping = stopping.display(),
+        stopping = stopping.path.display(),
         pid = pidfile.display(),
-        ready = ready.display()
+        ready = ready.path.display()
     );
-    let child = fixture
-        .with(&[
+    let running = Fixture::watch(
+        &mut fixture.with(&[
             "--job", "w", "--holder", "h", "x.md", "--", "sh", "-c", &script,
-        ])
-        .spawn()
-        .expect("spawn with");
-    assert_eq!(read_fifo(&ready), "ready\n");
-    send(&child, "TERM");
-    let mut line = String::new();
-    BufReader::new(fs::File::open(&stopping).expect("open the CONT FIFO"))
-        .read_line(&mut line)
-        .expect("read the CONT line");
-    assert_eq!(line, "cont\n");
-    // Keep the FIFO open so a later trap never blocks, then pass the grace.
-    let _keep = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(&stopping)
-        .expect("hold the CONT FIFO");
+        ]),
+        &[&ready, &stopping],
+    );
+    assert_eq!(ready.line(), "ready");
+    running.signal("TERM");
+    assert_eq!(stopping.line(), "cont");
     fs::write(fixture.clock.as_ref().expect("clock"), "1000002").expect("move the clock");
-    let output = child.wait_with_output().expect("wait for with");
+    let output = running.output();
     assert_eq!(output.status.code(), Some(143), "{output:?}");
     let pid = fs::read_to_string(&pidfile).expect("read the pid");
     assert!(!running(pid.trim()), "the TERM-resistant command survived");
@@ -478,49 +480,41 @@ fn a_term_resistant_command_is_killed_after_the_grace() {
 fn a_signal_pending_after_admission_prevents_launch() {
     let fixture = Fixture::new();
     let gate = fixture.path("read-gate");
-    let ready = fixture.fifo("read-gate.ready");
+    // The read gate announces each pause with a line on `<gate>.ready`.
+    let mut paused = fixture.fifo("read-gate.ready");
     let marker = fixture.path("marker");
-    let child = fixture
-        .with(&[
-            "--job",
-            "w",
-            "--holder",
-            "h",
-            "x.md",
-            "--",
-            "touch",
-            marker.to_str().expect("UTF-8 path"),
-        ])
-        .env("GIT_LOCKS_PAUSE_AFTER_READ", &gate)
-        .spawn()
-        .expect("spawn with");
-    // The admission's read gate: every later read gate is drained unseen.
-    let first = fs::File::open(&ready).expect("open the ready FIFO");
-    let mut line = String::new();
-    BufReader::new(first)
-        .read_line(&mut line)
-        .expect("read the ready line");
-    assert_eq!(line, "ready\n");
-    let drain = ready.clone();
-    std::thread::spawn(move || {
-        while let Ok(text) = fs::read_to_string(&drain) {
-            let _ = text;
-        }
-    });
-    send(&child, "INT");
+    let running = Fixture::watch(
+        fixture
+            .with(&[
+                "--job",
+                "w",
+                "--holder",
+                "h",
+                "x.md",
+                "--",
+                "touch",
+                marker.to_str().expect("UTF-8 path"),
+            ])
+            .env("GIT_LOCKS_PAUSE_AFTER_READ", &gate),
+        &[&paused],
+    );
+    assert_eq!(paused.line(), "ready");
+    running.signal("INT");
     fs::write(&gate, "").expect("open the read gate");
-    let output = child.wait_with_output().expect("wait for with");
+    let output = running.output();
     assert_eq!(output.status.code(), Some(130), "{output:?}");
     assert!(!marker.exists(), "a pending signal did not prevent launch");
+    assert!(
+        stderr_lines(&output)
+            .iter()
+            .any(|line| line.starts_with(r#"{"event":"claimed""#)),
+        "admission did not publish: {output:?}"
+    );
     fixture.assert_empty();
 }
 
 #[test]
 fn the_command_gets_the_default_signal_mask_and_dispositions() {
-    if !Path::new("/proc/self/status").exists() {
-        // The fields below are Linux's; the Docker worker runs Linux.
-        panic!("this check needs /proc/self/status");
-    }
     let fields = |status: &[u8]| -> Vec<String> {
         String::from_utf8_lossy(status)
             .lines()
@@ -560,8 +554,8 @@ fn the_command_gets_the_default_signal_mask_and_dispositions() {
 
 #[test]
 fn a_terminal_attached_invocation_is_refused_before_admission() {
-    // `script` gives the wrapper a new session whose controlling terminal
-    // is stdin, stdout and stderr, in the foreground.
+    // `script` (util-linux) runs the wrapper in a new session whose
+    // controlling terminal is its stdin, stdout and stderr, in the foreground.
     let fixture = Fixture::new();
     let marker = fixture.path("marker");
     let line = format!(
@@ -575,7 +569,7 @@ fn a_terminal_attached_invocation_is_refused_before_admission() {
         .current_dir(&fixture.root)
         .stdin(Stdio::null())
         .output()
-        .expect("run script (util-linux), which this check needs");
+        .expect("run script");
     let text = String::from_utf8_lossy(&output.stdout);
     assert!(text.contains("status=2"), "{output:?}");
     assert!(text.contains("git-stunts/locks#266"), "{output:?}");
