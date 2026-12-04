@@ -1,0 +1,736 @@
+//! Reads real stores in both hash formats. Damaged-store cases mirror
+//! `test/root-refs.py` and `test/state-coherence.py`; hostile environments and
+//! hooks mirror `test/store-environment.py` and `test/store-hooks.py`.
+
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::fmt::Write as _;
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use git_locks_core::{Entry, ReadError, STATE_REF, Snapshot, Store};
+
+const FORMATS: [&str; 2] = ["sha1", "sha256"];
+
+/// The parent environment without any `GIT_*` variable.
+fn clean_environment() -> Vec<(OsString, OsString)> {
+    std::env::vars_os()
+        .filter(|(name, _)| !name.as_encoded_bytes().starts_with(b"GIT_"))
+        .collect()
+}
+
+/// A private directory removed when the fixture is dropped.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new() -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        loop {
+            let n = NEXT.fetch_add(1, Ordering::Relaxed);
+            let path =
+                std::env::temp_dir().join(format!("git-locks-core-{}-{n}", std::process::id()));
+            match fs::create_dir(&path) {
+                Ok(()) => return Self(path),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(error) => panic!("cannot create {}: {error}", path.display()),
+            }
+        }
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// One bare store, plus a subject repository for the Bash reference CLI.
+struct Fixture {
+    scratch: Scratch,
+    store: PathBuf,
+    format: &'static str,
+}
+
+impl Fixture {
+    fn new(format: &'static str) -> Self {
+        let scratch = Scratch::new();
+        let store = scratch.0.join("store.git");
+        let fixture = Self {
+            scratch,
+            store,
+            format,
+        };
+        Self::git_at(
+            &fixture.scratch.0,
+            &[
+                "init",
+                "-q",
+                "--bare",
+                &format!("--object-format={format}"),
+                "store.git",
+            ],
+        );
+        Self::git_at(&fixture.scratch.0, &["init", "-q", "subject"]);
+        fixture
+    }
+
+    fn base(&self) -> &Path {
+        &self.scratch.0
+    }
+
+    fn oid_len(&self) -> usize {
+        if self.format == "sha1" { 40 } else { 64 }
+    }
+
+    fn command(program: &str, cwd: &Path) -> Command {
+        let mut command = Command::new(program);
+        command
+            .env_clear()
+            .envs(clean_environment())
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .current_dir(cwd);
+        command
+    }
+
+    fn checked(output: Output, what: &str) -> Vec<u8> {
+        assert!(
+            output.status.success(),
+            "{what} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output.stdout
+    }
+
+    fn git_at(cwd: &Path, args: &[&str]) -> Vec<u8> {
+        Self::checked(
+            Self::command("git", cwd)
+                .args(args)
+                .output()
+                .expect("run git"),
+            &format!("git {args:?}"),
+        )
+    }
+
+    /// Plain Git on the store, for building fixtures and as the oracle.
+    fn git(&self, args: &[&str]) -> Vec<u8> {
+        let mut all = vec![format!("--git-dir={}", self.store.display())];
+        all.extend(args.iter().map(ToString::to_string));
+        let all: Vec<&str> = all.iter().map(String::as_str).collect();
+        Self::git_at(self.base(), &all)
+    }
+
+    fn git_text(&self, args: &[&str]) -> String {
+        String::from_utf8(self.git(args))
+            .expect("UTF-8 git output")
+            .trim_end()
+            .to_owned()
+    }
+
+    fn git_input(&self, args: &[&str], input: &[u8]) -> String {
+        use std::io::Write;
+        let mut child = Self::command("git", self.base())
+            .arg(format!("--git-dir={}", self.store.display()))
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn git");
+        // Write concurrently with reading: a large input can fill both pipes.
+        let mut stdin = child.stdin.take().expect("stdin");
+        let input = input.to_vec();
+        let writer = std::thread::spawn(move || stdin.write_all(&input));
+        let output = child.wait_with_output().expect("wait for git");
+        writer
+            .join()
+            .expect("writer thread")
+            .expect("write git input");
+        String::from_utf8(Self::checked(output, &format!("git {args:?}")))
+            .expect("UTF-8")
+            .trim_end()
+            .to_owned()
+    }
+
+    fn blob(&self, bytes: &[u8]) -> String {
+        self.git_input(&["hash-object", "-w", "--stdin"], bytes)
+    }
+
+    /// `mktree -z` from (mode, type, oid, name) rows.
+    fn tree(&self, rows: &[(&str, &str, &str, &[u8])], missing: bool) -> String {
+        let mut input = Vec::new();
+        for (mode, kind, oid, name) in rows {
+            input.extend_from_slice(format!("{mode} {kind} {oid}\t").as_bytes());
+            input.extend_from_slice(name);
+            input.push(0);
+        }
+        let args: &[&str] = if missing {
+            &["mktree", "-z", "--missing"]
+        } else {
+            &["mktree", "-z"]
+        };
+        self.git_input(args, &input)
+    }
+
+    fn update_ref(&self, name: &str, oid: &str) {
+        self.git(&["update-ref", name, oid]);
+    }
+
+    /// The Bash reference CLI, run against this store from the subject repository.
+    fn locks(&self, args: &[&str]) {
+        let cli = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../bin/git-locks");
+        let output = Self::command("bash", &self.base().join("subject"))
+            .arg(cli)
+            .args(args)
+            .env("GIT_LOCKS_STORE", &self.store)
+            .env("GIT_LOCKS_TEST_HOOKS", "1")
+            .env("GIT_LOCKS_NOW", "1000000")
+            .output()
+            .expect("run git-locks");
+        Self::checked(output, &format!("git locks {args:?}"));
+    }
+
+    fn read(&self) -> Result<Snapshot, ReadError> {
+        Store::with_environment(&self.store, clean_environment()).read_state()
+    }
+
+    fn read_with(&self, environment: Vec<(OsString, OsString)>) -> Result<Snapshot, ReadError> {
+        Store::with_environment(&self.store, environment).read_state()
+    }
+
+    /// The oracle: `git ls-tree -r -z` and `git cat-file blob` on the root.
+    fn expected(&self) -> Snapshot {
+        let root = self.git_text(&["rev-parse", "--verify", STATE_REF]);
+        let listing = self.git(&["ls-tree", "-r", "-z", &root]);
+        let mut entries = Vec::new();
+        let mut blobs = BTreeMap::new();
+        for row in listing
+            .split(|byte| *byte == 0)
+            .filter(|row| !row.is_empty())
+        {
+            let tab = row
+                .iter()
+                .position(|byte| *byte == b'\t')
+                .expect("ls-tree row has a tab");
+            let meta = String::from_utf8(row[..tab].to_vec()).expect("UTF-8 metadata");
+            let fields: Vec<&str> = meta.split(' ').collect();
+            let entry = Entry {
+                mode: fields[0].to_owned(),
+                kind: fields[1].to_owned(),
+                oid: fields[2].to_owned(),
+                name: row[tab + 1..].to_vec(),
+            };
+            blobs.insert(
+                entry.oid.clone(),
+                self.git(&["cat-file", "blob", &entry.oid]),
+            );
+            entries.push(entry);
+        }
+        Snapshot {
+            root: Some(root),
+            entries,
+            blobs,
+        }
+    }
+}
+
+fn assert_store_read(
+    result: Result<Snapshot, ReadError>,
+    expected: fn(&ReadError) -> bool,
+    label: &str,
+) {
+    match result {
+        Ok(snapshot) => panic!("{label}: read was accepted: {snapshot:?}"),
+        Err(error) => {
+            assert!(expected(&error), "{label}: wrong error kind: {error:?}");
+            assert_eq!(error.reason(), "store-read", "{label}");
+        }
+    }
+}
+
+fn authority(error: &ReadError) -> bool {
+    matches!(error, ReadError::Authority(_))
+}
+
+fn unsupported(error: &ReadError) -> bool {
+    matches!(error, ReadError::UnsupportedFormat(_))
+}
+
+fn corrupt(error: &ReadError) -> bool {
+    matches!(error, ReadError::Corrupt(_))
+}
+
+fn operational(error: &ReadError) -> bool {
+    matches!(error, ReadError::Operational(_))
+}
+
+/// Locks, a family and two semaphores, written by the Bash reference.
+fn golden(format: &'static str) -> Fixture {
+    let fixture = Fixture::new(format);
+    fixture.locks(&[
+        "claim", "--job", "solo", "--holder", "alice", "--note", "one lock", "solo.md",
+    ]);
+    fixture.locks(&["claim", "--job", "parent", "--holder", "bob", "src/"]);
+    fixture.locks(&[
+        "claim",
+        "--job",
+        "child",
+        "--holder",
+        "bob",
+        "--parent",
+        "parent",
+        "docs/child.md",
+    ]);
+    fixture.locks(&["sem", "create", "gpu", "--capacity", "2"]);
+    fixture.locks(&["sem", "create", "db", "--capacity", "1"]);
+    fixture.locks(&[
+        "sem", "acquire", "gpu", "--job", "trainer", "--holder", "carol",
+    ]);
+    fixture.locks(&[
+        "sem", "acquire", "db", "--job", "migrator", "--holder", "dave",
+    ]);
+    fixture
+}
+
+#[test]
+fn golden_store_matches_ls_tree_and_cat_file_in_both_formats() {
+    for format in FORMATS {
+        let fixture = golden(format);
+        let snapshot = fixture
+            .read()
+            .unwrap_or_else(|error| panic!("{format}: {error}"));
+        let expected = fixture.expected();
+        assert!(
+            expected.entries.len() >= 7,
+            "{format}: the golden store is too small: {expected:?}"
+        );
+        assert_eq!(snapshot, expected, "{format}");
+        assert_eq!(
+            snapshot.root.as_ref().map(String::len),
+            Some(fixture.oid_len()),
+            "{format}"
+        );
+    }
+}
+
+#[test]
+fn store_without_root_is_an_empty_snapshot() {
+    for format in FORMATS {
+        let fixture = Fixture::new(format);
+        assert_eq!(fixture.read(), Ok(Snapshot::default()), "{format}");
+    }
+}
+
+#[test]
+fn packed_direct_root_is_read() {
+    for format in FORMATS {
+        let fixture = golden(format);
+        fixture.git(&["pack-refs", "--all", "--prune"]);
+        assert!(
+            !fixture.store.join(STATE_REF).exists(),
+            "{format}: the root is still loose"
+        );
+        assert_eq!(fixture.read(), Ok(fixture.expected()), "{format}");
+    }
+}
+
+#[test]
+fn case_distinct_nested_entry_names_and_unicode_bytes_are_read() {
+    for format in FORMATS {
+        let fixture = Fixture::new(format);
+        let upper = fixture.blob(b"upper\n");
+        let lower = fixture.blob(b"lower\n");
+        let unicode = fixture.blob("note: ünïcødé ✓\n".as_bytes());
+        let empty = fixture.blob(b"");
+        let nested = fixture.tree(&[("100644", "blob", &empty, b"x.md-y")], false);
+        let root = fixture.tree(
+            &[
+                ("100644", "blob", &upper, b"Lock"),
+                ("100644", "blob", &lower, b"lock"),
+                ("100644", "blob", &unicode, b"u"),
+                ("040000", "tree", &nested, b"dir_9"),
+            ],
+            false,
+        );
+        fixture.update_ref(STATE_REF, &root);
+        let snapshot = fixture
+            .read()
+            .unwrap_or_else(|error| panic!("{format}: {error}"));
+        assert_eq!(snapshot, fixture.expected(), "{format}");
+        let names: Vec<&[u8]> = snapshot
+            .entries
+            .iter()
+            .map(|entry| entry.name.as_slice())
+            .collect();
+        assert!(
+            names.contains(&b"dir_9/x.md-y".as_slice()),
+            "{format}: {names:?}"
+        );
+        assert_eq!(snapshot.blobs[&empty], b"", "{format}");
+        assert_eq!(
+            snapshot.blobs[&unicode],
+            "note: ünïcødé ✓\n".as_bytes(),
+            "{format}"
+        );
+    }
+}
+
+/// Every entry the Bash `snapshot` refuses during its read
+/// (`lib/050-the-snapshot.sh`) is refused here too. Names with leading or
+/// trailing spaces are refused although Bash strips the spaces and accepts them.
+#[test]
+fn entries_outside_the_entry_rule_are_refused() {
+    for format in FORMATS {
+        let cases: [(&str, &str, &str, &[u8]); 12] = [
+            ("executable mode", "100755", "record", b"x"),
+            ("symlink mode", "120000", "record", b"x"),
+            ("unicode name", "100644", "record", "ünïcødé".as_bytes()),
+            ("space in name", "100644", "record", b"a b"),
+            // Bash strips these spaces before its name check and accepts the entry
+            // under another name (git-stunts/locks#202); refuse them.
+            ("leading space", "100644", "record", b" x"),
+            ("trailing space", "100644", "record", b"x "),
+            (
+                "trailing space in nested name",
+                "100644",
+                "record",
+                b"jobs/j1 ",
+            ),
+            ("leading dot", "100644", "record", b".x"),
+            ("leading dash", "100644", "record", b"-x"),
+            ("NUL in record", "100644", "nul", b"x"),
+            ("dot component", "100644", "record", b"a/./b"),
+            ("dot-dot component", "100644", "record", b"a/../b"),
+        ];
+        for (label, mode, which, name) in cases {
+            let fixture = Fixture::new(format);
+            let bytes: &[u8] = if which == "nul" {
+                b"job: j\0\n"
+            } else {
+                b"job: j\n"
+            };
+            let oid = fixture.blob(bytes);
+            // Nested names need a subtree per component; build them bottom up.
+            let parts: Vec<&[u8]> = name.split(|byte| *byte == b'/').collect();
+            let (leaf, parents) = parts.split_last().expect("a name has a leaf");
+            let mut child = fixture.tree(&[(mode, "blob", &oid, leaf)], false);
+            for parent in parents.iter().rev() {
+                child = fixture.tree(&[("040000", "tree", &child, parent)], false);
+            }
+            fixture.update_ref(STATE_REF, &child);
+            assert_store_read(fixture.read(), unsupported, &format!("{format} {label}"));
+        }
+        let fixture = Fixture::new(format);
+        let oid = fixture.blob(b"job: j\n");
+        let duplicate = fixture.tree(
+            &[
+                ("100644", "blob", &oid, b"x"),
+                ("100644", "blob", &oid, b"x"),
+            ],
+            false,
+        );
+        fixture.update_ref(STATE_REF, &duplicate);
+        assert_store_read(
+            fixture.read(),
+            corrupt,
+            &format!("{format} duplicate entry"),
+        );
+    }
+}
+
+#[test]
+fn malformed_packed_refs_is_an_authority_error() {
+    for format in FORMATS {
+        let fixture = golden(format);
+        fixture.git(&["pack-refs", "--all", "--prune"]);
+        let packed = fixture.store.join("packed-refs");
+        let mut contents = fs::read(&packed).expect("read packed-refs");
+        contents.extend_from_slice(b"not a packed ref\n");
+        fs::write(&packed, contents).expect("damage packed-refs");
+        assert_store_read(fixture.read(), authority, &format!("{format} packed-refs"));
+    }
+}
+
+/// A path Git does not recognize as a repository is an operational failure,
+/// not damaged state authority in a store.
+#[test]
+fn path_that_is_not_a_repository_is_operational() {
+    let scratch = Scratch::new();
+    let empty = scratch.0.join("empty");
+    fs::create_dir(&empty).expect("empty directory");
+    let file = scratch.0.join("file");
+    fs::write(&file, b"not a repository\n").expect("plain file");
+    for (label, path) in [
+        ("missing path", scratch.0.join("missing.git")),
+        ("empty directory", empty),
+        ("plain file", file),
+    ] {
+        assert_store_read(
+            Store::with_environment(&path, clean_environment()).read_state(),
+            operational,
+            label,
+        );
+    }
+}
+
+/// A corrupt object makes `cat-file --batch` exit while its input is still
+/// being written; Git's failure, not the broken pipe, decides the error.
+#[test]
+fn corrupt_object_in_a_large_batch_is_corrupt() {
+    for format in FORMATS {
+        let fixture = Fixture::new(format);
+        let sources = fixture.base().join("sources");
+        fs::create_dir(&sources).expect("sources");
+        let mut paths = String::new();
+        for n in 0..4000 {
+            let path = sources.join(format!("{n}"));
+            fs::write(&path, format!("job: j{n}\n")).expect("write source");
+            writeln!(paths, "{}", path.display()).expect("write to a String");
+        }
+        let oids = fixture.git_input(&["hash-object", "-w", "--stdin-paths"], paths.as_bytes());
+        let mut oids: Vec<&str> = oids.lines().collect();
+        oids.sort_unstable();
+        let names: Vec<String> = (0..oids.len()).map(|n| format!("e{n}")).collect();
+        let rows: Vec<(&str, &str, &str, &[u8])> = oids
+            .iter()
+            .zip(&names)
+            .map(|(oid, name)| ("100644", "blob", *oid, name.as_bytes()))
+            .collect();
+        let root = fixture.tree(&rows, false);
+        fixture.update_ref(STATE_REF, &root);
+        // Damage the first object cat-file reads: requests are sorted.
+        let first = oids[0];
+        let loose = fixture
+            .store
+            .join("objects")
+            .join(&first[..2])
+            .join(&first[2..]);
+        fs::set_permissions(&loose, fs::Permissions::from_mode(0o644)).expect("chmod object");
+        fs::write(&loose, b"not a zlib stream").expect("damage object");
+        assert_store_read(fixture.read(), corrupt, &format!("{format} corrupt object"));
+    }
+}
+
+#[test]
+fn symbolic_dangling_and_cyclic_roots_are_refused() {
+    for format in FORMATS {
+        for mode in ["dangling", "chain", "cycle", "resolved"] {
+            let fixture = Fixture::new(format);
+            let target = "refs/private/target";
+            match mode {
+                "resolved" => {
+                    let empty = fixture.tree(&[], false);
+                    fixture.update_ref(target, &empty);
+                }
+                "chain" => {
+                    fixture.git(&["symbolic-ref", target, "refs/private/missing"]);
+                }
+                "cycle" => {
+                    fixture.git(&["symbolic-ref", target, STATE_REF]);
+                }
+                _ => {}
+            }
+            fixture.git(&["symbolic-ref", STATE_REF, target]);
+            assert_store_read(fixture.read(), authority, &format!("{format} {mode}"));
+        }
+    }
+}
+
+#[test]
+fn broken_root_files_are_refused() {
+    for format in FORMATS {
+        for (mode, contents) in [
+            ("empty", String::new()),
+            ("malformed", "not a ref\n".to_owned()),
+        ] {
+            let fixture = Fixture::new(format);
+            fs::create_dir_all(fixture.store.join("refs/locks")).expect("refs/locks");
+            fs::write(fixture.store.join(STATE_REF), contents).expect("write root");
+            assert_store_read(fixture.read(), authority, &format!("{format} {mode}"));
+        }
+    }
+}
+
+#[test]
+fn missing_root_object_is_refused() {
+    for format in FORMATS {
+        let fixture = Fixture::new(format);
+        fs::create_dir_all(fixture.store.join("refs/locks")).expect("refs/locks");
+        fs::write(
+            fixture.store.join(STATE_REF),
+            format!("{}\n", "f".repeat(fixture.oid_len())),
+        )
+        .expect("write root");
+        assert_store_read(
+            fixture.read(),
+            corrupt,
+            &format!("{format} missing root object"),
+        );
+    }
+}
+
+#[test]
+fn missing_entry_object_is_refused() {
+    for format in FORMATS {
+        let fixture = Fixture::new(format);
+        let absent = "e".repeat(fixture.oid_len());
+        let root = fixture.tree(&[("100644", "blob", &absent, b"gone")], true);
+        fixture.update_ref(STATE_REF, &root);
+        assert_store_read(
+            fixture.read(),
+            corrupt,
+            &format!("{format} missing entry object"),
+        );
+    }
+}
+
+#[test]
+fn non_tree_root_is_refused() {
+    for format in FORMATS {
+        let fixture = Fixture::new(format);
+        let blob = fixture.blob(b"not a tree\n");
+        fixture.update_ref(STATE_REF, &blob);
+        assert_store_read(fixture.read(), unsupported, &format!("{format} blob root"));
+    }
+}
+
+#[test]
+fn legacy_refs_alone_or_beside_a_root_are_refused() {
+    for format in FORMATS {
+        let fixture = Fixture::new(format);
+        let record = fixture.blob(b"job: legacy\n");
+        fixture.update_ref("refs/locks/legacy.md", &record);
+        assert_store_read(fixture.read(), authority, &format!("{format} legacy only"));
+        let root = fixture.tree(&[("100644", "blob", &record, b"x")], false);
+        fixture.update_ref(STATE_REF, &root);
+        assert_store_read(
+            fixture.read(),
+            authority,
+            &format!("{format} legacy beside root"),
+        );
+    }
+}
+
+#[test]
+fn hostile_inherited_environment_does_not_change_the_read() {
+    for format in FORMATS {
+        let fixture = golden(format);
+        let expected = fixture.expected();
+        let base = fixture.base();
+        let foreign = Fixture::new(if format == "sha1" { "sha256" } else { "sha1" });
+        let malformed = base.join("malformed.config");
+        fs::write(&malformed, "[core\n\tthis is not configuration\n").expect("write config");
+        let home = base.join("home");
+        fs::create_dir_all(home.join(".config/git")).expect("home");
+        fs::copy(&malformed, home.join(".gitconfig")).expect("home config");
+        fs::copy(&malformed, home.join(".config/git/config")).expect("xdg config");
+        let foreign_git = foreign.store.display().to_string();
+        let subject_git = base.join("subject/.git").display().to_string();
+        let mut environment = clean_environment();
+        for (name, value) in [
+            ("GIT_DIR", subject_git.as_str()),
+            ("GIT_COMMON_DIR", foreign_git.as_str()),
+            ("GIT_OBJECT_DIRECTORY", &format!("{foreign_git}/objects")),
+            (
+                "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+                &format!("{foreign_git}/objects"),
+            ),
+            ("GIT_WORK_TREE", &base.join("subject").display().to_string()),
+            ("GIT_INDEX_FILE", &format!("{subject_git}/index")),
+            ("GIT_NAMESPACE", "foreign"),
+            (
+                "GIT_DEFAULT_HASH",
+                if format == "sha1" { "sha256" } else { "sha1" },
+            ),
+            ("GIT_CONFIG_GLOBAL", &malformed.display().to_string()),
+            ("GIT_CONFIG_SYSTEM", &malformed.display().to_string()),
+            ("GIT_CONFIG_NOSYSTEM", "0"),
+            (
+                "GIT_CONFIG_PARAMETERS",
+                "'core.bare=false' 'this is not configuration",
+            ),
+            ("GIT_CONFIG_COUNT", "1"),
+            ("GIT_CONFIG_KEY_0", "core.hooksPath"),
+            ("GIT_CONFIG_VALUE_0", "/nonexistent"),
+            ("GIT_REPLACE_REF_BASE", "refs/locks/"),
+            ("HOME", &home.display().to_string()),
+            (
+                "XDG_CONFIG_HOME",
+                &home.join(".config").display().to_string(),
+            ),
+            ("LC_ALL", "C.UTF-8"),
+        ] {
+            environment.retain(|(existing, _)| existing != name);
+            environment.push((name.into(), value.into()));
+        }
+        assert_eq!(fixture.read_with(environment), Ok(expected), "{format}");
+    }
+}
+
+#[test]
+fn replace_refs_do_not_change_the_read() {
+    for format in FORMATS {
+        let fixture = golden(format);
+        let expected = fixture.expected();
+        let root = expected.root.clone().expect("golden root");
+        let substitute_tree = fixture.tree(&[], false);
+        fixture.git(&["replace", &root, &substitute_tree]);
+        let record = &expected.entries[0].oid;
+        let substitute_blob = fixture.blob(b"holder: impostor\n");
+        fixture.git(&["replace", record, &substitute_blob]);
+        // Positive control: ordinary Git really sees both substitutions.
+        assert_eq!(
+            fixture.git(&["cat-file", "blob", record]),
+            b"holder: impostor\n",
+            "{format}"
+        );
+        assert!(
+            fixture.git(&["ls-tree", "-r", &root]).is_empty(),
+            "{format}"
+        );
+        assert_eq!(fixture.read(), Ok(expected), "{format}");
+    }
+}
+
+#[test]
+fn store_hooks_and_fsmonitor_stay_inert() {
+    for format in FORMATS {
+        let fixture = golden(format);
+        let expected = fixture.expected();
+        let log = fixture.base().join("hook.log");
+        let script = format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$0\" >> '{}'\nexit 0\n",
+            log.display()
+        );
+        let custom = fixture.base().join("custom hooks");
+        fs::create_dir_all(&custom).expect("custom hooks");
+        for directory in [fixture.store.join("hooks"), custom.clone()] {
+            for name in ["reference-transaction", "post-index-change", "pre-auto-gc"] {
+                let hook = directory.join(name);
+                fs::write(&hook, &script).expect("write hook");
+                fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).expect("chmod hook");
+            }
+        }
+        let monitor = fixture.base().join("monitor");
+        fs::write(&monitor, &script).expect("write monitor");
+        fs::set_permissions(&monitor, fs::Permissions::from_mode(0o755)).expect("chmod monitor");
+        // Positive control: plain Git really runs the store's default hook.
+        let control = fixture.blob(b"calibration\n");
+        fixture.update_ref("refs/private/calibration", &control);
+        assert!(log.exists(), "{format}: the hook control did not run");
+        fs::remove_file(&log).expect("reset hook log");
+        fixture.git(&["update-ref", "-d", "refs/private/calibration"]);
+        fs::remove_file(&log).expect("reset hook log");
+        fixture.git(&["config", "core.hooksPath", &custom.display().to_string()]);
+        fixture.git(&["config", "core.fsmonitor", &monitor.display().to_string()]);
+        assert_eq!(fixture.read(), Ok(expected), "{format}");
+        assert!(
+            !log.exists(),
+            "{format}: a hook ran: {:?}",
+            fs::read_to_string(&log)
+        );
+    }
+}

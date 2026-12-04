@@ -42,6 +42,26 @@ git config --local core.hooksPath scripts/hooks
 The hooks remove inherited Git repository variables before they invoke checks.
 The Docker runner copies inputs without host Git metadata or host mounts.
 
+## Rust core crate
+
+`crates/git-locks-core` is a non-default Rust crate in a Cargo workspace at the repository root. It reads the entries and blob bytes of one `refs/locks/state` root through Git CLI plumbing, with the same isolation as `store_git` in `lib/040-the-store.sh`. It is not installed, and neither `bin/git-locks` nor the Bash tests call it. Its tests compare its reads with `git ls-tree -r` and `git cat-file blob` on stores written by `bin/git-locks` in SHA-1 and SHA-256, and cover the damaged roots, hostile environments and hooks of `test/root-refs.py`, `test/store-environment.py` and `test/store-hooks.py`. It refuses every entry the Bash `snapshot` refuses during its read: a mode other than `100644`, a non-blob, a name outside `^[A-Za-z0-9][A-Za-z0-9._/-]*$` or with an empty, `.` or `..` component, a duplicate name, and a record containing a NUL byte. It does not decode or validate records.
+
+`rust-toolchain.toml` pins Rust 1.96.0. The crate has no dependencies, and `Cargo.lock` is committed; every Cargo command passes `--locked`.
+
+Build and test the crate only in the guarded runner that every flyingrobots Rust repository uses: `bin/devrun` from [flyingrobots/devcontainers](https://github.com/flyingrobots/devcontainers), with the `flyingrobots/rust-dev` image whose tag equals the pinned toolchain. Do not run Cargo on the host. Clone it to `~/git/devcontainers`, the Makefile default, or set `DEVRUN` to its `bin/devrun`, and build the image once:
+
+```sh
+~/git/devcontainers/scripts/build-image 1.96.0
+make rust-test                      # the committed HEAD; RUST_COMMIT=<sha> pins another commit
+make rust-dev                       # uncommitted work, marked unpinned
+```
+
+Both targets run `make rust-container` in the container: `cargo fmt --all --check`, `cargo clippy --locked --workspace --all-targets -- -D warnings`, and `cargo test --locked --workspace`. `rust-test` is a `--commit` run with a dependency fetch phase, which is the form that counts as merge-gate evidence; `devrun` prints the run, the source and the result.
+
+Build output goes only to the image's `CARGO_TARGET_DIR`, `/target`, which `devrun` backs with a named Docker volume per worktree: `locks-target-pinned-<key>` for `rust-test` and `locks-target-<key>` for `rust-dev`. Nothing is written under the checkout, and `/target/` is ignored in case a build runs there by mistake. Remove the volumes of deleted worktrees with `bin/devrun --gc locks`. The devcontainers hygiene rules set a 20 GiB budget per project for these volumes; `devrun` does not enforce that cap yet (flyingrobots/devcontainers#5). Do not run `rust-container` on the host: it builds into the host's default `target/`.
+
+CI runs the same `make rust-container` in the `rust-core` job, in the `rust` base image digest that `flyingrobots/rust-dev:1.96.0` is built from, with `CARGO_TARGET_DIR` set to a temporary directory. Change the toolchain pin, the image tag in the commands above and that digest together.
+
 ## State and concurrency checks
 
 The [state protocol](state-protocol.md#bounds-and-evidence) lists the current publication checks and their limits.

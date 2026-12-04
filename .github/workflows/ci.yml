@@ -69,8 +69,25 @@ jobs:
           path: .test-results/
           include-hidden-files: true
 
+  rust-core:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # The base digest of flyingrobots/rust-dev:1.96.0 (images/rust-dev/base-digests in
+    # flyingrobots/devcontainers); keep it equal to the channel in rust-toolchain.toml.
+    container:
+      image: rust@sha256:58fe97504a0e4cbba5d85599619a589923d3e779472a6fb0840d58d1c4ba99d7
+    env:
+      CARGO_TARGET_DIR: /tmp/git-locks-target
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Add the lint components that flyingrobots/rust-dev adds to the same base
+        run: rustup component add clippy rustfmt
+      - name: Format, lint and test the Rust core crate
+        run: make rust-container
+
   release:
-    needs: [lint-and-test, unicode-without-en-us, bash-compatibility, git-compatibility]
+    needs: [lint-and-test, unicode-without-en-us, bash-compatibility, git-compatibility, rust-core]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:

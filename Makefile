@@ -2,8 +2,11 @@ SHELL := /usr/bin/env bash
 # lib/*.sh are fragments of one script and only lint as the whole they build into (bin/git-locks).
 SCRIPTS := bin/git-locks test/test.sh test/family-replacement.sh test/literal-paths.sh test/unicode-locale.sh test/unicode-locale-calibration.sh test/observation/git-shim.sh test/directory-token-churn.sh test/unicode-missing-locale.sh examples/cooperating-workers/demo.sh examples/cooperating-workers/worker.sh scripts/hooks/pre-commit scripts/hooks/pre-push scripts/hooks/lint-host.sh scripts/build.sh scripts/benchmark-directory-tokens.sh scripts/require-docker.sh scripts/docker-entry.sh
 PREFIX ?= $(HOME)/.local
+# The Rust crate builds and tests only in the shared flyingrobots guarded runner (docs/development.md).
+DEVRUN ?= $(HOME)/git/devcontainers/bin/devrun
+RUST_COMMIT ?= HEAD
 
-.PHONY: build lint lint-host lint-container test test-container test-docker study-observation test-observation-calibration install uninstall
+.PHONY: build lint lint-host lint-container test test-container test-docker rust-test rust-dev rust-container study-observation test-observation-calibration install uninstall
 
 build: # assemble bin/git-locks from lib/*.sh and schema/git-locks.schema.json; commit the result with the lib change
 	bash scripts/build.sh
@@ -62,6 +65,17 @@ test-container:
 	bash test/directory-token-churn.sh
 	python3 test/observation/study.py --output /work/artifacts/observation-$$(date +%s)-$$$$
 	python3 test/root-cas-calibration.py
+
+rust-test: # the crate's gates at a pinned commit (merge-gate evidence), in the guarded runner
+	$(DEVRUN) locks . --commit $(RUST_COMMIT) --fetch -- make rust-container
+
+rust-dev: # the same gates on uncommitted work (unpinned), in the guarded runner
+	$(DEVRUN) locks . --worktree -- make rust-container
+
+rust-container: # inside the guarded runner or the CI rust image only; build output goes to CARGO_TARGET_DIR
+	cargo fmt --all --check
+	cargo clippy --locked --workspace --all-targets -- -D warnings
+	cargo test --locked --workspace
 
 # The study deliberately returns 1 if it exposes a production invariant hole.
 # Choose a fresh output directory; retained receipts are never overwritten.
