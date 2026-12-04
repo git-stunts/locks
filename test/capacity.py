@@ -15,7 +15,7 @@ import tempfile
 import jsonschema
 
 ROOT = Path(__file__).resolve().parents[1]
-CLI = ROOT / 'bin/git-locks'
+from candidate import CLI  # bin/git-locks, or LOCKS_TEST_CANDIDATE
 SCHEMA = json.loads((ROOT / 'schema/git-locks.schema.json').read_text())
 VALIDATOR = jsonschema.Draft202012Validator(SCHEMA)
 SEED = 3507

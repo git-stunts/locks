@@ -13,7 +13,7 @@ import tempfile
 
 import jsonschema
 
-CLI = str(ROOT / 'bin/git-locks')
+from candidate import CLI  # bin/git-locks, or LOCKS_TEST_CANDIDATE
 BASE_ENV = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
 VALIDATOR = jsonschema.Draft202012Validator(json.loads((ROOT / 'schema/git-locks.schema.json').read_text()))
 
