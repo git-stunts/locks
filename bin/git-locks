@@ -2737,8 +2737,8 @@ with_supervise() { # wrapper-pid work input-fd error-fd command...; fresh Bash
     # macOS ps is setuid; a sandbox that forbids setuid exec refuses to run it
     # (126), and a system may lack it (127). Without the groups there is no
     # foreground handoff: supervise as for a caller outside the terminal's
-    # foreground group. A ps that runs and fails, or prints groups that cannot
-    # be parsed, still fails closed.
+    # foreground group. Any other ps status, or groups that cannot be parsed,
+    # still fails closed.
     if ((ps_status == 0)); then
       read -r caller_group foreground_group <<<"${groups}"
       if [[ ! "${caller_group}" =~ ^[0-9]+$ || ! "${foreground_group}" =~ ^-?[0-9]+$ ]]; then
