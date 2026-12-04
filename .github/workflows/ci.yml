@@ -39,8 +39,34 @@ jobs:
             echo shell=false >> "$GITHUB_OUTPUT"
           fi
 
-  bash-compatibility:
+  # Builds actual Bash 4.3 and 4.4 from the pinned sources once, runs the focused checks with them,
+  # and hands both interpreters to every bash-compatibility shard as the bash-interpreters artifact.
+  bash-interpreters:
     needs: changes
+    if: needs.changes.outputs.shell == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch size-limited, SHA-256-pinned GNU Bash sources
+        run: python3 scripts/bash-compatibility.py fetch
+      - name: Build and test actual Bash 4.3 and 4.4 inside the guarded worker, keeping both interpreters
+        run: python3 scripts/docker-run.py python3 scripts/bash-compatibility.py test --save-interpreters /work/artifacts/bash-interpreters
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bash-interpreters
+          path: .test-results/artifacts/bash-interpreters/
+          if-no-files-found: error
+          retention-days: 1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bash-interpreters-receipts
+          path: .test-results/
+          include-hidden-files: true
+
+  bash-compatibility:
+    needs: [changes, bash-interpreters]
     if: needs.changes.outputs.shell == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 35
@@ -51,12 +77,14 @@ jobs:
         shard: [test-shard-1, test-shard-2, test-shard-3, test-shard-4]
     steps:
       - uses: actions/checkout@v4
-      - name: Fetch size-limited, SHA-256-pinned GNU Bash sources
-        run: python3 scripts/bash-compatibility.py fetch
-      - name: Build and test actual Bash 4.3 and 4.4, and run ${{ matrix.shard }} through Bash 4.4, inside the guarded worker
+      - uses: actions/download-artifact@v4
+        with:
+          name: bash-interpreters
+          path: bash-interpreters
+      - name: Test the built Bash 4.3 and 4.4, and run ${{ matrix.shard }} through Bash 4.4, inside the guarded worker
         env:
           SHARD: ${{ matrix.shard }}
-        run: python3 scripts/docker-run.py python3 scripts/bash-compatibility.py test --full --suite-target "$SHARD"
+        run: python3 scripts/docker-run.py python3 scripts/bash-compatibility.py test --interpreters bash-interpreters --full --suite-target "$SHARD"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -72,18 +100,28 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The floor, the release immediately below it, and the formerly advertised floor.
-        release: ['2.39.0', '2.38.5', '2.31.0']
+        # The floor, the release immediately below it, and the formerly advertised floor. The floor runs
+        # the contract suite as the shards of TEST_SHARDS, one job each (test/test-shards.py).
+        include:
+          - {release: '2.39.0', target: test-shard-1}
+          - {release: '2.39.0', target: test-shard-2}
+          - {release: '2.39.0', target: test-shard-3}
+          - {release: '2.39.0', target: test-shard-4}
+          - {release: '2.38.5'}
+          - {release: '2.31.0'}
     steps:
       - uses: actions/checkout@v4
       - name: Fetch the size-limited, SHA-256-pinned Git ${{ matrix.release }} source
         run: python3 scripts/git-compatibility.py fetch --release ${{ matrix.release }}
-      - name: Build Git ${{ matrix.release }} and run the operation inventory (and, on the floor, the contract suite) inside the guarded worker
-        run: python3 scripts/docker-run.py python3 scripts/git-compatibility.py test --release ${{ matrix.release }}
+      - name: Build Git ${{ matrix.release }} and run the operation inventory (and, on the floor, one contract suite shard) inside the guarded worker
+        env:
+          RELEASE: ${{ matrix.release }}
+          TARGET: ${{ matrix.target }}
+        run: python3 scripts/docker-run.py python3 scripts/git-compatibility.py test --release "$RELEASE" ${TARGET:+--suite-target "$TARGET"}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: git-compatibility-${{ matrix.release }}-receipts
+          name: git-compatibility-${{ matrix.release }}-${{ matrix.target || 'inventory' }}-receipts
           path: .test-results/
           include-hidden-files: true
 
@@ -159,7 +197,7 @@ jobs:
         run: make rust-container
 
   release:
-    needs: [lint-and-test, unicode-without-en-us, bash-compatibility, git-compatibility, rust-core]
+    needs: [lint-and-test, unicode-without-en-us, bash-interpreters, bash-compatibility, git-compatibility, rust-core]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:

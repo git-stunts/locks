@@ -9,8 +9,17 @@ subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
 import re
 import shutil
 import tempfile
+import textwrap
 
 GUARD = 'node scripts/require-docker.mjs'
+FLOOR = re.search(r"^FLOOR = '([^']+)'$", (ROOT / 'scripts/git-compatibility.py').read_text(), re.M).group(1)
+# The lint-and-test step script, exactly: any edit, such as `|| true` after the test, could let a shard fail unseen.
+GATE_SCRIPT = '''set -euo pipefail
+printf 'suite results: %s\\n' "${RESULTS}"
+[ -n "${RESULTS}" ]
+for result in ${RESULTS}; do
+  [ "${result}" = success ]
+done'''
 # Top-level test entry points that are deliberately in no shard, and where each one runs instead.
 ELSEWHERE = {
     'test/bash-compatibility.py': 'scripts/bash-compatibility.py (bash-compatibility job)',
@@ -44,6 +53,24 @@ def matrix(job_text, key):
     return [item.strip() for item in match.group(1).split(',')] if match else None
 
 
+def suite_file(line):
+    """The file one recipe line runs (python3 <file> ... or bash <file> ...), or None for any other line."""
+    words = line.split()
+    return words[1] if len(words) > 1 and words[0] in ('python3', 'bash') else None
+
+
+def run_script(job_text):
+    """The run: | block of a job's single step, dedented, or None when the job has no such block."""
+    match = re.search(r'^        run: \|\n((?:          .*\n|\n)*)', job_text, re.M)
+    return textwrap.dedent(match.group(1)).strip('\n') if match else None
+
+
+def floor_targets(job_text):
+    """The suite targets of the git-compatibility matrix entries for the floor release, in order."""
+    entries = re.findall(r"^\s+- \{release: '([^']+)'(?:, target: ([\w-]+))?\}$", job_text, re.M)
+    return [target for release, target in entries if release == FLOOR]
+
+
 def check(makefile, workflow, tests):
     """Return every coverage and gate error for one Makefile, workflow and test directory."""
     errors = []
@@ -55,12 +82,22 @@ def check(makefile, workflow, tests):
     union = [line for shard in shards for line in lines[shard]]
     if recipe(makefile, 'test-container') != union:
         errors.append('test-container is not the union of TEST_SHARDS in order')
-    for line in sorted(set(union)):
-        owners = [shard for shard in shards if line in lines[shard]]
-        count = sum(lines[shard].count(line) for shard in shards)
-        if count > 1:
-            errors.append(f'{line!r} is in more than one shard: {owners}')
+    # A suite runs once, whatever its arguments: the same file twice with different options is a duplicate too.
+    runs = {}
+    for shard in shards:
+        for line in lines[shard]:
+            file = suite_file(line)
+            if file is None:
+                errors.append(f'{line!r} in {shard} does not run a suite file as python3 <file> or bash <file>')
+            else:
+                runs.setdefault(file, []).append(shard)
+    for file, owners in sorted(runs.items()):
+        if len(owners) > 1:
+            errors.append(f'{file} runs more than once: in {owners}')
     commands = ' '.join(union).split()
+    for name in sorted(ELSEWHERE):
+        if not (tests / name.removeprefix('test/')).is_file():
+            errors.append(f'{name} is listed in ELSEWHERE but does not exist')
     for entry in sorted([*tests.glob('*.py'), *tests.glob('*.sh')]):
         name = f'test/{entry.name}'
         if name in ELSEWHERE:
@@ -85,7 +122,7 @@ def check(makefile, workflow, tests):
         errors.append('lint-and-test does not need the suite job')
     if not re.search(r'^    if: always\(\)$', gate, re.M):
         errors.append('lint-and-test does not run with if: always(), so a failed or cancelled shard could skip it')
-    if 'RESULTS: ${{ join(needs.*.result, \' \') }}' not in gate or '[ "${result}" = success ]' not in gate:
+    if 'RESULTS: ${{ join(needs.*.result, \' \') }}' not in gate or run_script(gate) != GATE_SCRIPT:
         errors.append('lint-and-test does not require every needed result to be success')
     bash = job(text, 'bash-compatibility')
     if matrix(bash, 'shard') != shards:
@@ -94,6 +131,20 @@ def check(makefile, workflow, tests):
         errors.append('the bash-compatibility job does not run its shard through Bash 4.4')
     if 'name: bash-compatibility-${{ matrix.shard }}-receipts' not in bash:
         errors.append('the bash-compatibility job does not upload receipts under one artifact name per shard')
+    interpreters = job(text, 'bash-interpreters')
+    if ('--save-interpreters /work/artifacts/bash-interpreters' not in interpreters
+            or 'name: bash-interpreters\n' not in interpreters
+            or not re.search(r'^    needs: \[changes, bash-interpreters\]$', bash, re.M)
+            or 'name: bash-interpreters\n' not in bash or '--interpreters bash-interpreters' not in bash
+            or 'bash-compatibility.py fetch' in bash):
+        errors.append('the bash-compatibility shards do not reuse the interpreters the bash-interpreters job builds once')
+    git = job(text, 'git-compatibility')
+    if floor_targets(git) != shards:
+        errors.append(f'the git-compatibility floor entries are not TEST_SHARDS: {floor_targets(git)}')
+    if '${TARGET:+--suite-target "$TARGET"}' not in git or 'TARGET: ${{ matrix.target }}' not in git:
+        errors.append('the git-compatibility job does not run its floor shard')
+    if 'name: git-compatibility-${{ matrix.release }}-${{ matrix.target || \'inventory\' }}-receipts' not in git:
+        errors.append('the git-compatibility job does not upload receipts under one artifact name per entry')
     return errors
 
 
@@ -124,12 +175,21 @@ with tempfile.TemporaryDirectory(prefix='git-locks-test-shards-') as tmp:
     # A suite in two shards is reported (test.sh and capacity.py are in different shards).
     shards = re.search(r'^TEST_SHARDS := (.+)$', MAKEFILE.read_text(), re.M).group(1).split()
     twice = mutated(scratch, 'twice.mk', MAKEFILE, '\tbash test/test.sh\n', '\tbash test/test.sh\n\tpython3 test/capacity.py\n')
-    expect(check(twice, WORKFLOW, TESTS), "'python3 test/capacity.py' is in more than one shard")
+    expect(check(twice, WORKFLOW, TESTS), 'test/capacity.py runs more than once')
+    # The same suite file in two shards with different arguments is reported too, not only an identical line.
+    varied = mutated(scratch, 'varied.mk', MAKEFILE, '\tbash test/test.sh\n', '\tbash test/test.sh\n\tpython3 test/capacity.py --again\n')
+    expect(check(varied, WORKFLOW, TESTS), 'test/capacity.py runs more than once')
+    # A recipe line that runs no suite file the check can name is reported.
+    opaque = mutated(scratch, 'opaque.mk', MAKEFILE, '\tbash test/test.sh\n', '\tbash test/test.sh\n\tsh -c true\n')
+    expect(check(opaque, WORKFLOW, TESTS), "'sh -c true' in test-shard-1 does not run a suite file")
     # A new test file that no shard runs is reported.
     tests = scratch / 'test'
     shutil.copytree(TESTS, tests)
     (tests / 'unassigned.py').write_text('')
     expect(check(MAKEFILE, WORKFLOW, tests), 'test/unassigned.py is in no shard')
+    # An ELSEWHERE entry whose file is gone is reported.
+    (tests / 'unicode-missing-locale.sh').unlink()
+    expect(check(MAKEFILE, WORKFLOW, tests), 'test/unicode-missing-locale.sh is listed in ELSEWHERE but does not exist')
     # A shard the workflow does not run, in either job, is reported.
     unrun = mutated(scratch, 'unrun.yml', WORKFLOW, f', {shards[-1]}]', ']', count=2)
     unrun_errors = check(MAKEFILE, unrun, TESTS)
@@ -140,5 +200,18 @@ with tempfile.TemporaryDirectory(prefix='git-locks-test-shards-') as tmp:
     expect(check(MAKEFILE, skippable, TESTS), 'lint-and-test does not run with if: always()')
     lenient = mutated(scratch, 'lenient.yml', WORKFLOW, '[ "${result}" = success ]', '[ "${result}" != failure ]')
     expect(check(MAKEFILE, lenient, TESTS), 'lint-and-test does not require every needed result to be success')
+    # A gate that keeps the success test but ignores its status is reported: the step script must match exactly.
+    ignored = mutated(scratch, 'ignored.yml', WORKFLOW, '[ "${result}" = success ]', '[ "${result}" = success ] || true')
+    expect(check(MAKEFILE, ignored, TESTS), 'lint-and-test does not require every needed result to be success')
+    # A bash-compatibility shard that builds its own interpreters again is reported.
+    rebuilt = mutated(scratch, 'rebuilt.yml', WORKFLOW, ' --interpreters bash-interpreters', '')
+    expect(check(MAKEFILE, rebuilt, TESTS), 'the bash-compatibility shards do not reuse the interpreters')
+    # A floor shard the git-compatibility job does not run is reported.
+    floorless = mutated(scratch, 'floorless.yml', WORKFLOW, f"          - {{release: '{FLOOR}', target: {shards[-1]}}}\n", '')
+    expect(check(MAKEFILE, floorless, TESTS), 'the git-compatibility floor entries are not TEST_SHARDS')
+    # A floor entry that runs the whole suite in one job again is reported.
+    unsharded = mutated(scratch, 'unsharded.yml', WORKFLOW, f"          - {{release: '{FLOOR}', target: {shards[0]}}}\n",
+                        f"          - {{release: '{FLOOR}'}}\n")
+    expect(check(MAKEFILE, unsharded, TESTS), 'the git-compatibility floor entries are not TEST_SHARDS')
 
 print(f'Test shards: {len(shards)} shards cover every suite exactly once; lint-and-test requires all of them')
