@@ -68,6 +68,23 @@ Both targets run `make rust-container` in the container: `cargo fmt --all --chec
 
 Build output goes only to the image's `CARGO_TARGET_DIR`, `/target`, which `devrun` backs with a named Docker volume per worktree: `locks-target-pinned-<key>` for `rust-test` and `locks-target-<key>` for `rust-dev`. Nothing is written under the checkout, and `/target/` is ignored in case a build runs there by mistake. Remove the volumes of deleted worktrees with `bin/devrun --gc locks`. The devcontainers hygiene rules set a 20 GiB budget per project for these volumes; `devrun` does not enforce that cap yet (flyingrobots/devcontainers#5). Do not run `rust-container` on the host: it builds into the host's default `target/`.
 
+### Rust preview binary
+
+`crates/git-locks-core/src/bin/git-locks-preview` is the non-default Rust preview of `git locks` ([#68](https://github.com/git-stunts/locks/issues/68)). `make install` does not install it, and nothing calls it. It parses the whole argument vector against the synopses and grammar of the [input contract](contract.md) into a typed request before it reads the environment's store selection or any store, and turns every refusal into one `usage` error line that names the offending argument. `help`, `version`, `schema` and every `<command> --help` print the text of the built `bin/git-locks` (the usage heredoc, `sub_usage_text`, `VERSION` and the one-line schema), embedded at compile time, so `lib/000-prelude.sh` and `schema/git-locks.schema.json` stay the single sources; rebuild the preview after `make build`. Every other command then checks what `main` in `lib/990-main.sh` checks before store discovery (the test-control opt-in, `GIT_LOCKS_NOW` and `GIT_LOCKS_CLOCK`), the clock-relative `--ttl` and `--wait` limits, and, when neither `GIT_LOCKS_STORE`, `GIT_LOCKS_HOME` nor `HOME` is set, whether `locks.store` selects a store, as `resolve_store` would; it then returns the stable error `<command> is not available in this preview; use bin/git-locks`, exit 2, until its port merges. A returned `Decision` holds the lines, each with its stream, and the exit status; it is the emitter every later port uses.
+
+`make rust-test` and `make rust-dev` build and test it with the crate: unit tests of the parser, the grammar, the `batch` record reader, the environment checks and the emitter, a deterministic generated-argument property test, and `tests/preview_cli.rs`, which runs the binary beside `bin/git-locks`. To run the Python contract suites against it, build a Linux binary in the guarded runner, export it, copy it into the checkout as an untracked file and run the suites in the Docker worker with `LOCKS_TEST_CANDIDATE` set ([testing](testing.md#candidate-executable)):
+
+```sh
+~/git/devcontainers/bin/devrun locks . --commit HEAD --export git-locks-preview --out /tmp/preview -- \
+  bash -c 'triple="$(rustc -vV | sed -n "s/^host: //p")"; RUSTFLAGS="-C target-feature=+crt-static" cargo build --locked --release --bin git-locks-preview --target "$triple"; cp "/target/$triple/release/git-locks-preview" /scratch/out/'
+mkdir preview-candidate   # not ignored, so the worker's source copy includes it; never commit it
+install -m 0755 /tmp/preview/git-locks-preview preview-candidate/git-locks-preview
+python3 scripts/docker-run.py env LOCKS_TEST_CANDIDATE=/work/source/preview-candidate/git-locks-preview python3 test/input-contract.py
+rm -r preview-candidate
+```
+
+The static link lets the binary built in the `rust-dev` image run in the test worker's older C library.
+
 CI runs the same `make rust-container` in the `rust-core` job, in the `rust` base image digest that `flyingrobots/rust-dev:1.96.0` is built from, with `CARGO_TARGET_DIR` set to a temporary directory. Change the toolchain pin, the image tag in the commands above and that digest together.
 
 ## State and concurrency checks

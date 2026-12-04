@@ -18,6 +18,12 @@ through a local adapter. Setting `GIT_STUNTS_DOCKER=1` or `GITHUB_ACTIONS=true`
 on the host does not bypass the adapter. Production `bin/git-locks` has no
 Docker or Node dependency.
 
+## Candidate executable
+
+`LOCKS_TEST_CANDIDATE=<path>` makes `test/test.sh` and every Python suite that runs the CLI drive that executable instead of `bin/git-locks` ([#68](https://github.com/git-stunts/locks/issues/68)); `test/candidate.py` holds the one switch, and `test/test.sh` puts the candidate on `PATH` as `git-locks`. Unset or empty, every suite drives `bin/git-locks` exactly as before. Checks of the Bash script's own text, such as its generated header in `test/help-synopses.py` and the build comparison in `test/test.sh`, keep reading `bin/git-locks`.
+
+With a candidate, `test/input-contract.py` requires the contract outcome of every fixture, because the register rows describe the Bash reference only; fixture setup still runs `bin/git-locks`. A success fixture may instead get the Rust preview's `not available in this preview` usage error, with no store effect, while that command's port is pending; the run lists those fixtures. Every refused fixture without setup also runs with no `GIT_LOCKS_STORE` and a `GIT_LOCKS_HOME` that does not exist, which must still not exist afterwards. [Development](development.md#rust-preview-binary) shows how to build the preview for the Docker worker. Other suites expect a complete implementation and fail on commands the preview does not run yet.
+
 ## Test controls
 
 Tests that use a fixed clock, pause gates, or tracing must set

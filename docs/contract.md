@@ -19,7 +19,7 @@ The test fails when:
 
 The test also edits one parity fixture and one registered fixture in memory and checks that each edited copy fails with a message that starts with the fixture's ID.
 
-For a registered fixture the test runs only the Bash reference, so it checks the Bash outcome and that this outcome departs from the contract; the contract outcome of that fixture is executed by an implementation that meets it, which is the Rust preview's job ([#68](https://github.com/git-stunts/locks/issues/68)). For a fixture without a register row, the Bash run checks the contract outcome itself.
+For a registered fixture the Bash run checks the Bash outcome and that this outcome departs from the contract; the contract outcome of that fixture is executed by an implementation that meets it, the Rust preview ([#68](https://github.com/git-stunts/locks/issues/68)). For a fixture without a register row, the Bash run checks the contract outcome itself. With `LOCKS_TEST_CANDIDATE` naming another executable ([testing](testing.md#candidate-executable)), the test requires the contract outcome of every fixture from it.
 
 ## Synopses
 
