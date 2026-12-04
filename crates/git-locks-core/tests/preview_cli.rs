@@ -248,21 +248,9 @@ const ARGUMENT_ERRORS: &[(&[&str], &str)] = &[
     (&["schema", "--bogus"], "--bogus"),
 ];
 
-/// Valid invocations of every command whose port has not merged.
+/// Valid invocations of every command whose port has not merged. `claim`
+/// and `batch` are ported; `tests/preview_claim.rs` runs them.
 const UNPORTED: &[&[&str]] = &[
-    &[
-        "claim",
-        "--job",
-        "j",
-        "--holder",
-        "héloïse",
-        "--ttl",
-        "010",
-        "*.md",
-        "a?",
-        "src/",
-    ],
-    &["claim", "--job", "j", "--holder", "h", "--note", "-h", "p"],
     &[
         "release",
         "--job",
@@ -440,20 +428,6 @@ fn unported_commands_are_not_available_and_touch_nothing() {
         );
         assert_eq!(scratch.contents(), ["subject"], "{args:?}");
     }
-    let scratch = Scratch::new();
-    let home = scratch.home();
-    let batch = run(
-        Program::Preview,
-        &scratch,
-        &["batch"],
-        &[("GIT_LOCKS_HOME", &home)],
-        b"job: b\nholder: h\npaths:\nx\n",
-    );
-    assert!(
-        lines(&batch.stderr)[0].contains("batch is not available"),
-        "{batch:?}"
-    );
-    assert_eq!(scratch.contents(), ["subject"]);
 }
 
 #[test]

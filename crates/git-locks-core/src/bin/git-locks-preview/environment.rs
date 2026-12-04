@@ -50,7 +50,8 @@ impl Environment {
         &self.variables
     }
 
-    fn get(&self, name: &str) -> Option<OsString> {
+    /// The value of `name`; the last one when it is set more than once.
+    pub(crate) fn get(&self, name: &str) -> Option<OsString> {
         self.variables
             .iter()
             .rev()
