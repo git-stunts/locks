@@ -789,13 +789,16 @@ fn a_claim_fits_the_git_process_budget() {
         let path = format!("p{n}.md");
         fixture.reference(&["claim", "--job", &job, "--holder", "h", &path], NOW);
     }
-    for shape in [
+    for (number, shape) in [
         ["aX.md", "bX.md", "cX.md"],
         ["srcX/a.rs", "srcX/b.rs", "docsX/"],
-    ] {
+    ]
+    .iter()
+    .enumerate()
+    {
         let mut counts = Vec::new();
         for (program, tag) in [(Program::Reference, "r"), (Program::Preview, "p")] {
-            let job = format!("{tag}-{}", shape[0].replace('X', ""));
+            let job = format!("{tag}{number}");
             let paths: Vec<String> = shape.iter().map(|path| path.replace('X', tag)).collect();
             let mut args = vec!["claim", "--job", &job, "--holder", "h"];
             args.extend(paths.iter().map(String::as_str));
@@ -831,7 +834,7 @@ fn a_tmpdir_with_a_newline_still_hashes_paths() {
     assert!(output.stderr.is_empty(), "{output:?}");
     assert_eq!(
         masked(&output.stdout),
-        "{\"event\":\"claimed\",\"job\":\"new\",\"holder\":\"h\",\"claimed\":1000000,\"expires\":1014400,\"paths\":[\"src/a.md\",\"b.md\"],\"record\":\"*\",\"acquisition\":\"*\"}\n"
+        "{\"event\":\"claimed\",\"job\":\"new\",\"holder\":\"h\",\"claimed\":1000000,\"expires\":1014400,\"paths\":[\"b.md\",\"src/a.md\"],\"record\":\"*\",\"acquisition\":\"*\"}\n"
     );
     assert_eq!(
         fs::read_dir(&temp).expect("list TMPDIR").count(),

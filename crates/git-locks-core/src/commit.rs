@@ -21,6 +21,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::predicates::ancestors;
 use crate::retry::{Backoff, Clock, Random, RetryPolicy};
 use crate::{
     After, Backend, Edit, Plan, Publication, ReadError, Record, Snapshot, State, Store, decode,
@@ -153,6 +154,16 @@ pub trait Planner {
         hash: &dyn Fn(&[u8]) -> String,
     ) -> Result<Pass<Self::Value>, Self::Error>;
 
+    /// The path keys the writer's plans name, such as a claim's requested
+    /// paths. Each, with every prefix above it, is hashed in the one batch
+    /// that hashes the root's stored paths, so naming their `paths/` and
+    /// `dirs/` entries starts no Git process of its own. A key the plan does
+    /// not name costs nothing more; one this list misses is still hashed on
+    /// its own. The default names none.
+    fn paths(&self) -> Vec<String> {
+        Vec::new()
+    }
+
     /// Called at each [`Gate`]; does nothing unless the writer pauses there.
     fn gate(&mut self, _gate: Gate) {}
 
@@ -201,20 +212,25 @@ impl Hasher<'_> {
         self.failure.borrow_mut().take().map_or(Ok(()), Err)
     }
 
-    /// Hash every path a lock record of `state` lists and this hasher has not
-    /// seen, in one batch, as the snapshot validation's `hash_paths` does.
-    fn stored_paths(&self, state: &State) -> Result<(), ReadError> {
+    /// Hash every path a lock record of `state` lists, every one of
+    /// `requested` and every prefix above one of `requested` that this hasher
+    /// has not seen, in one batch, as the snapshot validation's `hash_paths`
+    /// does for the stored paths.
+    fn stored_paths(&self, state: &State, requested: &[String]) -> Result<(), ReadError> {
         let mut todo: Vec<&str> = Vec::new();
         {
             let known = self.known.borrow();
             let mut queued = BTreeSet::new();
-            for entry in &state.entries {
-                if let Record::Lock(lock) = &entry.record {
-                    for path in lock.paths() {
-                        if !known.contains_key(path.as_bytes()) && queued.insert(path.as_str()) {
-                            todo.push(path);
-                        }
-                    }
+            let stored = state.entries.iter().flat_map(|entry| match &entry.record {
+                Record::Lock(lock) => lock.paths(),
+                _ => &[],
+            });
+            let requested = requested
+                .iter()
+                .flat_map(|path| ancestors(path).chain(std::iter::once(path.as_str())));
+            for path in stored.map(String::as_str).chain(requested) {
+                if !known.contains_key(path.as_bytes()) && queued.insert(path) {
+                    todo.push(path);
                 }
             }
         }
@@ -268,12 +284,13 @@ pub fn commit<P: Planner>(
         failure: RefCell::new(None),
     };
     let hash = |bytes: &[u8]| hasher.hash(bytes);
+    let requested = planner.paths();
     let mut backoff = Backoff::new(policy, random, clock.now());
     loop {
         let snapshot = source.read_state().map_err(CommitError::Read)?;
         let now = planner.now().map_err(CommitError::Plan)?;
         let state = decode(&snapshot).map_err(CommitError::Read)?;
-        hasher.stored_paths(&state).map_err(CommitError::Read)?;
+        hasher.stored_paths(&state, &requested).map_err(CommitError::Read)?;
         let checked = validate_relations(&state, now, |path| hash(path.as_bytes()));
         hasher.check().map_err(CommitError::Read)?;
         checked.map_err(CommitError::Read)?;

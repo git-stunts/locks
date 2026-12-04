@@ -118,7 +118,9 @@ pub(crate) fn semaphore_request(text: &[u8]) -> Result<(String, u64), String> {
 /// A path operand in its lexical, repo-relative form, as `normalize_path`
 /// produces it: `./`, empty and `.` segments are dropped, a trailing `/` is
 /// kept as a prefix, glob characters are literal, and an absolute path or a
-/// `..` segment is refused. Every refusal names `<path>` and quotes the value.
+/// `..` segment is refused. Every refusal names `<path>` and quotes the value,
+/// except an operand with no segment left, which is `an empty path` as in
+/// the reference.
 pub(crate) fn path(text: &[u8]) -> Result<String, String> {
     let refuse = |why: &str| format!("<path> '{}'{why}", display(text));
     let Ok(value) = std::str::from_utf8(text) else {
@@ -139,7 +141,7 @@ pub(crate) fn path(text: &[u8]) -> Result<String, String> {
         }
     }
     if parts.is_empty() {
-        return Err(refuse(" is empty"));
+        return Err("an empty path".to_owned());
     }
     let prefix = if value.ends_with('/') { "/" } else { "" };
     Ok(format!("{}{prefix}", parts.join("/")))
@@ -253,7 +255,8 @@ mod tests {
             path(b"a/../b"),
             Err("<path> 'a/../b': no .. components".to_owned())
         );
-        assert_eq!(path(b"."), Err("<path> '.' is empty".to_owned()));
+        assert_eq!(path(b"."), Err("an empty path".to_owned()));
+        assert_eq!(path(b""), Err("an empty path".to_owned()));
         assert_eq!(
             path(b"a\nb"),
             Err("<path> 'a\nb' has a newline, which is not supported".to_owned())

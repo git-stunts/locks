@@ -94,7 +94,6 @@ pub use semaphore::{
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fmt;
-use std::os::unix::ffi::OsStringExt;
 use std::path::PathBuf;
 
 /// The one ref that holds a store's state authority.
@@ -258,9 +257,11 @@ impl Store {
 
     /// The object IDs of blobs holding exactly each of `paths`, in order, from
     /// one Git process, as `hash_paths` (`lib/035-path-hashes.sh`) computes
-    /// them: each path becomes a file in a private directory under the store
-    /// environment's `TMPDIR`, and `hash-object --no-filters --stdin-paths`
-    /// hashes them all. An empty list runs nothing.
+    /// them: each path becomes a file with a numeric name in a private
+    /// directory under the store environment's `TMPDIR`, and `hash-object
+    /// --no-filters --stdin-paths`, run in that directory, hashes them all by
+    /// those relative names, so any `TMPDIR` works, a newline in it included.
+    /// An empty list runs nothing.
     ///
     /// # Errors
     ///
@@ -281,21 +282,23 @@ impl Store {
             })?;
         let mut list = Vec::new();
         for (number, path) in paths.iter().enumerate() {
-            let file = scratch.0.join(number.to_string());
-            std::fs::write(&file, path.as_bytes())
+            let name = number.to_string();
+            std::fs::write(scratch.0.join(&name), path.as_bytes())
                 .map_err(|_| fail("cannot write temporary path-hashing input".to_owned()))?;
-            let name = file.into_os_string().into_vec();
-            if name.contains(&b'\n') {
-                return Err(fail(
-                    "temporary path-hashing storage has a newline in its path".to_owned(),
-                ));
-            }
-            list.extend_from_slice(&name);
+            list.extend_from_slice(name.as_bytes());
             list.push(b'\n');
         }
-        let runner = git::Runner::new(&self.git_dir, &self.environment);
+        // Git runs in the private directory, so the store must not be named
+        // relative to this process's directory.
+        let git_dir = std::path::absolute(&self.git_dir)
+            .map_err(|error| fail(format!("cannot resolve the store path: {error}")))?;
+        let runner = git::Runner::new(&git_dir, &self.environment);
         let output = runner
-            .run_with_input(&["hash-object", "--no-filters", "--stdin-paths"], list)
+            .run_with_input_in(
+                &scratch.0,
+                &["hash-object", "--no-filters", "--stdin-paths"],
+                list,
+            )
             .map_err(|error| fail(format!("cannot run git hash-object: {error}")))?;
         if !output.status.success() {
             return Err(fail(format!(

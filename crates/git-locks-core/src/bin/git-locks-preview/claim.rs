@@ -151,6 +151,15 @@ impl Planner for Writer<'_> {
         })
     }
 
+    /// Every requested path, so their `paths/` and `dirs/` entries are named
+    /// from the one batch that also hashes the stored paths.
+    fn paths(&self) -> Vec<String> {
+        self.claims
+            .iter()
+            .flat_map(|claim| claim.paths.iter().cloned())
+            .collect()
+    }
+
     fn gate(&mut self, gate: Gate) {
         let name = match gate {
             Gate::AfterRead => "GIT_LOCKS_PAUSE_AFTER_READ",

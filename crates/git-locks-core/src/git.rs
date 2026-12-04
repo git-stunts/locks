@@ -113,7 +113,25 @@ impl Runner {
     /// Run `git ARGS` with `input` on stdin, written concurrently with reading
     /// the output so that neither pipe can fill and stall the other.
     pub fn run_with_input(&self, args: &[&str], input: Vec<u8>) -> io::Result<Output> {
-        let mut child = self.command(args).stdin(Stdio::piped()).spawn()?;
+        Self::finish(self.command(args), input)
+    }
+
+    /// [`Self::run_with_input`] with `directory` as Git's working directory,
+    /// as `git -C <directory>` runs, so `input` may name files in it by
+    /// relative names. The store's `--git-dir` must then be absolute.
+    pub fn run_with_input_in(
+        &self,
+        directory: &Path,
+        args: &[&str],
+        input: Vec<u8>,
+    ) -> io::Result<Output> {
+        let mut command = self.command(args);
+        command.current_dir(directory);
+        Self::finish(command, input)
+    }
+
+    fn finish(mut command: Command, input: Vec<u8>) -> io::Result<Output> {
+        let mut child = command.stdin(Stdio::piped()).spawn()?;
         let mut stdin = child
             .stdin
             .take()
