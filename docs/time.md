@@ -43,7 +43,7 @@ Without that opt-in, any supplied override returns a `usage` error before store
 access. Omit the override to use the system clock; an empty value is an error.
 Use test mode only with an isolated test store. See [test controls](testing.md#test-controls).
 
-`GIT_LOCKS_CLOCK=<file>` is the moving test clock. It also requires `GIT_LOCKS_TEST_HOOKS=1`, uses the same decimal parser on the file's contents, and cannot be combined with `GIT_LOCKS_NOW`. It replaces the system clock for both lease time and wait time: the `--wait` deadline and its one-second retry interval are measured on the file's value, so a test decides when time passes. See [tests do not use wall clocks](testing.md#tests-do-not-use-wall-clocks).
+`GIT_LOCKS_CLOCK=<file>` is the Bash reference's moving test clock. It also requires `GIT_LOCKS_TEST_HOOKS=1`, uses the same decimal parser on the file's contents, and cannot be combined with `GIT_LOCKS_NOW`. It replaces the system clock for both lease time and wait time: the `--wait` deadline and its one-second retry interval are measured on the file's value, so a test decides when time passes. See [tests do not use wall clocks](testing.md#tests-do-not-use-wall-clocks).
 
 ## Renewal
 
@@ -66,15 +66,21 @@ still produce `missing`, exit 1. An explicitly empty or multiline guard is a
 usage error. The cooperating-worker example uses the guarded form.
 
 A renewal sets expiry to `now + ttl`, which may shorten the previous deadline.
-The snapshot's liveness check is not atomic with wall time and publication; a
+Manual renewal with `extend` stays the default and keeps this rule. The opt-in
+supervised renewal of `with --renew`, defined by the
+[reservation lifecycle decision](decisions/reservation-lifecycle.md#opt-in-renewal-with---renew)
+for the Rust preview, never shortens a lease. The Bash reference has no renewal
+mode. The snapshot's liveness check is not atomic with wall time and publication; a
 process can pause after planning. Git's root comparison detects competing data
 changes, not the passage of time. It does not fence a command's filesystem writes.
 
 ## Waiting
 
-`--wait 08` means eight seconds; `--wait 010` means ten. Zero allows one attempt. Each wait window uses the system wall clock, or with test hooks the `GIT_LOCKS_CLOCK` file, whose backward step is a `clock` error before the next attempt. A wrapper waits for all requested resources together. Invalid samples, failed clock reads, and a detected backward step while retrying return a `clock` error. The wrapper ends the wait when it observes the deadline after a refusal. A sleep or an in-flight retry can cross that deadline. The wrapper publishes its paths and all requested semaphore claims together, so a failed wait leaves no partial reservations. [Deadline tracking](https://github.com/git-stunts/locks/issues/151)
+`--wait 08` means eight seconds; `--wait 010` means ten. Zero allows one admission pass: after a lost root comparison it plans again at once, up to 200 publication attempts, and it never sleeps for a held resource. Each wait window uses the system wall clock, or with test hooks the `GIT_LOCKS_CLOCK` file, whose backward step is a `clock` error before the next attempt. A wrapper waits for all requested resources together. Invalid samples, failed clock reads, and a detected backward step while retrying return a `clock` error. The wrapper ends the wait when it observes the deadline after a refusal. A sleep or an in-flight retry can cross that deadline: after the one-second pause the Bash reference starts another pass without checking the deadline again. The wrapper publishes its paths and all requested semaphore claims together, so a failed wait leaves no partial reservations.
 
-This does not make lease time monotonic across processes, recheck the clock
+The [reservation lifecycle decision](decisions/reservation-lifecycle.md#admission) sets the admission bound for every implementation: after the first pass, no pause targets an instant later than the deadline, though a clock step can still carry the clock past it during the pause, and no pass or replan starts in a later second, and every Git call has a 10-second budget. The Bash reference does not meet that bound yet. A pass can start after the deadline when the clock passes it during the pause, a pass that starts before the deadline can replan past it, and no Git call has a time limit, so a stalled Git call can hold admission indefinitely; [#151](https://github.com/git-stunts/locks/issues/151) closes these gaps. The Bash wait stays on the wall clock, so a forward clock step ends it early. The Rust preview makes the same whole-second decisions on the same waiting clock, adds a monotonic backstop that ends a wait `N + 1` seconds after it started, and measures its other deadlines on monotonic elapsed time; leases stay on the wall clock.
+
+The Bash reference's waiting does not make lease time monotonic across processes, recheck the clock
 atomically with a Git ref update, renew a running command, or fence filesystem
 writes. Those are separate lifetime obligations. The clock can advance while
 planning, Git is publishing, or the scheduler has paused a process.
