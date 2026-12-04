@@ -174,7 +174,7 @@ The tables summarize syntax; the sections above explain lifetime and identity co
 | `release --job <id> [--record <oid>] [--acquisition <id>] [--job <id>...]` | Release jobs and descendants. Conditions apply to the preceding job; both must match if both are supplied. |
 | `batch < records` | Acquire the input records together, or none. |
 | `with --job <id> --holder <name> [--ttl <s>] [--wait <s>] [--sem <name[*count]>]... [--parent <id>] [--note <text>] [<path>...] -- <command>...` | Acquire, run, and attempt release. See the wrapper syntax above. |
-| `sweep` | Remove expired reservations. |
+| `sweep` | Remove expired path reservations and their descendants. Expired semaphore slots stay until a later `sem acquire` or `sem release` on that semaphore evicts them. |
 | `store` | Report the resolved store location. |
 | `doctor` | Check one snapshot without repair. Report findings and the inspected basis. |
 | `migrate --offline` | Import legacy state after all old clients stop. See the [upgrade procedure](state-protocol.md#upgrade). |
@@ -187,6 +187,8 @@ The tables summarize syntax; the sections above explain lifetime and identity co
 | `sem release <name> --job <id> [--record <oid>] [--acquisition <id>]` | Release a slot, subject to the supplied identity conditions. |
 | `sem show <name>`, `sem list` | Report capacity and live slots. |
 | `sem delete <name>` | Delete a semaphore with no live slots. |
+
+Each of `sem create`, `acquire`, `release`, `show` and `delete` accepts only the options its row lists. Any other of the `sem` options (`--job`, `--holder`, `--ttl`, `--wait`, `--capacity`, `--record`, `--acquisition`), such as `--ttl` on `sem create` or `--holder` on `sem release`, is a usage error: exit 2 and one error line naming the option, before the semaphore is read or any reservation is written. An unrecognized option, or any argument to `sem list`, prints the general usage object and exits 2.
 
 ## Output and errors
 

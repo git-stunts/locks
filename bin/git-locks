@@ -47,14 +47,23 @@
 #
 # Exit codes: 0 done (or free), 1 refused / held, 2 usage or a store error.
 # Test controls require the explicit opt-in GIT_LOCKS_TEST_HOOKS=1.
-# GIT_LOCKS_NOW=<epoch seconds> fixes the clock (tests).
+# GIT_LOCKS_NOW=<epoch seconds> fixes the lease clock (tests).
+# GIT_LOCKS_CLOCK=<file> is a clock the test moves: every time read uses the
+# file's decimal epoch, and every wait (--wait retries and deadlines) waits for
+# the file to reach the next instant, which it first writes to <file>.ready when
+# that is a FIFO. It excludes GIT_LOCKS_NOW.
 # GIT_LOCKS_PAUSE_BEFORE_COMMIT=<file> makes every transaction wait for that
 # file to exist before committing; GIT_LOCKS_PAUSE_AFTER_READ=<file> makes
-# every store read wait after loading; GIT_LOCKS_TRACE=<file> appends one line
-# per store read. Tests force interleavings and count reads with them.
+# every store read wait after loading. Each gate pass first writes <file>.ready,
+# one line when the test made it a FIFO (blocking until the test reads it);
+# a FIFO gate then waits for its release with no cap, otherwise up to 30 s.
+# GIT_LOCKS_TRACE=<file> appends one line per store read. Tests force
+# interleavings and count reads with them.
 set -uo pipefail
-if ((BASH_VERSINFO[0] < 4)); then
-  printf 'git-locks: needs bash 4 or newer (associative arrays); this is %s\n' "${BASH_VERSION}" >&2
+if ((BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4))); then
+  # Older Bash treats empty arrays as unset under nounset. Reject before any
+  # store access; the fixed JSON line does not need the later Bash 4.4 helpers.
+  printf '%s\n' '{"event":"error","reason":"usage","detail":"Bash 4.4 or newer is required"}' >&2
   exit 2
 fi
 export LC_ALL=C # string offsets below are byte offsets: cat-file --batch sizes are bytes
@@ -135,9 +144,13 @@ output:  JSON Lines, always: one object per result on stdout, written as each re
 store:   GIT_LOCKS_STORE=<path|self>, else `git config locks.store`,
          else ${GIT_LOCKS_HOME:-~/.git-stunts}/locks/<main repo path>
          Relative paths use the shared main-repository anchor, not the current subdirectory.
-tests:   GIT_LOCKS_TEST_HOOKS=1 enables GIT_LOCKS_NOW, GIT_LOCKS_TRACE, and GIT_LOCKS_PAUSE_*.
+tests:   GIT_LOCKS_TEST_HOOKS=1 enables GIT_LOCKS_NOW, GIT_LOCKS_CLOCK, GIT_LOCKS_TRACE, and GIT_LOCKS_PAUSE_*.
          Test controls without this opt-in are errors; use only with isolated test stores.
+         A GIT_LOCKS_PAUSE_* gate writes one line to <file>.ready when that is a FIFO.
 clock:   GIT_LOCKS_NOW=<nonnegative decimal epoch> (test mode only; empty is invalid)
+         GIT_LOCKS_CLOCK=<file holding a decimal epoch> (test mode only; excludes GIT_LOCKS_NOW):
+         every time read uses the file; waits wait for it to advance and announce the instant
+         they wait for on <file>.ready when that is a FIFO
 numbers: decimal digits only, at most 9223372036854775807; TTL is positive,
          wait may be zero; expiry and wait-deadline sums must fit the same range
 exit:    0 done or free, 1 refused or held, 2 usage or a store error
@@ -353,14 +366,47 @@ expiry_v() { # VAR canonical-now canonical-ttl: fail before writing an invalid r
 
 test_hooks_enabled() { [[ "${GIT_LOCKS_TEST_HOOKS:-}" == 1 ]]; }
 
+test_clock_enabled() { test_hooks_enabled && [[ -n "${GIT_LOCKS_CLOCK+x}" ]]; } # time is the clock file's value
+
 validate_test_hooks() {
-  if ! test_hooks_enabled && [[ -n "${GIT_LOCKS_NOW+x}${GIT_LOCKS_TRACE+x}${GIT_LOCKS_PAUSE_AFTER_READ+x}${GIT_LOCKS_PAUSE_BEFORE_COMMIT+x}" ]]; then
+  if ! test_hooks_enabled && [[ -n "${GIT_LOCKS_NOW+x}${GIT_LOCKS_CLOCK+x}${GIT_LOCKS_TRACE+x}${GIT_LOCKS_PAUSE_AFTER_READ+x}${GIT_LOCKS_PAUSE_BEFORE_COMMIT+x}" ]]; then
     fail 'test controls require GIT_LOCKS_TEST_HOOKS=1; unset them for normal use' 2
   fi
 }
 # ---------------------------------------------------------------- time, refs, records
 
-system_now_v() { # VAR: one validated system-clock sample; errors return to the caller for cleanup
+CLOCK_PROBLEM='' # why the test clock file could not be read
+
+clock_file_v() { # VAR: the test clock file's epoch; 1 with CLOCK_PROBLEM set when it is unreadable or not one decimal epoch
+  local _cf_text=''
+  if [[ ! -f "${GIT_LOCKS_CLOCK}" || ! -r "${GIT_LOCKS_CLOCK}" ]]; then
+    CLOCK_PROBLEM="GIT_LOCKS_CLOCK must name a readable regular file: '${GIT_LOCKS_CLOCK}'"
+    return 1
+  fi
+  # One read of the whole file: tests replace it by rename, so a read never sees a partial write.
+  # read stops at a NUL and then succeeds; a NUL-free file ends at EOF, which read reports as 1.
+  if ! { IFS= read -r -d '' _cf_text <"${GIT_LOCKS_CLOCK}"; } 2>/dev/null \
+    && decimal_uint "$1" "${_cf_text%$'\n'}"; then
+    return 0
+  fi
+  CLOCK_PROBLEM='GIT_LOCKS_CLOCK must hold one decimal epoch from 0 through 9223372036854775807'
+  return 1
+}
+
+clock_backwards() { # the wait clock moved backwards between samples: a clock error naming that clock
+  if test_clock_enabled; then
+    clock_error 'test clock moved backwards while waiting'
+  else
+    clock_error 'system clock moved backwards while waiting'
+  fi
+}
+
+system_now_v() { # VAR: one validated sample of the wait clock (the system clock, or the test clock file); errors return to the caller for cleanup
+  if test_clock_enabled; then
+    clock_file_v "$1" && return 0
+    clock_error "${CLOCK_PROBLEM}"
+    return 2
+  fi
   local _sn_clock
   _sn_clock="$(date +%s 2>&1)" || {
     clock_error "could not read the system clock: ${_sn_clock}"
@@ -372,7 +418,31 @@ system_now_v() { # VAR: one validated system-clock sample; errors return to the 
   }
 }
 
-now_v() { # VAR: one validated clock value per snapshot; replanning refreshes it
+clock_pause() { # seconds: let that many seconds pass on the wait clock; 2 on a clock error
+  test_clock_enabled || {
+    sleep "$1"
+    return 0
+  }
+  # Test clock: announce the instant we wait for on <clock>.ready when the test made it a FIFO
+  # (the write blocks until the test reads it), then re-read the file until it reaches that
+  # instant. A clock moved backwards is a clock error here, before the caller attempts again.
+  local _cp_start _cp_now _cp_target
+  system_now_v _cp_start || return 2
+  time_sum_v _cp_target "${_cp_start}" "$1" || _cp_target="${INTEGER_MAX}"
+  [[ ! -p "${GIT_LOCKS_CLOCK}.ready" ]] || printf '%s\n' "${_cp_target}" >"${GIT_LOCKS_CLOCK}.ready"
+  while ((${W_SIGNAL:-0} == 0)); do # a wrapper's INT or TERM ends the pause as it ends sleep
+    system_now_v _cp_now || return 2
+    if ((_cp_now < _cp_start)); then
+      clock_backwards
+      return 2
+    fi
+    ((_cp_now < _cp_target)) || return 0
+    sleep 0.01 # a product-side poll of the file: the test, not this interval, decides when time passes
+  done
+  return 0
+}
+
+now_v() { # VAR: one validated clock value per snapshot (GIT_LOCKS_NOW, else the wait clock); replanning refreshes it
   if [[ -z "${NOW_CACHED}" ]]; then
     if test_hooks_enabled && [[ -n "${GIT_LOCKS_NOW+x}" ]]; then
       NOW_CACHED="${GIT_LOCKS_NOW}"
@@ -907,11 +977,20 @@ snapshot() {
   test_gate "${GIT_LOCKS_PAUSE_AFTER_READ:-}" # tests force an interleaving between a read and what follows it
 }
 
-test_gate() { # file-or-empty: when set, say so in <file>.ready and wait here until the file exists (at most 30 s); tests only
+test_gate() { # file-or-empty: when set, say so in <file>.ready and wait here until the file exists; tests only
   test_hooks_enabled && [[ -n "$1" ]] || return 0
-  : >"$1.ready" # the test waits for this before racing us: a sleep would let the racer win before we had read and planned
-  local waited=0
-  until [[ -e "$1" ]] || ((waited >= 600)); do
+  # The test waits for this before racing us: a sleep would let the racer win before we had read and planned.
+  # A FIFO the test made gets one line per pass, and the write blocks until the test reads it; the gate then
+  # waits for its release with no real-time cap (the test, or its suite's job limit, ends the wait).
+  # Otherwise the marker is a file the test must poll for, and the gate gives up after 30 s.
+  local waited=0 cap=600
+  if [[ -p "$1.ready" ]]; then
+    printf 'ready\n' >"$1.ready"
+    cap=-1
+  else
+    : >"$1.ready"
+  fi
+  until [[ -e "$1" ]] || ((cap >= 0 && waited >= cap)); do
     sleep 0.05
     waited=$((waited + 1))
   done
@@ -2393,7 +2472,7 @@ cmd_sweep() {
 
 sem_acquire_with_wait() { # wait-seconds errfile -> 0 acquired (ACQUIRED_LINE set)
   local wait="$1" errfile="$2" out rc clock deadline previous
-  system_now_v clock || return 2 # waiting uses real wall time, independent of the lease-clock override
+  system_now_v clock || return 2 # the wait clock (real time, or GIT_LOCKS_CLOCK), independent of GIT_LOCKS_NOW
   time_sum_v deadline "${clock}" "${wait}" || {
     path_error "--wait exceeds the available deadline range ($((INTEGER_MAX - clock)) seconds at this clock)"
     return 2
@@ -2413,7 +2492,7 @@ sem_acquire_with_wait() { # wait-seconds errfile -> 0 acquired (ACQUIRED_LINE se
     fi
     system_now_v clock || return 2
     if ((clock < previous)); then
-      clock_error 'system clock moved backwards while waiting'
+      clock_backwards
       return 2
     fi
     previous="${clock}"
@@ -2421,7 +2500,7 @@ sem_acquire_with_wait() { # wait-seconds errfile -> 0 acquired (ACQUIRED_LINE se
       cat "${errfile}" >&2
       return "${rc}"
     fi
-    sleep 1
+    clock_pause 1 || return 2
   done
 }
 
@@ -2757,7 +2836,7 @@ with_wait() { # wait-seconds errfile -> complete admission or refusal, never a p
     fi
     system_now_v clock || return 2
     if ((clock < previous)); then
-      clock_error 'system clock moved backwards while waiting'
+      clock_backwards
       return 2
     fi
     previous="${clock}"
@@ -2765,7 +2844,7 @@ with_wait() { # wait-seconds errfile -> complete admission or refusal, never a p
       cat "$2" >&2
       return "${rc}"
     fi
-    sleep 1
+    clock_pause 1 || return 2
   done
   return "${W_SIGNAL}"
 }
@@ -3197,6 +3276,21 @@ cmd_sem() {
   shift
   valid_job "${name}" || fail "semaphore name '${name}' must match [A-Za-z0-9][A-Za-z0-9._-]*" 2
   while (($# > 0)); do
+    # Per-verb allowlist, from each sem synopsis in sub_usage_text: a verb refuses any option it would otherwise
+    # parse and ignore, before the semaphore is read or any ref is written (store discovery and the
+    # snapshot happen first, as for every subcommand usage error).
+    case "${verb} $1" in
+      'create --capacity' | 'acquire --job' | 'acquire --holder' | 'acquire --ttl' | 'acquire --wait') ;;
+      'release --job' | 'release --record' | 'release --acquisition') ;;
+      'acquire --record' | 'acquire --acquisition')
+        # Release-only guards: an acquire that parsed and ignored them would refresh a slot the caller may no longer own.
+        fail "$1 is a release guard; sem acquire does not accept it" 2
+        ;;
+      *' --job' | *' --holder' | *' --ttl' | *' --wait' | *' --capacity' | *' --record' | *' --acquisition')
+        fail "sem ${verb} does not accept $1" 2
+        ;;
+      *) ;;
+    esac
     case "$1" in
       --job)
         [[ $# -ge 2 ]] || usage
@@ -3223,10 +3317,6 @@ cmd_sem() {
         capacity="$2"
         shift 2
         ;;
-      --record | --acquisition)
-        # Release-only guards: an acquire that parsed and ignored them would refresh a slot the caller may no longer own.
-        [[ "${verb}" != acquire ]] || fail "$1 is a release guard; sem acquire does not accept it" 2
-        ;;&
       --record)
         [[ $# -ge 2 ]] || usage
         valid_oid "$2" || fail '--record is an object id' 2
@@ -3634,7 +3724,7 @@ cmd_store() {
 
 main() {
   (($# > 0)) || usage
-  local cmd="$1" a line no_init=0
+  local cmd="$1" a line no_init=0 clock
   shift
   case "${cmd}" in
     help | --help | -h)
@@ -3670,6 +3760,10 @@ main() {
   fi
   [[ "${cmd}" == doctor ]] && DIAGNOSTIC_READ=1
   validate_test_hooks # fail before store discovery, initialization, or instrumentation writes
+  if [[ -n "${GIT_LOCKS_CLOCK+x}" ]]; then
+    [[ -z "${GIT_LOCKS_NOW+x}" ]] || fail 'GIT_LOCKS_CLOCK and GIT_LOCKS_NOW are mutually exclusive; set one test clock' 2
+    clock_file_v clock || fail "${CLOCK_PROBLEM}" 2
+  fi
   if [[ -n "${GIT_LOCKS_NOW+x}" ]]; then
     decimal_uint GIT_LOCKS_NOW "${GIT_LOCKS_NOW}" || fail 'GIT_LOCKS_NOW must be a decimal epoch from 0 through 9223372036854775807' 2
   fi

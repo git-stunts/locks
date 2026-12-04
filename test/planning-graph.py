@@ -89,9 +89,12 @@ with tempfile.TemporaryDirectory(prefix='roadmap-fixture-') as temporary:
             module.ROOT = ROOT
             path.write_bytes(original)
     card = fixture / 'docs/tasks/GL-001.md'
-    dependency = tasks[0]['dependencies'][0]
+    # Prerequisite mutations need a card that declares a dependency; GL-001 has none.
+    dependent = next(task for task in tasks if task['dependencies'])
+    dependent_card = fixture / 'docs/tasks' / (dependent['id'] + '.md')
+    dependency = dependent['dependencies'][0]
     reason_line = '[' + dependency['id'] + '](' + dependency['id'] + '.md): ' + dependency['reason']
-    mutation('reason copied outside Prerequisites', card,
+    mutation('reason copied outside Prerequisites', dependent_card,
              lambda text: text.replace(reason_line, reason_line.split(': ')[0] + ': stale reason')
              .replace('## 4. Scope', '## 4. Scope\n\n' + reason_line), 'frontmatter and prerequisite text disagree')
     mutation('prefix hash drift', card, lambda text: text.replace(tasks[0]['prompt_prefix_sha256'], '0' * 64, 1), 'wrong prompt prefix hash')
@@ -99,7 +102,7 @@ with tempfile.TemporaryDirectory(prefix='roadmap-fixture-') as temporary:
     mutation('issue coverage drift', fixture / 'docs/planning/inventory.json',
              lambda text: json.dumps(dict(json.loads(text), issue_coverage={})), 'task missing from issue map')
     mutation('missing source', card, lambda text: re.sub(r'^sources: .*$', 'sources: ["absent-source"]', text, flags=re.M), 'source path missing')
-    mutation('missing prerequisite prose', card, lambda text: text.replace(reason_line, 'omitted'), 'extra or missing prerequisite in prose')
+    mutation('missing prerequisite prose', dependent_card, lambda text: text.replace(reason_line, 'omitted'), 'extra or missing prerequisite in prose')
     mutation('unknown gate phase', fixture / 'docs/planning/inventory.json',
              lambda text: text.replace('"before-action"', '"unknown"', 1), 'unknown gate phase')
     mutation('gate phase prose drift', card,
