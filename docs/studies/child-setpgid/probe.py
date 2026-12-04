@@ -16,6 +16,7 @@ from pathlib import Path
 import platform
 import pty
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -202,7 +203,10 @@ def interactive(run, condition):
         if condition == 'background then fg':
             line += ' &'
         term.send(line + '\n')
-        term.expect(rb'COMMAND-READY')
+        if condition == 'background then fg':
+            term.expect(PROMPT)  # the shell prompts at once for a background job
+        if term.expect(rb'COMMAND-READY|' + PROMPT).group(0) != b'COMMAND-READY':
+            raise AssertionError('the shell prompted again before the command started')
         rows = snap('command ready')
         if condition.startswith('interrupt'):
             term.send('\x03')
@@ -348,9 +352,16 @@ def main():
     args = parser.parse_args()
     executable = os.path.abspath(args.executable)
     header = describe(executable)
+    # `git locks` runs the first `git-locks` on PATH; the probe puts the executable's directory first.
+    resolved = shutil.which('git-locks', path=str(Path(executable).parent) + os.pathsep + os.environ['PATH'])
+    header['git_locks_on_path'] = resolved
     print(json.dumps(header), flush=True)
     results = []
     for condition in args.conditions or list(CONDITIONS):
+        if condition.endswith('via git') and (resolved is None or os.path.realpath(resolved) != os.path.realpath(executable)):
+            results.append({'condition': condition, 'skipped': 'git locks would not run this executable; name it git-locks'})
+            print(condition, 'skipped: git locks would not run this executable', flush=True)
+            continue
         for attempt in range(args.repeat):
             with tempfile.TemporaryDirectory(prefix='locks-139-') as tmp:
                 base = Path(tmp).resolve()
