@@ -4,6 +4,8 @@ All notable changes to this project are recorded here. The format follows Keep a
 
 ## [Unreleased]
 
+- Tighten `test/git-compatibility.py`: below the Git floor, each scenario must fail on the store read with the `--no-recurse` refusal; a fixture or validation error no longer counts as evidence of the floor.
+
 ### Added
 
 - Record the lock store's storage lifecycle contract in `docs/decisions/storage-lifecycle.md`: retention, pruning maintenance only with every client stopped, the process-crash durability model, format identification and rollback, and a testable growth bound (#69). Link it from the README, `docs/design-options.md`, and `docs/state-protocol.md`. This withdraws the earlier advice to rely on Git's normal retention grace when maintaining an active store: run pruning maintenance only with every client stopped, and give a `self`-mode project whose maintenance may prune a dedicated store.
