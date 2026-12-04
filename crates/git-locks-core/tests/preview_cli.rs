@@ -250,7 +250,8 @@ const ARGUMENT_ERRORS: &[(&[&str], &str)] = &[
 
 /// Valid invocations of every command whose port has not merged. `claim`
 /// and `batch` are ported; `tests/preview_claim.rs` runs them, and
-/// `tests/preview_lifecycle.rs` runs `extend`, `release` and `sweep`.
+/// `tests/preview_lifecycle.rs` runs `extend`, `release` and `sweep`;
+/// `tests/preview_doctor.rs` runs `doctor`.
 const UNPORTED: &[&[&str]] = &[
     &["check", "--", "-p"],
     &["list", "--no-init"],
@@ -260,7 +261,6 @@ const UNPORTED: &[&[&str]] = &[
         "with", "--job", "w", "--holder", "h", "--wait", "0", "--sem", "s*2", "p", "--", "sh",
         "-c", "exit 0", "--help",
     ],
-    &["doctor"],
     &["migrate", "--offline"],
 ];
 

@@ -25,8 +25,10 @@
 //! ([`plan_admission`], [`admit`], [`reverify`], [`release`]) admits every
 //! requested path and semaphore slot of one acquisition together, returns an
 //! [`Owned`] handle only after reverifying every member, and releases the
-//! still-owned members guarded by the acquisition. Nothing in
-//! `bin/git-locks` calls it.
+//! still-owned members guarded by the acquisition. Its [`diagnose`] reports
+//! `doctor`'s structural findings for one snapshot, decoding each entry on
+//! its own and evaluating every relationship through
+//! [`diagnose_relations`]. Nothing in `bin/git-locks` calls it.
 
 mod acquire;
 mod admission;
@@ -34,6 +36,7 @@ mod batch;
 mod claim;
 mod commit;
 mod decode;
+mod doctor;
 mod git;
 mod lifecycle;
 mod plan;
@@ -69,6 +72,7 @@ pub use decode::{
     RecordProblem, SEMAPHORE_SCHEMA, SLOT_COUNT_MAX, SLOT_SCHEMA, SemaphoreMeta, SlotRecord, State,
     StateEntry, WEIGHTED_SLOT_SCHEMA, decode,
 };
+pub use doctor::{DOCTOR_CHECKS, Finding, HookPolicy, diagnose};
 pub use lifecycle::{
     ExtendDecision, ExtendPlanned, ExtendRequest, LifecycleError, ReleaseDecision, ReleasePlanned,
     ReleaseRequest, RenewalRefusal, SweepPlanned, Swept, plan_extend, plan_release, plan_sweep,

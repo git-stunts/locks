@@ -86,7 +86,8 @@ check    who holds each path, with the seconds left; exit 1 if any is held. A pa
 list     every lock, live or expired, with its paths and the seconds left;
          --no-init reports a missing store with exit 1 and creates nothing
 sweep    delete expired locks, each with its descendants
-store    print the store this directory resolves to
+store    print the store this directory resolves to; --objects adds its loose, packed and unreachable
+         object counts and its size in KiB
 show     one lock in full; exit 1 if there is none
 ttl      the seconds a lock has left; exit 1 if there is none
 extend   move a live lock's expiry to now + ttl, keeping its paths and family; expired locks are refused.
@@ -112,6 +113,10 @@ recover  offline repair of damage that grants nothing: expired malformed records
          lock files and written objects, but publishes no root.
          Stop every client first; --offline asserts it. Before writing, it copies the store to the new
          --backup directory, verifies the copy and writes <dir>.receipt.json; exit 0 repaired or clean
+gc       offline maintenance of a dedicated store (docs/decisions/storage-lifecycle.md): retire the dirs/
+         entries that alone keep a record, then git gc --prune=now. Stop every client first; --offline
+         asserts it. Refuses self mode, a lock file, an unreadable or unhealthy store, and too little free
+         space before any write; prints the object counts before and after
 
 output:  JSON Lines, always: one object per result on stdout, written as each result is known;
          refusals and errors are objects on stderr; help is a usage object; schema is the schema on one
@@ -164,7 +169,7 @@ sub_usage_text() {
     check) printf 'usage: git locks check <path>...\n' ;;
     list) printf 'usage: git locks list [--no-init]\n' ;;
     sweep) printf 'usage: git locks sweep\n' ;;
-    store) printf 'usage: git locks store\n' ;;
+    store) printf 'usage: git locks store [--objects]\n' ;;
     show) printf 'usage: git locks show --job <id>\n' ;;
     ttl) printf 'usage: git locks ttl --job <id>\n' ;;
     extend) printf 'usage: git locks extend --job <id> --ttl <seconds> [--acquisition <id>]\n' ;;
@@ -172,6 +177,7 @@ sub_usage_text() {
     doctor) printf 'usage: git locks doctor\n' ;;
     migrate) printf 'usage: git locks migrate --offline\n' ;;
     recover) printf 'usage: git locks recover --offline --backup <dir>\n' ;;
+    gc) printf 'usage: git locks gc --offline\n' ;;
     sem) printf 'usage: git locks sem create <name> --capacity <n> | acquire <name> --job <id> --holder <name> [--ttl <s>] [--wait <s>] | release <name> --job <id> [--record <oid>] [--acquisition <id>] | show <name> | list | delete <name>\n' ;;
     version) printf 'usage: git locks version\n' ;;
     schema) printf 'usage: git locks schema\n' ;;
