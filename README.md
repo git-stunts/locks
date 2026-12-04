@@ -7,7 +7,7 @@ tags: [git, locking, bash, concurrency, jsonl]
 draft: false
 status: published
 project: git-stunts/locks
-version: 0.7.0
+version: 0.9.0
 ---
 ```
      ▄▄▄▄▄▄▄    ▄▄▄▄▄▄    ▄▄▄▄▄▄▄▄▄▄         ▄▄▄▄▄▄            ▄▄▄▄▄▄           ▄▄▄▄▄▄ ▄▄▄▄▄▄   ▄▄▄▄▄▄      ▄▄▄▄▄▄▄▄▄▄
@@ -61,8 +61,24 @@ A trailing `/` reserves a directory prefix.
 `--wait 10` waits up to ten seconds for the locks.
 Without `--wait`, a conflict returns immediately.
 
+`git locks list --no-init` reads the same selected store as acquisition without
+creating it. An absent store produces a `store-missing` event on stderr and exits
+1. An existing empty store exits 0 with no lease lines. Invalid or inaccessible
+stores exit 2.
+
+`with` can acquire several semaphores and the path holds in one operation.
+Use `--sem NAME` for one slot, or `--sem 'NAME*COUNT'` for a count from one
+through 4,294,967,295. Supply each name once. Capacity refusal publishes no
+reservations and leaves the command unstarted.
+
+Weighted slots use the `git-locks-slot/2` record format. Upgrade every
+client that accesses a shared store before using weighted slots. A client
+that reads only the old one-slot format rejects a weighted record instead
+of counting it as one slot.
+
 **TTL is the reservation lifetime, in seconds.** `with` does not renew automatically or stop the command at expiry.
-Keep work within its TTL, or use [guarded renewal](docs/time.md#renewal).
+Keep work that holds semaphore slots within its TTL. Path reservations can use
+[acquisition-guarded renewal](docs/time.md#renewal).
 `check` only reports state; it does not grant a lock.
 
 Workers must use the same store and path names.
@@ -103,10 +119,13 @@ See the [Git object layout and two-worker example](docs/state-protocol.md) for t
 
 ## Documentation
 
-- [Commands, paths, output, and examples](docs/usage.md)
+- [Roadmap and executable task plans](ROADMAP.md)
+
+- [Commands, release guards, paths, output, and examples](docs/usage.md)
 - [Wrapper lifetime and failure handling](docs/wrapper-lifetime.md)
 - [Store setup](docs/store-initialization.md), [trust](docs/store-trust.md), and [recovery](docs/state-integrity.md)
 - [State protocol and offline upgrade](docs/state-protocol.md)
+- [Git-backed design options: libraries, indexing, notifications, and fencing](docs/design-options.md)
 - [Development and releases](docs/development.md), [test isolation](docs/testing.md), and [changelog](CHANGELOG.md)
 
 ## License

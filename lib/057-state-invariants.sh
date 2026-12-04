@@ -31,7 +31,7 @@ check_path_overlaps() { # callback now job...; malformed records are diagnosed s
 }
 
 validate_relations() {
-  local ref oid job paths p parent poid name rest at cur
+  local ref oid job paths p parent poid name rest at cur count
   local jobs=() all_paths=() chain=()
   local -A expected=() parents=() finished=() visiting=() semaphore_names=() live_counts=()
   now_v at
@@ -56,7 +56,10 @@ validate_relations() {
         name="${rest%%/*}"
         semaphore_names["${name}"]=1
         if [[ "${rest#*/}" == slots/* ]] && ((${R_FIELD["${oid} expires"]} > at)); then
-          live_counts["${name}"]=$((${live_counts[${name}]:-0} + 1))
+          count="${R_FIELD["${oid} count"]:-1}"
+          ((${live_counts[${name}]:-0} <= INTEGER_MAX - count)) \
+            || store_error "semaphore ${name}: live slot count overflows"
+          live_counts["${name}"]=$((${live_counts[${name}]:-0} + count))
         fi
         ;;
       *) ;;

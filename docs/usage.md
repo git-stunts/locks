@@ -19,7 +19,7 @@ Run commands from the subject repository's root. Path keys are lexical, repo-rel
 Paths must be valid UTF-8. They can contain spaces but cannot contain newlines. Case, Unicode composition, symlinks, and hard links do not normalize to one key.
 All workers must agree on names, even when two names address the same file.
 
-Holder names, notes, acquisition guards, batch input, and the selected store pathname must also be valid UTF-8. Malformed text is refused with exit 2 before any reservation is published. Existing authority records with malformed UTF-8 block ordinary operations; `doctor` reports the invalid records without changing them. Error output replaces each invalid diagnostic byte with U+FFFD, so external errors still form valid JSON. Reservation keys are never repaired or replaced. A wrapped program keeps control of its own arguments and output.
+Holder names, notes, acquisition guards, batch input, and the selected store pathname must also be valid UTF-8. Malformed text is refused with exit 2 before any reservation is published. Existing authority records with malformed UTF-8 block ordinary operations; `doctor` reports the invalid records without changing them. It reports a stray path index only when the owning record can be decoded; an unreadable path list is not evidence of a stray entry. Error output replaces each invalid diagnostic byte with U+FFFD, so external errors still form valid JSON. Reservation keys are never repaired or replaced. A wrapped program keeps control of its own arguments and output.
 
 Batch input must not contain NUL bytes. A bad batch fails with exit 2 before any reservation is written. Stored records with NUL bytes block all state reads, including `doctor`, with a structured `store-read` error. The CLI never removes NUL bytes to make a record valid. Wrapped programs retain control of their binary input and output.
 
@@ -64,21 +64,27 @@ An acquisition expires when the current time reaches `expires`.
 `extend` refuses an expired or replaced acquisition. It sets expiry to the current time plus TTL, which can shorten an existing deadline.
 Without `--acquisition`, renewal addresses whichever live reservation currently has that job name.
 `release --record` requires one exact version and can become stale after renewal.
+An explicit `--acquisition` must be a nonempty UTF-8 line. Empty or multiline guards return exit 2 without releasing any jobs or semaphore slots.
+For path and semaphore releases, every supplied guard must match its own field, in either option order.
+`--record` compares the current record OID. `--acquisition` compares the acquisition identifier; a record OID cannot substitute for it.
+A mismatch returns `nothing` with reason `superseded` and changes no reservation.
 An unguarded release addresses the current job. Holder names do not authenticate callers.
+
+Known gap: `sem acquire` currently accepts `--acquisition` and `--record` but does not enforce them, so a refresh that passes a stale guard still renews the slot. Do not use them as acquire guards; git-stunts/locks#130 will make `sem acquire` refuse these release-only options.
 See [time and integer boundaries](time.md).
 
 ## Command wrappers
 
 ```text
 git locks with --job <id> --holder <name> [--ttl <s>] [--wait <s>]
-  [--sem <name>] [--parent <id>] [--note <text>] [<path>...] -- <command>...
+  [--sem <name[*count]>]... [--parent <id>] [--note <text>] [<path>...] -- <command>...
 ```
 
 Put the actual command on one shell line, or use shell continuation characters.
-`with` acquires all paths and the optional semaphore slot in one publication.
+`with` acquires all paths and all named semaphore slots in one publication. Repeat `--sem` for distinct names and append `*COUNT` to request multiple slots.
 A live job or slot with the same name causes refusal. The wrapper checks ownership before it starts the command.
 
-`--wait` retries contention once a second within one deadline. A failed attempt holds no partial reservation.
+`--wait` checks the deadline after a refusal, then sleeps one second before retrying. A sleep can cross the deadline and start a late retry. A failed attempt holds no partial reservation. [Deadline tracking](https://github.com/git-stunts/locks/issues/151)
 Without it, refusal exits immediately and the command does not start.
 
 The command retains stdin, stdout, and stderr. git-locks sends its lifecycle JSON to stderr.
@@ -92,7 +98,7 @@ SIGKILL or store failures can prevent cleanup.
 
 **The wrapper neither renews automatically nor terminates work at TTL expiry.**
 Another worker can acquire after expiry while the first command still runs.
-Use a deadline below TTL or guarded renewal with a supervisor that stops work when renewal fails.
+Keep work that holds semaphore slots within its TTL. For path reservations, use a deadline below TTL or guarded renewal with a supervisor that stops work when renewal fails.
 No reservation can undo writes after ownership loss. See [wrapper lifetime](wrapper-lifetime.md) for the complete boundary.
 
 ## Families and batches
@@ -155,20 +161,20 @@ Workers must agree on one admission method for a shared resource.
 
 ## Command reference
 
-Each command supports `--help`. Help also uses JSON Lines.
+Reservation commands support `--help`. Use `git locks help` for the full command list. Help also uses JSON Lines.
 The tables summarize syntax; the sections above explain lifetime and identity conditions.
 
 | Command | Result |
 | --- | --- |
 | `claim --job <id> --holder <name> [--ttl <s>] [--parent <id>] [--note <text>] <path>...` | Acquire every path, or none. Reuse can replace the job unless it has stored descendants. |
 | `check <path>...` | Report each path as free or held. |
-| `list` | Report all reservations, including expired ones. |
+| `list [--no-init]` | Report all reservations, including expired ones. With `--no-init`, report a missing store without creating it. |
 | `show --job <id>` | Report one reservation and its remaining lifetime. |
 | `ttl --job <id>` | Report expiry and remaining seconds. |
 | `extend --job <id> --ttl <s> [--acquisition <id>]` | Renew a live reservation. |
 | `release --job <id> [--record <oid>] [--acquisition <id>] [--job <id>...]` | Release jobs and descendants. Conditions apply to the preceding job; both must match if both are supplied. |
 | `batch < records` | Acquire the input records together, or none. |
-| `with … -- <command>...` | Acquire, run, and attempt release. See the wrapper syntax above. |
+| `with --job <id> --holder <name> [--ttl <s>] [--wait <s>] [--sem <name[*count]>]... [--parent <id>] [--note <text>] [<path>...] -- <command>...` | Acquire, run, and attempt release. See the wrapper syntax above. |
 | `sweep` | Remove expired reservations. |
 | `store` | Report the resolved store location. |
 | `doctor` | Check one snapshot without repair. Report findings and the inspected basis. |

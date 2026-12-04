@@ -1,19 +1,7 @@
 #!/usr/bin/env bash
 # git-locks — declare the paths you are about to write, as refs in a store.
 #
-#   git locks claim   --job <id> --holder <name> [--ttl <seconds>] [--parent <id>] <path>...
-#   git locks batch   < records        several claims in ONE transaction, all or nothing
-#   git locks release --job <id> [--record <oid> | --acquisition <id>] [--job <id>...]
-#   git locks check   <path>...        exit 1 if any path is held
-#   git locks list
-#   git locks sweep                    delete expired locks
-#   git locks store                    print the store this directory resolves to
-#   git locks show    --job <id>       one lock in full, with the seconds it has left
-#   git locks ttl     --job <id>       just the seconds left
-#   git locks extend  --job <id> --ttl <seconds> [--acquisition <id>]
-#   git locks with    --job <id> --holder <name> [--ttl <s>] [--wait <s>] [--sem <name>] [<path>...] -- <command>...
-#   git locks sem     create|acquire|release|show|list|delete   capacity semaphores
-#   git locks help | schema | version
+# @GIT_LOCKS_SYNOPSES@
 #
 # Works inside or outside a git repository: the default store is keyed on the
 # repository's main git dir when there is one, else on the directory itself.
@@ -62,29 +50,15 @@ DEFAULT_TTL=14400
 SCHEMA='git-locks/1'
 SEM_SCHEMA='git-locks-sem/1'
 SLOT_SCHEMA='git-locks-slot/1'
-VERSION='0.7.0'
+WEIGHTED_SLOT_SCHEMA='git-locks-slot/2'
+SLOT_COUNT_MAX=4294967295
+VERSION='0.9.0'
 RETRIES=200   # a plan refused for a stale expectation is re-read and re-planned this many times
 NOW_CACHED='' # the clock, read once per snapshot by now()
 
 usage_text() {
   cat <<'EOF'
-usage: git locks claim   --job <id> --holder <name> [--ttl <seconds>] [--parent <id>] [--note <text>] <path>...
-       git locks batch   < records        several claims in ONE transaction, all or nothing
-       git locks release --job <id> [--record <oid> | --acquisition <id>] [--job <id>...]
-       git locks check   <path>...
-       git locks list
-       git locks sweep
-       git locks store
-       git locks show    --job <id>
-       git locks ttl     --job <id>
-       git locks extend  --job <id> --ttl <seconds> [--acquisition <id>]
-       git locks with    --job <id> --holder <name> [--ttl <seconds>] [--wait <seconds>] [--sem <name>] [--note <text>] [<path>...] -- <command>...
-       git locks sem     create <name> --capacity <n> | acquire <name> --job <id> --holder <name> [--ttl <s>] [--wait <s>]
-                                  | release <name> --job <id> [--record <oid> | --acquisition <id>] | show <name> | list | delete <name>
-       git locks doctor
-       git locks migrate --offline
-       git locks version
-       git locks help | schema
+@GIT_LOCKS_USAGE@
 
 claim    lock the paths for the job, atomically; re-claiming with the same job replaces its path set and
          its record, but is refused while the job has stored descendants (renew a parent with extend);
@@ -101,22 +75,23 @@ release  drop the named jobs' locks and all their descendants, in one transactio
          only if the record oid is exactly that one
 check    who holds each path, with the seconds left; exit 1 if any is held. A path covered by a prefix
          lock, or a prefix with a lock under it, is held via that other path
-list     every lock, live or expired, with its paths and the seconds left
+list     every lock, live or expired, with its paths and the seconds left;
+         --no-init reports a missing store with exit 1 and creates nothing
 sweep    delete expired locks, each with its descendants
 store    print the store this directory resolves to
 show     one lock in full; exit 1 if there is none
 ttl      the seconds a lock has left; exit 1 if there is none
 extend   move a live lock's expiry to now + ttl, keeping its paths and family; expired locks are refused.
          --acquisition guards against a replaced owner; without it, renewal addresses the current job
-with     acquire paths and a requested semaphore slot in one publication, verify, run, then release the
-         still-owned acquisitions. A live job or slot with that name is refused. --wait retries the whole
+with     acquire paths and all requested semaphore claims in one publication, verify, run, then release
+         the still-owned acquisitions. A live job or slot with that name is refused. --wait retries the whole
          admission once a second. The command owns stdin/stdout/stderr; lifecycle JSON goes to stderr.
          Return the command's status after healthy cleanup, 125 on lost ownership or lifecycle failure,
          or 130/143 on INT/TERM. Signals reach the command's group; after two seconds it is killed.
          with does not renew or fence writes at expiry; give --ttl the command's worst case.
-sem      capacity, not exclusivity: up to <n> jobs hold a named semaphore at once; a slot expires like a
-         lock; acquire is one transaction with a compare-and-swap on the semaphore's generation, so racers
-         beyond capacity fail and exactly <n> win
+sem      count slot units against a named capacity; a slot expires like a lock
+         acquire publishes with one compare-and-swap of the store root
+         requests fail if they would put the semaphore over capacity
 doctor   read-only invariant check of the store: one finding line per problem, then a doctor line with the
          basis (refs and records read, the clock) and the verdict; exit 1 on findings, 2 when the store
          cannot be read (an unreadable store is never healthy). Diagnosis only: nothing is repaired
@@ -160,22 +135,27 @@ sub_usage() { # subcommand -> its usage as a usage object on stdout
   printf '{"event":"usage","usage":%s}\n' "${_j1}"
 }
 
+# Canonical synopses. scripts/generate-help.py derives the header and full usage
+# at build time. Keep each case as one literal printf with a final newline.
 sub_usage_text() {
   case "$1" in
     claim) printf 'usage: git locks claim --job <id> --holder <name> [--ttl <seconds>] [--parent <id>] [--note <text>] <path>...\n' ;;
     batch) printf 'usage: git locks batch < records\n' ;;
-    release) printf 'usage: git locks release --job <id> [--record <oid> | --acquisition <id>] [--job <id>...]\n' ;;
+    release) printf 'usage: git locks release --job <id> [--record <oid>] [--acquisition <id>] [--job <id>...]\n' ;;
     check) printf 'usage: git locks check <path>...\n' ;;
-    list) printf 'usage: git locks list\n' ;;
+    list) printf 'usage: git locks list [--no-init]\n' ;;
     sweep) printf 'usage: git locks sweep\n' ;;
     store) printf 'usage: git locks store\n' ;;
     show) printf 'usage: git locks show --job <id>\n' ;;
     ttl) printf 'usage: git locks ttl --job <id>\n' ;;
     extend) printf 'usage: git locks extend --job <id> --ttl <seconds> [--acquisition <id>]\n' ;;
-    with) printf 'usage: git locks with --job <id> --holder <name> [--ttl <seconds>] [--wait <seconds>] [--sem <name>] [--note <text>] [<path>...] -- <command>...\n' ;;
+    with) printf 'usage: git locks with --job <id> --holder <name> [--ttl <seconds>] [--wait <seconds>] [--sem <name[*count]>]... [--parent <id>] [--note <text>] [<path>...] -- <command>...\n' ;;
     doctor) printf 'usage: git locks doctor\n' ;;
-    migrate) printf 'usage: git locks migrate --offline (all old readers and writers must be stopped)\n' ;;
-    sem) printf 'usage: git locks sem create <name> --capacity <n> | acquire <name> --job <id> --holder <name> [--ttl <s>] [--wait <s>] | release <name> --job <id> [--record <oid> | --acquisition <id>] | show <name> | list | delete <name>\n' ;;
+    migrate) printf 'usage: git locks migrate --offline\n' ;;
+    sem) printf 'usage: git locks sem create <name> --capacity <n> | acquire <name> --job <id> --holder <name> [--ttl <s>] [--wait <s>] | release <name> --job <id> [--record <oid>] [--acquisition <id>] | show <name> | list | delete <name>\n' ;;
+    version) printf 'usage: git locks version\n' ;;
+    schema) printf 'usage: git locks schema\n' ;;
+    help) printf 'usage: git locks help\n' ;;
     *) usage_text ;;
   esac
 }

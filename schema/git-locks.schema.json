@@ -26,6 +26,9 @@
       "$ref": "#/$defs/store_line"
     },
     {
+      "$ref": "#/$defs/store_missing_line"
+    },
+    {
       "$ref": "#/$defs/version_line"
     },
     {
@@ -296,7 +299,7 @@
     },
     "refusal_line": {
       "type": "object",
-      "description": "On stderr, one line per problem when a claim or batch is refused (exit 1): a held path naming its holder; a parent that is missing, expired or another holder's; a path named by two records of one batch; or a transaction failure with git's message. For semaphores: capacity (full), exists (create), live (delete with live slots).",
+      "description": "On stderr, one line per problem when a claim or batch is refused (exit 1): a held path naming its holder; a parent that is missing, expired or another holder's; a path named by two records of one batch; or a transaction failure with git's message. For semaphores: capacity (the request exceeds available slots), exists (create), live (delete with live slots).",
       "oneOf": [
         {
           "required": [
@@ -793,6 +796,12 @@
               },
               "acquisition": {
                 "$ref": "#/$defs/acquisition"
+              },
+              "count": {
+                "type": "integer",
+                "minimum": 2,
+                "maximum": 4294967295,
+                "description": "Slot count for a weighted reservation. One-slot reservations omit it."
               }
             },
             "additionalProperties": false
@@ -873,6 +882,12 @@
             },
             "acquisition": {
               "$ref": "#/$defs/acquisition"
+            },
+            "count": {
+              "type": "integer",
+              "minimum": 2,
+              "maximum": 4294967295,
+              "description": "Slot count for a weighted reservation. One-slot reservations omit it."
             }
           },
           "additionalProperties": false
@@ -1285,6 +1300,24 @@
           ],
           "minimum": 0,
           "maximum": 255
+        }
+      },
+      "additionalProperties": false
+    },
+    "store_missing_line": {
+      "type": "object",
+      "description": "Reported on stderr by git locks list --no-init when the selected store is absent. Exit 1.",
+      "required": [
+        "event",
+        "store"
+      ],
+      "properties": {
+        "event": {
+          "const": "store-missing"
+        },
+        "store": {
+          "type": "string",
+          "minLength": 1
         }
       },
       "additionalProperties": false

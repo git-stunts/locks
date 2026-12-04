@@ -39,10 +39,10 @@ gen_blob() { # VAR: a fresh generation token as a blob
 }
 
 # Reads a semaphore into: SEM_CAP, SEM_META_OID, SEM_GEN_OID, SEM_LIVE, and parallel arrays
-# SLOT_JOBS SLOT_OIDS SLOT_LIVE (1/0) SLOT_HOLDER SLOT_CLAIMED SLOT_EXPIRES SLOT_REMAINING.
+# SLOT_JOBS SLOT_OIDS SLOT_LIVE (1/0) SLOT_COUNTS SLOT_HOLDER SLOT_CLAIMED SLOT_EXPIRES SLOT_REMAINING.
 sem_read() {      # name -> 0, or 1 when the semaphore does not exist
   ensure_snapshot # in this shell, so the $(…) reads below inherit one fresh snapshot instead of each taking their own
-  local name="$1" mref gref rows ref oid at exp claimed
+  local name="$1" mref gref rows ref oid at exp claimed slot_count
   mref="$(sem_meta_ref "${name}")"
   SEM_META_OID="$(ref_oid "${mref}")"
   [[ -n "${SEM_META_OID}" ]] || return 1
@@ -53,6 +53,7 @@ sem_read() {      # name -> 0, or 1 when the semaphore does not exist
   SLOT_JOBS=()
   SLOT_OIDS=()
   SLOT_LIVE=()
+  SLOT_COUNTS=()
   SLOT_HOLDER=()
   SLOT_CLAIMED=()
   SLOT_EXPIRES=()
@@ -70,10 +71,12 @@ sem_read() {      # name -> 0, or 1 when the semaphore does not exist
     exp="$(field "${oid}" expires)"
     exp="${exp:-0}"
     SLOT_EXPIRES+=("${exp}")
+    slot_count="${R_FIELD["${oid} count"]:-1}"
+    SLOT_COUNTS+=("${slot_count}")
     if ((exp > at)); then
       SLOT_LIVE+=(1)
       SLOT_REMAINING+=("$((exp - at))")
-      SEM_LIVE=$((SEM_LIVE + 1))
+      SEM_LIVE=$((SEM_LIVE + slot_count))
     else
       SLOT_LIVE+=(0)
       SLOT_REMAINING+=(0)
@@ -109,7 +112,7 @@ sem_transact() { # name -> commit the current semaphore plan
 }
 
 sem_show_line() { # name, after sem_read -> one JSON line or the text block
-  local i _j1 _j2 _j3 _j4 _j5 items=() IFS acq
+  local i _j1 _j2 _j3 _j4 _j5 items=() IFS acq count_field
   for i in "${!SLOT_JOBS[@]}"; do
     ((SLOT_LIVE[i])) || continue
     json_str _j2 "${SLOT_JOBS[${i}]}"
@@ -117,7 +120,9 @@ sem_show_line() { # name, after sem_read -> one JSON line or the text block
     json_str _j4 "${SLOT_OIDS[${i}]}"
     acq="$(field "${SLOT_OIDS[${i}]}" acquisition)"
     json_str _j5 "${acq}"
-    items+=("{\"job\":${_j2},\"holder\":${_j3},\"claimed\":${SLOT_CLAIMED[${i}]},\"expires\":${SLOT_EXPIRES[${i}]},\"remaining\":${SLOT_REMAINING[${i}]},\"record\":${_j4},\"acquisition\":${_j5}}")
+    count_field=''
+    ((SLOT_COUNTS[i] == 1)) || count_field=",\"count\":${SLOT_COUNTS[i]}"
+    items+=("{\"job\":${_j2},\"holder\":${_j3},\"claimed\":${SLOT_CLAIMED[${i}]},\"expires\":${SLOT_EXPIRES[${i}]},\"remaining\":${SLOT_REMAINING[${i}]},\"record\":${_j4},\"acquisition\":${_j5}${count_field}}")
   done
   json_str _j1 "$1"
   IFS=','
@@ -144,51 +149,62 @@ sem_acquire_attempt() { # one read-plan-transact; 0 acquired, 1 refused, 2 stale
   printf '%s\n' "${SEM_ACQUIRED_LINE}"
 }
 
-plan_sem_acquire() { # name job holder ttl acquisition-or-empty -> append to the current plan
+plan_sem_acquire() { # name job holder ttl acquisition-or-empty [count] -> append to the plan
   ensure_snapshot    # in this shell, so the $(…) reads below inherit one fresh snapshot instead of each taking their own
   local name="$1" job="$2" holder="$3" ttl="$4" i at expires record oid _j1 _j2 _j3 _j4 _j5 own_oid='' own_live=0 slot_ref live_after acq="$5"
+  local count="${6:-}" schema="${SLOT_SCHEMA}" count_field='' count_json=''
   now_v at
   expiry_v expires "${at}" "${ttl}"
   sem_read "${name}" || sem_missing "${name}"
   for i in "${!SLOT_JOBS[@]}"; do
     if [[ "${SLOT_JOBS[${i}]}" == "${job}" ]]; then
       own_oid="${SLOT_OIDS[${i}]}"
-      own_live="${SLOT_LIVE[${i}]}"
+      if ((SLOT_LIVE[i])); then
+        own_live="${SLOT_COUNTS[i]}"
+      fi
       ((own_live)) && [[ -z "${acq}" ]] && acq="$(field "${own_oid}" acquisition)" # a refresh keeps the acquisition; a re-acquire after expiry mints one
     fi
   done
   [[ -n "${acq}" ]] || new_acquisition acq
-  if ((own_live == 0 && SEM_LIVE >= SEM_CAP)); then
+  if [[ -z "${count}" ]]; then
+    count=1
+    ((own_live == 0)) || count="${own_live}"
+  fi
+  if ((count > SEM_CAP - (SEM_LIVE - own_live))); then
     sem_refusal "${name}" capacity "${SEM_CAP}" "${SEM_LIVE}"
     return 1
   fi
-  record="$(printf 'schema: %s\nsemaphore: %s\njob: %s\nholder: %s\nclaimed: %s\nexpires: %s\nacquisition: %s' "${SLOT_SCHEMA}" "${name}" "${job}" "${holder}" "${at}" "${expires}" "${acq}")"
+  if ((count > 1)); then
+    schema="${WEIGHTED_SLOT_SCHEMA}"
+    printf -v count_field '\ncount: %s' "${count}"
+    printf -v count_json ',"count":%s' "${count}"
+  fi
+  record="$(printf 'schema: %s\nsemaphore: %s\njob: %s\nholder: %s\nclaimed: %s\nexpires: %s\nacquisition: %s%s' "${schema}" "${name}" "${job}" "${holder}" "${at}" "${expires}" "${acq}" "${count_field}")"
   write_blob oid "${record}"
   sem_plan_evict_expired "${name}" "${job}" || fail "${PLAN_CONFLICT}" 1
   slot_ref="$(sem_slot_ref "${name}" "${job}")"
   if [[ -n "${own_oid}" ]]; then
     plan_set "${slot_ref}" "${own_oid}" "${oid}" || fail "${PLAN_CONFLICT}" 1 # live or expired: one transition, old to new
-    if ((own_live)); then live_after="${SEM_LIVE}"; else live_after=$((SEM_LIVE + 1)); fi
   else
     plan_set "${slot_ref}" '' "${oid}" || fail "${PLAN_CONFLICT}" 1
-    live_after=$((SEM_LIVE + 1))
   fi
+  live_after=$((SEM_LIVE - own_live + count))
   sem_plan_generation "${name}"
   json_str _j1 "${name}"
   json_str _j2 "${job}"
   json_str _j3 "${holder}"
   json_str _j4 "${oid}"
   json_str _j5 "${acq}"
-  printf -v SEM_ACQUIRED_LINE '{"event":"acquired","semaphore":%s,"job":%s,"holder":%s,"claimed":%s,"expires":%s,"live":%s,"capacity":%s,"record":%s,"acquisition":%s}' \
-    "${_j1}" "${_j2}" "${_j3}" "${at}" "${expires}" "${live_after}" "${SEM_CAP}" "${_j4}" "${_j5}"
+  printf -v SEM_ACQUIRED_LINE '{"event":"acquired","semaphore":%s,"job":%s,"holder":%s,"claimed":%s,"expires":%s,"live":%s,"capacity":%s,"record":%s,"acquisition":%s%s}' \
+    "${_j1}" "${_j2}" "${_j3}" "${at}" "${expires}" "${live_after}" "${SEM_CAP}" "${_j4}" "${_j5}" "${count_json}"
   return 0
 }
 
-sem_release_once() { # name job [record] -> 0 released or nothing to release; 1 only when the race never settles
+sem_release_once() { # name job [record] [acquisition] -> 0 released or nothing to release; 1 only when the race never settles
   local attempt rc
   for ((attempt = 0; attempt < RETRIES; attempt++)); do
     snapshot
-    sem_release_attempt "$1" "$2" "${3:-}"
+    sem_release_attempt "$1" "$2" "${3:-}" "${4:-}"
     rc=$?
     ((rc == 2)) || return "${rc}"
     sleep 0.01
@@ -199,12 +215,14 @@ sem_release_once() { # name job [record] -> 0 released or nothing to release; 1 
 
 sem_release_attempt() { # one read-plan-transact; 0 done, 2 lost the race
   ensure_snapshot       # in this shell, so the $(…) reads below inherit one fresh snapshot instead of each taking their own
-  local name="$1" job="$2" want="$3" i own_oid='' own_live=0 _j1 _j2 live_after slot_ref
+  local name="$1" job="$2" want_record="$3" want_acquisition="$4" i own_oid='' own_live=0 _j1 _j2 live_after slot_ref
   sem_read "${name}" || sem_missing "${name}"
   for i in "${!SLOT_JOBS[@]}"; do
     if [[ "${SLOT_JOBS[${i}]}" == "${job}" ]]; then
       own_oid="${SLOT_OIDS[${i}]}"
-      own_live="${SLOT_LIVE[${i}]}"
+      if ((SLOT_LIVE[i])); then
+        own_live="${SLOT_COUNTS[i]}"
+      fi
     fi
   done
   json_str _j1 "${name}"
@@ -215,11 +233,11 @@ sem_release_attempt() { # one read-plan-transact; 0 done, 2 lost the race
   fi
   local own_acq
   own_acq="$(field "${own_oid}" acquisition)"
-  if [[ -n "${want}" && "${want}" != "${own_oid}" && "${want}" != "${own_acq}" ]]; then
+  if [[ (-n "${want_record}" && "${want_record}" != "${own_oid}") || (-n "${want_acquisition}" && "${want_acquisition}" != "${own_acq}") ]]; then
     printf '{"event":"nothing","semaphore":%s,"job":%s,"reason":"superseded"}\n' "${_j1}" "${_j2}"
     return 0
   fi
-  if ((own_live)); then live_after=$((SEM_LIVE - 1)); else live_after="${SEM_LIVE}"; fi
+  live_after=$((SEM_LIVE - own_live))
   plan_reset
   sem_plan_evict_expired "${name}" "${job}" || fail "${PLAN_CONFLICT}" 1
   slot_ref="$(sem_slot_ref "${name}" "${job}")"
@@ -230,7 +248,7 @@ sem_release_attempt() { # one read-plan-transact; 0 done, 2 lost the race
 
 cmd_sem() {
   (($# > 0)) || usage
-  local verb="$1" name='' job='' holder='' ttl="${DEFAULT_TTL}" wait=0 capacity='' record='' _j1
+  local verb="$1" name='' job='' holder='' ttl="${DEFAULT_TTL}" wait=0 capacity='' record='' acquisition='' _j1
   shift
   case "${verb}" in
     list)
@@ -288,8 +306,8 @@ cmd_sem() {
         ;;
       --acquisition)
         [[ $# -ge 2 ]] || usage
-        valid_utf8 "$2" || fail '--acquisition must be valid UTF-8' 2
-        record="$2"
+        valid_holder "$2" || fail '--acquisition must be a nonempty UTF-8 line' 2
+        acquisition="$2"
         shift 2
         ;;
       *) usage ;;
@@ -348,7 +366,7 @@ cmd_sem() {
     release)
       [[ -n "${job}" ]] || usage
       valid_job "${job}" || fail "job id '${job}' must match [A-Za-z0-9][A-Za-z0-9._-]*" 2
-      sem_release_once "${name}" "${job}" "${record}" || exit 1
+      sem_release_once "${name}" "${job}" "${record}" "${acquisition}" || exit 1
       ;;
     show)
       sem_read "${name}" || sem_missing "${name}"

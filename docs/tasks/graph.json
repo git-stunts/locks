@@ -1,0 +1,2011 @@
+{
+  "schema": "git-locks-task-graph/2",
+  "graph_version": "2026-10-05.3",
+  "baseline_commit": "fdf35f559270bc34d401ff5555566822ce4cc9bc",
+  "edge_direction": "prerequisite-to-dependent",
+  "edge_status": "see each task dependency_status",
+  "tasks": [
+    {
+      "id": "GL-001",
+      "title": "Close the supported Bash reference boundary",
+      "type": "Feature",
+      "workstream": "contract",
+      "horizon": "short",
+      "release_required": true,
+      "schema": "git-locks-task/1",
+      "graph_version": "2026-10-05.3",
+      "status": "planned",
+      "owner": "unassigned",
+      "created": "2026-10-05",
+      "baseline_commit": "fdf35f559270bc34d401ff5555566822ce4cc9bc",
+      "dependencies": [
+        {
+          "id": "GL-003",
+          "reason": "The actual-interpreter matrix requires bounded toolchain preparation."
+        }
+      ],
+      "dependency_status": "proposed",
+      "external_gates": [
+        "workflow_permission"
+      ],
+      "issues": [
+        "https://github.com/git-stunts/locks/issues/66"
+      ],
+      "sources": [
+        "lib/000-prelude.sh",
+        "README.md",
+        ".github/workflows/ci.yml"
+      ],
+      "prompt_prefix_sha256": "d69fbe205239dd732d58801279685ecb4124b0d6c26075d84b7a8111d0316faa",
+      "completion_evidence": [],
+      "path": "docs/tasks/GL-001.md",
+      "sha256": "06bdb0fbc1ea79c4a83a73a92d0a5d5686e7baef5482fbcc6949c2db24830e49"
+    },
+    {
+      "id": "GL-002",
+      "title": "Verify the Git CLI capability and version matrix",
+      "type": "Research",
+      "workstream": "contract",
+      "horizon": "short",
+      "release_required": true,
+      "schema": "git-locks-task/1",
+      "graph_version": "2026-10-05.3",
+      "status": "planned",
+      "owner": "unassigned",
+      "created": "2026-10-05",
+      "baseline_commit": "fdf35f559270bc34d401ff5555566822ce4cc9bc",
+      "dependencies": [
+        {
+          "id": "GL-003",
+          "reason": "Provisioning the minimum-version fixtures must use guarded toolchain setup."
+        }
+      ],
+      "dependency_status": "proposed",
+      "external_gates": [
+        "workflow_permission"
+      ],
+      "issues": [],
+      "sources": [
+        "docs/native-library-audit.md",
+        "lib/040-the-store.sh",
+        "lib/060-the-transition-plan.sh"
+      ],
+      "prompt_prefix_sha256": "d69fbe205239dd732d58801279685ecb4124b0d6c26075d84b7a8111d0316faa",
+      "completion_evidence": [],
+      "path": "docs/tasks/GL-002.md",
+      "sha256": "8b99df8e4bed6d91ca56c3c0da2f9550b9036903fc7cf2274f1c44034ad5c885"
+    },
+    {
+      "id": "GL-003",
+      "title": "Guard reusable toolchain preparation end to end",
+      "type": "Feature",
+      "workstream": "assurance",
+      "horizon": "short",
+      "release_required": true,
+      "schema": "git-locks-task/1",
+      "graph_version": "2026-10-05.3",
+      "status": "planned",
+      "owner": "unassigned",
+      "created": "2026-10-05",
+      "baseline_commit": "fdf35f559270bc34d401ff5555566822ce4cc9bc",
+      "dependencies": [],
+      "dependency_status": "proposed",
+      "external_gates": [
+        "workflow_permission",
+        "privileged_linux"
+      ],
+      "issues": [
+        "https://github.com/git-stunts/locks/issues/93"
+      ],
+      "sources": [
+        "scripts/docker-run.py",
+        "scripts/docker-exec.py",
+        "scripts/docker/Dockerfile",
+        "docs/testing.md"
+      ],
+      "prompt_prefix_sha256": "d69fbe205239dd732d58801279685ecb4124b0d6c26075d84b7a8111d0316faa",
+      "completion_evidence": [],
+      "path": "docs/tasks/GL-003.md",
+      "sha256": "8f888e54baf80af6b79cf8c213f3c1402ad65875751b591139a08a8300415bc1"
+    },
+    {
+      "id": "GL-006",
+      "title": "Accept and record the acquisition identity contract",
+      "type": "Decision",
+      "workstream": "contract",
+      "horizon": "short",
+      "release_required": true,
+      "schema": "git-locks-task/1",
+      "graph_version": "2026-10-05.3",
+      "status": "planned",
+      "owner": "unassigned",
+      "created": "2026-10-05",
+      "baseline_commit": "fdf35f559270bc34d401ff5555566822ce4cc9bc",
+      "dependencies": [],
+      "dependency_status": "proposed",
+      "external_gates": [],
+      "issues": [
+        "https://github.com/git-stunts/locks/issues/74"
+      ],
+      "sources": [
+        "docs/decisions/acquisition-identifiers.md",
+        "test/acquisition-identity.py",
+        "test/release-guards.py"
+      ],
+      "prompt_prefix_sha256": "d69fbe205239dd732d58801279685ecb4124b0d6c26075d84b7a8111d0316faa",
+      "completion_evidence": [],
+      "path": "docs/tasks/GL-006.md",
+      "sha256": "0e2ea387af5e0fa9a2583f7eb5e06847dd629b1f42a7d78a5e083a1b8f511e89"
+    },
+    {
+      "id": "GL-007",
+      "title": "Freeze the public command and event contract",
+      "type": "Feature",
+      "workstream": "contract",
+      "horizon": "short",
+      "release_required": true,
+      "schema": "git-locks-task/1",
+      "graph_version": "2026-10-05.3",
+      "status": "planned",
+      "owner": "unassigned",
+      "created": "2026-10-05",
+      "baseline_commit": "fdf35f559270bc34d401ff5555566822ce4cc9bc",
+      "dependencies": [
+        {
+          "id": "GL-006",
+          "reason": "Schema and compatibility fixtures must implement the accepted identity contract."
+        }
+      ],
+      "dependency_status": "proposed",
+      "external_gates": [],
+      "issues": [
+        "https://github.com/git-stunts/locks/issues/57",
+        "https://github.com/git-stunts/locks/issues/68",
+        "https://github.com/git-stunts/locks/issues/74",
+        "https://github.com/git-stunts/locks/issues/82"
+      ],
+      "sources": [
+        "schema/git-locks.schema.json",
+        "docs/usage.md",
+        "lib/000-prelude.sh",
+        "scripts/generate-help.py"
+      ],
+      "prompt_prefix_sha256": "d69fbe205239dd732d58801279685ecb4124b0d6c26075d84b7a8111d0316faa",
+      "completion_evidence": [],
+      "path": "docs/tasks/GL-007.md",
+      "sha256": "08bdc4460f0e54ebf190403a7784e3cabeecd1f6a28cc66babfb0a0a27b16209"
+    },
+    {
+      "id": "GL-008",
+      "title": "Distinguish structural health from store operability",
+      "type": "Feature",
+      "workstream": "operations",
+      "horizon": "short",
+      "release_required": true,
+      "schema": "git-locks-task/1",
+      "graph_version": "2026-10-05.3",
+      "status": "planned",
+      "owner": "unassigned",
+      "created": "2026-10-05",
+      "baseline_commit": "fdf35f559270bc34d401ff5555566822ce4cc9bc",
+      "dependencies": [
+        {
+          "id": "GL-007",
+          "reason": "Diagnostic events and fields need the checked public output contract."
+        }
+      ],
+      "dependency_status": "proposed",
+      "external_gates": [],
+      "issues": [
+        "https://github.com/git-stunts/locks/issues/75"
+      ],
+      "sources": [
+        "lib/175-doctor.sh",
+        "docs/store-trust.md",
+        "docs/state-integrity.md"
+      ],
+      "prompt_prefix_sha256": "d69fbe205239dd732d58801279685ecb4124b0d6c26075d84b7a8111d0316faa",
+      "completion_evidence": [],
+      "path": "docs/tasks/GL-008.md",
+      "sha256": "870296ab9ef1eb531c6a19abb9b94c914eac6e6e69408d5ab17b88c149f1dd7a"
+    },
+    {
+      "id": "GL-009",
+      "title": "Choose offline recovery and rollback rules",
+      "type": "Decision",
+      "workstream": "operations",
+      "horizon": "short",
+      "release_required": true,
+      "schema": "git-locks-task/1",
+      "graph_version": "2026-10-05.3",
+      "status": "planned",
+      "owner": "unassigned",
+      "created": "2026-10-05",
+      "baseline_commit": "fdf35f559270bc34d401ff5555566822ce4cc9bc",
+      "dependencies": [],
+      "dependency_status": "proposed",
+      "external_gates": [],
+      "issues": [
+        "https://github.com/git-stunts/locks/issues/61"
+      ],
+      "sources": [
+        "docs/state-integrity.md",
+        "docs/state-protocol.md",
+        "lib/185-migrate.sh"
+      ],
+      "prompt_prefix_sha256": "d69fbe205239dd732d58801279685ecb4124b0d6c26075d84b7a8111d0316faa",
+      "completion_evidence": [],
+      "path": "docs/tasks/GL-009.md",
+      "sha256": "a5a877531f7b7715c3ea9817f08bcb42679a7fcd6e19728a4dd5a8eef7406b7f"
+    },
+    {
+      "id": "GL-010",
+      "title": "Implement and rehearse the offline recovery procedures",
+      "type": "Feature",
+      "workstream": "operations",
+      "horizon": "medium",
+      "release_required": true,
+      "schema": "git-locks-task/1",
+      "graph_version": "2026-10-05.3",
+      "status": "planned",
+      "owner": "unassigned",
+      "created": "2026-10-05",
+      "baseline_commit": "fdf35f559270bc34d401ff5555566822ce4cc9bc",
+      "dependencies": [
+        {
+          "id": "GL-009",
+          "reason": "Recovery must implement the recorded authority and data-loss rules."
+        }
+      ],
+      "dependency_status": "proposed",
+      "external_gates": [],
+      "issues": [
+        "https://github.com/git-stunts/locks/issues/61"
+      ],
+      "sources": [
+        "docs/state-integrity.md",
+        "test/store-integrity.py",
+        "lib/185-migrate.sh"
+      ],
+      "prompt_prefix_sha256": "d69fbe205239dd732d58801279685ecb4124b0d6c26075d84b7a8111d0316faa",
+      "completion_evidence": [],
+      "path": "docs/tasks/GL-010.md",
+      "sha256": "de00d8c35ea962e348cf237a2e732acf3866a77697fa9815a61862c03eff7870"
+    },
+    {
+      "id": "GL-011",
+      "title": "Choose retention, durability, and store-version boundaries",
+      "type": "Decision",
+      "workstream": "operations",
+      "horizon": "short",
+      "release_required": true,
+      "schema": "git-locks-task/1",
+      "graph_version": "2026-10-05.3",
+      "status": "planned",
+      "owner": "unassigned",
+      "created": "2026-10-05",
+      "baseline_commit": "fdf35f559270bc34d401ff5555566822ce4cc9bc",
+      "dependencies": [],
+      "dependency_status": "proposed",
+      "external_gates": [],
+      "issues": [
+        "https://github.com/git-stunts/locks/issues/69"
+      ],
+      "sources": [
+        "docs/design-options.md",
+        "docs/state-protocol.md",
+        "docs/studies/hierarchical-intentions/evidence/result.json"
+      ],
+      "prompt_prefix_sha256": "d69fbe205239dd732d58801279685ecb4124b0d6c26075d84b7a8111d0316faa",
+      "completion_evidence": [],
+      "path": "docs/tasks/GL-011.md",
+      "sha256": "a0289acf5ac87d2d4a1a1a8fa01167bdb2b4c4e3cdc82a864874aed1a65cc882"
+    },
+    {
+      "id": "GL-012",
+      "title": "Provide bounded maintenance for the accepted retention policy",
+      "type": "Feature",
+      "workstream": "operations",
+      "horizon": "medium",
+      "release_required": true,
+      "schema": "git-locks-task/1",
+      "graph_version": "2026-10-05.3",
+      "status": "planned",
+      "owner": "unassigned",
+      "created": "2026-10-05",
+      "baseline_commit": "fdf35f559270bc34d401ff5555566822ce4cc9bc",
+      "dependencies": [
+        {
+          "id": "GL-011",
+          "reason": "Reclamation must follow the accepted object-retention and store-version contract."
+        },
+        {
+          "id": "GL-003",
+          "reason": "Maintenance campaigns need enforceable output and timeout limits."
+        }
+      ],
+      "dependency_status": "proposed",
+      "external_gates": [],
+      "issues": [
+        "https://github.com/git-stunts/locks/issues/80"
+      ],
+      "sources": [
+        "docs/design-options.md",
+        "lib/045-state-tree.sh",
+        "docs/testing.md"
+      ],
+      "prompt_prefix_sha256": "d69fbe205239dd732d58801279685ecb4124b0d6c26075d84b7a8111d0316faa",
+      "completion_evidence": [],
+      "path": "docs/tasks/GL-012.md",
+      "sha256": "60c56813b6718915bc129b6117df96f3dcfd4510e36baf29243be4b4042001d6"
+    },
+    {
+      "id": "GL-019",
+      "title": "Bind reference and candidate evidence to exact inputs",
+      "type": "Feature",
+      "workstream": "assurance",
+      "horizon": "short",
+      "release_required": true,
+      "schema": "git-locks-task/1",
+      "graph_version": "2026-10-05.3",
+      "status": "planned",
+      "owner": "unassigned",
+      "created": "2026-10-05",
+      "baseline_commit": "fdf35f559270bc34d401ff5555566822ce4cc9bc",
+      "dependencies": [],
+      "dependency_status": "proposed",
+      "external_gates": [],
+      "issues": [
+        "https://github.com/git-stunts/locks/issues/70"
+      ],
+      "sources": [
+        "docs/studies/membership-observation/README.md",
+        "docs/benchmarks/directory-tokens-results.md",
+        "docs/studies/hierarchical-intentions/evidence/source-manifest.json"
+      ],
+      "prompt_prefix_sha256": "d69fbe205239dd732d58801279685ecb4124b0d6c26075d84b7a8111d0316faa",
+      "completion_evidence": [],
+      "path": "docs/tasks/GL-019.md",
+      "sha256": "3f9fac5c8992737a6862e45a17c187d2fcb90c78f8cf28aa07307b40970f319e"
+    },
+    {
+      "id": "GL-021",
+      "title": "Keep fast feedback and complete migration gates explicit",
+      "type": "Feature",
+      "workstream": "assurance",
+      "horizon": "medium",
+      "release_required": true,
+      "schema": "git-locks-task/1",
+      "graph_version": "2026-10-05.3",
+      "status": "planned",
+      "owner": "unassigned",
+      "created": "2026-10-05",
+      "baseline_commit": "fdf35f559270bc34d401ff5555566822ce4cc9bc",
+      "dependencies": [
+        {
+          "id": "GL-003",
+          "reason": "Check tooling and changed images require bounded setup."
+        }
+      ],
+      "dependency_status": "proposed",
+      "external_gates": [],
+      "issues": [
+        "https://github.com/git-stunts/locks/issues/76"
+      ],
+      "sources": [
+        "Makefile",
+        "CONTRIBUTING.md",
+        "scripts/docker-run.py",
+        "test/planning-graph.py"
+      ],
+      "prompt_prefix_sha256": "d69fbe205239dd732d58801279685ecb4124b0d6c26075d84b7a8111d0316faa",
+      "completion_evidence": [],
+      "path": "docs/tasks/GL-021.md",
+      "sha256": "d0298ffefdea9f7296607c706cbb01c4abb803fcc8614a7b18551d0443be324a"
+    },
+    {
+      "id": "GL-023",
+      "title": "Record the merge review policy for safety-critical changes",
+      "type": "Decision",
+      "workstream": "assurance",
+      "horizon": "short",
+      "release_required": true,
+      "schema": "git-locks-task/1",
+      "graph_version": "2026-10-05.3",
+      "status": "planned",
+      "owner": "unassigned",
+      "created": "2026-10-05",
+      "baseline_commit": "fdf35f559270bc34d401ff5555566822ce4cc9bc",
+      "dependencies": [],
+      "dependency_status": "proposed",
+      "external_gates": [],
+      "issues": [
+        "https://github.com/git-stunts/locks/issues/92"
+      ],
+      "sources": [
+        "CONTRIBUTING.md",
+        ".github/workflows/ci.yml"
+      ],
+      "prompt_prefix_sha256": "d69fbe205239dd732d58801279685ecb4124b0d6c26075d84b7a8111d0316faa",
+      "completion_evidence": [],
+      "path": "docs/tasks/GL-023.md",
+      "sha256": "266b42d1c175b6cda68b1961a64faaa29d31f7d36dd4efd9ba2015c422ed5ba7"
+    },
+    {
+      "id": "GL-024",
+      "title": "Enforce the recorded merge policy in repository automation",
+      "type": "Feature",
+      "workstream": "assurance",
+      "horizon": "medium",
+      "release_required": true,
+      "schema": "git-locks-task/1",
+      "graph_version": "2026-10-05.3",
+      "status": "planned",
+      "owner": "unassigned",
+      "created": "2026-10-05",
+      "baseline_commit": "fdf35f559270bc34d401ff5555566822ce4cc9bc",
+      "dependencies": [
+        {
+          "id": "GL-023",
+          "reason": "Automation must implement the recorded review policy."
+        },
+        {
+          "id": "GL-021",
+          "reason": "Required check names must refer to the maintained validation tiers."
+        }
+      ],
+      "dependency_status": "proposed",
+      "external_gates": [
+        "repository_policy_approval",
+        "workflow_permission"
+      ],
+      "issues": [
+        "https://github.com/git-stunts/locks/issues/92"
+      ],
+      "sources": [
+        "CONTRIBUTING.md",
+        ".github/workflows/ci.yml",
+        "Makefile"
+      ],
+      "prompt_prefix_sha256": "d69fbe205239dd732d58801279685ecb4124b0d6c26075d84b7a8111d0316faa",
+      "completion_evidence": [],
+      "path": "docs/tasks/GL-024.md",
+      "sha256": "23bc547e0a3c4495a06fbb318b2cb839aa1c3cd3bc66931c92be1b1852f79f2d"
+    },
+    {
+      "id": "GL-025",
+      "title": "Pin workflow actions without expanding permissions",
+      "type": "Feature",
+      "workstream": "assurance",
+      "horizon": "short",
+      "release_required": true,
+      "schema": "git-locks-task/1",
+      "graph_version": "2026-10-05.3",
+      "status": "planned",
+      "owner": "unassigned",
+      "created": "2026-10-05",
+      "baseline_commit": "fdf35f559270bc34d401ff5555566822ce4cc9bc",
+      "dependencies": [],
+      "dependency_status": "proposed",
+      "external_gates": [
+        "workflow_permission"
+      ],
+      "issues": [
+        "https://github.com/git-stunts/locks/issues/86"
+      ],
+      "sources": [
+        ".github/workflows/ci.yml"
+      ],
+      "prompt_prefix_sha256": "d69fbe205239dd732d58801279685ecb4124b0d6c26075d84b7a8111d0316faa",
+      "completion_evidence": [],
+      "path": "docs/tasks/GL-025.md",
+      "sha256": "ec9121a83d0618f84dcb135a716b62eaddcd21e10eb21fc55e732439230aa43d"
+    },
+    {
+      "id": "GL-026",
+      "title": "Build verifiable reference and Rust release artifacts",
+      "type": "Feature",
+      "workstream": "assurance",
+      "horizon": "medium",
+      "release_required": true,
+      "schema": "git-locks-task/1",
+      "graph_version": "2026-10-05.3",
+      "status": "planned",
+      "owner": "unassigned",
+      "created": "2026-10-05",
+      "baseline_commit": "fdf35f559270bc34d401ff5555566822ce4cc9bc",
+      "dependencies": [
+        {
+          "id": "GL-025",
+          "reason": "Artifact trust needs reviewed workflow inputs."
+        },
+        {
+          "id": "GL-045",
+          "reason": "Rust candidate packaging needs the complete command set including supervised child execution."
+        }
+      ],
+      "dependency_status": "proposed",
+      "external_gates": [
+        "release_signing_setup",
+        "workflow_permission"
+      ],
+      "issues": [
+        "https://github.com/git-stunts/locks/issues/86"
+      ],
+      "sources": [
+        ".github/workflows/ci.yml",
+        "Makefile",
+        "schema/git-locks.schema.json"
+      ],
+      "prompt_prefix_sha256": "d69fbe205239dd732d58801279685ecb4124b0d6c26075d84b7a8111d0316faa",
+      "completion_evidence": [],
+      "path": "docs/tasks/GL-026.md",
+      "sha256": "9e022ed30362ee1e1d93581376208c2e2547ed3647e6c5e3986a586b73d19794"
+    },
+    {
+      "id": "GL-027",
+      "title": "Measure the current single-root reference under controlled load",
+      "type": "Research",
+      "workstream": "performance",
+      "horizon": "medium",
+      "release_required": true,
+      "schema": "git-locks-task/1",
+      "graph_version": "2026-10-05.3",
+      "status": "planned",
+      "owner": "unassigned",
+      "created": "2026-10-05",
+      "baseline_commit": "fdf35f559270bc34d401ff5555566822ce4cc9bc",
+      "dependencies": [
+        {
+          "id": "GL-019",
+          "reason": "Measurements need source/artifact identities and historical/current evidence separation."
+        },
+        {
+          "id": "GL-003",
+          "reason": "The campaign must enforce its aggregate output and resource budget."
+        }
+      ],
+      "dependency_status": "proposed",
+      "external_gates": [],
+      "issues": [
+        "https://github.com/git-stunts/locks/issues/91"
+      ],
+      "sources": [
+        "docs/benchmarks/directory-tokens-results.md",
+        "docs/state-protocol.md",
+        "scripts/docker-run.py"
+      ],
+      "prompt_prefix_sha256": "d69fbe205239dd732d58801279685ecb4124b0d6c26075d84b7a8111d0316faa",
+      "completion_evidence": [],
+      "path": "docs/tasks/GL-027.md",
+      "sha256": "80e3ab05d6f162895d2b0e9a013dcdc7c5795b1ca616f11227d66f5a84cde96c"
+    },
+    {
+      "id": "GL-028",
+      "title": "Choose whether the hierarchical index should enter production",
+      "type": "Decision",
+      "workstream": "performance",
+      "horizon": "long",
+      "release_required": false,
+      "schema": "git-locks-task/1",
+      "graph_version": "2026-10-05.3",
+      "status": "planned",
+      "owner": "unassigned",
+      "created": "2026-10-05",
+      "baseline_commit": "fdf35f559270bc34d401ff5555566822ce4cc9bc",
+      "dependencies": [
+        {
+          "id": "GL-027",
+          "reason": "An optimization decision needs a trustworthy current-protocol measurement."
+        },
+        {
+          "id": "GL-047",
+          "reason": "Production indexing must be assessed against the measured stable Rust CLI-backend candidate."
+        }
+      ],
+      "dependency_status": "proposed",
+      "external_gates": [],
+      "issues": [
+        "https://github.com/git-stunts/locks/issues/20",
+        "https://github.com/git-stunts/locks/issues/62"
+      ],
+      "sources": [
+        "docs/design-options.md",
+        "docs/studies/hierarchical-intentions/README.md"
+      ],
+      "prompt_prefix_sha256": "d69fbe205239dd732d58801279685ecb4124b0d6c26075d84b7a8111d0316faa",
+      "completion_evidence": [],
+      "path": "docs/tasks/GL-028.md",
+      "sha256": "f89522b096dd9ac15f76b3faa761d17e60d0b27b55bddc8bf109b893a2bd85f5"
+    },
+    {
+      "id": "GL-029",
+      "title": "Observe one real maintainer workflow with the compatible candidate",
+      "type": "Research",
+      "workstream": "performance",
+      "horizon": "medium",
+      "release_required": true,
+      "schema": "git-locks-task/1",
+      "graph_version": "2026-10-05.3",
+      "status": "planned",
+      "owner": "unassigned",
+      "created": "2026-10-05",
+      "baseline_commit": "fdf35f559270bc34d401ff5555566822ce4cc9bc",
+      "dependencies": [
+        {
+          "id": "GL-046",
+          "reason": "A real trial must not become the first parity or process-safety check of the Rust preview."
+        },
+        {
+          "id": "GL-008",
+          "reason": "The maintainer needs truthful operational diagnosis."
+        },
+        {
+          "id": "GL-010",
+          "reason": "The trial needs rehearsed accepted recovery."
+        },
+        {
+          "id": "GL-012",
+          "reason": "Repeated use needs bounded maintenance."
+        },
+        {
+          "id": "GL-019",
+          "reason": "Trial receipts must identify the exact candidate and observations."
+        }
+      ],
+      "dependency_status": "proposed",
+      "external_gates": [
+        "consenting_trial_maintainer",
+        "elapsed_trial_observations"
+      ],
+      "issues": [
+        "https://github.com/git-stunts/locks/issues/90"
+      ],
+      "sources": [
+        "examples/cooperating-workers/README.md",
+        "docs/wrapper-lifetime.md"
+      ],
+      "prompt_prefix_sha256": "d69fbe205239dd732d58801279685ecb4124b0d6c26075d84b7a8111d0316faa",
+      "completion_evidence": [],
+      "path": "docs/tasks/GL-029.md",
+      "sha256": "829163c791bc5eaf6782d6a33348838c5a8ec55f16e32622f0a6ed4319dabb59"
+    },
+    {
+      "id": "GL-030",
+      "title": "Audit delivery completion and decide the migration release",
+      "type": "Decision",
+      "workstream": "assurance",
+      "horizon": "medium",
+      "release_required": true,
+      "schema": "git-locks-task/1",
+      "graph_version": "2026-10-05.3",
+      "status": "planned",
+      "owner": "unassigned",
+      "created": "2026-10-05",
+      "baseline_commit": "fdf35f559270bc34d401ff5555566822ce4cc9bc",
+      "dependencies": [
+        {
+          "id": "GL-001",
+          "reason": "This required outcome supplies distinct evidence for the migration delivery audit."
+        },
+        {
+          "id": "GL-002",
+          "reason": "This required outcome supplies distinct evidence for the migration delivery audit."
+        },
+        {
+          "id": "GL-003",
+          "reason": "This required outcome supplies distinct evidence for the migration delivery audit."
+        },
+        {
+          "id": "GL-006",
+          "reason": "This required outcome supplies distinct evidence for the migration delivery audit."
+        },
+        {
+          "id": "GL-007",
+          "reason": "This required outcome supplies distinct evidence for the migration delivery audit."
+        },
+        {
+          "id": "GL-008",
+          "reason": "This required outcome supplies distinct evidence for the migration delivery audit."
+        },
+        {
+          "id": "GL-009",
+          "reason": "This required outcome supplies distinct evidence for the migration delivery audit."
+        },
+        {
+          "id": "GL-010",
+          "reason": "This required outcome supplies distinct evidence for the migration delivery audit."
+        },
+        {
+          "id": "GL-011",
+          "reason": "This required outcome supplies distinct evidence for the migration delivery audit."
+        },
+        {
+          "id": "GL-012",
+          "reason": "This required outcome supplies distinct evidence for the migration delivery audit."
+        },
+        {
+          "id": "GL-019",
+          "reason": "This required outcome supplies distinct evidence for the migration delivery audit."
+        },
+        {
+          "id": "GL-021",
+          "reason": "This required outcome supplies distinct evidence for the migration delivery audit."
+        },
+        {
+          "id": "GL-023",
+          "reason": "This required outcome supplies distinct evidence for the migration delivery audit."
+        },
+        {
+          "id": "GL-024",
+          "reason": "This required outcome supplies distinct evidence for the migration delivery audit."
+        },
+        {
+          "id": "GL-025",
+          "reason": "This required outcome supplies distinct evidence for the migration delivery audit."
+        },
+        {
+          "id": "GL-026",
+          "reason": "This required outcome supplies distinct evidence for the migration delivery audit."
+        },
+        {
+          "id": "GL-027",
+          "reason": "This required outcome supplies distinct evidence for the migration delivery audit."
+        },
+        {
+          "id": "GL-029",
+          "reason": "This required outcome supplies distinct evidence for the migration delivery audit."
+        },
+        {
+          "id": "GL-031",
+          "reason": "This required outcome supplies distinct evidence for the migration delivery audit."
+        },
+        {
+          "id": "GL-032",
+          "reason": "This required outcome supplies distinct evidence for the migration delivery audit."
+        },
+        {
+          "id": "GL-033",
+          "reason": "This required outcome supplies distinct evidence for the migration delivery audit."
+        },
+        {
+          "id": "GL-042",
+          "reason": "This required outcome supplies distinct evidence for the migration delivery audit."
+        },
+        {
+          "id": "GL-043",
+          "reason": "This required outcome supplies distinct evidence for the migration delivery audit."
+        },
+        {
+          "id": "GL-044",
+          "reason": "This required outcome supplies distinct evidence for the migration delivery audit."
+        },
+        {
+          "id": "GL-045",
+          "reason": "This required outcome supplies distinct evidence for the migration delivery audit."
+        },
+        {
+          "id": "GL-046",
+          "reason": "This required outcome supplies distinct evidence for the migration delivery audit."
+        },
+        {
+          "id": "GL-047",
+          "reason": "This required outcome supplies distinct evidence for the migration delivery audit."
+        }
+      ],
+      "dependency_status": "proposed",
+      "external_gates": [
+        "release_publication_approval"
+      ],
+      "issues": [
+        "https://github.com/git-stunts/locks/issues/41"
+      ],
+      "sources": [
+        "ROADMAP.md",
+        "CHANGELOG.md",
+        "docs/planning/disposition.md"
+      ],
+      "prompt_prefix_sha256": "d69fbe205239dd732d58801279685ecb4124b0d6c26075d84b7a8111d0316faa",
+      "completion_evidence": [],
+      "path": "docs/tasks/GL-030.md",
+      "sha256": "1f464fc2835b5487a007602f7ece40538d68f315b1ecc40a1d0486732ab0c509"
+    },
+    {
+      "id": "GL-031",
+      "title": "Resolve the observed native process-group warning",
+      "type": "Bug",
+      "workstream": "contract",
+      "horizon": "short",
+      "release_required": true,
+      "schema": "git-locks-task/1",
+      "graph_version": "2026-10-05.3",
+      "status": "planned",
+      "owner": "unassigned",
+      "created": "2026-10-05",
+      "baseline_commit": "fdf35f559270bc34d401ff5555566822ce4cc9bc",
+      "dependencies": [],
+      "dependency_status": "proposed",
+      "external_gates": [
+        "native_probe_approval"
+      ],
+      "issues": [],
+      "sources": [
+        "lib/160-with.sh",
+        "docs/wrapper-lifetime.md"
+      ],
+      "prompt_prefix_sha256": "d69fbe205239dd732d58801279685ecb4124b0d6c26075d84b7a8111d0316faa",
+      "completion_evidence": [],
+      "path": "docs/tasks/GL-031.md",
+      "sha256": "67e4d4b04772905e2d1dedc235edc4de43301ede9ee95de008713ade8b0baf65"
+    },
+    {
+      "id": "GL-032",
+      "title": "Close the release candidate contract evidence matrix",
+      "type": "Research",
+      "workstream": "assurance",
+      "horizon": "medium",
+      "release_required": true,
+      "schema": "git-locks-task/1",
+      "graph_version": "2026-10-05.3",
+      "status": "planned",
+      "owner": "unassigned",
+      "created": "2026-10-05",
+      "baseline_commit": "fdf35f559270bc34d401ff5555566822ce4cc9bc",
+      "dependencies": [
+        {
+          "id": "GL-001",
+          "reason": "The retained Bash boundary needs actual-interpreter evidence."
+        },
+        {
+          "id": "GL-002",
+          "reason": "Git capability claims need actual-version evidence."
+        },
+        {
+          "id": "GL-007",
+          "reason": "Coverage must address the final public contract."
+        },
+        {
+          "id": "GL-010",
+          "reason": "Accepted recovery needs its rehearseable evidence."
+        },
+        {
+          "id": "GL-012",
+          "reason": "Retention claims need implemented maintenance evidence."
+        },
+        {
+          "id": "GL-031",
+          "reason": "The observed native warning needs a diagnosed disposition."
+        },
+        {
+          "id": "GL-047",
+          "reason": "The final matrix must describe the measured installed-CLI cutover candidate, including rollback."
+        }
+      ],
+      "dependency_status": "proposed",
+      "external_gates": [],
+      "issues": [],
+      "sources": [
+        "docs/state-protocol.md",
+        "docs/state-integrity.md",
+        "docs/wrapper-lifetime.md",
+        "docs/testing.md"
+      ],
+      "prompt_prefix_sha256": "d69fbe205239dd732d58801279685ecb4124b0d6c26075d84b7a8111d0316faa",
+      "completion_evidence": [],
+      "path": "docs/tasks/GL-032.md",
+      "sha256": "499fbb36d9b2dd8a80e30dd8b39e3523655632d5135e8743cf99540a3fdfb387"
+    },
+    {
+      "id": "GL-033",
+      "title": "Define renewal, loss response, and deadline semantics",
+      "type": "Decision",
+      "workstream": "contract",
+      "horizon": "short",
+      "release_required": true,
+      "schema": "git-locks-task/1",
+      "graph_version": "2026-10-05.3",
+      "status": "planned",
+      "owner": "unassigned",
+      "created": "2026-10-05",
+      "baseline_commit": "fdf35f559270bc34d401ff5555566822ce4cc9bc",
+      "dependencies": [],
+      "dependency_status": "proposed",
+      "external_gates": [],
+      "issues": [
+        "https://github.com/git-stunts/locks/issues/78"
+      ],
+      "sources": [
+        "lib/160-with.sh",
+        "docs/time.md",
+        "docs/wrapper-lifetime.md",
+        "docs/fencing-proposal.md"
+      ],
+      "prompt_prefix_sha256": "d69fbe205239dd732d58801279685ecb4124b0d6c26075d84b7a8111d0316faa",
+      "completion_evidence": [],
+      "path": "docs/tasks/GL-033.md",
+      "sha256": "9f9e5c7e0f1e212ee17bc7a33d1de7cfb4567216079db63384e7e1ef4925f823"
+    },
+    {
+      "id": "GL-039",
+      "title": "Prove fencing at one selected mutation boundary",
+      "type": "Research",
+      "workstream": "product",
+      "horizon": "long",
+      "release_required": false,
+      "schema": "git-locks-task/1",
+      "graph_version": "2026-10-05.3",
+      "status": "planned",
+      "owner": "unassigned",
+      "created": "2026-10-05",
+      "baseline_commit": "fdf35f559270bc34d401ff5555566822ce4cc9bc",
+      "dependencies": [
+        {
+          "id": "GL-011",
+          "reason": "Generation/incarnation recovery must respect the accepted durable store and rollback contract."
+        },
+        {
+          "id": "GL-047",
+          "reason": "The experiment uses a stable complete Rust CLI-backend candidate without confusing runtime migration with enforcement."
+        }
+      ],
+      "dependency_status": "proposed",
+      "external_gates": [
+        "fencing_target"
+      ],
+      "issues": [
+        "https://github.com/git-stunts/locks/issues/85"
+      ],
+      "sources": [
+        "docs/fencing-proposal.md",
+        "docs/design-options.md"
+      ],
+      "prompt_prefix_sha256": "d69fbe205239dd732d58801279685ecb4124b0d6c26075d84b7a8111d0316faa",
+      "completion_evidence": [],
+      "path": "docs/tasks/GL-039.md",
+      "sha256": "48345b9500b3ee16a7f496d1ed717f49346514ca04c3e714ec4eaf7cf92975dc"
+    },
+    {
+      "id": "GL-042",
+      "title": "Apply the admission deadline throughout reference retries",
+      "type": "Bug",
+      "workstream": "contract",
+      "horizon": "short",
+      "release_required": true,
+      "schema": "git-locks-task/1",
+      "graph_version": "2026-10-05.3",
+      "status": "planned",
+      "owner": "unassigned",
+      "created": "2026-10-05",
+      "baseline_commit": "fdf35f559270bc34d401ff5555566822ce4cc9bc",
+      "dependencies": [
+        {
+          "id": "GL-033",
+          "reason": "The fix needs explicit deadline, zero-wait, clock, and cleanup semantics."
+        },
+        {
+          "id": "GL-003",
+          "reason": "The adversarial timeout fixture must use bounded guarded execution."
+        }
+      ],
+      "dependency_status": "proposed",
+      "external_gates": [],
+      "issues": [],
+      "sources": [
+        "lib/160-with.sh",
+        "lib/060-the-transition-plan.sh",
+        "test/wrapper-lifecycle.py"
+      ],
+      "prompt_prefix_sha256": "d69fbe205239dd732d58801279685ecb4124b0d6c26075d84b7a8111d0316faa",
+      "completion_evidence": [],
+      "path": "docs/tasks/GL-042.md",
+      "sha256": "d2d121b98ebb2eff26b1f9b326e38bb8ffca4901782e92a0ebb3cd81eb110652"
+    },
+    {
+      "id": "GL-043",
+      "title": "Introduce a typed Rust core with a Git CLI backend",
+      "type": "Feature",
+      "workstream": "state",
+      "horizon": "medium",
+      "release_required": true,
+      "schema": "git-locks-task/1",
+      "graph_version": "2026-10-05.3",
+      "status": "planned",
+      "owner": "unassigned",
+      "created": "2026-10-05",
+      "baseline_commit": "fdf35f559270bc34d401ff5555566822ce4cc9bc",
+      "dependencies": [
+        {
+          "id": "GL-003",
+          "reason": "Rust toolchain, dependencies, target output, and test execution need guarded setup."
+        },
+        {
+          "id": "GL-006",
+          "reason": "Typed ownership must preserve the accepted identity semantics."
+        },
+        {
+          "id": "GL-007",
+          "reason": "Public compatibility and deliberate differences must be specified."
+        },
+        {
+          "id": "GL-011",
+          "reason": "The backend needs explicit store-version, retention, and durability boundaries."
+        }
+      ],
+      "dependency_status": "proposed",
+      "external_gates": [],
+      "issues": [
+        "https://github.com/git-stunts/locks/issues/73",
+        "https://github.com/git-stunts/locks/issues/81"
+      ],
+      "sources": [
+        "lib/050-the-snapshot.sh",
+        "lib/055-record-validation.sh",
+        "lib/057-state-invariants.sh",
+        "lib/060-the-transition-plan.sh",
+        "docs/native-library-audit.md"
+      ],
+      "prompt_prefix_sha256": "d69fbe205239dd732d58801279685ecb4124b0d6c26075d84b7a8111d0316faa",
+      "completion_evidence": [],
+      "path": "docs/tasks/GL-043.md",
+      "sha256": "fa86118f72c6a1bab8740c651134c15a5d0d341ae8f03be8550dfd13e951d552"
+    },
+    {
+      "id": "GL-044",
+      "title": "Port advisory commands into the non-default Rust preview",
+      "type": "Feature",
+      "workstream": "state",
+      "horizon": "medium",
+      "release_required": true,
+      "schema": "git-locks-task/1",
+      "graph_version": "2026-10-05.3",
+      "status": "planned",
+      "owner": "unassigned",
+      "created": "2026-10-05",
+      "baseline_commit": "fdf35f559270bc34d401ff5555566822ce4cc9bc",
+      "dependencies": [
+        {
+          "id": "GL-043",
+          "reason": "Commands need the validated typed core and Git CLI backend."
+        },
+        {
+          "id": "GL-007",
+          "reason": "Emitters must use the frozen public contract."
+        },
+        {
+          "id": "GL-008",
+          "reason": "Doctor needs the accepted operational versus structural policy."
+        },
+        {
+          "id": "GL-010",
+          "reason": "Recovery behavior must have a rehearsed reference."
+        },
+        {
+          "id": "GL-012",
+          "reason": "The supported operational command set must follow implemented retention/maintenance."
+        }
+      ],
+      "dependency_status": "proposed",
+      "external_gates": [],
+      "issues": [
+        "https://github.com/git-stunts/locks/issues/57",
+        "https://github.com/git-stunts/locks/issues/68",
+        "https://github.com/git-stunts/locks/issues/71",
+        "https://github.com/git-stunts/locks/issues/72",
+        "https://github.com/git-stunts/locks/issues/14",
+        "https://github.com/git-stunts/locks/issues/84"
+      ],
+      "sources": [
+        "lib/090-claim-planning.sh",
+        "lib/170-semaphores.sh",
+        "docs/usage.md",
+        "schema/git-locks.schema.json"
+      ],
+      "prompt_prefix_sha256": "d69fbe205239dd732d58801279685ecb4124b0d6c26075d84b7a8111d0316faa",
+      "completion_evidence": [],
+      "path": "docs/tasks/GL-044.md",
+      "sha256": "459baf561239afe4db7e045cb2d35cdb3f7e0200225360adb060b8d6fbdf4cb9"
+    },
+    {
+      "id": "GL-045",
+      "title": "Implement bounded Rust supervision and guarded renewal",
+      "type": "Feature",
+      "workstream": "state",
+      "horizon": "medium",
+      "release_required": true,
+      "schema": "git-locks-task/1",
+      "graph_version": "2026-10-05.3",
+      "status": "planned",
+      "owner": "unassigned",
+      "created": "2026-10-05",
+      "baseline_commit": "fdf35f559270bc34d401ff5555566822ce4cc9bc",
+      "dependencies": [
+        {
+          "id": "GL-044",
+          "reason": "The supervisor needs the complete admission and command APIs."
+        },
+        {
+          "id": "GL-033",
+          "reason": "Renewal, loss response, and deadlines require the recorded lifecycle contract."
+        },
+        {
+          "id": "GL-031",
+          "reason": "Native process-group behavior must account for the observed warning."
+        },
+        {
+          "id": "GL-042",
+          "reason": "The corrected reference supplies the selected admission deadline behavior."
+        }
+      ],
+      "dependency_status": "proposed",
+      "external_gates": [
+        "native_probe_approval"
+      ],
+      "issues": [
+        "https://github.com/git-stunts/locks/issues/78"
+      ],
+      "sources": [
+        "lib/160-with.sh",
+        "test/wrapper-lifecycle.py",
+        "docs/time.md"
+      ],
+      "prompt_prefix_sha256": "d69fbe205239dd732d58801279685ecb4124b0d6c26075d84b7a8111d0316faa",
+      "completion_evidence": [],
+      "path": "docs/tasks/GL-045.md",
+      "sha256": "5b764c484758fcda94d83c02786c4471a6629bddf30a95b18daa2281417357b2"
+    },
+    {
+      "id": "GL-046",
+      "title": "Establish cross-implementation and platform parity",
+      "type": "Feature",
+      "workstream": "assurance",
+      "horizon": "medium",
+      "release_required": true,
+      "schema": "git-locks-task/1",
+      "graph_version": "2026-10-05.3",
+      "status": "planned",
+      "owner": "unassigned",
+      "created": "2026-10-05",
+      "baseline_commit": "fdf35f559270bc34d401ff5555566822ce4cc9bc",
+      "dependencies": [
+        {
+          "id": "GL-045",
+          "reason": "Parity must include the complete Rust wrapper, not a partial command set."
+        },
+        {
+          "id": "GL-001",
+          "reason": "The Bash reference must have a verified supported interpreter."
+        },
+        {
+          "id": "GL-002",
+          "reason": "Actual Git capability/version claims need a verified matrix."
+        },
+        {
+          "id": "GL-019",
+          "reason": "Runs need trustworthy source/artifact identities."
+        },
+        {
+          "id": "GL-021",
+          "reason": "The parity matrix must join the maintained full validation gate."
+        }
+      ],
+      "dependency_status": "proposed",
+      "external_gates": [
+        "native_probe_approval",
+        "workflow_permission"
+      ],
+      "issues": [],
+      "sources": [
+        "test/state-coherence.py",
+        "test/root-refs.py",
+        "test/acquisition-identity.py",
+        "test/wrapper-lifecycle.py",
+        "Makefile"
+      ],
+      "prompt_prefix_sha256": "d69fbe205239dd732d58801279685ecb4124b0d6c26075d84b7a8111d0316faa",
+      "completion_evidence": [],
+      "path": "docs/tasks/GL-046.md",
+      "sha256": "c8cc876c46468a0182b7a46eb866aa4c133e22f3c40a50b9d96077c2d7dcbd79"
+    },
+    {
+      "id": "GL-047",
+      "title": "Measure and cut over the installed CLI with rollback",
+      "type": "Feature",
+      "workstream": "state",
+      "horizon": "medium",
+      "release_required": true,
+      "schema": "git-locks-task/1",
+      "graph_version": "2026-10-05.3",
+      "status": "planned",
+      "owner": "unassigned",
+      "created": "2026-10-05",
+      "baseline_commit": "fdf35f559270bc34d401ff5555566822ce4cc9bc",
+      "dependencies": [
+        {
+          "id": "GL-046",
+          "reason": "Cutover requires complete behavioral/platform parity."
+        },
+        {
+          "id": "GL-027",
+          "reason": "Measured comparison requires the trustworthy current-protocol baseline."
+        },
+        {
+          "id": "GL-026",
+          "reason": "Installed candidates need verifiable executable and schema artifacts."
+        },
+        {
+          "id": "GL-023",
+          "reason": "Integration needs the recorded review policy."
+        }
+      ],
+      "dependency_status": "proposed",
+      "external_gates": [
+        "installed_cutover_approval",
+        "native_probe_approval"
+      ],
+      "issues": [],
+      "sources": [
+        "Makefile",
+        "README.md",
+        "docs/development.md",
+        "docs/native-library-audit.md"
+      ],
+      "prompt_prefix_sha256": "d69fbe205239dd732d58801279685ecb4124b0d6c26075d84b7a8111d0316faa",
+      "completion_evidence": [],
+      "path": "docs/tasks/GL-047.md",
+      "sha256": "6685ee4faf73bcfaa7dad7e3275edb7ad5dcc9ea32a80280b4393f0b444f9f4d"
+    },
+    {
+      "id": "GL-048",
+      "title": "Integrate an opt-in verified hierarchical index",
+      "type": "Feature",
+      "workstream": "state",
+      "horizon": "long",
+      "release_required": false,
+      "schema": "git-locks-task/1",
+      "graph_version": "2026-10-05.3",
+      "status": "planned",
+      "owner": "unassigned",
+      "created": "2026-10-05",
+      "baseline_commit": "fdf35f559270bc34d401ff5555566822ce4cc9bc",
+      "dependencies": [
+        {
+          "id": "GL-028",
+          "reason": "The accepted layout, evidence threshold, and compatibility mode must be decided first."
+        },
+        {
+          "id": "GL-047",
+          "reason": "The stable complete Rust CLI-backend candidate is the integration basis."
+        }
+      ],
+      "dependency_status": "proposed",
+      "external_gates": [],
+      "issues": [],
+      "sources": [
+        "docs/studies/hierarchical-intentions/prototype.py",
+        "docs/studies/hierarchical-intentions/check.py",
+        "lib/057-state-invariants.sh"
+      ],
+      "prompt_prefix_sha256": "d69fbe205239dd732d58801279685ecb4124b0d6c26075d84b7a8111d0316faa",
+      "completion_evidence": [],
+      "path": "docs/tasks/GL-048.md",
+      "sha256": "31e2ba0bdee5d6ab82d069b05cbf03d631f433b1fc4f0c8f8cd50be7c47c9699"
+    },
+    {
+      "id": "GL-049",
+      "title": "Evaluate native Git plumbing with executable semantic checks",
+      "type": "Research",
+      "workstream": "state",
+      "horizon": "long",
+      "release_required": false,
+      "schema": "git-locks-task/1",
+      "graph_version": "2026-10-05.3",
+      "status": "planned",
+      "owner": "unassigned",
+      "created": "2026-10-05",
+      "baseline_commit": "fdf35f559270bc34d401ff5555566822ce4cc9bc",
+      "dependencies": [
+        {
+          "id": "GL-047",
+          "reason": "Native benefit and parity must be measured against a stable complete Rust CLI backend."
+        },
+        {
+          "id": "GL-002",
+          "reason": "The complete supported Git operation matrix is the compatibility target."
+        }
+      ],
+      "dependency_status": "proposed",
+      "external_gates": [],
+      "issues": [],
+      "sources": [
+        "docs/native-library-audit.md",
+        "docs/studies/hierarchical-intentions/evidence/upstream-manifest.json"
+      ],
+      "prompt_prefix_sha256": "d69fbe205239dd732d58801279685ecb4124b0d6c26075d84b7a8111d0316faa",
+      "completion_evidence": [],
+      "path": "docs/tasks/GL-049.md",
+      "sha256": "2936c60c739bcf556872f79174bb60d29507a1c89718bd8c3e6ea3e8384469fa"
+    }
+  ],
+  "edges": [
+    {
+      "from": "GL-003",
+      "to": "GL-001",
+      "reason": "The actual-interpreter matrix requires bounded toolchain preparation.",
+      "status": "proposed"
+    },
+    {
+      "from": "GL-003",
+      "to": "GL-002",
+      "reason": "Provisioning the minimum-version fixtures must use guarded toolchain setup.",
+      "status": "proposed"
+    },
+    {
+      "from": "GL-006",
+      "to": "GL-007",
+      "reason": "Schema and compatibility fixtures must implement the accepted identity contract.",
+      "status": "proposed"
+    },
+    {
+      "from": "GL-007",
+      "to": "GL-008",
+      "reason": "Diagnostic events and fields need the checked public output contract.",
+      "status": "proposed"
+    },
+    {
+      "from": "GL-009",
+      "to": "GL-010",
+      "reason": "Recovery must implement the recorded authority and data-loss rules.",
+      "status": "proposed"
+    },
+    {
+      "from": "GL-011",
+      "to": "GL-012",
+      "reason": "Reclamation must follow the accepted object-retention and store-version contract.",
+      "status": "proposed"
+    },
+    {
+      "from": "GL-003",
+      "to": "GL-012",
+      "reason": "Maintenance campaigns need enforceable output and timeout limits.",
+      "status": "proposed"
+    },
+    {
+      "from": "GL-003",
+      "to": "GL-021",
+      "reason": "Check tooling and changed images require bounded setup.",
+      "status": "proposed"
+    },
+    {
+      "from": "GL-023",
+      "to": "GL-024",
+      "reason": "Automation must implement the recorded review policy.",
+      "status": "proposed"
+    },
+    {
+      "from": "GL-021",
+      "to": "GL-024",
+      "reason": "Required check names must refer to the maintained validation tiers.",
+      "status": "proposed"
+    },
+    {
+      "from": "GL-025",
+      "to": "GL-026",
+      "reason": "Artifact trust needs reviewed workflow inputs.",
+      "status": "proposed"
+    },
+    {
+      "from": "GL-045",
+      "to": "GL-026",
+      "reason": "Rust candidate packaging needs the complete command set including supervised child execution.",
+      "status": "proposed"
+    },
+    {
+      "from": "GL-019",
+      "to": "GL-027",
+      "reason": "Measurements need source/artifact identities and historical/current evidence separation.",
+      "status": "proposed"
+    },
+    {
+      "from": "GL-003",
+      "to": "GL-027",
+      "reason": "The campaign must enforce its aggregate output and resource budget.",
+      "status": "proposed"
+    },
+    {
+      "from": "GL-027",
+      "to": "GL-028",
+      "reason": "An optimization decision needs a trustworthy current-protocol measurement.",
+      "status": "proposed"
+    },
+    {
+      "from": "GL-047",
+      "to": "GL-028",
+      "reason": "Production indexing must be assessed against the measured stable Rust CLI-backend candidate.",
+      "status": "proposed"
+    },
+    {
+      "from": "GL-046",
+      "to": "GL-029",
+      "reason": "A real trial must not become the first parity or process-safety check of the Rust preview.",
+      "status": "proposed"
+    },
+    {
+      "from": "GL-008",
+      "to": "GL-029",
+      "reason": "The maintainer needs truthful operational diagnosis.",
+      "status": "proposed"
+    },
+    {
+      "from": "GL-010",
+      "to": "GL-029",
+      "reason": "The trial needs rehearsed accepted recovery.",
+      "status": "proposed"
+    },
+    {
+      "from": "GL-012",
+      "to": "GL-029",
+      "reason": "Repeated use needs bounded maintenance.",
+      "status": "proposed"
+    },
+    {
+      "from": "GL-019",
+      "to": "GL-029",
+      "reason": "Trial receipts must identify the exact candidate and observations.",
+      "status": "proposed"
+    },
+    {
+      "from": "GL-001",
+      "to": "GL-030",
+      "reason": "This required outcome supplies distinct evidence for the migration delivery audit.",
+      "status": "proposed"
+    },
+    {
+      "from": "GL-002",
+      "to": "GL-030",
+      "reason": "This required outcome supplies distinct evidence for the migration delivery audit.",
+      "status": "proposed"
+    },
+    {
+      "from": "GL-003",
+      "to": "GL-030",
+      "reason": "This required outcome supplies distinct evidence for the migration delivery audit.",
+      "status": "proposed"
+    },
+    {
+      "from": "GL-006",
+      "to": "GL-030",
+      "reason": "This required outcome supplies distinct evidence for the migration delivery audit.",
+      "status": "proposed"
+    },
+    {
+      "from": "GL-007",
+      "to": "GL-030",
+      "reason": "This required outcome supplies distinct evidence for the migration delivery audit.",
+      "status": "proposed"
+    },
+    {
+      "from": "GL-008",
+      "to": "GL-030",
+      "reason": "This required outcome supplies distinct evidence for the migration delivery audit.",
+      "status": "proposed"
+    },
+    {
+      "from": "GL-009",
+      "to": "GL-030",
+      "reason": "This required outcome supplies distinct evidence for the migration delivery audit.",
+      "status": "proposed"
+    },
+    {
+      "from": "GL-010",
+      "to": "GL-030",
+      "reason": "This required outcome supplies distinct evidence for the migration delivery audit.",
+      "status": "proposed"
+    },
+    {
+      "from": "GL-011",
+      "to": "GL-030",
+      "reason": "This required outcome supplies distinct evidence for the migration delivery audit.",
+      "status": "proposed"
+    },
+    {
+      "from": "GL-012",
+      "to": "GL-030",
+      "reason": "This required outcome supplies distinct evidence for the migration delivery audit.",
+      "status": "proposed"
+    },
+    {
+      "from": "GL-019",
+      "to": "GL-030",
+      "reason": "This required outcome supplies distinct evidence for the migration delivery audit.",
+      "status": "proposed"
+    },
+    {
+      "from": "GL-021",
+      "to": "GL-030",
+      "reason": "This required outcome supplies distinct evidence for the migration delivery audit.",
+      "status": "proposed"
+    },
+    {
+      "from": "GL-023",
+      "to": "GL-030",
+      "reason": "This required outcome supplies distinct evidence for the migration delivery audit.",
+      "status": "proposed"
+    },
+    {
+      "from": "GL-024",
+      "to": "GL-030",
+      "reason": "This required outcome supplies distinct evidence for the migration delivery audit.",
+      "status": "proposed"
+    },
+    {
+      "from": "GL-025",
+      "to": "GL-030",
+      "reason": "This required outcome supplies distinct evidence for the migration delivery audit.",
+      "status": "proposed"
+    },
+    {
+      "from": "GL-026",
+      "to": "GL-030",
+      "reason": "This required outcome supplies distinct evidence for the migration delivery audit.",
+      "status": "proposed"
+    },
+    {
+      "from": "GL-027",
+      "to": "GL-030",
+      "reason": "This required outcome supplies distinct evidence for the migration delivery audit.",
+      "status": "proposed"
+    },
+    {
+      "from": "GL-029",
+      "to": "GL-030",
+      "reason": "This required outcome supplies distinct evidence for the migration delivery audit.",
+      "status": "proposed"
+    },
+    {
+      "from": "GL-031",
+      "to": "GL-030",
+      "reason": "This required outcome supplies distinct evidence for the migration delivery audit.",
+      "status": "proposed"
+    },
+    {
+      "from": "GL-032",
+      "to": "GL-030",
+      "reason": "This required outcome supplies distinct evidence for the migration delivery audit.",
+      "status": "proposed"
+    },
+    {
+      "from": "GL-033",
+      "to": "GL-030",
+      "reason": "This required outcome supplies distinct evidence for the migration delivery audit.",
+      "status": "proposed"
+    },
+    {
+      "from": "GL-042",
+      "to": "GL-030",
+      "reason": "This required outcome supplies distinct evidence for the migration delivery audit.",
+      "status": "proposed"
+    },
+    {
+      "from": "GL-043",
+      "to": "GL-030",
+      "reason": "This required outcome supplies distinct evidence for the migration delivery audit.",
+      "status": "proposed"
+    },
+    {
+      "from": "GL-044",
+      "to": "GL-030",
+      "reason": "This required outcome supplies distinct evidence for the migration delivery audit.",
+      "status": "proposed"
+    },
+    {
+      "from": "GL-045",
+      "to": "GL-030",
+      "reason": "This required outcome supplies distinct evidence for the migration delivery audit.",
+      "status": "proposed"
+    },
+    {
+      "from": "GL-046",
+      "to": "GL-030",
+      "reason": "This required outcome supplies distinct evidence for the migration delivery audit.",
+      "status": "proposed"
+    },
+    {
+      "from": "GL-047",
+      "to": "GL-030",
+      "reason": "This required outcome supplies distinct evidence for the migration delivery audit.",
+      "status": "proposed"
+    },
+    {
+      "from": "GL-001",
+      "to": "GL-032",
+      "reason": "The retained Bash boundary needs actual-interpreter evidence.",
+      "status": "proposed"
+    },
+    {
+      "from": "GL-002",
+      "to": "GL-032",
+      "reason": "Git capability claims need actual-version evidence.",
+      "status": "proposed"
+    },
+    {
+      "from": "GL-007",
+      "to": "GL-032",
+      "reason": "Coverage must address the final public contract.",
+      "status": "proposed"
+    },
+    {
+      "from": "GL-010",
+      "to": "GL-032",
+      "reason": "Accepted recovery needs its rehearseable evidence.",
+      "status": "proposed"
+    },
+    {
+      "from": "GL-012",
+      "to": "GL-032",
+      "reason": "Retention claims need implemented maintenance evidence.",
+      "status": "proposed"
+    },
+    {
+      "from": "GL-031",
+      "to": "GL-032",
+      "reason": "The observed native warning needs a diagnosed disposition.",
+      "status": "proposed"
+    },
+    {
+      "from": "GL-047",
+      "to": "GL-032",
+      "reason": "The final matrix must describe the measured installed-CLI cutover candidate, including rollback.",
+      "status": "proposed"
+    },
+    {
+      "from": "GL-011",
+      "to": "GL-039",
+      "reason": "Generation/incarnation recovery must respect the accepted durable store and rollback contract.",
+      "status": "proposed"
+    },
+    {
+      "from": "GL-047",
+      "to": "GL-039",
+      "reason": "The experiment uses a stable complete Rust CLI-backend candidate without confusing runtime migration with enforcement.",
+      "status": "proposed"
+    },
+    {
+      "from": "GL-033",
+      "to": "GL-042",
+      "reason": "The fix needs explicit deadline, zero-wait, clock, and cleanup semantics.",
+      "status": "proposed"
+    },
+    {
+      "from": "GL-003",
+      "to": "GL-042",
+      "reason": "The adversarial timeout fixture must use bounded guarded execution.",
+      "status": "proposed"
+    },
+    {
+      "from": "GL-003",
+      "to": "GL-043",
+      "reason": "Rust toolchain, dependencies, target output, and test execution need guarded setup.",
+      "status": "proposed"
+    },
+    {
+      "from": "GL-006",
+      "to": "GL-043",
+      "reason": "Typed ownership must preserve the accepted identity semantics.",
+      "status": "proposed"
+    },
+    {
+      "from": "GL-007",
+      "to": "GL-043",
+      "reason": "Public compatibility and deliberate differences must be specified.",
+      "status": "proposed"
+    },
+    {
+      "from": "GL-011",
+      "to": "GL-043",
+      "reason": "The backend needs explicit store-version, retention, and durability boundaries.",
+      "status": "proposed"
+    },
+    {
+      "from": "GL-043",
+      "to": "GL-044",
+      "reason": "Commands need the validated typed core and Git CLI backend.",
+      "status": "proposed"
+    },
+    {
+      "from": "GL-007",
+      "to": "GL-044",
+      "reason": "Emitters must use the frozen public contract.",
+      "status": "proposed"
+    },
+    {
+      "from": "GL-008",
+      "to": "GL-044",
+      "reason": "Doctor needs the accepted operational versus structural policy.",
+      "status": "proposed"
+    },
+    {
+      "from": "GL-010",
+      "to": "GL-044",
+      "reason": "Recovery behavior must have a rehearsed reference.",
+      "status": "proposed"
+    },
+    {
+      "from": "GL-012",
+      "to": "GL-044",
+      "reason": "The supported operational command set must follow implemented retention/maintenance.",
+      "status": "proposed"
+    },
+    {
+      "from": "GL-044",
+      "to": "GL-045",
+      "reason": "The supervisor needs the complete admission and command APIs.",
+      "status": "proposed"
+    },
+    {
+      "from": "GL-033",
+      "to": "GL-045",
+      "reason": "Renewal, loss response, and deadlines require the recorded lifecycle contract.",
+      "status": "proposed"
+    },
+    {
+      "from": "GL-031",
+      "to": "GL-045",
+      "reason": "Native process-group behavior must account for the observed warning.",
+      "status": "proposed"
+    },
+    {
+      "from": "GL-042",
+      "to": "GL-045",
+      "reason": "The corrected reference supplies the selected admission deadline behavior.",
+      "status": "proposed"
+    },
+    {
+      "from": "GL-045",
+      "to": "GL-046",
+      "reason": "Parity must include the complete Rust wrapper, not a partial command set.",
+      "status": "proposed"
+    },
+    {
+      "from": "GL-001",
+      "to": "GL-046",
+      "reason": "The Bash reference must have a verified supported interpreter.",
+      "status": "proposed"
+    },
+    {
+      "from": "GL-002",
+      "to": "GL-046",
+      "reason": "Actual Git capability/version claims need a verified matrix.",
+      "status": "proposed"
+    },
+    {
+      "from": "GL-019",
+      "to": "GL-046",
+      "reason": "Runs need trustworthy source/artifact identities.",
+      "status": "proposed"
+    },
+    {
+      "from": "GL-021",
+      "to": "GL-046",
+      "reason": "The parity matrix must join the maintained full validation gate.",
+      "status": "proposed"
+    },
+    {
+      "from": "GL-046",
+      "to": "GL-047",
+      "reason": "Cutover requires complete behavioral/platform parity.",
+      "status": "proposed"
+    },
+    {
+      "from": "GL-027",
+      "to": "GL-047",
+      "reason": "Measured comparison requires the trustworthy current-protocol baseline.",
+      "status": "proposed"
+    },
+    {
+      "from": "GL-026",
+      "to": "GL-047",
+      "reason": "Installed candidates need verifiable executable and schema artifacts.",
+      "status": "proposed"
+    },
+    {
+      "from": "GL-023",
+      "to": "GL-047",
+      "reason": "Integration needs the recorded review policy.",
+      "status": "proposed"
+    },
+    {
+      "from": "GL-028",
+      "to": "GL-048",
+      "reason": "The accepted layout, evidence threshold, and compatibility mode must be decided first.",
+      "status": "proposed"
+    },
+    {
+      "from": "GL-047",
+      "to": "GL-048",
+      "reason": "The stable complete Rust CLI-backend candidate is the integration basis.",
+      "status": "proposed"
+    },
+    {
+      "from": "GL-047",
+      "to": "GL-049",
+      "reason": "Native benefit and parity must be measured against a stable complete Rust CLI backend.",
+      "status": "proposed"
+    },
+    {
+      "from": "GL-002",
+      "to": "GL-049",
+      "reason": "The complete supported Git operation matrix is the compatibility target.",
+      "status": "proposed"
+    }
+  ],
+  "workstreams": {
+    "contract": [
+      "GL-001",
+      "GL-002",
+      "GL-006",
+      "GL-007",
+      "GL-031",
+      "GL-033",
+      "GL-042"
+    ],
+    "operations": [
+      "GL-008",
+      "GL-009",
+      "GL-010",
+      "GL-011",
+      "GL-012"
+    ],
+    "state": [
+      "GL-043",
+      "GL-044",
+      "GL-045",
+      "GL-047",
+      "GL-048",
+      "GL-049"
+    ],
+    "assurance": [
+      "GL-003",
+      "GL-019",
+      "GL-021",
+      "GL-023",
+      "GL-024",
+      "GL-025",
+      "GL-026",
+      "GL-030",
+      "GL-032",
+      "GL-046"
+    ],
+    "performance": [
+      "GL-027",
+      "GL-028",
+      "GL-029"
+    ],
+    "product": [
+      "GL-039"
+    ]
+  },
+  "topological_antichains": [
+    [
+      "GL-003",
+      "GL-006",
+      "GL-009",
+      "GL-011",
+      "GL-019",
+      "GL-023",
+      "GL-025",
+      "GL-031",
+      "GL-033"
+    ],
+    [
+      "GL-001",
+      "GL-002",
+      "GL-007",
+      "GL-010",
+      "GL-012",
+      "GL-021",
+      "GL-027",
+      "GL-042"
+    ],
+    [
+      "GL-008",
+      "GL-024",
+      "GL-043"
+    ],
+    [
+      "GL-044"
+    ],
+    [
+      "GL-045"
+    ],
+    [
+      "GL-026",
+      "GL-046"
+    ],
+    [
+      "GL-029",
+      "GL-047"
+    ],
+    [
+      "GL-028",
+      "GL-032",
+      "GL-039",
+      "GL-049"
+    ],
+    [
+      "GL-030",
+      "GL-048"
+    ]
+  ],
+  "dependency_ready": [
+    "GL-003",
+    "GL-006",
+    "GL-009",
+    "GL-011",
+    "GL-019",
+    "GL-023",
+    "GL-025",
+    "GL-031",
+    "GL-033"
+  ],
+  "candidates_without_action_gates": [
+    "GL-006",
+    "GL-009",
+    "GL-011",
+    "GL-019",
+    "GL-023",
+    "GL-033"
+  ],
+  "external_gates": {
+    "workflow_permission": {
+      "phase": "before-action",
+      "condition": "Before publishing workflow changes, verify active publication authorization and credential workflow scope. The prior scope refusal is historical; do not assume it persists or switch identities to bypass a new refusal.",
+      "blocks": "Publish changes to GitHub workflow files."
+    },
+    "privileged_linux": {
+      "phase": "before-action",
+      "condition": "Provide an explicitly authorized disposable Linux environment with the required kernel features, resource limits, and at least 50 GiB free. Mocked calls do not satisfy this gate.",
+      "blocks": "Run the privileged Linux bootstrap experiment."
+    },
+    "repository_policy_approval": {
+      "phase": "before-action",
+      "condition": "James approves the concrete protection changes from GL-023 before an executor applies them. A task card alone does not authorize remote settings changes.",
+      "blocks": "Apply repository protection settings."
+    },
+    "release_signing_setup": {
+      "phase": "before-action",
+      "condition": "The repository owner enables the selected release identity and required permissions. Do not export private keys or improvise signing identities.",
+      "blocks": "Use the release signing identity."
+    },
+    "consenting_trial_maintainer": {
+      "phase": "before-action",
+      "condition": "A real runner maintainer agrees to the named trial and its observations. Do not send recruitment messages without authorization.",
+      "blocks": "Start the real maintainer trial."
+    },
+    "elapsed_trial_observations": {
+      "phase": "completion",
+      "condition": "This is a completion gate, not a gate on trial setup. The agreed repeated workday observations must exist. Simulated runs cannot satisfy elapsed real use.",
+      "blocks": "Declare the real trial complete."
+    },
+    "release_publication_approval": {
+      "phase": "completion",
+      "condition": "James approves the exact version, verified artifacts, and public release after reviewing the completion matrix.",
+      "blocks": "Record final release approval or publish the release."
+    },
+    "native_probe_approval": {
+      "phase": "before-action",
+      "condition": "James authorizes the specific bounded native terminal probe. The standing installation check exception does not authorize an arbitrary host campaign.",
+      "blocks": "Run the bounded native terminal probe."
+    },
+    "installed_cutover_approval": {
+      "phase": "before-action",
+      "condition": "Apply an installed default-CLI change only within active deployment authorization for the concrete reviewed candidate. Prior authorization persists; the task does not authorize installation by itself.",
+      "blocks": "Replace the workstation installed default CLI."
+    },
+    "fencing_target": {
+      "phase": "before-action",
+      "condition": "Identify and agree on one real enforceable resource domain, access boundary, permitted mutations, and bounded target environment. No target is selected by the generic proposal.",
+      "blocks": "Run mutation-boundary experiments against the selected resource."
+    }
+  },
+  "limits": "Layers are antichains, not maximum antichains or resource schedules. Ready is not authorization."
+}

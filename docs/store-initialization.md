@@ -10,6 +10,8 @@ their location; `self` selects the common Git directory. Outside a repository,
 the physical current directory is the anchor. Paths containing newlines are
 refused instead of being silently shortened by shell command substitution.
 
+Default selection uses a nonempty `GIT_LOCKS_HOME`, or `HOME/.git-stunts` when that override is absent or empty. If both variables are absent or empty, git-locks exits 2 with a structured `store-read` error before initialization. An explicit `GIT_LOCKS_STORE` or configured `locks.store` does not require `HOME`.
+
 For example, `locks.store=.reservations/store.git` in a normal repository at
 `/projects/app` selects `/projects/app/.reservations/store.git` from the root,
 any subdirectory, and its linked worktrees. This changes earlier behavior that
@@ -26,12 +28,20 @@ or an explicit Git repository environment prevents fallback. An absent
 `locks.store` key is allowed; other configuration read errors are not treated as
 an unset key. Subject discovery continues to honor the caller's Git environment.
 
-A missing store is initialized automatically on first use, including `store`.
+Most commands initialize a missing store on first use, including `store`.
 Use an absent path for a new store. An existing destination must already be a
 valid bare Git repository, or the subject's common Git directory in `self` mode.
 An empty directory, a directory containing unrelated files, and a file named
 `HEAD` alone are not valid stores; git-locks refuses them without initializing
 anything inside them.
+
+Use `git locks list --no-init` for a read-only inventory. It uses the same
+store selection. An absent store stays absent and produces a
+`store-missing` JSON record on stderr with exit status 1. An initialized
+store with no stored path reservations exits 0 with no inventory records.
+Expired reservations still appear in the inventory. Invalid or inaccessible
+stores exit 2. If a parent is absent, the lookup checks remaining component
+lengths against the filesystem of the nearest existing ancestor.
 
 Initialization prepares a bare repository in a unique temporary directory beside
 the destination. Git templates are disabled so that a newly allocated store does

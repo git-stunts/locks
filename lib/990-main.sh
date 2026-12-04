@@ -9,7 +9,7 @@ cmd_store() {
 
 main() {
   (($# > 0)) || usage
-  local cmd="$1" a line
+  local cmd="$1" a line no_init=0
   shift
   case "${cmd}" in
     help | --help | -h)
@@ -36,12 +36,19 @@ main() {
       exit 0
     fi
   done
+  if [[ "${cmd}" == list ]]; then
+    if (($# == 1)) && [[ "$1" == --no-init ]]; then
+      no_init=1
+      shift
+    fi
+    (($# == 0)) || usage
+  fi
   [[ "${cmd}" == doctor ]] && DIAGNOSTIC_READ=1
   validate_test_hooks # fail before store discovery, initialization, or instrumentation writes
   if [[ -n "${GIT_LOCKS_NOW+x}" ]]; then
     decimal_uint GIT_LOCKS_NOW "${GIT_LOCKS_NOW}" || fail 'GIT_LOCKS_NOW must be a decimal epoch from 0 through 9223372036854775807' 2
   fi
-  resolve_store
+  [[ "${cmd}" == with ]] || resolve_store "${no_init}"
   case "${cmd}" in store | migrate | with) ;; *) ensure_snapshot ;; esac # once, in this shell: subshells inherit it instead of re-reading
   "cmd_${cmd}" "$@"
 }

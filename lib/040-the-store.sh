@@ -39,7 +39,8 @@ outside_repository() { # accept only Git's ordinary absence, never a failed repo
   done
 }
 
-resolve_store() { # sets STORE; creates the default or a custom store on first use
+resolve_store() { # no-init (0/1); select STORE and initialize only when allowed
+  local no_init="${1:-0}"
   local common='' sel key rc home_root
   # The sentinel preserves trailing newlines in paths, so they can be refused
   # instead of silently selecting a different path after command substitution.
@@ -79,7 +80,12 @@ resolve_store() { # sets STORE; creates the default or a custom store on first u
   fi
   case "${sel}" in
     '')
-      home_root="${GIT_LOCKS_HOME:-${HOME}/.git-stunts}"
+      if [[ -n "${GIT_LOCKS_HOME:-}" ]]; then
+        home_root="${GIT_LOCKS_HOME}"
+      else
+        [[ -n "${HOME:-}" ]] || store_error 'default store requires HOME or GIT_LOCKS_HOME; alternatively select a store with GIT_LOCKS_STORE or locks.store'
+        home_root="${HOME}/.git-stunts"
+      fi
       [[ "${home_root}" == /* ]] || home_root="${key}/${home_root}"
       STORE="${home_root}/locks${key}"
       ;;
@@ -95,9 +101,51 @@ resolve_store() { # sets STORE; creates the default or a custom store on first u
   # A trailing slash must not turn a missing destination into mv's directory form.
   while [[ "${STORE}" != / && "${STORE}" == */ ]]; do STORE="${STORE%/}"; done
   if [[ ! -e "${STORE}" && ! -L "${STORE}" ]]; then
+    if ((no_init)); then
+      store_missing
+    fi
     create_store || exit 2
   fi
   validate_store "${common}"
+}
+
+store_missing() {
+  local ancestor="${STORE}" component component_path detail _j1
+  local -a missing_components=()
+  # Bash reports the lookup error without truncating it after a long path.
+  # The command substitution confines the directory change to a subshell.
+  if detail="$(LC_ALL=C builtin cd -P -- "${STORE}" 2>&1)"; then
+    store_error 'selected store appeared during inventory lookup'
+  fi
+  case "${detail}" in
+    *": No such file or directory") ;;
+    *) store_error "cannot search the selected store path: ${detail}" ;;
+  esac
+  # An unreachable descendant of a broken symlink, a file, or an
+  # unsearchable directory is an invalid inventory, not an absent store.
+  while [[ ! -e "${ancestor}" && ! -L "${ancestor}" ]]; do
+    missing_components+=("${ancestor##*/}")
+    ancestor="${ancestor%/*}"
+    ancestor="${ancestor:-/}"
+  done
+  [[ "${ancestor}" != "${STORE}" ]] || store_error 'selected store appeared during inventory lookup'
+  [[ -d "${ancestor}" && -x "${ancestor}" ]] \
+    || store_error "cannot search the selected store path: ${ancestor}"
+  # Lookup stops at the first missing parent. Probe each untraversed name
+  # against the current filesystem without creating any of the parents.
+  for component in "${missing_components[@]}"; do
+    component_path="${ancestor%/}/${component}"
+    # An unrelated symlink proves its own name fits. Its destination is
+    # outside the selected path, including if it appears during the probe.
+    if [[ ! -L "${component_path}" ]] \
+      && ! detail="$(LC_ALL=C builtin cd -P -- "${component_path}" 2>&1)" \
+      && [[ "${detail}" == *": File name too long" && ! -L "${component_path}" ]]; then
+      store_error "cannot search the selected store path: ${detail}"
+    fi
+  done
+  json_str _j1 "${STORE}"
+  printf '{"event":"store-missing","store":%s}\n' "${_j1}" >&2
+  exit 1
 }
 
 validate_store() { # common Git dir, or empty outside a repository

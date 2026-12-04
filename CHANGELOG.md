@@ -4,7 +4,47 @@ All notable changes to this project are recorded here. The format follows Keep a
 
 ## [Unreleased]
 
+- Run the git hooks on the host without Docker. Pre-commit lints with shellcheck and shfmt (`make lint-host`); pre-push adds the roadmap check. The complete Docker lint and test suite now runs only in CI as the required `lint-and-test` check, so a push no longer waits about five minutes on the shared Docker worker. Fix seven shellcheck 0.11 SC2319 warnings in `test/test.sh`.
+
+- Add the Taskalisk issue templates (feature, bug, decision, research, investigation, spike, task) under `.github/ISSUE_TEMPLATE/`. Each opens with `issue-dag/2` frontmatter so `taskalisk plan` can compile the issue dependency graph; CONTRIBUTING.md describes the fields.
+
+- Make the GitHub issues the task records. Every open issue now carries `issue-dag/2` frontmatter and follows its template; the roadmap cards that had no issue, and the pieces of cards that bundled several outcomes, became issues. ROADMAP.md states that the issue graph is authoritative for scheduling and keeps the cards as the 2026-10-05.3 planning record; `docs/planning/issue-map.md` maps every card and pre-existing issue to its current issue.
+
+- Group the issues into seven milestones (Hardened Bash release, Contracts and operations, Rust core, Rust preview, Rust cutover and release, Gated extensions, Deferred ideas), each with an umbrella issue that Taskalisk reads as a container. ROADMAP.md lists them.
+
+- Split every issue sized above eight hours into issues of eight hours or less, and remove the `.blocked_by` edges another path already implies, so `taskalisk doctor` and `taskalisk plan` report no warnings. Each Prerequisites section keeps the reason for a removed edge.
+
+### Changed
+
+- **Breaking:** Bash 4.4 is the minimum supported interpreter (#66). Bash 4.0 to 4.3 crashed in `claim`, `release`, `with` and `doctor` with a raw `unbound variable` error and exit 1, the contention code; every command, including `help`, now refuses them at startup with one JSON error line on stderr naming the minimum and exit 2, before any store is resolved, created or touched. The refusal was plain text and admitted Bash 4.0 to 4.3. README.md, `docs/bash-compatibility.md` and the startup message name the same minimum, and a CI job runs the contract suite under real GNU Bash 4.4 and the refusal under real GNU Bash 4.3, both built from SHA-256-pinned source.
+
+- The acquisition identifier contract is accepted (#143): identifiers stay opaque, nonempty, valid UTF-8 single lines without carriage return, line feed or NUL, compared byte for byte without normalization. The decision record (`docs/decisions/acquisition-identifiers.md`) says that record object IDs are neither reservation lifetimes nor fencing tokens, cites a test for every row of its required-behavior table, and explains how wrapper and weighted semaphore admission share one acquisition. James Ross accepts it by merging this change; runtime behavior does not change.
+
+- Document a known gap (#130): `sem acquire` accepts `--acquisition` and `--record` but does not enforce them, so a refresh with a stale guard still renews the slot. `docs/usage.md` and the decision record now say so; #130 will make `sem acquire` refuse those options.
+
 ### Added
+
+- Tests for the acquisition guard contract (#143): invalid UTF-8 release guards, glob characters compared as literal bytes in guards and in stored identities (path release, semaphore release and renewal), a well-formed guard on an absent job or slot, both guards on a path release in either order, malformed renewal guards, and empty, carriage-return, invalid UTF-8, or NUL acquisitions in stored lock and slot records.
+
+## [0.9.0] - 2026-12-03
+
+### Added
+
+- Acquire multiple semaphores, weighted slot counts, and path holds in one `git locks with` publication (#126). Upgrade all clients sharing a store before using weighted slots. Older clients refuse the weighted slot record.
+
+## [0.8.0] - 2026-12-03
+
+This release adds read-only lock inventory via `git locks list --no-init`. It also changes the storage format. Before upgrading an existing store, stop all older clients and follow the offline migration procedure. [Upgrade instructions](https://github.com/git-stunts/locks/blob/v0.8.0/docs/state-protocol.md#upgrade)
+
+- Add the hardening roadmap, typed task cards, common execution prompts, and a versioned dependency graph.
+
+- Keep semaphore release record and acquisition guards separate. Every supplied guard must match its own field, in either option order.
+
+- Derive executable header and full help from canonical command synopses. Document wrapper parents and simultaneous release guards; check the command reference for drift.
+
+### Added
+
+- Add `git locks list --no-init` for inventory reads without creating a missing store (#127). A `store-missing` event and exit 1 distinguish an absent store from an existing empty store.
 
 - Three audit reports under `docs/audit/` from the 2026-10-02 Internal Repository Survey: Day 0 DX and purity (20 findings, TTV 6.3/10), architecture and provenance (16), and ship readiness (15, one Critical: `transact()` retries permanent failures 200 times). Every finding carries an action prompt; the consolidated backlog is filed as #52–#86.
 - A calibrated historical directory-token benchmark (#39), comparing released prefix churn, repeated reuse, and live-lock controls. Small real-CLI calibration runs in the suite; large timing runs are informational. The retained macOS run contains 135 observations, including multi-second reads of a released wide-10k store, but it coincided with host memory and disk exhaustion and is kept as a record, not a baseline. The runner ignores inherited `GIT_LOCKS_TRACE`, `GIT_LOCKS_PAUSE_*`, and `GIT_LOCKS_HOME` so test hooks cannot reach timed commands.
@@ -20,7 +60,12 @@ All notable changes to this project are recorded here. The format follows Keep a
 
 ### Fixed
 
-- Bash 4.4 is the minimum supported interpreter (#66). Older versions fail with a structured usage error before store access, instead of crashing on empty arrays and returning the contention exit code. The README states the same minimum.
+- Default store selection refuses an unset or empty `HOME` with a structured `store-read` error before initialization. Explicit stores and nonempty `GIT_LOCKS_HOME` overrides still work without `HOME` (related to #68).
+
+- `doctor` reports an invalid job record without deriving stray-path findings from its unreadable contents. Valid stray and orphan path diagnostics remain available in the same snapshot (related to #75).
+
+- Reject empty or multiline `--acquisition` values in path and semaphore releases. An empty guard previously released the current reservation unconditionally; invalid guards now return exit 2 before changing any reservation (related to #74).
+
 - Reject NUL bytes in batch input before parsing or publication. Stored blobs and failed Git batch diagnostics with NUL bytes fail with structured JSON errors instead of losing bytes or leaking Bash warnings. Batch input uses a direct shell read, so signaling the CLI leaves no input-reader child or named capture file. Private snapshot capture files are removed after success or failure; wrapped-command binary streams remain unchanged.
 - Test clocks, pause gates, and trace writes require the literal opt-in `GIT_LOCKS_TEST_HOOKS=1` (#58). Supplied controls without opt-in fail with a structured usage error before store access or command launch. Tests and benchmarks enable controls only in their fixture environments; the flag is protection against accidental configuration, not caller authentication.
 - Reservation text and stored authority must be valid UTF-8 (#63). Invalid holder names, notes, paths, acquisition guards, batch input, and store pathnames are refused before publication; doctor can diagnose damaged records. JSON diagnostics preserve valid Unicode and replace invalid bytes with U+FFFD. Valid text is not normalized, and wrapped-command bytes remain the command's responsibility. No production dependency is added.

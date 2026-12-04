@@ -1,15 +1,18 @@
 SHELL := /usr/bin/env bash
 # lib/*.sh are fragments of one script and only lint as the whole they build into (bin/git-locks).
-SCRIPTS := bin/git-locks test/test.sh test/family-replacement.sh test/literal-paths.sh test/unicode-locale.sh test/unicode-locale-calibration.sh test/observation/git-shim.sh test/directory-token-churn.sh test/unicode-missing-locale.sh examples/cooperating-workers/demo.sh examples/cooperating-workers/worker.sh scripts/hooks/pre-commit scripts/hooks/pre-push scripts/build.sh scripts/benchmark-directory-tokens.sh scripts/require-docker.sh scripts/docker-entry.sh
+SCRIPTS := bin/git-locks test/test.sh test/family-replacement.sh test/literal-paths.sh test/unicode-locale.sh test/unicode-locale-calibration.sh test/observation/git-shim.sh test/directory-token-churn.sh test/unicode-missing-locale.sh examples/cooperating-workers/demo.sh examples/cooperating-workers/worker.sh scripts/hooks/pre-commit scripts/hooks/pre-push scripts/hooks/lint-host.sh scripts/build.sh scripts/benchmark-directory-tokens.sh scripts/require-docker.sh scripts/docker-entry.sh
 PREFIX ?= $(HOME)/.local
 
-.PHONY: build lint lint-container test test-container test-docker study-observation test-observation-calibration install uninstall
+.PHONY: build lint lint-host lint-container test test-container test-docker study-observation test-observation-calibration install uninstall
 
 build: # assemble bin/git-locks from lib/*.sh and schema/git-locks.schema.json; commit the result with the lib change
 	bash scripts/build.sh
 
 lint:
 	python3 scripts/docker-run.py make lint-container
+
+lint-host: # host shellcheck and shfmt without Docker, as the git hooks run them; CI lint-container is authoritative
+	bash scripts/hooks/lint-host.sh
 
 lint-container:
 	node scripts/require-docker.mjs
@@ -34,8 +37,16 @@ test-container:
 	python3 test/store-hooks.py
 	python3 test/store-environment.py
 	python3 test/store-selection.py
+	python3 test/store-home.py
+	python3 test/help-synopses.py
+	python3 test/build-help.py
+	python3 scripts/roadmap.py --check
+	python3 test/planning-graph.py
 	python3 test/store-integrity.py
+	python3 test/doctor-findings.py
 	python3 test/renewal.py
+	python3 test/release-guards.py
+	python3 test/acquisition-identity.py
 	python3 test/wrapper-lifecycle.py
 	bash test/test.sh
 	python3 test/capacity.py

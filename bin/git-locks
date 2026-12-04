@@ -1,19 +1,23 @@
 #!/usr/bin/env bash
 # git-locks — declare the paths you are about to write, as refs in a store.
 #
-#   git locks claim   --job <id> --holder <name> [--ttl <seconds>] [--parent <id>] <path>...
-#   git locks batch   < records        several claims in ONE transaction, all or nothing
-#   git locks release --job <id> [--record <oid> | --acquisition <id>] [--job <id>...]
-#   git locks check   <path>...        exit 1 if any path is held
-#   git locks list
-#   git locks sweep                    delete expired locks
-#   git locks store                    print the store this directory resolves to
-#   git locks show    --job <id>       one lock in full, with the seconds it has left
-#   git locks ttl     --job <id>       just the seconds left
-#   git locks extend  --job <id> --ttl <seconds> [--acquisition <id>]
-#   git locks with    --job <id> --holder <name> [--ttl <s>] [--wait <s>] [--sem <name>] [<path>...] -- <command>...
-#   git locks sem     create|acquire|release|show|list|delete   capacity semaphores
-#   git locks help | schema | version
+#   git locks claim --job <id> --holder <name> [--ttl <seconds>] [--parent <id>] [--note <text>] <path>...
+#   git locks batch < records
+#   git locks release --job <id> [--record <oid>] [--acquisition <id>] [--job <id>...]
+#   git locks check <path>...
+#   git locks list [--no-init]
+#   git locks sweep
+#   git locks store
+#   git locks show --job <id>
+#   git locks ttl --job <id>
+#   git locks extend --job <id> --ttl <seconds> [--acquisition <id>]
+#   git locks with --job <id> --holder <name> [--ttl <seconds>] [--wait <seconds>] [--sem <name[*count]>]... [--parent <id>] [--note <text>] [<path>...] -- <command>...
+#   git locks doctor
+#   git locks migrate --offline
+#   git locks sem create <name> --capacity <n> | acquire <name> --job <id> --holder <name> [--ttl <s>] [--wait <s>] | release <name> --job <id> [--record <oid>] [--acquisition <id>] | show <name> | list | delete <name>
+#   git locks version
+#   git locks schema
+#   git locks help
 #
 # Works inside or outside a git repository: the default store is keyed on the
 # repository's main git dir when there is one, else on the directory itself.
@@ -62,29 +66,31 @@ DEFAULT_TTL=14400
 SCHEMA='git-locks/1'
 SEM_SCHEMA='git-locks-sem/1'
 SLOT_SCHEMA='git-locks-slot/1'
-VERSION='0.7.0'
+WEIGHTED_SLOT_SCHEMA='git-locks-slot/2'
+SLOT_COUNT_MAX=4294967295
+VERSION='0.9.0'
 RETRIES=200   # a plan refused for a stale expectation is re-read and re-planned this many times
 NOW_CACHED='' # the clock, read once per snapshot by now()
 
 usage_text() {
   cat <<'EOF'
-usage: git locks claim   --job <id> --holder <name> [--ttl <seconds>] [--parent <id>] [--note <text>] <path>...
-       git locks batch   < records        several claims in ONE transaction, all or nothing
-       git locks release --job <id> [--record <oid> | --acquisition <id>] [--job <id>...]
-       git locks check   <path>...
-       git locks list
+usage: git locks claim --job <id> --holder <name> [--ttl <seconds>] [--parent <id>] [--note <text>] <path>...
+       git locks batch < records
+       git locks release --job <id> [--record <oid>] [--acquisition <id>] [--job <id>...]
+       git locks check <path>...
+       git locks list [--no-init]
        git locks sweep
        git locks store
-       git locks show    --job <id>
-       git locks ttl     --job <id>
-       git locks extend  --job <id> --ttl <seconds> [--acquisition <id>]
-       git locks with    --job <id> --holder <name> [--ttl <seconds>] [--wait <seconds>] [--sem <name>] [--note <text>] [<path>...] -- <command>...
-       git locks sem     create <name> --capacity <n> | acquire <name> --job <id> --holder <name> [--ttl <s>] [--wait <s>]
-                                  | release <name> --job <id> [--record <oid> | --acquisition <id>] | show <name> | list | delete <name>
+       git locks show --job <id>
+       git locks ttl --job <id>
+       git locks extend --job <id> --ttl <seconds> [--acquisition <id>]
+       git locks with --job <id> --holder <name> [--ttl <seconds>] [--wait <seconds>] [--sem <name[*count]>]... [--parent <id>] [--note <text>] [<path>...] -- <command>...
        git locks doctor
        git locks migrate --offline
+       git locks sem create <name> --capacity <n> | acquire <name> --job <id> --holder <name> [--ttl <s>] [--wait <s>] | release <name> --job <id> [--record <oid>] [--acquisition <id>] | show <name> | list | delete <name>
        git locks version
-       git locks help | schema
+       git locks schema
+       git locks help
 
 claim    lock the paths for the job, atomically; re-claiming with the same job replaces its path set and
          its record, but is refused while the job has stored descendants (renew a parent with extend);
@@ -101,22 +107,23 @@ release  drop the named jobs' locks and all their descendants, in one transactio
          only if the record oid is exactly that one
 check    who holds each path, with the seconds left; exit 1 if any is held. A path covered by a prefix
          lock, or a prefix with a lock under it, is held via that other path
-list     every lock, live or expired, with its paths and the seconds left
+list     every lock, live or expired, with its paths and the seconds left;
+         --no-init reports a missing store with exit 1 and creates nothing
 sweep    delete expired locks, each with its descendants
 store    print the store this directory resolves to
 show     one lock in full; exit 1 if there is none
 ttl      the seconds a lock has left; exit 1 if there is none
 extend   move a live lock's expiry to now + ttl, keeping its paths and family; expired locks are refused.
          --acquisition guards against a replaced owner; without it, renewal addresses the current job
-with     acquire paths and a requested semaphore slot in one publication, verify, run, then release the
-         still-owned acquisitions. A live job or slot with that name is refused. --wait retries the whole
+with     acquire paths and all requested semaphore claims in one publication, verify, run, then release
+         the still-owned acquisitions. A live job or slot with that name is refused. --wait retries the whole
          admission once a second. The command owns stdin/stdout/stderr; lifecycle JSON goes to stderr.
          Return the command's status after healthy cleanup, 125 on lost ownership or lifecycle failure,
          or 130/143 on INT/TERM. Signals reach the command's group; after two seconds it is killed.
          with does not renew or fence writes at expiry; give --ttl the command's worst case.
-sem      capacity, not exclusivity: up to <n> jobs hold a named semaphore at once; a slot expires like a
-         lock; acquire is one transaction with a compare-and-swap on the semaphore's generation, so racers
-         beyond capacity fail and exactly <n> win
+sem      count slot units against a named capacity; a slot expires like a lock
+         acquire publishes with one compare-and-swap of the store root
+         requests fail if they would put the semaphore over capacity
 doctor   read-only invariant check of the store: one finding line per problem, then a doctor line with the
          basis (refs and records read, the clock) and the verdict; exit 1 on findings, 2 when the store
          cannot be read (an unreadable store is never healthy). Diagnosis only: nothing is repaired
@@ -160,22 +167,27 @@ sub_usage() { # subcommand -> its usage as a usage object on stdout
   printf '{"event":"usage","usage":%s}\n' "${_j1}"
 }
 
+# Canonical synopses. scripts/generate-help.py derives the header and full usage
+# at build time. Keep each case as one literal printf with a final newline.
 sub_usage_text() {
   case "$1" in
     claim) printf 'usage: git locks claim --job <id> --holder <name> [--ttl <seconds>] [--parent <id>] [--note <text>] <path>...\n' ;;
     batch) printf 'usage: git locks batch < records\n' ;;
-    release) printf 'usage: git locks release --job <id> [--record <oid> | --acquisition <id>] [--job <id>...]\n' ;;
+    release) printf 'usage: git locks release --job <id> [--record <oid>] [--acquisition <id>] [--job <id>...]\n' ;;
     check) printf 'usage: git locks check <path>...\n' ;;
-    list) printf 'usage: git locks list\n' ;;
+    list) printf 'usage: git locks list [--no-init]\n' ;;
     sweep) printf 'usage: git locks sweep\n' ;;
     store) printf 'usage: git locks store\n' ;;
     show) printf 'usage: git locks show --job <id>\n' ;;
     ttl) printf 'usage: git locks ttl --job <id>\n' ;;
     extend) printf 'usage: git locks extend --job <id> --ttl <seconds> [--acquisition <id>]\n' ;;
-    with) printf 'usage: git locks with --job <id> --holder <name> [--ttl <seconds>] [--wait <seconds>] [--sem <name>] [--note <text>] [<path>...] -- <command>...\n' ;;
+    with) printf 'usage: git locks with --job <id> --holder <name> [--ttl <seconds>] [--wait <seconds>] [--sem <name[*count]>]... [--parent <id>] [--note <text>] [<path>...] -- <command>...\n' ;;
     doctor) printf 'usage: git locks doctor\n' ;;
-    migrate) printf 'usage: git locks migrate --offline (all old readers and writers must be stopped)\n' ;;
-    sem) printf 'usage: git locks sem create <name> --capacity <n> | acquire <name> --job <id> --holder <name> [--ttl <s>] [--wait <s>] | release <name> --job <id> [--record <oid> | --acquisition <id>] | show <name> | list | delete <name>\n' ;;
+    migrate) printf 'usage: git locks migrate --offline\n' ;;
+    sem) printf 'usage: git locks sem create <name> --capacity <n> | acquire <name> --job <id> --holder <name> [--ttl <s>] [--wait <s>] | release <name> --job <id> [--record <oid>] [--acquisition <id>] | show <name> | list | delete <name>\n' ;;
+    version) printf 'usage: git locks version\n' ;;
+    schema) printf 'usage: git locks schema\n' ;;
+    help) printf 'usage: git locks help\n' ;;
     *) usage_text ;;
   esac
 }
@@ -556,7 +568,8 @@ outside_repository() { # accept only Git's ordinary absence, never a failed repo
   done
 }
 
-resolve_store() { # sets STORE; creates the default or a custom store on first use
+resolve_store() { # no-init (0/1); select STORE and initialize only when allowed
+  local no_init="${1:-0}"
   local common='' sel key rc home_root
   # The sentinel preserves trailing newlines in paths, so they can be refused
   # instead of silently selecting a different path after command substitution.
@@ -596,7 +609,12 @@ resolve_store() { # sets STORE; creates the default or a custom store on first u
   fi
   case "${sel}" in
     '')
-      home_root="${GIT_LOCKS_HOME:-${HOME}/.git-stunts}"
+      if [[ -n "${GIT_LOCKS_HOME:-}" ]]; then
+        home_root="${GIT_LOCKS_HOME}"
+      else
+        [[ -n "${HOME:-}" ]] || store_error 'default store requires HOME or GIT_LOCKS_HOME; alternatively select a store with GIT_LOCKS_STORE or locks.store'
+        home_root="${HOME}/.git-stunts"
+      fi
       [[ "${home_root}" == /* ]] || home_root="${key}/${home_root}"
       STORE="${home_root}/locks${key}"
       ;;
@@ -612,9 +630,51 @@ resolve_store() { # sets STORE; creates the default or a custom store on first u
   # A trailing slash must not turn a missing destination into mv's directory form.
   while [[ "${STORE}" != / && "${STORE}" == */ ]]; do STORE="${STORE%/}"; done
   if [[ ! -e "${STORE}" && ! -L "${STORE}" ]]; then
+    if ((no_init)); then
+      store_missing
+    fi
     create_store || exit 2
   fi
   validate_store "${common}"
+}
+
+store_missing() {
+  local ancestor="${STORE}" component component_path detail _j1
+  local -a missing_components=()
+  # Bash reports the lookup error without truncating it after a long path.
+  # The command substitution confines the directory change to a subshell.
+  if detail="$(LC_ALL=C builtin cd -P -- "${STORE}" 2>&1)"; then
+    store_error 'selected store appeared during inventory lookup'
+  fi
+  case "${detail}" in
+    *": No such file or directory") ;;
+    *) store_error "cannot search the selected store path: ${detail}" ;;
+  esac
+  # An unreachable descendant of a broken symlink, a file, or an
+  # unsearchable directory is an invalid inventory, not an absent store.
+  while [[ ! -e "${ancestor}" && ! -L "${ancestor}" ]]; do
+    missing_components+=("${ancestor##*/}")
+    ancestor="${ancestor%/*}"
+    ancestor="${ancestor:-/}"
+  done
+  [[ "${ancestor}" != "${STORE}" ]] || store_error 'selected store appeared during inventory lookup'
+  [[ -d "${ancestor}" && -x "${ancestor}" ]] \
+    || store_error "cannot search the selected store path: ${ancestor}"
+  # Lookup stops at the first missing parent. Probe each untraversed name
+  # against the current filesystem without creating any of the parents.
+  for component in "${missing_components[@]}"; do
+    component_path="${ancestor%/}/${component}"
+    # An unrelated symlink proves its own name fits. Its destination is
+    # outside the selected path, including if it appears during the probe.
+    if [[ ! -L "${component_path}" ]] \
+      && ! detail="$(LC_ALL=C builtin cd -P -- "${component_path}" 2>&1)" \
+      && [[ "${detail}" == *": File name too long" && ! -L "${component_path}" ]]; then
+      store_error "cannot search the selected store path: ${detail}"
+    fi
+  done
+  json_str _j1 "${STORE}"
+  printf '{"event":"store-missing","store":%s}\n' "${_j1}" >&2
+  exit 1
 }
 
 validate_store() { # common Git dir, or empty outside a repository
@@ -972,6 +1032,13 @@ validate_record() { # oid lock|meta|slot: parsed values are safe before arithmet
     slot)
       schema="${SLOT_SCHEMA}"
       numbers='claimed expires'
+      if [[ "${R_FIELD["${oid} schema"]:-}" == "${WEIGHTED_SLOT_SCHEMA}" ]]; then
+        schema="${WEIGHTED_SLOT_SCHEMA}"
+        numbers+=' count'
+      elif [[ -n "${R_FIELD["${oid} count"]+x}" ]]; then
+        record_invalid 'an unweighted slot record declares a count'
+        return 1
+      fi
       ;;
     *)
       record_invalid 'unknown record role'
@@ -994,6 +1061,10 @@ validate_record() { # oid lock|meta|slot: parsed values are safe before arithmet
       record_invalid 'capacity must be positive'
       return 1
     }
+    if [[ "${key}" == count ]] && ((value < 2 || value > SLOT_COUNT_MAX)); then
+      record_invalid 'invalid weighted slot count'
+      return 1
+    fi
     R_FIELD["${oid} ${key}"]="${value}"
   done
   if [[ "${role}" != lock ]]; then
@@ -1129,7 +1200,7 @@ check_path_overlaps() { # callback now job...; malformed records are diagnosed s
 }
 
 validate_relations() {
-  local ref oid job paths p parent poid name rest at cur
+  local ref oid job paths p parent poid name rest at cur count
   local jobs=() all_paths=() chain=()
   local -A expected=() parents=() finished=() visiting=() semaphore_names=() live_counts=()
   now_v at
@@ -1154,7 +1225,10 @@ validate_relations() {
         name="${rest%%/*}"
         semaphore_names["${name}"]=1
         if [[ "${rest#*/}" == slots/* ]] && ((${R_FIELD["${oid} expires"]} > at)); then
-          live_counts["${name}"]=$((${live_counts[${name}]:-0} + 1))
+          count="${R_FIELD["${oid} count"]:-1}"
+          ((${live_counts[${name}]:-0} <= INTEGER_MAX - count)) \
+            || store_error "semaphore ${name}: live slot count overflows"
+          live_counts["${name}"]=$((${live_counts[${name}]:-0} + count))
         fi
         ;;
       *) ;;
@@ -1978,7 +2052,7 @@ cmd_release() {
       --acquisition)
         [[ $# -ge 2 ]] || usage
         ((${#jobs[@]} > 0)) || usage
-        valid_utf8 "$2" || fail '--acquisition must be valid UTF-8' 2
+        valid_holder "$2" || fail '--acquisition must be a nonempty UTF-8 line' 2
         acqs[${#jobs[@]} - 1]="$2"
         shift 2
         ;;
@@ -2353,15 +2427,28 @@ sem_acquire_with_wait() { # wait-seconds errfile -> 0 acquired (ACQUIRED_LINE se
   done
 }
 
+add_wrapper_semaphore() { # NAME or NAME*COUNT, before store discovery
+  local claim="$1" name="${1%%\**}" count=1
+  valid_job "${name}" || fail "semaphore name '${name}' must match [A-Za-z0-9][A-Za-z0-9._-]*" 2
+  if [[ "${claim}" == *\** ]]; then
+    if ! decimal_uint count "${claim#*\*}" || ((count < 1 || count > SLOT_COUNT_MAX)); then
+      fail "semaphore slot count must be from 1 through ${SLOT_COUNT_MAX}" 2
+    fi
+  fi
+  [[ -z "${W_SEM_COUNTS[${name}]+x}" ]] || fail "duplicate semaphore name '${name}'" 2
+  W_SEM_NAMES+=("${name}")
+  W_SEM_COUNTS["${name}"]="${count}"
+}
+
 cmd_with() {
   W_JOB=''
   W_HOLDER=''
   W_TTL="${DEFAULT_TTL}"
   W_PARENT=''
-  W_SEM=''
   W_NOTE=''
   W_PATHS=()
-  local wait=0 command=() seen_dashdash=0 a
+  local wait=0 command=() seen_dashdash=0 a W_SEM_NAMES=()
+  local -A W_SEM_COUNTS=()
   while (($# > 0)); do
     a="$1"
     if ((seen_dashdash)); then
@@ -2397,7 +2484,7 @@ cmd_with() {
         ;;
       --sem)
         [[ $# -ge 2 ]] || usage
-        W_SEM="$2"
+        add_wrapper_semaphore "$2"
         shift 2
         ;;
       --note)
@@ -2418,15 +2505,16 @@ cmd_with() {
   done
   [[ -n "${W_JOB}" && -n "${W_HOLDER}" ]] || usage
   ((${#command[@]} > 0)) || usage
-  [[ -n "${W_SEM}" || ${#W_PATHS[@]} -gt 0 ]] || usage
+  ((${#W_SEM_NAMES[@]} + ${#W_PATHS[@]} > 0)) || usage
   decimal_uint wait "${wait}" || fail '--wait is a decimal integer from 0 through 9223372036854775807 seconds' 2
   # Validate everything before acquiring anything: the semaphore path does not pass through claim_args or cmd_sem.
   valid_job "${W_JOB}" || fail "job id '${W_JOB}' must match [A-Za-z0-9][A-Za-z0-9._-]*" 2
   valid_holder "${W_HOLDER}" || fail 'holder must be one valid UTF-8 line' 2
   valid_ttl W_TTL "${W_TTL}" || fail '--ttl is a positive number of seconds' 2
   valid_note "${W_NOTE}" || fail '--note must be one valid UTF-8 line' 2
-  [[ -z "${W_SEM}" ]] || valid_job "${W_SEM}" || fail "semaphore name '${W_SEM}' must match [A-Za-z0-9][A-Za-z0-9._-]*" 2
   [[ -z "${W_PARENT}" ]] || valid_job "${W_PARENT}" || fail "parent id '${W_PARENT}' must match [A-Za-z0-9][A-Za-z0-9._-]*" 2
+
+  resolve_store
 
   local work result rc verify_rc status=0 input_fd error_fd supervisor_body report_lost=1
   work="$(mktemp -d "${TMPDIR:-/tmp}/git-locks-with.XXXXXXXX" 2>&1)" || store_write_error "cannot prepare wrapper scratch space: ${work}"
@@ -2608,10 +2696,11 @@ with_active_refusal() { # [semaphore] -> this job is already owned by a live inv
 }
 
 with_acquire_once() { # one root publication owns every requested resource
-  local attempt ref oid at
+  local attempt ref oid at name sem_lines=()
   for ((attempt = 0; attempt < RETRIES; attempt++)); do
     snapshot
     claim_reset
+    sem_lines=()
     now_v at
     if ((${#W_PATHS[@]})); then
       ref="$(job_ref "${W_JOB}")"
@@ -2621,23 +2710,24 @@ with_acquire_once() { # one root publication owns every requested resource
         return 1
       fi
     fi
-    if [[ -n "${W_SEM}" ]]; then
-      ref="$(sem_slot_ref "${W_SEM}" "${W_JOB}")"
+    for name in "${W_SEM_NAMES[@]}"; do
+      ref="$(sem_slot_ref "${name}" "${W_JOB}")"
       oid="${REF_OID[${ref}]:-}"
       if [[ -n "${oid}" ]] && record_live "${oid}" "${at}"; then
-        with_active_refusal "${W_SEM}"
+        with_active_refusal "${name}"
         return 1
       fi
-    fi
+    done
     if ((${#W_PATHS[@]})); then
       plan_claim "${W_JOB}" "${W_HOLDER}" "${W_TTL}" "${W_PARENT}" "${W_NOTE}" "${W_ACQUISITION}" "${W_PATHS[@]}"
       ((CONFLICTS == 0)) || return 1
     fi
-    if [[ -n "${W_SEM}" ]]; then
-      plan_sem_acquire "${W_SEM}" "${W_JOB}" "${W_HOLDER}" "${W_TTL}" "${W_ACQUISITION}" || return 1
-    fi
+    for name in "${W_SEM_NAMES[@]}"; do
+      plan_sem_acquire "${name}" "${W_JOB}" "${W_HOLDER}" "${W_TTL}" "${W_ACQUISITION}" "${W_SEM_COUNTS[${name}]}" || return 1
+      sem_lines+=("${SEM_ACQUIRED_LINE}")
+    done
     if transact; then
-      [[ -z "${W_SEM}" ]] || printf '%s\n' "${SEM_ACQUIRED_LINE}"
+      ((${#sem_lines[@]} == 0)) || printf '%s\n' "${sem_lines[@]}"
       ((${#W_PATHS[@]} == 0)) || printf '%s\n' "${CLAIM_LINE}"
       return 0
     fi
@@ -2719,7 +2809,7 @@ with_failed() { # cleanup|verification|launch -> lifecycle failed independently 
 }
 
 with_verify() { # check ownership and liveness once more before launching the command
-  local ref lost=0
+  local ref lost=0 name
   snapshot
   if ((${#W_PATHS[@]})); then
     ref="$(job_ref "${W_JOB}")"
@@ -2729,19 +2819,19 @@ with_verify() { # check ownership and liveness once more before launching the co
       lost=1
     fi
   fi
-  if [[ -n "${W_SEM}" ]]; then
-    ref="$(sem_slot_ref "${W_SEM}" "${W_JOB}")"
+  for name in "${W_SEM_NAMES[@]}"; do
+    ref="$(sem_slot_ref "${name}" "${W_JOB}")"
     with_reason "${ref}"
     if [[ -n "${W_REASON}" ]]; then
-      with_lost_line "${W_REASON}" "${W_SEM}"
+      with_lost_line "${W_REASON}" "${name}"
       lost=1
     fi
-  fi
+  done
   return "${lost}"
 }
 
 with_cleanup() { # report-lost (0/1) -> one guarded release of all still-owned resources
-  local attempt ref lost line _j1 _j2 live_after i
+  local attempt ref lost line _j1 _j2 live_after i name
   local lines=() losses=()
   json_str _j1 "${W_JOB}"
   for ((attempt = 0; attempt < RETRIES; attempt++)); do
@@ -2764,27 +2854,27 @@ with_cleanup() { # report-lost (0/1) -> one guarded release of all still-owned r
         lines+=("${line}}")
       fi
     fi
-    if [[ -n "${W_SEM}" ]]; then
-      ref="$(sem_slot_ref "${W_SEM}" "${W_JOB}")"
+    for name in "${W_SEM_NAMES[@]}"; do
+      ref="$(sem_slot_ref "${name}" "${W_JOB}")"
       with_reason "${ref}"
       if [[ -n "${W_REASON}" ]]; then
         lost=1
-        losses+=("$(with_lost_line "${W_REASON}" "${W_SEM}")")
+        losses+=("$(with_lost_line "${W_REASON}" "${name}")")
       fi
       if [[ -z "${W_REASON}" || "${W_REASON}" == expired ]]; then
-        sem_read "${W_SEM}" || sem_missing "${W_SEM}"
+        sem_read "${name}" || sem_missing "${name}"
         live_after="${SEM_LIVE}"
         for i in "${!SLOT_JOBS[@]}"; do
           if [[ "${SLOT_JOBS[${i}]}" == "${W_JOB}" ]] && ((SLOT_LIVE[i])); then
-            live_after=$((live_after - 1))
+            live_after=$((live_after - SLOT_COUNTS[i]))
           fi
         done
         plan_set "${ref}" "${W_OWN_OID}" '' || fail "${PLAN_CONFLICT}" 1
-        sem_plan_generation "${W_SEM}"
-        json_str _j2 "${W_SEM}"
+        sem_plan_generation "${name}"
+        json_str _j2 "${name}"
         lines+=("{\"event\":\"released\",\"semaphore\":${_j2},\"job\":${_j1},\"live\":${live_after},\"capacity\":${SEM_CAP}}")
       fi
-    fi
+    done
     if ((${#PLAN_ORDER[@]} > 0)) && ! transact; then
       sleep 0.01
       continue
@@ -2876,10 +2966,10 @@ gen_blob() { # VAR: a fresh generation token as a blob
 }
 
 # Reads a semaphore into: SEM_CAP, SEM_META_OID, SEM_GEN_OID, SEM_LIVE, and parallel arrays
-# SLOT_JOBS SLOT_OIDS SLOT_LIVE (1/0) SLOT_HOLDER SLOT_CLAIMED SLOT_EXPIRES SLOT_REMAINING.
+# SLOT_JOBS SLOT_OIDS SLOT_LIVE (1/0) SLOT_COUNTS SLOT_HOLDER SLOT_CLAIMED SLOT_EXPIRES SLOT_REMAINING.
 sem_read() {      # name -> 0, or 1 when the semaphore does not exist
   ensure_snapshot # in this shell, so the $(…) reads below inherit one fresh snapshot instead of each taking their own
-  local name="$1" mref gref rows ref oid at exp claimed
+  local name="$1" mref gref rows ref oid at exp claimed slot_count
   mref="$(sem_meta_ref "${name}")"
   SEM_META_OID="$(ref_oid "${mref}")"
   [[ -n "${SEM_META_OID}" ]] || return 1
@@ -2890,6 +2980,7 @@ sem_read() {      # name -> 0, or 1 when the semaphore does not exist
   SLOT_JOBS=()
   SLOT_OIDS=()
   SLOT_LIVE=()
+  SLOT_COUNTS=()
   SLOT_HOLDER=()
   SLOT_CLAIMED=()
   SLOT_EXPIRES=()
@@ -2907,10 +2998,12 @@ sem_read() {      # name -> 0, or 1 when the semaphore does not exist
     exp="$(field "${oid}" expires)"
     exp="${exp:-0}"
     SLOT_EXPIRES+=("${exp}")
+    slot_count="${R_FIELD["${oid} count"]:-1}"
+    SLOT_COUNTS+=("${slot_count}")
     if ((exp > at)); then
       SLOT_LIVE+=(1)
       SLOT_REMAINING+=("$((exp - at))")
-      SEM_LIVE=$((SEM_LIVE + 1))
+      SEM_LIVE=$((SEM_LIVE + slot_count))
     else
       SLOT_LIVE+=(0)
       SLOT_REMAINING+=(0)
@@ -2946,7 +3039,7 @@ sem_transact() { # name -> commit the current semaphore plan
 }
 
 sem_show_line() { # name, after sem_read -> one JSON line or the text block
-  local i _j1 _j2 _j3 _j4 _j5 items=() IFS acq
+  local i _j1 _j2 _j3 _j4 _j5 items=() IFS acq count_field
   for i in "${!SLOT_JOBS[@]}"; do
     ((SLOT_LIVE[i])) || continue
     json_str _j2 "${SLOT_JOBS[${i}]}"
@@ -2954,7 +3047,9 @@ sem_show_line() { # name, after sem_read -> one JSON line or the text block
     json_str _j4 "${SLOT_OIDS[${i}]}"
     acq="$(field "${SLOT_OIDS[${i}]}" acquisition)"
     json_str _j5 "${acq}"
-    items+=("{\"job\":${_j2},\"holder\":${_j3},\"claimed\":${SLOT_CLAIMED[${i}]},\"expires\":${SLOT_EXPIRES[${i}]},\"remaining\":${SLOT_REMAINING[${i}]},\"record\":${_j4},\"acquisition\":${_j5}}")
+    count_field=''
+    ((SLOT_COUNTS[i] == 1)) || count_field=",\"count\":${SLOT_COUNTS[i]}"
+    items+=("{\"job\":${_j2},\"holder\":${_j3},\"claimed\":${SLOT_CLAIMED[${i}]},\"expires\":${SLOT_EXPIRES[${i}]},\"remaining\":${SLOT_REMAINING[${i}]},\"record\":${_j4},\"acquisition\":${_j5}${count_field}}")
   done
   json_str _j1 "$1"
   IFS=','
@@ -2981,51 +3076,62 @@ sem_acquire_attempt() { # one read-plan-transact; 0 acquired, 1 refused, 2 stale
   printf '%s\n' "${SEM_ACQUIRED_LINE}"
 }
 
-plan_sem_acquire() { # name job holder ttl acquisition-or-empty -> append to the current plan
+plan_sem_acquire() { # name job holder ttl acquisition-or-empty [count] -> append to the plan
   ensure_snapshot    # in this shell, so the $(…) reads below inherit one fresh snapshot instead of each taking their own
   local name="$1" job="$2" holder="$3" ttl="$4" i at expires record oid _j1 _j2 _j3 _j4 _j5 own_oid='' own_live=0 slot_ref live_after acq="$5"
+  local count="${6:-}" schema="${SLOT_SCHEMA}" count_field='' count_json=''
   now_v at
   expiry_v expires "${at}" "${ttl}"
   sem_read "${name}" || sem_missing "${name}"
   for i in "${!SLOT_JOBS[@]}"; do
     if [[ "${SLOT_JOBS[${i}]}" == "${job}" ]]; then
       own_oid="${SLOT_OIDS[${i}]}"
-      own_live="${SLOT_LIVE[${i}]}"
+      if ((SLOT_LIVE[i])); then
+        own_live="${SLOT_COUNTS[i]}"
+      fi
       ((own_live)) && [[ -z "${acq}" ]] && acq="$(field "${own_oid}" acquisition)" # a refresh keeps the acquisition; a re-acquire after expiry mints one
     fi
   done
   [[ -n "${acq}" ]] || new_acquisition acq
-  if ((own_live == 0 && SEM_LIVE >= SEM_CAP)); then
+  if [[ -z "${count}" ]]; then
+    count=1
+    ((own_live == 0)) || count="${own_live}"
+  fi
+  if ((count > SEM_CAP - (SEM_LIVE - own_live))); then
     sem_refusal "${name}" capacity "${SEM_CAP}" "${SEM_LIVE}"
     return 1
   fi
-  record="$(printf 'schema: %s\nsemaphore: %s\njob: %s\nholder: %s\nclaimed: %s\nexpires: %s\nacquisition: %s' "${SLOT_SCHEMA}" "${name}" "${job}" "${holder}" "${at}" "${expires}" "${acq}")"
+  if ((count > 1)); then
+    schema="${WEIGHTED_SLOT_SCHEMA}"
+    printf -v count_field '\ncount: %s' "${count}"
+    printf -v count_json ',"count":%s' "${count}"
+  fi
+  record="$(printf 'schema: %s\nsemaphore: %s\njob: %s\nholder: %s\nclaimed: %s\nexpires: %s\nacquisition: %s%s' "${schema}" "${name}" "${job}" "${holder}" "${at}" "${expires}" "${acq}" "${count_field}")"
   write_blob oid "${record}"
   sem_plan_evict_expired "${name}" "${job}" || fail "${PLAN_CONFLICT}" 1
   slot_ref="$(sem_slot_ref "${name}" "${job}")"
   if [[ -n "${own_oid}" ]]; then
     plan_set "${slot_ref}" "${own_oid}" "${oid}" || fail "${PLAN_CONFLICT}" 1 # live or expired: one transition, old to new
-    if ((own_live)); then live_after="${SEM_LIVE}"; else live_after=$((SEM_LIVE + 1)); fi
   else
     plan_set "${slot_ref}" '' "${oid}" || fail "${PLAN_CONFLICT}" 1
-    live_after=$((SEM_LIVE + 1))
   fi
+  live_after=$((SEM_LIVE - own_live + count))
   sem_plan_generation "${name}"
   json_str _j1 "${name}"
   json_str _j2 "${job}"
   json_str _j3 "${holder}"
   json_str _j4 "${oid}"
   json_str _j5 "${acq}"
-  printf -v SEM_ACQUIRED_LINE '{"event":"acquired","semaphore":%s,"job":%s,"holder":%s,"claimed":%s,"expires":%s,"live":%s,"capacity":%s,"record":%s,"acquisition":%s}' \
-    "${_j1}" "${_j2}" "${_j3}" "${at}" "${expires}" "${live_after}" "${SEM_CAP}" "${_j4}" "${_j5}"
+  printf -v SEM_ACQUIRED_LINE '{"event":"acquired","semaphore":%s,"job":%s,"holder":%s,"claimed":%s,"expires":%s,"live":%s,"capacity":%s,"record":%s,"acquisition":%s%s}' \
+    "${_j1}" "${_j2}" "${_j3}" "${at}" "${expires}" "${live_after}" "${SEM_CAP}" "${_j4}" "${_j5}" "${count_json}"
   return 0
 }
 
-sem_release_once() { # name job [record] -> 0 released or nothing to release; 1 only when the race never settles
+sem_release_once() { # name job [record] [acquisition] -> 0 released or nothing to release; 1 only when the race never settles
   local attempt rc
   for ((attempt = 0; attempt < RETRIES; attempt++)); do
     snapshot
-    sem_release_attempt "$1" "$2" "${3:-}"
+    sem_release_attempt "$1" "$2" "${3:-}" "${4:-}"
     rc=$?
     ((rc == 2)) || return "${rc}"
     sleep 0.01
@@ -3036,12 +3142,14 @@ sem_release_once() { # name job [record] -> 0 released or nothing to release; 1 
 
 sem_release_attempt() { # one read-plan-transact; 0 done, 2 lost the race
   ensure_snapshot       # in this shell, so the $(…) reads below inherit one fresh snapshot instead of each taking their own
-  local name="$1" job="$2" want="$3" i own_oid='' own_live=0 _j1 _j2 live_after slot_ref
+  local name="$1" job="$2" want_record="$3" want_acquisition="$4" i own_oid='' own_live=0 _j1 _j2 live_after slot_ref
   sem_read "${name}" || sem_missing "${name}"
   for i in "${!SLOT_JOBS[@]}"; do
     if [[ "${SLOT_JOBS[${i}]}" == "${job}" ]]; then
       own_oid="${SLOT_OIDS[${i}]}"
-      own_live="${SLOT_LIVE[${i}]}"
+      if ((SLOT_LIVE[i])); then
+        own_live="${SLOT_COUNTS[i]}"
+      fi
     fi
   done
   json_str _j1 "${name}"
@@ -3052,11 +3160,11 @@ sem_release_attempt() { # one read-plan-transact; 0 done, 2 lost the race
   fi
   local own_acq
   own_acq="$(field "${own_oid}" acquisition)"
-  if [[ -n "${want}" && "${want}" != "${own_oid}" && "${want}" != "${own_acq}" ]]; then
+  if [[ (-n "${want_record}" && "${want_record}" != "${own_oid}") || (-n "${want_acquisition}" && "${want_acquisition}" != "${own_acq}") ]]; then
     printf '{"event":"nothing","semaphore":%s,"job":%s,"reason":"superseded"}\n' "${_j1}" "${_j2}"
     return 0
   fi
-  if ((own_live)); then live_after=$((SEM_LIVE - 1)); else live_after="${SEM_LIVE}"; fi
+  live_after=$((SEM_LIVE - own_live))
   plan_reset
   sem_plan_evict_expired "${name}" "${job}" || fail "${PLAN_CONFLICT}" 1
   slot_ref="$(sem_slot_ref "${name}" "${job}")"
@@ -3067,7 +3175,7 @@ sem_release_attempt() { # one read-plan-transact; 0 done, 2 lost the race
 
 cmd_sem() {
   (($# > 0)) || usage
-  local verb="$1" name='' job='' holder='' ttl="${DEFAULT_TTL}" wait=0 capacity='' record='' _j1
+  local verb="$1" name='' job='' holder='' ttl="${DEFAULT_TTL}" wait=0 capacity='' record='' acquisition='' _j1
   shift
   case "${verb}" in
     list)
@@ -3125,8 +3233,8 @@ cmd_sem() {
         ;;
       --acquisition)
         [[ $# -ge 2 ]] || usage
-        valid_utf8 "$2" || fail '--acquisition must be valid UTF-8' 2
-        record="$2"
+        valid_holder "$2" || fail '--acquisition must be a nonempty UTF-8 line' 2
+        acquisition="$2"
         shift 2
         ;;
       *) usage ;;
@@ -3185,7 +3293,7 @@ cmd_sem() {
     release)
       [[ -n "${job}" ]] || usage
       valid_job "${job}" || fail "job id '${job}' must match [A-Za-z0-9][A-Za-z0-9._-]*" 2
-      sem_release_once "${name}" "${job}" "${record}" || exit 1
+      sem_release_once "${name}" "${job}" "${record}" "${acquisition}" || exit 1
       ;;
     show)
       sem_read "${name}" || sem_missing "${name}"
@@ -3305,7 +3413,7 @@ cmd_doctor() {
   ensure_snapshot
   local rows ref oid job name rest at refs_n=0 recs_n="${#BLOB[@]}" hook_policy
   doctor_hook_policy hook_policy
-  local -A JOB_OID=() OID_JOBS=() PATHREF_OID=() EXPECTED_PATHREF=() JOB_OK=()
+  local -A JOB_OID=() OID_JOBS=() PATHREF_OID=() EXPECTED_PATHREF=() JOB_OK=() LOCK_OK=()
   local -A SEM_META=() SEM_GEN=() SEM_SLOT_OIDS=() SEM_SLOT_JOBS=() SEM_NAMES=()
   local jobs=() sems=() pathrefs=() all_paths=() p paths
   now_v at
@@ -3352,6 +3460,7 @@ cmd_doctor() {
     oid="${JOB_OID[${job}]}"
     doctor_lock_record "${job}" "${oid}" || continue
     JOB_OK["${job}"]=1
+    LOCK_OK["${oid}"]=1
     field_v rest "${oid}" job
     [[ "${rest}" == "${job}" ]] || finding job-ref-name "${job}" "the job ref points at a record for job '${rest}'"
     record_paths_v paths "${oid}"
@@ -3387,7 +3496,7 @@ cmd_doctor() {
     oid="${PATHREF_OID[${ref}]}"
     if [[ -z "${OID_JOBS[${oid}]+x}" ]]; then
       finding path-ref-orphan "${ref}" "points at record ${oid}, which no job ref points at: the path reads as held by nothing a release can name"
-    elif key="${ref}|${oid}" && [[ -z "${EXPECTED_PATHREF[${key}]+x}" ]]; then
+    elif [[ -n "${LOCK_OK[${oid}]+x}" ]] && key="${ref}|${oid}" && [[ -z "${EXPECTED_PATHREF[${key}]+x}" ]]; then
       finding path-ref-stray "${ref}" "points at record ${oid} (job ${OID_JOBS[${oid}]% }) which lists no path hashing to this ref"
     fi
   done
@@ -3424,7 +3533,7 @@ cmd_doctor() {
   done
 
   # Semaphores: meta and gen exist, records decode, live slots fit the capacity.
-  local cap live sjob soid slot_oids slot_jobs exp
+  local cap live sjob soid slot_oids slot_jobs exp count
   for name in "${sems[@]}"; do
     if [[ -z "${SEM_META[${name}]+x}" ]]; then
       finding sem-meta "${name}" 'no meta ref: the semaphore has no capacity'
@@ -3450,7 +3559,14 @@ cmd_doctor() {
       slot_jobs="${slot_jobs#* }"
       doctor_slot_record "${name}/${sjob}" "${soid}" "${name}" "${sjob}" || continue
       field_v exp "${soid}" expires
-      ((exp > at)) && live=$((live + 1))
+      if ((exp > at)); then
+        count="${R_FIELD["${soid} count"]:-1}"
+        if ((live > INTEGER_MAX - count)); then
+          finding sem-capacity "${name}" 'live slot count overflows'
+          break
+        fi
+        live=$((live + count))
+      fi
     done
     if [[ -n "${cap}" ]] && ((live > cap)); then
       finding sem-capacity "${name}" "${live} live slots over a capacity of ${cap}"
@@ -3501,7 +3617,7 @@ cmd_migrate() {
 cmd_schema() { # the public output schema, one JSON line; the pretty form is schema/git-locks.schema.json in the repository
   (($# == 0)) || usage
   cat <<'EOF'
-{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"https://raw.githubusercontent.com/git-stunts/locks/main/schema/git-locks.schema.json","title":"git-locks output","description":"Every line git-locks writes, on stdout or stderr, is one JSON object matching exactly one of the definitions below. Lines are emitted as each result is known (JSON Lines); nothing is buffered into an array. There is no plain-text mode: help is a usage object, errors are error objects, and `git locks schema` prints this document as one line. The one exception: a command wrapped by `with` owns stdout, and git-locks reports around it on stderr.","oneOf":[{"$ref":"#/$defs/check_line"},{"$ref":"#/$defs/list_line"},{"$ref":"#/$defs/claim_line"},{"$ref":"#/$defs/refusal_line"},{"$ref":"#/$defs/release_line"},{"$ref":"#/$defs/sweep_line"},{"$ref":"#/$defs/store_line"},{"$ref":"#/$defs/version_line"},{"$ref":"#/$defs/ttl_line"},{"$ref":"#/$defs/extend_line"},{"$ref":"#/$defs/missing_line"},{"$ref":"#/$defs/sem_line"},{"$ref":"#/$defs/sem_event_line"},{"$ref":"#/$defs/finding_line"},{"$ref":"#/$defs/doctor_line"},{"$ref":"#/$defs/error_line"},{"$ref":"#/$defs/usage_line"},{"$ref":"#/$defs/migration_line"},{"$ref":"#/$defs/lost_line"},{"$ref":"#/$defs/with_failed_line"}],"$defs":{"job":{"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9._-]*$","description":"The job id, as given to --job. Names the lock: jobs/<job> in the tree at refs/locks/state."},"holder":{"type":"string","minLength":1,"description":"Whoever claimed, as given to --holder. Free text, one line."},"path":{"type":"string","minLength":1,"description":"A repo-relative path, normalised: no leading ./, never absolute, never containing a .. component or a newline. A trailing / makes it a prefix: dist/ covers every path under dist/ (and is covered by any lock under it); dist without the slash is the directory entry itself, a different key."},"epoch":{"type":"integer","minimum":0,"description":"Canonical nonnegative seconds since the Unix epoch, UTC, within the signed 64-bit range.","maximum":9223372036854775807},"check_line":{"type":"object","description":"One line per path from `git locks check`, in argument order, as each is examined.","required":["path","state"],"properties":{"path":{"$ref":"#/$defs/path"},"state":{"enum":["free","held","expired"]},"holder":{"$ref":"#/$defs/holder"},"note":{"$ref":"#/$defs/note"},"job":{"$ref":"#/$defs/job"},"via":{"$ref":"#/$defs/via"},"expires":{"$ref":"#/$defs/epoch"},"remaining":{"$ref":"#/$defs/remaining"}},"additionalProperties":false,"if":{"properties":{"state":{"const":"free"}}},"then":{"required":["path","state"],"not":{"anyOf":[{"required":["holder"]},{"required":["job"]},{"required":["expires"]},{"required":["remaining"]},{"required":["note"]},{"required":["via"]}]}},"else":{"required":["path","state","holder","job","expires","remaining"]}},"list_line":{"type":"object","description":"One line per lock from `git locks list`, live or expired, in ref order; also the single line of `git locks show --job <id>`.","required":["job","holder","state","claimed","expires","remaining","paths","record","acquisition"],"properties":{"job":{"$ref":"#/$defs/job"},"holder":{"$ref":"#/$defs/holder"},"note":{"$ref":"#/$defs/note"},"state":{"enum":["live","expired"]},"claimed":{"$ref":"#/$defs/epoch"},"expires":{"$ref":"#/$defs/epoch"},"paths":{"type":"array","items":{"$ref":"#/$defs/path"},"uniqueItems":true},"remaining":{"$ref":"#/$defs/remaining"},"parent":{"$ref":"#/$defs/job","description":"Present when the lock is a child: it is released or swept with this job."},"record":{"$ref":"#/$defs/record"},"acquisition":{"$ref":"#/$defs/acquisition"}},"additionalProperties":false},"claim_line":{"type":"object","description":"The single stdout line of a successful `git locks claim`; one per record for `git locks batch`.","required":["event","job","holder","claimed","expires","paths","record","acquisition"],"properties":{"event":{"const":"claimed"},"job":{"$ref":"#/$defs/job"},"holder":{"$ref":"#/$defs/holder"},"note":{"$ref":"#/$defs/note"},"claimed":{"$ref":"#/$defs/epoch"},"expires":{"$ref":"#/$defs/epoch"},"paths":{"type":"array","items":{"$ref":"#/$defs/path"},"minItems":1,"uniqueItems":true},"parent":{"$ref":"#/$defs/job"},"record":{"$ref":"#/$defs/record"},"acquisition":{"$ref":"#/$defs/acquisition"}},"additionalProperties":false},"refusal_line":{"type":"object","description":"On stderr, one line per problem when a claim or batch is refused (exit 1): a held path naming its holder; a parent that is missing, expired or another holder's; a path named by two records of one batch; or a transaction failure with git's message. For semaphores: capacity (full), exists (create), live (delete with live slots).","oneOf":[{"required":["event","path","holder","job","expires"],"properties":{"event":{"const":"refused"},"path":{"$ref":"#/$defs/path"},"holder":{"$ref":"#/$defs/holder"},"note":{"$ref":"#/$defs/note"},"job":{"$ref":"#/$defs/job"},"via":{"$ref":"#/$defs/via"},"expires":{"$ref":"#/$defs/epoch"}},"additionalProperties":false},{"required":["event","reason","detail"],"properties":{"event":{"const":"refused"},"reason":{"const":"transaction"},"detail":{"type":"string"}},"additionalProperties":false},{"required":["event","reason","job","parent","detail"],"properties":{"event":{"const":"refused"},"reason":{"const":"parent"},"job":{"$ref":"#/$defs/job"},"parent":{"$ref":"#/$defs/job"},"detail":{"enum":["missing","expired","holder","cycle","descendants"],"description":"Why admission is refused: the proposed parent is missing, expired, held by someone else, or creates a cycle; descendants means this job already has children and its acquisition cannot be replaced."}},"additionalProperties":false},{"required":["event","reason","path"],"properties":{"event":{"const":"refused"},"reason":{"const":"duplicate"},"path":{"$ref":"#/$defs/path"},"via":{"$ref":"#/$defs/via"}},"additionalProperties":false},{"required":["event","reason","semaphore","capacity","live"],"properties":{"event":{"const":"refused"},"reason":{"const":"capacity"},"semaphore":{"$ref":"#/$defs/job","description":"The semaphore's name; same grammar as a job id."},"capacity":{"type":"integer","minimum":1},"live":{"type":"integer","minimum":0,"description":"Slots held by unexpired jobs."}},"additionalProperties":false},{"required":["event","reason","semaphore"],"properties":{"event":{"const":"refused"},"reason":{"const":"exists"},"semaphore":{"$ref":"#/$defs/job","description":"The semaphore's name; same grammar as a job id."}},"additionalProperties":false},{"required":["event","reason","semaphore","live"],"properties":{"event":{"const":"refused"},"reason":{"const":"live"},"semaphore":{"$ref":"#/$defs/job","description":"The semaphore's name; same grammar as a job id."},"live":{"type":"integer","minimum":0,"description":"Slots held by unexpired jobs."}},"additionalProperties":false},{"required":["event","reason","job"],"properties":{"event":{"const":"refused"},"reason":{"enum":["expired","superseded"]},"job":{"$ref":"#/$defs/job"}},"additionalProperties":false,"description":"Renewal refused: the acquisition expired, or --acquisition no longer names the current reservation."},{"required":["event","reason","job"],"properties":{"event":{"const":"refused"},"reason":{"const":"active"},"job":{"$ref":"#/$defs/job"},"semaphore":{"$ref":"#/$defs/job"}},"additionalProperties":false,"description":"A wrapper cannot replace a currently live job or reuse an occupied slot with that job name."}]},"release_line":{"type":"object","description":"One stdout line per --job of `git locks release`: what was released (with any descendants), or that there was nothing to release.","oneOf":[{"required":["event","job","paths"],"properties":{"event":{"const":"released"},"job":{"$ref":"#/$defs/job"},"paths":{"type":"integer","minimum":0,"description":"How many path refs were deleted, descendants included."},"cascaded":{"type":"array","items":{"$ref":"#/$defs/job"},"description":"Descendant jobs released in the same transaction, sorted; absent when there were none."}},"additionalProperties":false},{"required":["event","job"],"properties":{"event":{"const":"nothing"},"job":{"$ref":"#/$defs/job"},"reason":{"const":"superseded","description":"Present when --acquisition or --record named an acquisition the job no longer holds: nothing was released."}},"additionalProperties":false}]},"sweep_line":{"type":"object","description":"One stdout line per expired lock `git locks sweep` deleted; on stderr, one per lock it could not delete because it changed underneath.","oneOf":[{"required":["event","job","holder","expires"],"properties":{"event":{"const":"swept"},"job":{"$ref":"#/$defs/job"},"holder":{"$ref":"#/$defs/holder"},"expires":{"$ref":"#/$defs/epoch"},"cascaded":{"type":"array","items":{"$ref":"#/$defs/job"},"description":"Descendant jobs swept with this expired parent, sorted; absent when there were none."}},"additionalProperties":false},{"required":["event","job","reason"],"properties":{"event":{"const":"skipped"},"job":{"$ref":"#/$defs/job"},"reason":{"const":"changed underneath"}},"additionalProperties":false}]},"store_line":{"type":"object","description":"The single line of `git locks store`: the absolute path of the store this repository resolves to.","required":["store"],"properties":{"store":{"type":"string","minLength":1}},"additionalProperties":false},"version_line":{"type":"object","description":"The single line of `git locks version`.","required":["name","version"],"properties":{"name":{"const":"git-locks"},"version":{"type":"string","pattern":"^[0-9]+\\.[0-9]+\\.[0-9]+$"}},"additionalProperties":false},"remaining":{"type":"integer","minimum":0,"description":"Seconds until the lock expires, 0 once it has.","maximum":9223372036854775807},"ttl_line":{"type":"object","description":"The single line of `git locks ttl --job <id>`.","required":["job","expires","remaining"],"properties":{"job":{"$ref":"#/$defs/job"},"expires":{"$ref":"#/$defs/epoch"},"remaining":{"$ref":"#/$defs/remaining"}},"additionalProperties":false},"extend_line":{"type":"object","description":"The single line of `git locks extend --job <id> --ttl <seconds>`: the new expiry.","required":["event","job","expires"],"properties":{"event":{"const":"extended"},"job":{"$ref":"#/$defs/job"},"expires":{"$ref":"#/$defs/epoch"}},"additionalProperties":false},"missing_line":{"type":"object","description":"On stderr, from show, ttl or extend, when no lock exists for the job (exit 1).","required":["event","job"],"properties":{"event":{"const":"missing"},"job":{"$ref":"#/$defs/job"}},"additionalProperties":false},"sem_line":{"type":"object","description":"One line per semaphore from `git locks sem list`, and the single line of `git locks sem show <name>`: capacity, live count, and the live slots.","required":["semaphore","capacity","live","slots"],"properties":{"semaphore":{"$ref":"#/$defs/job","description":"The semaphore's name; same grammar as a job id."},"capacity":{"type":"integer","minimum":1},"live":{"type":"integer","minimum":0,"description":"Slots held by unexpired jobs."},"slots":{"type":"array","items":{"type":"object","required":["job","holder","claimed","expires","remaining","record","acquisition"],"properties":{"job":{"$ref":"#/$defs/job"},"holder":{"$ref":"#/$defs/holder"},"claimed":{"$ref":"#/$defs/epoch"},"expires":{"$ref":"#/$defs/epoch"},"remaining":{"$ref":"#/$defs/remaining"},"record":{"$ref":"#/$defs/record"},"acquisition":{"$ref":"#/$defs/acquisition"}},"additionalProperties":false}}},"additionalProperties":false},"sem_event_line":{"type":"object","description":"Semaphore lifecycle lines: created, acquired (with the live count after), released (likewise), nothing (the job held no slot), deleted.","oneOf":[{"required":["event","semaphore","capacity"],"properties":{"event":{"const":"created"},"semaphore":{"$ref":"#/$defs/job","description":"The semaphore's name; same grammar as a job id."},"capacity":{"type":"integer","minimum":1}},"additionalProperties":false},{"required":["event","semaphore","job","holder","claimed","expires","live","capacity","record","acquisition"],"properties":{"event":{"const":"acquired"},"semaphore":{"$ref":"#/$defs/job","description":"The semaphore's name; same grammar as a job id."},"job":{"$ref":"#/$defs/job"},"holder":{"$ref":"#/$defs/holder"},"claimed":{"$ref":"#/$defs/epoch"},"expires":{"$ref":"#/$defs/epoch"},"live":{"type":"integer","minimum":0,"description":"Slots held by unexpired jobs."},"capacity":{"type":"integer","minimum":1},"record":{"$ref":"#/$defs/record"},"acquisition":{"$ref":"#/$defs/acquisition"}},"additionalProperties":false},{"required":["event","semaphore","job","live","capacity"],"properties":{"event":{"const":"released"},"semaphore":{"$ref":"#/$defs/job","description":"The semaphore's name; same grammar as a job id."},"job":{"$ref":"#/$defs/job"},"live":{"type":"integer","minimum":0,"description":"Slots held by unexpired jobs."},"capacity":{"type":"integer","minimum":1}},"additionalProperties":false},{"required":["event","semaphore","job"],"properties":{"event":{"const":"nothing"},"semaphore":{"$ref":"#/$defs/job","description":"The semaphore's name; same grammar as a job id."},"job":{"$ref":"#/$defs/job"},"reason":{"const":"superseded"}},"additionalProperties":false},{"required":["event","semaphore"],"properties":{"event":{"const":"deleted"},"semaphore":{"$ref":"#/$defs/job","description":"The semaphore's name; same grammar as a job id."}},"additionalProperties":false},{"required":["event","semaphore"],"properties":{"event":{"const":"missing"},"semaphore":{"$ref":"#/$defs/job","description":"The semaphore's name; same grammar as a job id."}},"additionalProperties":false}]},"record":{"type":"string","pattern":"^[0-9a-f]{40}([0-9a-f]{24})?$","description":"The object id of this acquisition's record: the identity a later release or renewal names."},"error_line":{"type":"object","description":"On stderr: usage, store-read, store-write, or clock errors exit 2; a failed operation exits 1.","required":["event","reason","detail"],"properties":{"event":{"const":"error"},"reason":{"enum":["usage","store-read","store-write","failed","clock"]},"detail":{"type":"string"}},"additionalProperties":false},"usage_line":{"type":"object","description":"`git locks help` on stdout (exit 0), `<cmd> --help`, or a usage error on stderr (exit 2): the usage text as one string.","required":["event","usage"],"properties":{"event":{"const":"usage"},"usage":{"type":"string"}},"additionalProperties":false},"acquisition":{"type":"string","minLength":1,"description":"The identity of one acquisition. Minted by a claim (and by a re-claim, which is a new acquisition), kept by extend and by a child admission's rewrite of the parent record, so a caller can release the acquisition it made even after renewals. Distinct from record, the oid of the current version of its record."},"finding_line":{"type":"object","description":"One stdout line per invariant `git locks doctor` found broken, as it is found. `check` names the invariant, `subject` the job, ref or semaphore it failed for, `detail` what was seen.","required":["event","check","subject","detail"],"properties":{"event":{"const":"finding"},"check":{"enum":["record-decodes","job-ref-name","path-ref-missing","path-ref-elsewhere","path-ref-orphan","path-ref-stray","path-overlap","parent-missing","parent-expired","parent-holder","family-cycle","sem-meta","sem-gen","sem-record","sem-capacity","unknown-ref"]},"subject":{"type":"string","minLength":1},"detail":{"type":"string","minLength":1}},"additionalProperties":false},"doctor_line":{"type":"object","description":"The last stdout line of `git locks doctor`: the store, the reading basis (how many refs and records one snapshot held, and the clock the liveness checks used), the checks run, the number of finding lines, and the verdict. Exit 0 when healthy, 1 with findings. An unreadable store prints an error line instead and exits 2; it is never reported healthy.","required":["event","store","basis","checks","findings","healthy"],"properties":{"event":{"const":"doctor"},"store":{"type":"string","minLength":1},"basis":{"type":"object","required":["refs","records","now"],"properties":{"refs":{"type":"integer","minimum":0},"records":{"type":"integer","minimum":0},"now":{"$ref":"#/$defs/epoch"}},"additionalProperties":false},"checks":{"type":"array","items":{"enum":["record-decodes","job-ref-name","path-ref-missing","path-ref-elsewhere","path-ref-orphan","path-ref-stray","path-overlap","parent-missing","parent-expired","parent-holder","family-cycle","sem-meta","sem-gen","sem-record","sem-capacity","unknown-ref"]},"minItems":1},"findings":{"type":"integer","minimum":0},"healthy":{"type":"boolean"},"hooks":{"type":"object","description":"Git hooks are disabled for lock-store operations. Configuration is reported without executing hooks; it does not affect the reservation-data health verdict. Executables lists the two hooks relevant to index and ref operations at the configured directory.","required":["disabled","configured_path","directory","executables","fsmonitor_disabled"],"properties":{"disabled":{"const":true},"configured_path":{"type":["string","null"]},"directory":{"type":"string","minLength":1},"executables":{"type":"array","items":{"enum":["reference-transaction","post-index-change"]},"uniqueItems":true},"fsmonitor_disabled":{"const":true}},"additionalProperties":false}},"additionalProperties":false},"note":{"type":"string","minLength":1,"pattern":"^[^\\n\\r]*$","description":"One line saying why the lock is held, given at claim time with --note (or note: in a batch record); absent when none was given. Carried on every line that names the lock."},"via":{"$ref":"#/$defs/path","description":"The covering lock's own path when it differs from the one asked about or claimed: the prefix above it, or the path under a wanted prefix. Absent when the lock is on the path itself."},"migration_line":{"type":"object","additionalProperties":false,"required":["event","format","root","entries"],"properties":{"event":{"const":"migrated"},"format":{"const":"git-locks-state/1"},"root":{"type":"string","pattern":"^[0-9a-f]{40}([0-9a-f]{24})?$"},"entries":{"type":"integer","minimum":0}}},"lost_line":{"type":"object","description":"A wrapper observed loss of one of its acquisitions. Null command_status means verification failed before the wrapped command launched.","required":["event","reason","job","acquisition","command_status"],"properties":{"event":{"const":"lost"},"reason":{"enum":["expired","superseded","missing"]},"job":{"$ref":"#/$defs/job"},"acquisition":{"$ref":"#/$defs/acquisition"},"command_status":{"type":["integer","null"],"minimum":0,"maximum":255},"semaphore":{"$ref":"#/$defs/job"}},"additionalProperties":false},"with_failed_line":{"type":"object","description":"An operational failure prevented wrapper verification, command launch, or cleanup. The lifecycle exit is 125, unless cancellation preserves exit 130 or 143.","required":["event","reason","job","command_status"],"properties":{"event":{"const":"with-failed"},"reason":{"enum":["cleanup","verification","launch"]},"job":{"$ref":"#/$defs/job"},"command_status":{"type":["integer","null"],"minimum":0,"maximum":255}},"additionalProperties":false}}}
+{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"https://raw.githubusercontent.com/git-stunts/locks/main/schema/git-locks.schema.json","title":"git-locks output","description":"Every line git-locks writes, on stdout or stderr, is one JSON object matching exactly one of the definitions below. Lines are emitted as each result is known (JSON Lines); nothing is buffered into an array. There is no plain-text mode: help is a usage object, errors are error objects, and `git locks schema` prints this document as one line. The one exception: a command wrapped by `with` owns stdout, and git-locks reports around it on stderr.","oneOf":[{"$ref":"#/$defs/check_line"},{"$ref":"#/$defs/list_line"},{"$ref":"#/$defs/claim_line"},{"$ref":"#/$defs/refusal_line"},{"$ref":"#/$defs/release_line"},{"$ref":"#/$defs/sweep_line"},{"$ref":"#/$defs/store_line"},{"$ref":"#/$defs/store_missing_line"},{"$ref":"#/$defs/version_line"},{"$ref":"#/$defs/ttl_line"},{"$ref":"#/$defs/extend_line"},{"$ref":"#/$defs/missing_line"},{"$ref":"#/$defs/sem_line"},{"$ref":"#/$defs/sem_event_line"},{"$ref":"#/$defs/finding_line"},{"$ref":"#/$defs/doctor_line"},{"$ref":"#/$defs/error_line"},{"$ref":"#/$defs/usage_line"},{"$ref":"#/$defs/migration_line"},{"$ref":"#/$defs/lost_line"},{"$ref":"#/$defs/with_failed_line"}],"$defs":{"job":{"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9._-]*$","description":"The job id, as given to --job. Names the lock: jobs/<job> in the tree at refs/locks/state."},"holder":{"type":"string","minLength":1,"description":"Whoever claimed, as given to --holder. Free text, one line."},"path":{"type":"string","minLength":1,"description":"A repo-relative path, normalised: no leading ./, never absolute, never containing a .. component or a newline. A trailing / makes it a prefix: dist/ covers every path under dist/ (and is covered by any lock under it); dist without the slash is the directory entry itself, a different key."},"epoch":{"type":"integer","minimum":0,"description":"Canonical nonnegative seconds since the Unix epoch, UTC, within the signed 64-bit range.","maximum":9223372036854775807},"check_line":{"type":"object","description":"One line per path from `git locks check`, in argument order, as each is examined.","required":["path","state"],"properties":{"path":{"$ref":"#/$defs/path"},"state":{"enum":["free","held","expired"]},"holder":{"$ref":"#/$defs/holder"},"note":{"$ref":"#/$defs/note"},"job":{"$ref":"#/$defs/job"},"via":{"$ref":"#/$defs/via"},"expires":{"$ref":"#/$defs/epoch"},"remaining":{"$ref":"#/$defs/remaining"}},"additionalProperties":false,"if":{"properties":{"state":{"const":"free"}}},"then":{"required":["path","state"],"not":{"anyOf":[{"required":["holder"]},{"required":["job"]},{"required":["expires"]},{"required":["remaining"]},{"required":["note"]},{"required":["via"]}]}},"else":{"required":["path","state","holder","job","expires","remaining"]}},"list_line":{"type":"object","description":"One line per lock from `git locks list`, live or expired, in ref order; also the single line of `git locks show --job <id>`.","required":["job","holder","state","claimed","expires","remaining","paths","record","acquisition"],"properties":{"job":{"$ref":"#/$defs/job"},"holder":{"$ref":"#/$defs/holder"},"note":{"$ref":"#/$defs/note"},"state":{"enum":["live","expired"]},"claimed":{"$ref":"#/$defs/epoch"},"expires":{"$ref":"#/$defs/epoch"},"paths":{"type":"array","items":{"$ref":"#/$defs/path"},"uniqueItems":true},"remaining":{"$ref":"#/$defs/remaining"},"parent":{"$ref":"#/$defs/job","description":"Present when the lock is a child: it is released or swept with this job."},"record":{"$ref":"#/$defs/record"},"acquisition":{"$ref":"#/$defs/acquisition"}},"additionalProperties":false},"claim_line":{"type":"object","description":"The single stdout line of a successful `git locks claim`; one per record for `git locks batch`.","required":["event","job","holder","claimed","expires","paths","record","acquisition"],"properties":{"event":{"const":"claimed"},"job":{"$ref":"#/$defs/job"},"holder":{"$ref":"#/$defs/holder"},"note":{"$ref":"#/$defs/note"},"claimed":{"$ref":"#/$defs/epoch"},"expires":{"$ref":"#/$defs/epoch"},"paths":{"type":"array","items":{"$ref":"#/$defs/path"},"minItems":1,"uniqueItems":true},"parent":{"$ref":"#/$defs/job"},"record":{"$ref":"#/$defs/record"},"acquisition":{"$ref":"#/$defs/acquisition"}},"additionalProperties":false},"refusal_line":{"type":"object","description":"On stderr, one line per problem when a claim or batch is refused (exit 1): a held path naming its holder; a parent that is missing, expired or another holder's; a path named by two records of one batch; or a transaction failure with git's message. For semaphores: capacity (the request exceeds available slots), exists (create), live (delete with live slots).","oneOf":[{"required":["event","path","holder","job","expires"],"properties":{"event":{"const":"refused"},"path":{"$ref":"#/$defs/path"},"holder":{"$ref":"#/$defs/holder"},"note":{"$ref":"#/$defs/note"},"job":{"$ref":"#/$defs/job"},"via":{"$ref":"#/$defs/via"},"expires":{"$ref":"#/$defs/epoch"}},"additionalProperties":false},{"required":["event","reason","detail"],"properties":{"event":{"const":"refused"},"reason":{"const":"transaction"},"detail":{"type":"string"}},"additionalProperties":false},{"required":["event","reason","job","parent","detail"],"properties":{"event":{"const":"refused"},"reason":{"const":"parent"},"job":{"$ref":"#/$defs/job"},"parent":{"$ref":"#/$defs/job"},"detail":{"enum":["missing","expired","holder","cycle","descendants"],"description":"Why admission is refused: the proposed parent is missing, expired, held by someone else, or creates a cycle; descendants means this job already has children and its acquisition cannot be replaced."}},"additionalProperties":false},{"required":["event","reason","path"],"properties":{"event":{"const":"refused"},"reason":{"const":"duplicate"},"path":{"$ref":"#/$defs/path"},"via":{"$ref":"#/$defs/via"}},"additionalProperties":false},{"required":["event","reason","semaphore","capacity","live"],"properties":{"event":{"const":"refused"},"reason":{"const":"capacity"},"semaphore":{"$ref":"#/$defs/job","description":"The semaphore's name; same grammar as a job id."},"capacity":{"type":"integer","minimum":1},"live":{"type":"integer","minimum":0,"description":"Slots held by unexpired jobs."}},"additionalProperties":false},{"required":["event","reason","semaphore"],"properties":{"event":{"const":"refused"},"reason":{"const":"exists"},"semaphore":{"$ref":"#/$defs/job","description":"The semaphore's name; same grammar as a job id."}},"additionalProperties":false},{"required":["event","reason","semaphore","live"],"properties":{"event":{"const":"refused"},"reason":{"const":"live"},"semaphore":{"$ref":"#/$defs/job","description":"The semaphore's name; same grammar as a job id."},"live":{"type":"integer","minimum":0,"description":"Slots held by unexpired jobs."}},"additionalProperties":false},{"required":["event","reason","job"],"properties":{"event":{"const":"refused"},"reason":{"enum":["expired","superseded"]},"job":{"$ref":"#/$defs/job"}},"additionalProperties":false,"description":"Renewal refused: the acquisition expired, or --acquisition no longer names the current reservation."},{"required":["event","reason","job"],"properties":{"event":{"const":"refused"},"reason":{"const":"active"},"job":{"$ref":"#/$defs/job"},"semaphore":{"$ref":"#/$defs/job"}},"additionalProperties":false,"description":"A wrapper cannot replace a currently live job or reuse an occupied slot with that job name."}]},"release_line":{"type":"object","description":"One stdout line per --job of `git locks release`: what was released (with any descendants), or that there was nothing to release.","oneOf":[{"required":["event","job","paths"],"properties":{"event":{"const":"released"},"job":{"$ref":"#/$defs/job"},"paths":{"type":"integer","minimum":0,"description":"How many path refs were deleted, descendants included."},"cascaded":{"type":"array","items":{"$ref":"#/$defs/job"},"description":"Descendant jobs released in the same transaction, sorted; absent when there were none."}},"additionalProperties":false},{"required":["event","job"],"properties":{"event":{"const":"nothing"},"job":{"$ref":"#/$defs/job"},"reason":{"const":"superseded","description":"Present when --acquisition or --record named an acquisition the job no longer holds: nothing was released."}},"additionalProperties":false}]},"sweep_line":{"type":"object","description":"One stdout line per expired lock `git locks sweep` deleted; on stderr, one per lock it could not delete because it changed underneath.","oneOf":[{"required":["event","job","holder","expires"],"properties":{"event":{"const":"swept"},"job":{"$ref":"#/$defs/job"},"holder":{"$ref":"#/$defs/holder"},"expires":{"$ref":"#/$defs/epoch"},"cascaded":{"type":"array","items":{"$ref":"#/$defs/job"},"description":"Descendant jobs swept with this expired parent, sorted; absent when there were none."}},"additionalProperties":false},{"required":["event","job","reason"],"properties":{"event":{"const":"skipped"},"job":{"$ref":"#/$defs/job"},"reason":{"const":"changed underneath"}},"additionalProperties":false}]},"store_line":{"type":"object","description":"The single line of `git locks store`: the absolute path of the store this repository resolves to.","required":["store"],"properties":{"store":{"type":"string","minLength":1}},"additionalProperties":false},"version_line":{"type":"object","description":"The single line of `git locks version`.","required":["name","version"],"properties":{"name":{"const":"git-locks"},"version":{"type":"string","pattern":"^[0-9]+\\.[0-9]+\\.[0-9]+$"}},"additionalProperties":false},"remaining":{"type":"integer","minimum":0,"description":"Seconds until the lock expires, 0 once it has.","maximum":9223372036854775807},"ttl_line":{"type":"object","description":"The single line of `git locks ttl --job <id>`.","required":["job","expires","remaining"],"properties":{"job":{"$ref":"#/$defs/job"},"expires":{"$ref":"#/$defs/epoch"},"remaining":{"$ref":"#/$defs/remaining"}},"additionalProperties":false},"extend_line":{"type":"object","description":"The single line of `git locks extend --job <id> --ttl <seconds>`: the new expiry.","required":["event","job","expires"],"properties":{"event":{"const":"extended"},"job":{"$ref":"#/$defs/job"},"expires":{"$ref":"#/$defs/epoch"}},"additionalProperties":false},"missing_line":{"type":"object","description":"On stderr, from show, ttl or extend, when no lock exists for the job (exit 1).","required":["event","job"],"properties":{"event":{"const":"missing"},"job":{"$ref":"#/$defs/job"}},"additionalProperties":false},"sem_line":{"type":"object","description":"One line per semaphore from `git locks sem list`, and the single line of `git locks sem show <name>`: capacity, live count, and the live slots.","required":["semaphore","capacity","live","slots"],"properties":{"semaphore":{"$ref":"#/$defs/job","description":"The semaphore's name; same grammar as a job id."},"capacity":{"type":"integer","minimum":1},"live":{"type":"integer","minimum":0,"description":"Slots held by unexpired jobs."},"slots":{"type":"array","items":{"type":"object","required":["job","holder","claimed","expires","remaining","record","acquisition"],"properties":{"job":{"$ref":"#/$defs/job"},"holder":{"$ref":"#/$defs/holder"},"claimed":{"$ref":"#/$defs/epoch"},"expires":{"$ref":"#/$defs/epoch"},"remaining":{"$ref":"#/$defs/remaining"},"record":{"$ref":"#/$defs/record"},"acquisition":{"$ref":"#/$defs/acquisition"},"count":{"type":"integer","minimum":2,"maximum":4294967295,"description":"Slot count for a weighted reservation. One-slot reservations omit it."}},"additionalProperties":false}}},"additionalProperties":false},"sem_event_line":{"type":"object","description":"Semaphore lifecycle lines: created, acquired (with the live count after), released (likewise), nothing (the job held no slot), deleted.","oneOf":[{"required":["event","semaphore","capacity"],"properties":{"event":{"const":"created"},"semaphore":{"$ref":"#/$defs/job","description":"The semaphore's name; same grammar as a job id."},"capacity":{"type":"integer","minimum":1}},"additionalProperties":false},{"required":["event","semaphore","job","holder","claimed","expires","live","capacity","record","acquisition"],"properties":{"event":{"const":"acquired"},"semaphore":{"$ref":"#/$defs/job","description":"The semaphore's name; same grammar as a job id."},"job":{"$ref":"#/$defs/job"},"holder":{"$ref":"#/$defs/holder"},"claimed":{"$ref":"#/$defs/epoch"},"expires":{"$ref":"#/$defs/epoch"},"live":{"type":"integer","minimum":0,"description":"Slots held by unexpired jobs."},"capacity":{"type":"integer","minimum":1},"record":{"$ref":"#/$defs/record"},"acquisition":{"$ref":"#/$defs/acquisition"},"count":{"type":"integer","minimum":2,"maximum":4294967295,"description":"Slot count for a weighted reservation. One-slot reservations omit it."}},"additionalProperties":false},{"required":["event","semaphore","job","live","capacity"],"properties":{"event":{"const":"released"},"semaphore":{"$ref":"#/$defs/job","description":"The semaphore's name; same grammar as a job id."},"job":{"$ref":"#/$defs/job"},"live":{"type":"integer","minimum":0,"description":"Slots held by unexpired jobs."},"capacity":{"type":"integer","minimum":1}},"additionalProperties":false},{"required":["event","semaphore","job"],"properties":{"event":{"const":"nothing"},"semaphore":{"$ref":"#/$defs/job","description":"The semaphore's name; same grammar as a job id."},"job":{"$ref":"#/$defs/job"},"reason":{"const":"superseded"}},"additionalProperties":false},{"required":["event","semaphore"],"properties":{"event":{"const":"deleted"},"semaphore":{"$ref":"#/$defs/job","description":"The semaphore's name; same grammar as a job id."}},"additionalProperties":false},{"required":["event","semaphore"],"properties":{"event":{"const":"missing"},"semaphore":{"$ref":"#/$defs/job","description":"The semaphore's name; same grammar as a job id."}},"additionalProperties":false}]},"record":{"type":"string","pattern":"^[0-9a-f]{40}([0-9a-f]{24})?$","description":"The object id of this acquisition's record: the identity a later release or renewal names."},"error_line":{"type":"object","description":"On stderr: usage, store-read, store-write, or clock errors exit 2; a failed operation exits 1.","required":["event","reason","detail"],"properties":{"event":{"const":"error"},"reason":{"enum":["usage","store-read","store-write","failed","clock"]},"detail":{"type":"string"}},"additionalProperties":false},"usage_line":{"type":"object","description":"`git locks help` on stdout (exit 0), `<cmd> --help`, or a usage error on stderr (exit 2): the usage text as one string.","required":["event","usage"],"properties":{"event":{"const":"usage"},"usage":{"type":"string"}},"additionalProperties":false},"acquisition":{"type":"string","minLength":1,"description":"The identity of one acquisition. Minted by a claim (and by a re-claim, which is a new acquisition), kept by extend and by a child admission's rewrite of the parent record, so a caller can release the acquisition it made even after renewals. Distinct from record, the oid of the current version of its record."},"finding_line":{"type":"object","description":"One stdout line per invariant `git locks doctor` found broken, as it is found. `check` names the invariant, `subject` the job, ref or semaphore it failed for, `detail` what was seen.","required":["event","check","subject","detail"],"properties":{"event":{"const":"finding"},"check":{"enum":["record-decodes","job-ref-name","path-ref-missing","path-ref-elsewhere","path-ref-orphan","path-ref-stray","path-overlap","parent-missing","parent-expired","parent-holder","family-cycle","sem-meta","sem-gen","sem-record","sem-capacity","unknown-ref"]},"subject":{"type":"string","minLength":1},"detail":{"type":"string","minLength":1}},"additionalProperties":false},"doctor_line":{"type":"object","description":"The last stdout line of `git locks doctor`: the store, the reading basis (how many refs and records one snapshot held, and the clock the liveness checks used), the checks run, the number of finding lines, and the verdict. Exit 0 when healthy, 1 with findings. An unreadable store prints an error line instead and exits 2; it is never reported healthy.","required":["event","store","basis","checks","findings","healthy"],"properties":{"event":{"const":"doctor"},"store":{"type":"string","minLength":1},"basis":{"type":"object","required":["refs","records","now"],"properties":{"refs":{"type":"integer","minimum":0},"records":{"type":"integer","minimum":0},"now":{"$ref":"#/$defs/epoch"}},"additionalProperties":false},"checks":{"type":"array","items":{"enum":["record-decodes","job-ref-name","path-ref-missing","path-ref-elsewhere","path-ref-orphan","path-ref-stray","path-overlap","parent-missing","parent-expired","parent-holder","family-cycle","sem-meta","sem-gen","sem-record","sem-capacity","unknown-ref"]},"minItems":1},"findings":{"type":"integer","minimum":0},"healthy":{"type":"boolean"},"hooks":{"type":"object","description":"Git hooks are disabled for lock-store operations. Configuration is reported without executing hooks; it does not affect the reservation-data health verdict. Executables lists the two hooks relevant to index and ref operations at the configured directory.","required":["disabled","configured_path","directory","executables","fsmonitor_disabled"],"properties":{"disabled":{"const":true},"configured_path":{"type":["string","null"]},"directory":{"type":"string","minLength":1},"executables":{"type":"array","items":{"enum":["reference-transaction","post-index-change"]},"uniqueItems":true},"fsmonitor_disabled":{"const":true}},"additionalProperties":false}},"additionalProperties":false},"note":{"type":"string","minLength":1,"pattern":"^[^\\n\\r]*$","description":"One line saying why the lock is held, given at claim time with --note (or note: in a batch record); absent when none was given. Carried on every line that names the lock."},"via":{"$ref":"#/$defs/path","description":"The covering lock's own path when it differs from the one asked about or claimed: the prefix above it, or the path under a wanted prefix. Absent when the lock is on the path itself."},"migration_line":{"type":"object","additionalProperties":false,"required":["event","format","root","entries"],"properties":{"event":{"const":"migrated"},"format":{"const":"git-locks-state/1"},"root":{"type":"string","pattern":"^[0-9a-f]{40}([0-9a-f]{24})?$"},"entries":{"type":"integer","minimum":0}}},"lost_line":{"type":"object","description":"A wrapper observed loss of one of its acquisitions. Null command_status means verification failed before the wrapped command launched.","required":["event","reason","job","acquisition","command_status"],"properties":{"event":{"const":"lost"},"reason":{"enum":["expired","superseded","missing"]},"job":{"$ref":"#/$defs/job"},"acquisition":{"$ref":"#/$defs/acquisition"},"command_status":{"type":["integer","null"],"minimum":0,"maximum":255},"semaphore":{"$ref":"#/$defs/job"}},"additionalProperties":false},"with_failed_line":{"type":"object","description":"An operational failure prevented wrapper verification, command launch, or cleanup. The lifecycle exit is 125, unless cancellation preserves exit 130 or 143.","required":["event","reason","job","command_status"],"properties":{"event":{"const":"with-failed"},"reason":{"enum":["cleanup","verification","launch"]},"job":{"$ref":"#/$defs/job"},"command_status":{"type":["integer","null"],"minimum":0,"maximum":255}},"additionalProperties":false},"store_missing_line":{"type":"object","description":"Reported on stderr by git locks list --no-init when the selected store is absent. Exit 1.","required":["event","store"],"properties":{"event":{"const":"store-missing"},"store":{"type":"string","minLength":1}},"additionalProperties":false}}}
 EOF
 }
 
@@ -3516,7 +3632,7 @@ cmd_store() {
 
 main() {
   (($# > 0)) || usage
-  local cmd="$1" a line
+  local cmd="$1" a line no_init=0
   shift
   case "${cmd}" in
     help | --help | -h)
@@ -3543,12 +3659,19 @@ main() {
       exit 0
     fi
   done
+  if [[ "${cmd}" == list ]]; then
+    if (($# == 1)) && [[ "$1" == --no-init ]]; then
+      no_init=1
+      shift
+    fi
+    (($# == 0)) || usage
+  fi
   [[ "${cmd}" == doctor ]] && DIAGNOSTIC_READ=1
   validate_test_hooks # fail before store discovery, initialization, or instrumentation writes
   if [[ -n "${GIT_LOCKS_NOW+x}" ]]; then
     decimal_uint GIT_LOCKS_NOW "${GIT_LOCKS_NOW}" || fail 'GIT_LOCKS_NOW must be a decimal epoch from 0 through 9223372036854775807' 2
   fi
-  resolve_store
+  [[ "${cmd}" == with ]] || resolve_store "${no_init}"
   case "${cmd}" in store | migrate | with) ;; *) ensure_snapshot ;; esac # once, in this shell: subshells inherit it instead of re-reading
   "cmd_${cmd}" "$@"
 }
