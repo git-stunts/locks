@@ -5,7 +5,8 @@
 //! reads the environment's store selection, discovers, creates or reads a
 //! store. `help`, `version`, `schema`, `store`, `claim`, `batch`, `sem`
 //! (with `sem acquire --wait`, git-stunts/locks#14), `extend`, `release`,
-//! `sweep`, `doctor` and `with` (without a terminal, git-stunts/locks#265)
+//! `sweep`, `doctor`, `with` (without a terminal, git-stunts/locks#265),
+//! `check`, `list` (without `--no-init`), `show` and `ttl`
 //! run; every other command
 //! parses, checks its values and the environment as the Bash reference does
 //! before store discovery, and then returns a stable "not available in this
@@ -18,6 +19,7 @@ mod decision;
 mod doctor;
 mod environment;
 mod grammar;
+mod inspect;
 mod lifecycle;
 mod parse;
 mod sem;
@@ -137,6 +139,26 @@ fn store_command(
             selected(environment)?.path,
         )),
         Request::Doctor => Ok(doctor::run(environment, &selected(environment)?.path)),
+        Request::Check(paths) => Ok(inspect::run(
+            inspect::Inspect::Check(paths),
+            environment,
+            selected(environment)?.path,
+        )),
+        Request::List { no_init: false } => Ok(inspect::run(
+            inspect::Inspect::List,
+            environment,
+            selected(environment)?.path,
+        )),
+        Request::Show { job } => Ok(inspect::run(
+            inspect::Inspect::Show(job),
+            environment,
+            selected(environment)?.path,
+        )),
+        Request::Ttl { job } => Ok(inspect::run(
+            inspect::Inspect::Ttl(job),
+            environment,
+            selected(environment)?.path,
+        )),
         // Refused before store selection, which may create a store, and
         // before admission and any launch (git-stunts/locks#265).
         Request::With(_) if unix::foreground_terminal() => Ok(with::terminal_refusal()),
