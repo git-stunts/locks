@@ -1,0 +1,257 @@
+//! The one publication retry loop every preview writer uses.
+//!
+//! Follows `commit_claims` (`lib/090-claim-planning.sh`) and `transact`
+//! (`lib/060-the-transition-plan.sh`): read one root, check its whole-store
+//! invariants, ask the writer's [`Planner`] for a decision against it, write
+//! the plan's record blobs, and publish the plan only over that root. A root
+//! that moved between the read and the publication is re-read and replanned,
+//! at most [`RetryPolicy::REPLAN`]'s attempts in all, so a refusal names what
+//! actually won. The Bash reference copies this loop into each writer
+//! (git-stunts/locks#14); the preview has this one.
+//!
+//! Error classes, as the Bash reference reports them: an unreadable root, a
+//! root that breaks an invariant or a hash Git cannot compute is `store-read`
+//! ([`CommitError::Read`]); a blob or publication Git refuses for any reason
+//! but a moved root is `store-write` ([`CommitError::Write`]) at once, without
+//! another attempt; and a root that still moves after the last attempt is a
+//! `transaction` refusal ([`CommitError::Transaction`]) with Git's words.
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+
+use crate::retry::{Backoff, Clock, Random, RetryPolicy};
+use crate::{
+    After, Backend, Edit, Plan, Publication, ReadError, Snapshot, State, Store, decode,
+    validate_relations,
+};
+
+/// Where a writer may pause for a test to interleave another process: the
+/// Bash reference's `GIT_LOCKS_PAUSE_AFTER_READ` and
+/// `GIT_LOCKS_PAUSE_BEFORE_COMMIT` gates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Gate {
+    /// After each read of the root, before planning.
+    AfterRead,
+    /// After the record blobs are written, before each publication.
+    BeforeCommit,
+}
+
+/// What a writer decided against one root.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Pass<T> {
+    /// The request is refused against this root; nothing is written.
+    Refused(T),
+    /// Publish `plan`, whose writes name the blobs in `blobs`.
+    Publish {
+        /// The transitions, against the root the writer was given.
+        plan: Plan,
+        /// The bytes of every blob a planned write names, by object ID.
+        blobs: BTreeMap<String, Vec<u8>>,
+        /// What the writer reports once the plan is published.
+        value: T,
+    },
+}
+
+/// How a commit ended without an error.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Committed<T> {
+    /// The plan was published; `refs/locks/state` now names `root`.
+    Published {
+        /// The published root.
+        root: String,
+        /// The writer's value from the pass that was published.
+        value: T,
+    },
+    /// The writer refused against the latest root; nothing was written.
+    Refused(T),
+}
+
+/// Why a commit stopped.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CommitError<E> {
+    /// The root could not be read, breaks a whole-store invariant, or Git
+    /// could not hash a planned object: `store-read`.
+    Read(ReadError),
+    /// Git refused a record blob or the publication for a reason other than
+    /// a moved root: `store-write`. No further attempt is made.
+    Write(String),
+    /// The writer's own error.
+    Plan(E),
+    /// The root moved on every attempt: a `transaction` refusal. Git's
+    /// message from the last attempt is kept.
+    Transaction(String),
+}
+
+/// Reading roots and hashing objects in a store's object format.
+pub trait Source {
+    /// Read the store's one state root.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ReadError`] when the root cannot be read whole.
+    fn read_state(&self) -> Result<Snapshot, ReadError>;
+
+    /// The object ID of a blob holding exactly `bytes`, without writing it
+    /// (`git hash-object --stdin`).
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ReadError`] when Git cannot hash the bytes.
+    fn hash(&self, bytes: &[u8]) -> Result<String, ReadError>;
+}
+
+impl Source for Store {
+    fn read_state(&self) -> Result<Snapshot, ReadError> {
+        Self::read_state(self)
+    }
+
+    fn hash(&self, bytes: &[u8]) -> Result<String, ReadError> {
+        Self::hash(self, bytes)
+    }
+}
+
+/// One writer's decisions: the clock it plans at and its plan against a root.
+pub trait Planner {
+    /// What the writer reports.
+    type Value;
+    /// The writer's own error.
+    type Error;
+
+    /// The lease clock for one attempt, read afresh for each, as `now_v` is
+    /// after every snapshot.
+    ///
+    /// # Errors
+    ///
+    /// The writer's error when the clock cannot be read.
+    fn now(&mut self) -> Result<u64, Self::Error>;
+
+    /// Decide against `state`, a root that passed [`validate_relations`] at
+    /// `now`. `hash` names blobs in the store's object format.
+    ///
+    /// # Errors
+    ///
+    /// The writer's error, which ends the commit.
+    fn plan(
+        &mut self,
+        state: &State,
+        now: u64,
+        hash: &dyn Fn(&[u8]) -> String,
+    ) -> Result<Pass<Self::Value>, Self::Error>;
+
+    /// Called at each [`Gate`]; does nothing unless the writer pauses there.
+    fn gate(&mut self, _gate: Gate) {}
+}
+
+/// Hashes through the source, once per distinct input, keeping the first
+/// failure. A failed hash returns an empty name; the loop checks for a
+/// failure before it uses anything planned with one.
+struct Hasher<'s> {
+    source: &'s dyn Source,
+    known: RefCell<BTreeMap<Vec<u8>, String>>,
+    failure: RefCell<Option<ReadError>>,
+}
+
+impl Hasher<'_> {
+    fn hash(&self, bytes: &[u8]) -> String {
+        if let Some(oid) = self.known.borrow().get(bytes) {
+            return oid.clone();
+        }
+        if self.failure.borrow().is_some() {
+            return String::new();
+        }
+        match self.source.hash(bytes) {
+            Ok(oid) => {
+                self.known.borrow_mut().insert(bytes.to_vec(), oid.clone());
+                oid
+            }
+            Err(error) => {
+                *self.failure.borrow_mut() = Some(error);
+                String::new()
+            }
+        }
+    }
+
+    fn check(&self) -> Result<(), ReadError> {
+        self.failure.borrow_mut().take().map_or(Ok(()), Err)
+    }
+}
+
+/// The edits that publish `plan`: a write puts its blob, a delete of a
+/// present entry removes it, and a verify changes nothing (the root
+/// comparison enforces every expectation).
+fn edits(plan: &Plan) -> Vec<Edit> {
+    plan.transitions()
+        .filter_map(|(entry, transition)| {
+            let path = String::from_utf8_lossy(entry).into_owned();
+            match &transition.after {
+                After::Write(blob) => Some(Edit::Put {
+                    path,
+                    blob: blob.clone(),
+                }),
+                After::Delete => transition.before.is_some().then_some(Edit::Delete { path }),
+                After::Verify => None,
+            }
+        })
+        .collect()
+}
+
+/// Read, check, plan, write and publish until the plan is published, the
+/// writer refuses, or an error ends it. A moved root pauses on `clock` under
+/// `policy` with jitter from `random`, then starts again from the read.
+///
+/// # Errors
+///
+/// Returns a [`CommitError`] as the module documentation describes.
+pub fn commit<P: Planner>(
+    source: &dyn Source,
+    backend: &dyn Backend,
+    clock: &dyn Clock,
+    policy: RetryPolicy,
+    random: impl Random,
+    planner: &mut P,
+) -> Result<Committed<P::Value>, CommitError<P::Error>> {
+    let hasher = Hasher {
+        source,
+        known: RefCell::new(BTreeMap::new()),
+        failure: RefCell::new(None),
+    };
+    let hash = |bytes: &[u8]| hasher.hash(bytes);
+    let mut backoff = Backoff::new(policy, random, clock.now());
+    loop {
+        let snapshot = source.read_state().map_err(CommitError::Read)?;
+        planner.gate(Gate::AfterRead);
+        let now = planner.now().map_err(CommitError::Plan)?;
+        let state = decode(&snapshot).map_err(CommitError::Read)?;
+        let checked = validate_relations(&state, now, |path| hash(path.as_bytes()));
+        hasher.check().map_err(CommitError::Read)?;
+        checked.map_err(CommitError::Read)?;
+        let pass = planner.plan(&state, now, &hash);
+        hasher.check().map_err(CommitError::Read)?;
+        let (plan, blobs, value) = match pass.map_err(CommitError::Plan)? {
+            Pass::Refused(value) => return Ok(Committed::Refused(value)),
+            Pass::Publish { plan, blobs, value } => (plan, blobs, value),
+        };
+        for (oid, bytes) in &blobs {
+            let written = backend
+                .write_blob(bytes, None)
+                .map_err(|error| CommitError::Write(error.to_string()))?;
+            if written != *oid {
+                return Err(CommitError::Write(format!(
+                    "could not write the record: Git wrote {written} where {oid} was planned"
+                )));
+            }
+        }
+        planner.gate(Gate::BeforeCommit);
+        let detail = match backend.publish(plan.observed_root(), &edits(&plan), None) {
+            Publication::Published(root) => return Ok(Committed::Published { root, value }),
+            Publication::RootMismatch(detail) => detail,
+            Publication::LockBusy(detail)
+            | Publication::Failed(detail)
+            | Publication::Uncertain(detail) => return Err(CommitError::Write(detail)),
+        };
+        match backoff.next_delay(clock.now(), None) {
+            Some(delay) => clock.sleep(delay),
+            None => return Err(CommitError::Transaction(detail)),
+        }
+    }
+}

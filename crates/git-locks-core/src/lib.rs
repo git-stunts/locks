@@ -11,11 +11,14 @@
 //! the ref still holds the expected one, with jittered [`Backoff`] for
 //! retries. Its claim planner ([`plan_claim`], [`plan_batch`]) turns a decoded
 //! root and the requested claims into a plan and a [`Decision`] per claim
-//! without running Git. It does not convert plans into edits. Nothing in
-//! `bin/git-locks` calls it.
+//! without running Git. Its one publication retry loop ([`commit`]) reads a
+//! root, checks its invariants, asks a writer's [`Planner`] for a plan, and
+//! publishes it over that root, replanning a lost race a bounded number of
+//! times. Nothing in `bin/git-locks` calls it.
 
 mod batch;
 mod claim;
+mod commit;
 mod decode;
 mod git;
 mod plan;
@@ -31,6 +34,7 @@ pub use claim::{
     ClaimRequest, Decision, Grant, ParentDetail, PlanError, Planned, Refusal, plan_batch,
     plan_claim,
 };
+pub use commit::{CommitError, Committed, Gate, Pass, Planner, Source, commit};
 pub use decode::{
     Acquisition, LOCK_SCHEMA, LockRecord, RawRecord, Record, RecordClass, RecordError,
     RecordProblem, SEMAPHORE_SCHEMA, SLOT_COUNT_MAX, SLOT_SCHEMA, SemaphoreMeta, SlotRecord, State,
@@ -174,5 +178,38 @@ impl Store {
     /// or Git itself prevents a complete read.
     pub fn read_state(&self) -> Result<Snapshot, ReadError> {
         read::read_state(&git::Runner::new(&self.git_dir, &self.environment))
+    }
+
+    /// The object ID of a blob holding exactly `bytes` in the store's object
+    /// format, without writing it, as `path_ref` asks `git hash-object
+    /// --stdin` for a path's.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ReadError::Operational`] when Git cannot hash the bytes or
+    /// prints something other than one object ID.
+    pub fn hash(&self, bytes: &[u8]) -> Result<String, ReadError> {
+        let runner = git::Runner::new(&self.git_dir, &self.environment);
+        let output = runner
+            .run_with_input(&["hash-object", "--stdin"], bytes.to_vec())
+            .map_err(|error| {
+                ReadError::Operational(format!("could not hash an object: {error}"))
+            })?;
+        let said = String::from_utf8_lossy(&output.stdout)
+            .trim_end()
+            .to_owned();
+        if !output.status.success() {
+            let error = String::from_utf8_lossy(&output.stderr);
+            return Err(ReadError::Operational(format!(
+                "could not hash an object: {}",
+                error.trim_end()
+            )));
+        }
+        if !batch::valid_oid(&said) {
+            return Err(ReadError::Operational(format!(
+                "hash-object returned an invalid object id: {said}"
+            )));
+        }
+        Ok(said)
     }
 }
