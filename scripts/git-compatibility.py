@@ -1,0 +1,169 @@
+#!/usr/bin/env python3
+"""Fetch pinned Git sources, then build and test one release only in the guarded worker."""
+from pathlib import Path
+import argparse
+import hashlib
+import os
+import shlex
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import urllib.request
+
+ROOT = Path(__file__).resolve().parents[1]
+# The minimum Git CLI. README.md and docs/git-compatibility.md must name it;
+# test/git-floor-docs.py keeps the three in agreement.
+FLOOR = '2.39.0'
+# Release: (SHA-256 and byte size of git-<release>.tar.xz from
+# https://www.kernel.org/pub/software/scm/git/sha256sums.asc, the families the
+# binary must reject, and whether it runs the full contract suite).
+SOURCES = {
+    '2.31.0': ('e8f162cbdb3283e13cd7388d864ed23485f1b046a19e969f12ed2685fb789a40', 6414252,
+               ('environment', 'symbolic-ref'), False),
+    '2.38.5': ('f1b3d39684545a1954a3ab6e11972405c8eb2cf16ae069e96d0502d97843aea5', 7098548,
+               ('symbolic-ref',), True),
+    FLOOR: ('ba199b13fb5a99ca3dec917b0bd736bc0eb5a9df87737d435eddfdf10d69265b', 7157548, (), True),
+}
+# Smallest build that installs every builtin git-locks and its tests use.
+MAKE_FLAGS = ['NO_PERL=1', 'NO_PYTHON=1', 'NO_TCLTK=1', 'NO_GETTEXT=1', 'NO_CURL=1', 'NO_EXPAT=1',
+              'NO_OPENSSL=1', 'INSTALL_SYMLINKS=1', 'CFLAGS=-O2']
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument('operation', choices=['fetch', 'test'])
+parser.add_argument('--release', required=True, choices=sorted(SOURCES))
+parser.add_argument('--sources', type=Path, default=ROOT / 'git-compat-input')
+args = parser.parse_args()
+DIGEST, SIZE, REJECTS, FULL_SUITE = SOURCES[args.release]
+ARCHIVE = args.sources / f'git-{args.release}.tar.xz'
+
+
+def require(condition, detail):
+    if not condition:
+        raise RuntimeError(str(detail))
+
+
+def verify(path):
+    require(path.is_file() and not path.is_symlink() and path.stat().st_size == SIZE,
+            f'invalid archive type or size: {path}')
+    require(hashlib.sha256(path.read_bytes()).hexdigest() == DIGEST, f'archive SHA-256 mismatch: {path}')
+
+
+def fetch():
+    args.sources.mkdir(exist_ok=True)
+    if ARCHIVE.exists():
+        verify(ARCHIVE)
+        return
+    require(shutil.disk_usage(args.sources).free >= 50 * 1024**3, 'less than 50 GiB free')
+    with tempfile.NamedTemporaryFile(dir=args.sources, prefix='download-') as output:
+        url = f'https://www.kernel.org/pub/software/scm/git/{ARCHIVE.name}'
+        with urllib.request.urlopen(url, timeout=10) as response:
+            while block := response.read(65536):
+                require(output.tell() + len(block) <= SIZE, 'archive exceeds pinned size')
+                output.write(block)
+        output.flush()
+        verify(Path(output.name))
+        # Do not replace a concurrently created or unrelated input.
+        os.link(output.name, ARCHIVE)
+
+
+def extract(destination):
+    prefix = f'git-{args.release}'
+    with tarfile.open(ARCHIVE) as stream:
+        members = stream.getmembers()
+        require(len(members) < 6000 and sum(m.size for m in members) < 64 * 1024**2,
+                'expanded archive exceeds member or byte limit')
+        for member in members:
+            relative = Path(member.name)
+            require(not relative.is_absolute() and '..' not in relative.parts, 'unsafe archive path')
+            require(relative.parts and relative.parts[0] == prefix, 'unexpected archive root')
+            target = destination / relative
+            if member.isdir():
+                target.mkdir(parents=True, exist_ok=True)
+            elif member.isfile():
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with stream.extractfile(member) as source, target.open('xb') as output:
+                    shutil.copyfileobj(source, output)
+                target.chmod(member.mode & 0o755)
+            else:
+                # The one link upstream ships is a convenience copy of the
+                # release notes; the build does not need it, so it is skipped.
+                require(member.issym() and member.name == prefix + '/RelNotes'
+                        and member.linkname == f'Documentation/RelNotes/{args.release}.txt',
+                        'unexpected archive link or type')
+
+
+def build(base):
+    """Build and install the pinned release under base/install; return its bin directory."""
+    verify(ARCHIVE)
+    work = base / 'build'
+    work.mkdir()
+    install = base / 'install'
+    try:
+        extract(work)
+        source = work / f'git-{args.release}'
+        # No deadline here: the guarded runner bounds process time, CPU,
+        # memory, temporary storage and log volume; the CI job bounds a hang.
+        flags = [*MAKE_FLAGS, f'prefix={install}']
+        subprocess.run(['make', '-j2', *flags, 'all'], cwd=source, check=True, stdout=subprocess.DEVNULL)
+        subprocess.run(['make', *flags, 'install'], cwd=source, check=True, stdout=subprocess.DEVNULL)
+    finally:
+        shutil.rmtree(work)
+    version = subprocess.check_output([str(install / 'bin/git'), 'version'], text=True).strip()
+    require(version == f'git version {args.release}', f'built binary reports {version!r}')
+    print(f'BUILT: {version} from {ARCHIVE.name} sha256 {DIGEST}', flush=True)
+    return install / 'bin'
+
+
+def suite(selected, receipts):
+    """Run every recipe line of make test-container with the built Git first on PATH."""
+    trace = selected.parent / 'invocations'
+    shim = selected.parent / 'selector'
+    shim.mkdir()
+    # Count invocations so a run that never reached the built binary cannot pass.
+    (shim / 'git').write_text('#!/bin/sh\n'
+                              f'printf 1 >> {shlex.quote(str(trace))} || exit 2\n'
+                              f'exec {shlex.quote(str(selected / "git"))} "$@"\n')
+    (shim / 'git').chmod(0o700)
+    env = dict(os.environ, PATH=str(shim) + os.pathsep + os.environ['PATH'])
+    lines = subprocess.check_output(['make', '-s', '-n', 'test-container'], cwd=ROOT, text=True).splitlines()
+    require(len(lines) > 20, f'unexpected test-container recipe: {lines}')
+    outcomes = []
+    for line in lines:
+        code = subprocess.run(['sh', '-c', line], cwd=ROOT, env=env).returncode
+        outcomes.append((line, code))
+        print(f'SUITE {"pass" if code == 0 else f"FAIL exit {code}"}: {line}', flush=True)
+    count = trace.stat().st_size if trace.exists() else 0
+    print(f'SUITE git {args.release}: {sum(c == 0 for _, c in outcomes)}/{len(outcomes)} recipe lines passed; '
+          f'{count} invocations of the built git', flush=True)
+    (receipts / f'git-{args.release}-suite.txt').write_text(
+        ''.join(f'{code}\t{line}\n' for line, code in outcomes) + f'invocations\t{count}\n')
+    require(count > 0, 'the suite never invoked the built git')
+    return [line for line, code in outcomes if code]
+
+
+def test():
+    subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
+    receipts = Path('/work/artifacts')
+    with tempfile.TemporaryDirectory(prefix='locks-git-compat-') as scratch:
+        selected = build(Path(scratch))
+        subprocess.run([sys.executable, str(ROOT / 'test/git-compatibility.py'), '--git', str(selected),
+                        '--reject', ','.join(REJECTS), '--receipt', str(receipts / f'git-{args.release}.json')],
+                       check=True)
+        if not FULL_SUITE:
+            return
+        failed = suite(selected, receipts)
+        if REJECTS:
+            # Below the floor the contract suite must fail; a pass would mean
+            # the floor is not tight.
+            require(failed, f'the contract suite passed on git {args.release}, below the floor')
+            print(f'SUITE git {args.release}: contract suite fails below the floor, as required', flush=True)
+        else:
+            require(not failed, f'the contract suite failed on the floor git {args.release}: {failed}')
+
+
+if args.operation == 'fetch':
+    fetch()
+else:
+    test()
