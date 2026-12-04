@@ -207,7 +207,7 @@ fn stderr_lines(output: &Output) -> Vec<String> {
 }
 
 /// Whether process `pid` still runs; a zombie has stopped running.
-fn running(pid: &str) -> bool {
+fn alive(pid: &str) -> bool {
     fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|text| {
         text.rsplit_once(')')
             .is_some_and(|(_, rest)| rest.split_whitespace().next() != Some("Z"))
@@ -401,7 +401,7 @@ fn a_background_descendant_is_gone_when_with_returns() {
     assert_eq!(output.status.code(), Some(3), "{output:?}");
     let pid = fs::read_to_string(&pidfile).expect("read the pid");
     assert!(
-        !running(pid.trim()),
+        !alive(pid.trim()),
         "the background descendant outlived with"
     );
     fixture.assert_empty();
@@ -472,7 +472,7 @@ fn a_term_resistant_command_is_killed_after_the_grace() {
     let output = running.output();
     assert_eq!(output.status.code(), Some(143), "{output:?}");
     let pid = fs::read_to_string(&pidfile).expect("read the pid");
-    assert!(!running(pid.trim()), "the TERM-resistant command survived");
+    assert!(!alive(pid.trim()), "the TERM-resistant command survived");
     fixture.assert_empty();
 }
 
