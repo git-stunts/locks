@@ -144,8 +144,18 @@ def permanent(base, kind):
     assert blobs(env) - count <= (2 if kind.startswith('sem-') else 1), 'failure replanned and rewrote records'
 
 
+# Stands in for sleep on the CLI's PATH: each pause passes at once and its argument is logged, so the
+# test checks the retry pacing by what the CLI asked for, not by how long the run took.
+FAKE_SLEEP = '''#!/bin/sh
+printf '%s\\n' "$*" >>"$SLEEP_LOG"
+'''
+
+
 def lockfile(base, transient=False):
     env = setup(base)
+    (base / 'shim' / 'sleep').write_text(FAKE_SLEEP)
+    (base / 'shim' / 'sleep').chmod(0o755)
+    env['SLEEP_LOG'] = str(base / 'pauses')
     git(env, 'config', 'core.filesRefLockTimeout', '-1') # repository config must not turn bounded retries into an infinite wait
     lock = Path(env['GIT_LOCKS_STORE']) / 'refs/locks/state.lock'
     lock.write_text('owned by another writer\n')
@@ -186,15 +196,19 @@ def lockfile(base, transient=False):
         result = subprocess.CompletedProcess([], process.returncode, outcome['out'], outcome['err'])
         assert blobs(env) - count == 1, 'lock contention rebuilt the candidate record'
         assert len({row['input'] for row in writes(env)}) == 1, 'lock retry changed the publication candidate'
+        pauses = (base / 'pauses').read_text().splitlines() if (base / 'pauses').exists() else []
         if transient:
             assert result.returncode == 0 and not result.stderr, result
             assert len(writes(env)) == 2, f'expected one failed attempt and one retry, got {writes(env)}'
+            assert pauses == ['0.02'], f'expected one 20 ms pause before the retry, got {pauses}'
         else:
             assert_error(result)
             assert roots(env) == before
             assert lock.read_text() == 'owned by another writer\n'
             # Six attempts on the same candidate, then a store error: never replanned as stale state.
             assert len(writes(env)) == 6, f'abandoned lock: expected 6 bounded attempts, got {len(writes(env))}'
+            # Five 20 ms pauses between them: the whole wait on an abandoned lock is bounded at 100 ms.
+            assert pauses == ['0.02'] * 5, f'abandoned lock: expected five 20 ms pauses, got {pauses}'
         print(f'root lock: transient={transient}, attempts={len(writes(env))}, new_blobs=1')
     finally:
         if process.poll() is None:

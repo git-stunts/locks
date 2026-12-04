@@ -178,22 +178,43 @@ def enabled_clock(base):
 case('explicit test mode retains normalized clock and expiry behavior', enabled_clock)
 
 
+# Stands in for sleep(1) on the CLI's PATH: each pause passes at once and is logged, and the first is
+# announced on a FIFO. A gate polls for its release with sleep, so that announcement proves the gate
+# is waiting, with no wall clock.
+FAKE_SLEEP = '''#!/usr/bin/env bash
+printf '%s\\n' "$*" >>"${FAKE_SLEEP_LOG}"
+count=0
+while IFS= read -r _; do count=$((count + 1)); done <"${FAKE_SLEEP_LOG}"
+((count != 1)) || printf 'waiting\\n' >"${FAKE_SLEEP_FIRST}"
+'''
+
+
 def enabled_gate(base, name):
     gate = base / 'gate'
     trace = base / 'trace'
+    shim = base / 'shim'
+    shim.mkdir()
+    (shim / 'sleep').write_text(FAKE_SLEEP)
+    (shim / 'sleep').chmod(0o755)
     os.mkfifo(base / 'gate.ready')
+    os.mkfifo(base / 'first-pause')
     env = dict(environment(base), GIT_LOCKS_TEST_HOOKS='1', GIT_LOCKS_NOW='100', GIT_LOCKS_TRACE=str(trace))
-    env[name] = str(gate)
-    paused = Run(env, 'claim', '--job', 'gated', '--holder', 'test', 'gated.md')
+    paused = Run(dict(env, **{name: str(gate)}, PATH=f'{shim}{os.pathsep}{env["PATH"]}',
+                      FAKE_SLEEP_LOG=str(base / 'pauses'), FAKE_SLEEP_FIRST=str(base / 'first-pause')),
+                 'claim', '--job', 'gated', '--holder', 'test', 'gated.md')
     assert paused.ready(base / 'gate.ready') == 'ready\n', 'enabled gate was not reached'
-    # The claim is paused: nothing it could publish is visible yet.
-    probe = run(environment(base), 'check', 'gated.md')
-    assert probe.returncode == 0, ('enabled gate did not wait', probe)
+    # The gate's first poll for its release: a gate that announced and went on would exit instead.
+    assert paused.ready(base / 'first-pause') == 'waiting\n', 'enabled gate did not wait for its release'
+    # On the claim's own clock, nothing it could publish is visible while it waits.
+    probe = run(env, 'check', 'gated.md')
+    assert probe.returncode == 0, ('the paused claim published before its gate opened', probe)
+    (base / 'gate.ready').unlink()  # a later pass leaves a marker file instead of blocking on a FIFO nobody reads
     gate.touch()
     result = paused.finish()
     assert result.returncode == 0, result.stderr
     VALIDATOR.validate(json.loads(result.stdout))
     assert 'snapshot ' in trace.read_text()
+    assert run(env, 'check', 'gated.md').returncode == 1, 'the released claim did not publish'
 
 
 for hook in ('GIT_LOCKS_PAUSE_AFTER_READ', 'GIT_LOCKS_PAUSE_BEFORE_COMMIT'):
