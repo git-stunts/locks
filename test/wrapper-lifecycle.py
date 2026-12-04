@@ -250,6 +250,23 @@ def command_statuses(base):
     assert not invoke(env, 'list').stdout
 
 
+def unstartable(base, kind):
+    # A command that cannot start gets one diagnostic naming the tool and the
+    # command, never the internal launcher shell or a line in it (#210).
+    env = setup(base)
+    command = {'name': 'no-such-command-xyz', 'relative': './missing',
+               'absolute': str(base / 'nonexistent' / 'tool')}[kind]
+    result = subprocess.run([CLI, 'with', '--job', 'w', '--holder', 'alice', 'x.md', '--', command],
+                            env=env, cwd=base, text=True, capture_output=True)
+    assert result.returncode == 127, result
+    lines = result.stderr.splitlines()
+    diagnostics = [line for line in lines if not line.startswith('{')]
+    assert diagnostics == [f'git-locks: {command}: command not found'], result.stderr
+    events = rows('\n'.join(line for line in lines if line.startswith('{')))
+    assert [row['event'] for row in events] == ['claimed', 'released'], events
+    assert not invoke(env, 'list').stdout
+
+
 def leftover_child(base):
     env = setup(base)
     pidfile = base / 'child'
@@ -1089,6 +1106,8 @@ for kind in ('path', 'sem', 'both', 'weighted'):
     case(f'stale admission race {kind}', lambda base, k=kind: admission_race(base, k))
 case('stdin and command status', pass_through)
 case('command exit statuses', command_statuses)
+for kind in ('name', 'relative', 'absolute'):
+    case(f'unstartable command {kind}', lambda base, k=kind: unstartable(base, k))
 case('remaining command group stops before cleanup', leftover_child)
 case('blocked SIGCHLD in the caller', blocked_child_signal)
 case('launch fails closed', launch_error)
