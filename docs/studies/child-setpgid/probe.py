@@ -63,11 +63,14 @@ def alive(pid):
     return row is not None and not row['stat'].startswith('Z')
 
 
+LAYOUT = {'roles': ('command', 'command-shell', 'supervisor', 'wrapper')}
+
+
 def lineage(base, top):
     """The command's ordinary descendant, the command, and each ancestor up to `top`."""
     identity = json.loads((base / 'identity').read_text())
     rows = [dict(proc(identity['child']) or {'pid': identity['child'], 'stat': 'gone'}, role='descendant')]
-    pid, roles = identity['pid'], iter(('command', 'command-shell', 'supervisor', 'wrapper'))
+    pid, roles = identity['pid'], iter(LAYOUT['roles'])
     while pid > 1:
         row = proc(pid)
         if row is None:
@@ -207,6 +210,21 @@ def interactive(run, condition):
             line += f' < {run.base}/input'
         if condition == 'background then fg':
             line += ' &'
+        if condition == 'failed launch':
+            # The launch hands the terminal to a child whose exec then fails (git-stunts/locks#266).
+            line = line.split(' -- ', 1)[0] + f' -- {run.base}/no-such-command'
+            term.send(line + '\n')
+            term.expect(PROMPT)
+            term.send('echo RC-$?\n')
+            report['exit_status'] = int(term.expect(rb'RC-(\d+)').group(1))
+            term.expect(PROMPT)
+            term.send('echo OWN-$((6*7))\n')
+            term.expect(rb'OWN-42')
+            report['shell_owns_terminal_after'] = foreground(fd) == pid
+            term.send('exit\n')
+            term.drain()
+            os.waitpid(pid, 0)
+            return run.finish(report, term.data)
         term.send(line + '\n')
         if condition == 'background then fg':
             term.expect(PROMPT)  # the shell prompts at once for a background job
@@ -318,6 +336,7 @@ CONDITIONS = {
     'background then fg': interactive,
     'redirected stdin': interactive,
     'ctrl-z then fg': interactive,
+    'failed launch': interactive,
     'no controlling terminal': no_terminal,
     'job-control script': job_control_script,
     'job-control script exporting SHELLOPTS': job_control_script,
@@ -358,10 +377,21 @@ def main():
     parser.add_argument('--out', default=str(ROOT.parent / 'artifacts' / 'child-setpgid'))
     parser.add_argument('--label', default='docker')
     parser.add_argument('--repeat', type=int, default=1)
+    # bash: the Bash wrapper's supervisor and command shell sit between the command and the wrapper.
+    # preview: the Rust preview (git-stunts/locks#266) is the command's parent.
+    parser.add_argument('--layout', choices=('bash', 'preview'), default='bash')
     parser.add_argument('conditions', nargs='*')
     args = parser.parse_args()
+    if args.layout == 'preview':
+        LAYOUT['roles'] = ('command', 'wrapper')
     executable = os.path.abspath(args.executable)
     header = describe(executable)
+    header['layout'] = args.layout
+    if args.layout == 'preview':
+        # The executable is then a router; record every file beside it, the preview binary included.
+        header['beside_executable_sha256'] = {
+            path.name: hashlib.sha256(path.read_bytes()).hexdigest()
+            for path in sorted(Path(executable).parent.iterdir()) if path.is_file()}
     # `git locks` runs the first `git-locks` on PATH; the probe puts the executable's directory first.
     resolved = shutil.which('git-locks', path=str(Path(executable).parent) + os.pathsep + os.environ['PATH'])
     header['git_locks_on_path'] = resolved
