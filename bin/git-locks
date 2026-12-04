@@ -1417,6 +1417,13 @@ publication_input_v() { # VAR next: the update-ref --stdin transaction that move
 
 publish_within_budget() { # input -> update-ref's status and TRANSACT_ERR; past GIT_BUDGET, terminate it and exit 2
   local pid start=0 now=0 polls=0 try rc detail
+  # Elapsed time is whole seconds of the test clock under test hooks; otherwise it is counted in
+  # 10 ms polls, a relative interval that a wall-clock step cannot shorten (each poll takes at least 10 ms).
+  # Read the start before Git launches, so a test that advances the clock once Git is running
+  # cannot move the baseline past the budget's start.
+  if test_clock_enabled; then
+    clock_file_v start || start=''
+  fi
   # The subshell becomes Git, so the PID below is Git's. An asynchronous command ignores INT;
   # restore it so a group INT ends this publication as it ends a foreground one.
   (
@@ -1425,11 +1432,6 @@ publish_within_budget() { # input -> update-ref's status and TRANSACT_ERR; past 
       -c core.filesRefLockTimeout=0 -c core.packedRefsTimeout=0 update-ref --no-deref --stdin
   ) < <(printf '%s' "$1") >"${PUBLISH_SCRATCH}" 2>&1 &
   pid=$!
-  # Elapsed time is whole seconds of the test clock under test hooks; otherwise it is counted in
-  # 10 ms polls, a relative interval that a wall-clock step cannot shorten (each poll takes at least 10 ms).
-  if test_clock_enabled; then
-    clock_file_v start || start=''
-  fi
   while kill -0 "${pid}" 2>/dev/null; do
     if ! test_clock_enabled; then
       now=$((polls / 100))
