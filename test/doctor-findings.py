@@ -13,7 +13,7 @@ from collections import Counter
 
 import jsonschema
 
-CLI = str(ROOT / 'bin/git-locks')
+from candidate import CLI  # bin/git-locks, or LOCKS_TEST_CANDIDATE
 BASE = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
 VALIDATOR = jsonschema.Draft202012Validator(json.loads((ROOT / 'schema/git-locks.schema.json').read_text()))
 

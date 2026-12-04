@@ -20,7 +20,7 @@ import threading
 
 import jsonschema
 
-CLI = str(ROOT / 'bin/git-locks')
+from candidate import CLI  # bin/git-locks, or LOCKS_TEST_CANDIDATE
 LIMIT = 2**63 - 1
 VALIDATOR = jsonschema.Draft202012Validator(json.loads((ROOT / 'schema/git-locks.schema.json').read_text()))
 checks = 0
