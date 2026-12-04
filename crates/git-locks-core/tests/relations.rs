@@ -524,7 +524,7 @@ fn mutation_refuses_exactly_when_diagnosis_finds_more_than_parent_expired() {
 /// The comparison operators and ordering methods an `expires` comparison uses.
 /// A comparison through a variable that does not name `expires` is out of
 /// reach of a text scan; such checks are reviewed against the module.
-const COMPARISONS: [&str; 21] = [
+const COMPARISONS: [&str; 22] = [
     " > ",
     " < ",
     ">=",
@@ -546,6 +546,7 @@ const COMPARISONS: [&str; 21] = [
     "wrapping_sub",
     "overflowing_sub",
     "abs_diff",
+    " - ",
 ];
 
 /// The statements of Rust source `text`, with line comments removed and
@@ -583,6 +584,9 @@ fn the_expiry_detector_finds_comparisons_spread_over_lines() {
         "a.expires().cmp(&now);",
         "a.expires().partial_cmp(&now);",
         "let live = expires == now;",
+        "if lock.expires() < now {",
+        "if now >= lock.expires() {",
+        "let ttl = expires - now;",
         "let live = expires != now;",
         "expires.gt(&now);",
         "expires.lt(&now);",
@@ -635,7 +639,7 @@ fn no_module_but_predicates_compares_an_expiry() {
 }
 
 #[test]
-fn the_predicates_module_denies_printing_exit_and_panics() {
+fn the_predicates_module_forbids_printing_exit_panics_and_unchecked_arithmetic() {
     let text = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/predicates.rs"))
         .expect("read predicates.rs");
     let attribute = text

@@ -591,7 +591,7 @@ impl Index<'_> {
 /// `path_hash` must return, for a stored path, the lowercase hexadecimal
 /// object ID of a blob holding exactly the path's bytes in the store's hash
 /// format (`git hash-object --stdin`, as `path_ref` computes it): the name of
-/// the path's `paths/` entry. It is called once per listed path.
+/// the path's `paths/` entry. It is called at most once per listed path.
 ///
 /// # Errors
 ///
