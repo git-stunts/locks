@@ -1,10 +1,15 @@
 # ---------------------------------------------------------------- store, main
 
 cmd_store() {
-  local _j1
-  (($# == 0)) || usage
+  local _j1 objects=''
+  if (($# == 1)) && [[ "$1" == --objects ]]; then
+    objects_json_v objects # opt-in: counting reads every object, which in self mode is the whole project
+    objects=",\"objects\":${objects}"
+  else
+    (($# == 0)) || usage
+  fi
   json_str _j1 "${STORE}"
-  printf '{"store":%s,"source":"%s","self":%s}\n' "${_j1}" "${STORE_SOURCE}" "${STORE_SELF}"
+  printf '{"store":%s,"source":"%s","self":%s%s}\n' "${_j1}" "${STORE_SOURCE}" "${STORE_SELF}" "${objects}"
 }
 
 main() {
@@ -26,7 +31,7 @@ main() {
       printf '{"name":"git-locks","version":"%s"}\n' "${VERSION}"
       exit 0
       ;;
-    claim | batch | release | check | list | sweep | store | show | ttl | extend | with | sem | doctor | migrate | recover) ;;
+    claim | batch | release | check | list | sweep | store | show | ttl | extend | with | sem | doctor | migrate | recover | gc) ;;
     *) usage ;;
   esac
   for a in "$@"; do
@@ -56,8 +61,12 @@ main() {
     recover_args "$@" # the offline assertion comes before any store read, and a missing store is never created
     no_init=1
   fi
+  if [[ "${cmd}" == gc ]]; then
+    gc_args "$@" # the offline assertion comes before any store read, and a missing store is never created
+    no_init=1
+  fi
   [[ "${cmd}" == with ]] || resolve_store "${no_init}"
-  case "${cmd}" in store | migrate | with | recover) ;; *) ensure_snapshot ;; esac # once, in this shell: subshells inherit it instead of re-reading
+  case "${cmd}" in store | migrate | with | recover | gc) ;; *) ensure_snapshot ;; esac # once, in this shell: subshells inherit it instead of re-reading
   "cmd_${cmd}" "$@"
 }
 
