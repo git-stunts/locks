@@ -1,0 +1,11 @@
+[package]
+name = "git-locks-core"
+version = "0.0.0"
+description = "Unpublished, non-default Rust core for git-locks: reads one refs/locks/state root through isolated Git CLI plumbing."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
