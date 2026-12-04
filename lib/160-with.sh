@@ -262,17 +262,22 @@ with_supervise() { # wrapper-pid work input-fd error-fd command...; fresh Bash
   # Bash breaks enclosing loops when a foreground job stops. Keep fg outside
   # a loop, and re-enter after the caller resumes this invocation.
   with_foreground() {
-    local command_status=0 groups caller_group='' foreground_group=''
-    # macOS ps is setuid; a sandbox that forbids setuid exec refuses to run it.
-    # Without the groups there is no foreground handoff: supervise as for a
-    # caller outside the terminal's foreground group. Output that cannot be
-    # parsed still fails closed.
-    if groups="$(ps -o pgid= -o tpgid= -p "${parent_pid}" 2>/dev/null)"; then
+    local command_status=0 groups='' ps_status=0 caller_group='' foreground_group=''
+    groups="$(ps -o pgid= -o tpgid= -p "${parent_pid}" 2>/dev/null)" || ps_status=$?
+    # macOS ps is setuid; a sandbox that forbids setuid exec refuses to run it
+    # (126), and a system may lack it (127). Without the groups there is no
+    # foreground handoff: supervise as for a caller outside the terminal's
+    # foreground group. A ps that runs and fails, or prints groups that cannot
+    # be parsed, still fails closed.
+    if ((ps_status == 0)); then
       read -r caller_group foreground_group <<<"${groups}"
       if [[ ! "${caller_group}" =~ ^[0-9]+$ || ! "${foreground_group}" =~ ^-?[0-9]+$ ]]; then
         : >"${work}/failure"
         return 125
       fi
+    elif ((ps_status != 126 && ps_status != 127)); then
+      : >"${work}/failure"
+      return 125
     fi
     if [[ -n "${caller_group}" && "${caller_group}" == "${foreground_group}" ]]; then
       set -m 2>&"${terminal_fd}"

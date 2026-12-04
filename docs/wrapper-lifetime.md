@@ -46,11 +46,16 @@ Ctrl-Z/resume behavior. The system `ps` utility supplies the caller's process
 and terminal group IDs (the `pgid` and `tpgid` fields on Linux and macOS). When
 the caller is in the terminal's foreground group, the supervisor hands the
 terminal to the command; otherwise it resumes the command in the background and
-waits for it. If `ps` cannot be executed, as on macOS inside a sandbox that
-forbids setuid binaries, the supervisor takes the background path: signals,
-command status and cleanup behave as usual, but the command does not own the
-terminal's foreground, so a command that reads the terminal stops. A `ps` that
-runs but prints groups the supervisor cannot parse prevents command execution.
+waits for it. If `ps` cannot be executed (the shell reports status 126 or 127),
+as on macOS inside a sandbox that forbids setuid binaries, the supervisor takes
+the background path: signals, command status and cleanup behave as usual, but
+the command never owns the terminal's foreground. The terminal-input and
+Ctrl-Z/resume guarantees above then cover only commands that do not read the
+terminal. A command that reads the terminal gets no input and stops again on
+every `fg` or resume, with its reservations still held; TERM to the wrapper
+(for example `kill %1`) ends it with status 143 and releases them. A `ps` that
+runs and exits nonzero, or prints groups the supervisor cannot parse, prevents
+command execution.
 A private start gate delays execution until the wrapper knows the command
 group's PID. Failure to establish this launch boundary prevents command
 execution.

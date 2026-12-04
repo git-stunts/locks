@@ -29,7 +29,7 @@ Bash and Git provide the store. No daemon is required. **Locks are advisory:** e
 
 ## Install
 
-Requirements: **Bash 4.4+** (older Bash is refused at startup; see [Bash compatibility](docs/bash-compatibility.md)), **Git 2.31+**, and, for the terminal foreground handoff in `git locks with`, `ps` with `pgid` and `tpgid` support (Linux and macOS). Where `ps` cannot be executed, for example in a sandbox that forbids setuid binaries, `with` still runs and supervises its command, without handing it the terminal's foreground (see [Wrapper lifetime](docs/wrapper-lifetime.md#cancellation)).
+Requirements: **Bash 4.4+** (older Bash is refused at startup; see [Bash compatibility](docs/bash-compatibility.md)), **Git 2.31+**, and, for the terminal foreground handoff in `git locks with`, `ps` with `pgid` and `tpgid` support (Linux and macOS). Where the shell cannot execute `ps` (status 126 or 127), for example in a sandbox that forbids setuid binaries, `with` still runs and supervises its command, without handing it the terminal's foreground (see [Wrapper lifetime](docs/wrapper-lifetime.md#cancellation)).
 On macOS, put a newer Bash on `PATH`; `/bin/bash` 3.2 is insufficient.
 
 From a release or reviewed checkout:
