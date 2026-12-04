@@ -23,16 +23,19 @@ fn run(git: &Runner, args: &[&str]) -> Result<Output, ReadError> {
         .map_err(|error| ReadError::Operational(format!("cannot run git {}: {error}", args[0])))
 }
 
-/// The root's object ID, or `None` when the store has no root.
-fn root(git: &Runner) -> Result<Option<String>, ReadError> {
+/// The root's object ID, or `None` when the store has no root. `selected`
+/// says store selection already recognized the path as a repository.
+fn root(git: &Runner, selected: bool) -> Result<Option<String>, ReadError> {
     // Only a path Git recognizes as a repository has state authority to judge:
     // a missing path, a plain file or a non-repository directory is operational.
-    let recognized = run(git, &["rev-parse", "--git-dir"])?;
-    if !recognized.status.success() {
-        return Err(ReadError::Operational(format!(
-            "the store is not a Git repository: {}",
-            text(&recognized.stderr)
-        )));
+    if !selected {
+        let recognized = run(git, &["rev-parse", "--git-dir"])?;
+        if !recognized.status.success() {
+            return Err(ReadError::Operational(format!(
+                "the store is not a Git repository: {}",
+                text(&recognized.stderr)
+            )));
+        }
     }
     let listing = run(
         git,
@@ -172,8 +175,8 @@ fn entries(listing: &[u8]) -> Result<Vec<Entry>, ReadError> {
     Ok(entries)
 }
 
-pub fn read_state(git: &Runner) -> Result<Snapshot, ReadError> {
-    let Some(root) = root(git)? else {
+pub fn read_state(git: &Runner, selected: bool) -> Result<Snapshot, ReadError> {
+    let Some(root) = root(git, selected)? else {
         return Ok(Snapshot::default());
     };
     let kind = run(git, &["cat-file", "-t", &root])?;

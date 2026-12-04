@@ -195,6 +195,9 @@ pub struct Store {
     /// The budget of each Git call that reads or hashes; publication has its
     /// own in the backend ([`GitCli::with_budget`]).
     read_budget: Option<git::Budget>,
+    /// Whether store selection already showed that Git recognizes `git_dir`
+    /// as a repository ([`Store::selected`]).
+    selected: bool,
 }
 
 impl Store {
@@ -216,6 +219,23 @@ impl Store {
             git_dir: git_dir.into(),
             environment: environment.into_iter().collect(),
             read_budget: None,
+            selected: false,
+        }
+    }
+
+    /// The same store, after [`select_store`] validated it: its
+    /// `rev-parse --is-bare-repository` already showed that Git recognizes
+    /// the path as a repository. A read then starts at the state refs and
+    /// skips its own `rev-parse --git-dir`, as the Bash `snapshot` does after
+    /// `validate_store`, so one command spends no more Git processes than the
+    /// reference (the budgets in `test/test.sh`). A path that stops being a
+    /// repository after selection is still `store-read`: Git then cannot
+    /// enumerate the state refs.
+    #[must_use]
+    pub fn selected(self) -> Self {
+        Self {
+            selected: true,
+            ..self
         }
     }
 
@@ -243,7 +263,7 @@ impl Store {
     /// Returns a [`ReadError`] when the authority, the root's shape, an object
     /// or Git itself prevents a complete read.
     pub fn read_state(&self) -> Result<Snapshot, ReadError> {
-        read::read_state(&self.runner())
+        read::read_state(&self.runner(), self.selected)
     }
 
     /// The object ID of a blob holding exactly `bytes` in the store's object

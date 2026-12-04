@@ -251,15 +251,10 @@ const ARGUMENT_ERRORS: &[(&[&str], &str)] = &[
 /// Valid invocations of every command whose port has not merged. `claim`
 /// and `batch` are ported; `tests/preview_claim.rs` runs them,
 /// `tests/preview_lifecycle.rs` runs `extend`, `release` and `sweep`,
-/// `tests/preview_doctor.rs` runs `doctor`, and `tests/preview_with.rs` runs
-/// `with` (git-stunts/locks#265).
-const UNPORTED: &[&[&str]] = &[
-    &["check", "--", "-p"],
-    &["list", "--no-init"],
-    &["show", "--job", "j"],
-    &["ttl", "--job", "j"],
-    &["migrate", "--offline"],
-];
+/// `tests/preview_doctor.rs` runs `doctor`, `tests/preview_with.rs` runs
+/// `with` (git-stunts/locks#265), and `tests/preview_read.rs` runs `check`,
+/// `list`, `show` and `ttl`; `list --no-init` is not ported.
+const UNPORTED: &[&[&str]] = &[&["list", "--no-init"], &["migrate", "--offline"]];
 
 #[test]
 fn help_version_and_schema_match_the_reference() {

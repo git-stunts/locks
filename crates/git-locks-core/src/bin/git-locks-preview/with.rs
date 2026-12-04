@@ -1,4 +1,4 @@
-//! `with` without a terminal (git-stunts/locks#265): admission, launch,
+//! `with` (git-stunts/locks#265, on a terminal #266): admission, launch,
 //! supervision and identity-guarded cleanup, as `cmd_with`
 //! (`lib/160-with.sh`) runs them, with the crate's admission API
 //! (git-stunts/locks#14) as the only implementation of admission,
@@ -10,7 +10,11 @@
 //! it may have published. After admission the acquisition is reverified,
 //! and the command is launched only with the [`Owned`] handle that
 //! reverification returns and only when no signal is pending. The command
-//! runs in a process group of its own ([`crate::supervise`]); cleanup then
+//! runs in a process group of its own ([`crate::supervise`]), which gets the
+//! terminal's foreground before it executes when the wrapper's group holds
+//! it (git-stunts/locks#266; the launch ordering is in [`crate::unix`]), and
+//! the terminal is back with the wrapper's group before any later line is
+//! printed. Cleanup then
 //! releases every member the acquisition still holds, and reports each that
 //! it no longer owns as `lost`.
 //!
@@ -50,16 +54,9 @@ use crate::parse;
 use crate::sem::{acquired_line, refused};
 use crate::supervise::{Manual, Renewal, Supervised, supervise};
 use crate::text::json_string;
-use crate::unix::{self, Group, GroupSignal, Signal, SignalChannel};
-
-/// The refusal of a terminal-attached invocation, before admission.
-pub(crate) fn terminal_refusal() -> Decision {
-    Decision::error(
-        Reason::Usage,
-        "with: a command attached to the terminal's foreground is not available in this preview \
-         (git-stunts/locks#266); run it without a foreground terminal (in the background, or under setsid), or use bin/git-locks",
-    )
-}
+use crate::unix::{
+    self, Group, GroupSignal, LaunchGate, Signal, SignalChannel, SpawnError, Stop, Terminal,
+};
 
 /// Print one lifecycle line on stderr now.
 fn say(line: &str) {
@@ -207,7 +204,8 @@ fn run_owned(
     lease: &mut WithLease<'_>,
     life: &mut Life,
     reference: Instant,
-) -> (u8, Option<Stop>) {
+) -> (u8, Option<Halt>) {
+    let environment = lease.environment;
     let mut renewing = with.renew.then(|| {
         Renewing::new(
             io.source,
@@ -224,7 +222,15 @@ fn run_owned(
         Some(renewing) => renewing,
         None => &mut manual,
     };
-    let status = launch(owned, with, channel, io.monotonic, life, renewal);
+    let status = launch(
+        owned,
+        with,
+        environment,
+        channel,
+        io.monotonic,
+        life,
+        renewal,
+    );
     match renewing.and_then(|renewing| renewing.stopped) {
         Some(stop) => (125, Some(stop)),
         None => (status, None),
@@ -321,13 +327,13 @@ fn cleaned(
     stage: &Stage,
     life: &Life,
     acquisition: &str,
-    stop: Option<&Stop>,
+    stop: Option<&Halt>,
     environment: &Environment,
     lease: &mut WithLease<'_>,
 ) -> Option<u8> {
-    let renewal_failed = matches!(stop, Some(Stop::Failed));
+    let renewal_failed = matches!(stop, Some(Halt::Failed));
     let renewal_lost: &[Loss] = match stop {
-        Some(Stop::Lost(losses)) => losses,
+        Some(Halt::Lost(losses)) => losses,
         _ => &[],
     };
     match released {
@@ -428,10 +434,12 @@ impl Life {
 /// Launch the command for an owned acquisition, which only reverification
 /// hands out, and supervise it: the command's status, or 125 after a launch
 /// failure. A signal pending now prevents the launch; the caller applies its
-/// status.
+/// status. A signal that arrives during the launch cancels it in the same
+/// way (the gate in [`crate::unix`]); the command then never runs.
 fn launch(
     _owned: &Owned,
     with: &parse::With,
+    environment: &Environment,
     channel: &SignalChannel,
     monotonic: &dyn Clock,
     life: &mut Life,
@@ -444,23 +452,43 @@ fn launch(
         say(&life.failed_line("launch"));
         return 125;
     };
+    // The controlling terminal, whoever holds it now: the launch hands it
+    // over only from the wrapper's group, and a wrapper continued in the
+    // foreground later hands it over then.
+    let terminal = Terminal::controlling();
+    let gate = launch_gate(environment);
     // A bare name is resolved through PATH here, as a shell resolves it, so
     // the `sh` fallback and the 127/126 decision see the file PATH named.
     let resolved = on_path(program);
     let target = resolved.as_deref().unwrap_or_else(|| Path::new(program));
-    let spawned =
-        Group::spawn(Command::new(target).arg0(program).args(arguments)).or_else(|error| {
-            // As `execvp` and a shell do, a file the kernel cannot execute
-            // because it has no `#!` line runs as a `sh` script.
-            if error.raw_os_error() == Some(libc::ENOEXEC) {
-                Group::spawn(Command::new("/bin/sh").arg(target).args(arguments))
-            } else {
-                Err(error)
-            }
-        });
+    let spawned = Group::spawn(
+        Command::new(target).arg0(program).args(arguments),
+        terminal.as_ref(),
+        channel,
+        gate.as_ref(),
+    )
+    .or_else(|error| match error {
+        // As `execvp` and a shell do, a file the kernel cannot execute
+        // because it has no `#!` line runs as a `sh` script. The failed
+        // attempt has already given the terminal back.
+        SpawnError::Exec(error) if error.raw_os_error() == Some(libc::ENOEXEC) => Group::spawn(
+            Command::new("/bin/sh").arg(target).args(arguments),
+            terminal.as_ref(),
+            channel,
+            None,
+        ),
+        error => Err(error),
+    });
     let (child, group) = match spawned {
         Ok(spawned) => spawned,
-        Err(error) => {
+        // The caller applies the signal's status; nothing ran.
+        Err(SpawnError::Cancelled) => return 0,
+        Err(SpawnError::Gate(error)) => {
+            say(&format!("git-locks: cannot launch the command: {error}"));
+            say(&life.failed_line("launch"));
+            return 125;
+        }
+        Err(SpawnError::Exec(error)) => {
             // As the reference's command shell reports a command it cannot
             // run: a diagnostic, and 127 (not found) or 126 (found but not
             // executable) as the command's status. A failure to create the
@@ -491,6 +519,7 @@ fn launch(
         child,
         group,
         channel,
+        terminal,
     };
     match supervise(&mut launched, monotonic, renewal) {
         Ok(ended) => {
@@ -518,6 +547,34 @@ struct Launched<'c> {
     child: Child,
     group: Group,
     channel: &'c SignalChannel,
+    /// The controlling terminal, if there is one.
+    terminal: Option<Terminal>,
+}
+
+/// The test hooks' launch gate: with `GIT_LOCKS_TEST_HOOKS=1` and
+/// `GIT_LOCKS_PAUSE_IN_LAUNCH=<fifo>`, the launching child writes `closed`
+/// to `<fifo>.ready` after its handoff step (whether or not it took the
+/// terminal), then waits for a `g` byte
+/// on `<fifo>`; any other byte or end of file fails the launch, and INT or
+/// TERM cancels it. Both FIFOs are opened here, before the fork; the open
+/// of `<fifo>` waits for the test's writer.
+fn launch_gate(environment: &Environment) -> Option<LaunchGate> {
+    if environment
+        .get("GIT_LOCKS_TEST_HOOKS")
+        .is_none_or(|value| value != "1")
+    {
+        return None;
+    }
+    let gate = environment
+        .get("GIT_LOCKS_PAUSE_IN_LAUNCH")
+        .filter(|gate| !gate.is_empty())?;
+    let gate = PathBuf::from(gate);
+    let mut ready = gate.clone().into_os_string();
+    ready.push(".ready");
+    Some(LaunchGate {
+        ready: std::fs::OpenOptions::new().write(true).open(ready).ok()?,
+        gate: std::fs::File::open(&gate).ok()?,
+    })
 }
 
 /// The first executable file named `program` in a `PATH` directory, as a
@@ -569,12 +626,28 @@ impl Supervised for Launched<'_> {
         self.channel.wait(timeout)
     }
 
-    fn stopped(&mut self) -> io::Result<bool> {
+    fn stopped(&mut self) -> io::Result<Option<Stop>> {
         self.group.stopped()
     }
 
     fn suspend(&mut self) -> io::Result<()> {
         unix::stop_self()
+    }
+
+    fn owns_terminal(&mut self) -> bool {
+        self.terminal.as_ref().is_some_and(Terminal::owned)
+    }
+
+    fn hand_terminal(&mut self) -> bool {
+        self.terminal
+            .as_ref()
+            .is_some_and(|terminal| self.group.hand(terminal).is_ok())
+    }
+
+    fn reclaim_terminal(&mut self) {
+        if let Some(terminal) = &self.terminal {
+            let _ = self.group.reclaim(terminal);
+        }
     }
 }
 
@@ -608,7 +681,7 @@ impl WaitClock for Interruptible<'_> {
 }
 
 /// Why renewal stopped the command.
-enum Stop {
+enum Halt {
     /// A cycle found these members not owned live.
     Lost(Vec<Loss>),
     /// A cycle failed operationally: a Git call, the lease clock, 200 lost
@@ -638,7 +711,7 @@ struct Renewing<'r, 'e> {
     /// The due reading last announced to a test clock.
     announced: Option<u64>,
     /// Why renewal stopped, once it has.
-    stopped: Option<Stop>,
+    stopped: Option<Halt>,
 }
 
 impl<'r, 'e> Renewing<'r, 'e> {
@@ -721,12 +794,12 @@ impl Renewal for Renewing<'_, '_> {
                 }
                 return true;
             }
-            Ok(Renewed::Lost(losses)) => Some(Stop::Lost(losses)),
-            Ok(Renewed::Late) => Some(Stop::Failed),
+            Ok(Renewed::Lost(losses)) => Some(Halt::Lost(losses)),
+            Ok(Renewed::Late) => Some(Halt::Failed),
             Err(error) => {
                 let environment = self.lease.environment;
                 say_all(&admit_failure(error, environment, self.lease));
-                Some(Stop::Failed)
+                Some(Halt::Failed)
             }
         };
         false
