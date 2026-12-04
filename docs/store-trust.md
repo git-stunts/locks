@@ -44,6 +44,8 @@ New stores also exclude Git templates during initialization.
 Global, system, and environment configuration are excluded from this report,
 matching the configuration boundary of store operations.
 
+Each executable hook in that list is also one `hook-executable` entry in the summary's `operational` list, with the hook directory in its detail, beside the other impediments to writing the store (see [diagnosis](state-integrity.md#diagnosis-and-recovery)).
+
 The hook report does not change the reservation-data health verdict. An ignored
 hook can exist in a healthy store, particularly in `self` mode where the subject
 repository still uses hooks for its own Git commands. git-locks neither removes
