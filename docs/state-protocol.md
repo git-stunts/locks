@@ -161,7 +161,7 @@ staying within their reservation. Hostile manual edits and aggressive concurrent
 object pruning are outside the publication protocol; unreadable objects fail
 closed. Maintenance follows the [storage lifecycle decision](decisions/storage-lifecycle.md):
 Git's default two-week grace beside active clients, and shorter prune horizons
-only after every client has stopped.
+or `git repack -a -d` only after every client has stopped.
 
 `test/state-coherence.py` uses real Git to check the physical single-root layout,
 structural sharing, controlled conflicting/disjoint publication races,

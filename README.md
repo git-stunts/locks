@@ -107,7 +107,7 @@ Tests cover specified cases; they do not prove correctness for every possible ex
 
 ## Limits
 
-The store never runs Git garbage collection, so superseded state accumulates as unreachable objects until you maintain it. Beside running clients, use only Git's default two-week prune grace; prune sooner, for example with `git gc --prune=now`, only after every client, including `with` wrappers, has stopped. Publication is atomic if a process crashes, but the store sets no fsync options, so a power loss or operating-system crash can roll back recent reservations or leave a store that refuses to open. The proposed [storage lifecycle decision](docs/decisions/storage-lifecycle.md) states the full contract.
+The store never runs Git garbage collection, so superseded state accumulates as unreachable objects until you maintain it. Beside running clients, use only `git gc` with Git's default two-week prune grace, or `git repack -A -d`. Anything that can delete younger unreachable objects, such as `git gc --prune=now` or `git repack -a -d`, needs every client, including `with` wrappers, stopped first. In `self` mode your project's own `gc.pruneExpire` and `gc.auto` settings apply to its automatic `git gc`; if they prune sooner than two weeks, use a dedicated store. Publication is atomic if a process crashes, though a writer killed mid-publication can leave `refs/locks/state.lock`, which blocks writes until you confirm the writer has stopped and remove it. The store sets no fsync options, so a power loss or operating-system crash can roll back recent reservations or leave a store that refuses to open. The [storage lifecycle decision](docs/decisions/storage-lifecycle.md) states the full contract.
 
 ## How it works
 

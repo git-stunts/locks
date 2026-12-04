@@ -101,7 +101,7 @@ demonstrates both cases.
 
 The [storage lifecycle decision](decisions/storage-lifecycle.md) states the
 retention, quiescence, durability, format, and growth contract that maintenance
-must follow. It is a proposal until accepted. Online reclamation requires a designed
+must follow. Online reclamation requires a designed
 retention/admission protocol, with actual Git object edges or refs protecting
 objects; an OID written as text inside a JSON blob is not a reachability edge.
 Any reader-pin scheme must close the race between selecting a snapshot and
