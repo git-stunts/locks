@@ -706,6 +706,13 @@ def doctor_findings(f):
 
 
 @fixture
+def doctor_operational(f):
+    f.setup('claim', '--job', 'a', '--holder', 'alice', 'a.md')
+    (f.store / 'refs/locks/state.lock').write_text('left behind\n')
+    f.run('doctor', expect=['doctor'], status=0)
+
+
+@fixture
 def migrate_legacy(f):
     f.setup('claim', '--job', 'a', '--holder', 'alice', 'a.md')
     f.setup('sem', 'create', 'pool', '--capacity', '2')

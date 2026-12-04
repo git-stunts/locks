@@ -74,7 +74,11 @@ def exercise(base, mode):
     locks('sem', 'release', 'gpu', '--job', 'j')
     locks('sem', 'delete', 'gpu')
     locks('release', '--job', 'j')
-    policy = locks('doctor')[-1]['hooks']
+    summary = locks('doctor')[-1]
+    policy = summary['hooks']
+    # The same executables, and nothing else, appear under the operational heading (#75).
+    assert [(o['check'], o['subject'], o['basis']) for o in summary['operational']] == \
+        [('hook-executable', name, 'observed') for name in policy['executables']], summary
     assert policy['disabled'] is True and policy['fsmonitor_disabled'] is True
     ignored_config = mode in ('global', 'environment')
     assert policy['configured_path'] == (None if ignored_config or mode in ('default', 'self', 'fsmonitor') else 'relative hooks' if mode == 'relative' else str(directory)), policy
