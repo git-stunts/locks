@@ -2,7 +2,9 @@
 //!
 //! Follows `commit_claims` (`lib/090-claim-planning.sh`) and `transact`
 //! (`lib/060-the-transition-plan.sh`): read one root, check its whole-store
-//! invariants, ask the writer's [`Planner`] for a decision against it, write
+//! invariants (hashing every stored path in one batch, as the snapshot
+//! validation does, and each other input once per invocation, as `path_ref`
+//! does), ask the writer's [`Planner`] for a decision against it, write
 //! the plan's record blobs, and publish the plan only over that root. A root
 //! that moved between the read and the publication is re-read and replanned,
 //! at most [`RetryPolicy::REPLAN`]'s attempts in all, so a refusal names what
@@ -17,11 +19,11 @@
 //! `transaction` refusal ([`CommitError::Transaction`]) with Git's words.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::retry::{Backoff, Clock, Random, RetryPolicy};
 use crate::{
-    After, Backend, Edit, Plan, Publication, ReadError, Snapshot, State, Store, decode,
+    After, Backend, Edit, Plan, Publication, ReadError, Record, Snapshot, State, Store, decode,
     validate_relations,
 };
 
@@ -30,7 +32,8 @@ use crate::{
 /// `GIT_LOCKS_PAUSE_BEFORE_COMMIT` gates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Gate {
-    /// After each read of the root, before planning.
+    /// After each read and validation of the root, before planning, where
+    /// the Bash `snapshot` ends.
     AfterRead,
     /// After the record blobs are written, before each publication.
     BeforeCommit,
@@ -98,6 +101,14 @@ pub trait Source {
     ///
     /// Returns a [`ReadError`] when Git cannot hash the bytes.
     fn hash(&self, bytes: &[u8]) -> Result<String, ReadError>;
+
+    /// The object IDs of blobs holding exactly each of `paths`, in order, from
+    /// one batch (`hash_paths`); an empty list costs nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ReadError`] when the batch cannot be hashed.
+    fn hash_paths(&self, paths: &[&str]) -> Result<Vec<String>, ReadError>;
 }
 
 impl Source for Store {
@@ -107,6 +118,10 @@ impl Source for Store {
 
     fn hash(&self, bytes: &[u8]) -> Result<String, ReadError> {
         Self::hash(self, bytes)
+    }
+
+    fn hash_paths(&self, paths: &[&str]) -> Result<Vec<String>, ReadError> {
+        Self::hash_paths(self, paths)
     }
 }
 
@@ -174,6 +189,31 @@ impl Hasher<'_> {
     fn check(&self) -> Result<(), ReadError> {
         self.failure.borrow_mut().take().map_or(Ok(()), Err)
     }
+
+    /// Hash every path a lock record of `state` lists and this hasher has not
+    /// seen, in one batch, as the snapshot validation's `hash_paths` does.
+    fn stored_paths(&self, state: &State) -> Result<(), ReadError> {
+        let mut todo: Vec<&str> = Vec::new();
+        {
+            let known = self.known.borrow();
+            let mut queued = BTreeSet::new();
+            for entry in &state.entries {
+                if let Record::Lock(lock) = &entry.record {
+                    for path in lock.paths() {
+                        if !known.contains_key(path.as_bytes()) && queued.insert(path.as_str()) {
+                            todo.push(path);
+                        }
+                    }
+                }
+            }
+        }
+        let hashes = self.source.hash_paths(&todo)?;
+        let mut known = self.known.borrow_mut();
+        for (path, oid) in todo.into_iter().zip(hashes) {
+            known.insert(path.as_bytes().to_vec(), oid);
+        }
+        Ok(())
+    }
 }
 
 /// The edits that publish `plan`: a write puts its blob, a delete of a
@@ -219,12 +259,13 @@ pub fn commit<P: Planner>(
     let mut backoff = Backoff::new(policy, random, clock.now());
     loop {
         let snapshot = source.read_state().map_err(CommitError::Read)?;
-        planner.gate(Gate::AfterRead);
         let now = planner.now().map_err(CommitError::Plan)?;
         let state = decode(&snapshot).map_err(CommitError::Read)?;
+        hasher.stored_paths(&state).map_err(CommitError::Read)?;
         let checked = validate_relations(&state, now, |path| hash(path.as_bytes()));
         hasher.check().map_err(CommitError::Read)?;
         checked.map_err(CommitError::Read)?;
+        planner.gate(Gate::AfterRead);
         let pass = planner.plan(&state, now, &hash);
         hasher.check().map_err(CommitError::Read)?;
         let (plan, blobs, value) = match pass.map_err(CommitError::Plan)? {

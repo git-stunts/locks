@@ -251,6 +251,23 @@ const CASES: &[Case] = &[
         exit: 0,
     },
     Case {
+        name: "a UTF-8 holder, a zero-padded TTL and glob characters as literal paths",
+        setup: &[],
+        step: at(&[
+            "claim",
+            "--job",
+            "j",
+            "--holder",
+            "héloïse",
+            "--ttl",
+            "010",
+            "*.md",
+            "a?",
+            "src/",
+        ]),
+        exit: 0,
+    },
+    Case {
         name: "a note, repeated and unnormalized paths",
         setup: &[],
         step: at(&[
@@ -478,6 +495,26 @@ fn claims_and_batches_match_the_reference() {
             "{name}: list"
         );
     }
+}
+
+/// `--note -h` is the note `-h` (`F-claim-note-dash-h`); the Bash reference
+/// prints the claim synopsis instead, a registered difference, so this case
+/// is not in the parity table.
+#[test]
+fn a_note_that_looks_like_an_option_is_a_note() {
+    let fixture = Fixture::new();
+    let output = fixture.run(
+        Program::Preview,
+        &["claim", "--job", "j", "--holder", "h", "--note", "-h", "p"],
+        "",
+        NOW,
+    );
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        masked(&output.stdout),
+        "{\"event\":\"claimed\",\"job\":\"j\",\"holder\":\"h\",\"note\":\"-h\",\"claimed\":1000000,\"expires\":1014400,\"paths\":[\"p\"],\"record\":\"*\",\"acquisition\":\"*\"}\n"
+    );
+    fixture.assert_healthy("a note -h");
 }
 
 /// The catalogue's refused names: each is a usage error, exit 2, with the

@@ -146,14 +146,9 @@ impl GitCli {
     /// environment's `TMPDIR`, or the system temporary directory.
     #[must_use]
     pub fn new(store: &Store) -> Self {
-        let temp = store
-            .environment
-            .iter()
-            .find(|(name, value)| name == "TMPDIR" && !value.is_empty())
-            .map_or_else(std::env::temp_dir, |(_, value)| PathBuf::from(value));
         Self {
             git: Runner::new(&store.git_dir, &store.environment),
-            temp,
+            temp: temp_dir(store),
             clock: Arc::new(SystemClock),
             lock_retry: RetryPolicy::LOCK_BUSY,
             seeds: Mutex::new(SplitMix64::from_entropy()),
@@ -468,16 +463,33 @@ fn text(output: &[u8]) -> String {
     String::from_utf8_lossy(output).trim_end().to_owned()
 }
 
-/// A private directory holding one temporary index, removed when dropped.
-struct PrivateIndex(PathBuf);
+/// Where a store's private scratch directories go: the store environment's
+/// `TMPDIR`, or the system temporary directory.
+pub(crate) fn temp_dir(store: &Store) -> PathBuf {
+    store
+        .environment
+        .iter()
+        .find(|(name, value)| name == "TMPDIR" && !value.is_empty())
+        .map_or_else(std::env::temp_dir, |(_, value)| PathBuf::from(value))
+}
+
+/// A private directory, mode 0700, removed when dropped: one temporary index,
+/// or the inputs of one batch of path hashes.
+pub(crate) struct PrivateIndex(pub(crate) PathBuf);
 
 impl PrivateIndex {
     fn create(parent: &Path) -> Result<Self, String> {
+        Self::named(parent, "git-locks-index")
+            .map_err(|error| format!("cannot create a private index directory: {error}"))
+    }
+
+    /// A new directory `<prefix>.<pid>.<n>.<random>` under `parent`.
+    pub(crate) fn named(parent: &Path, prefix: &str) -> Result<Self, std::io::Error> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let mut random = SplitMix64::from_entropy();
         loop {
             let name = OsString::from(format!(
-                "git-locks-index.{}.{}.{:016x}",
+                "{prefix}.{}.{}.{:016x}",
                 std::process::id(),
                 NEXT.fetch_add(1, Ordering::Relaxed),
                 random.next_u64()
@@ -486,9 +498,7 @@ impl PrivateIndex {
             match fs::DirBuilder::new().mode(0o700).create(&path) {
                 Ok(()) => return Ok(Self(path)),
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-                Err(error) => {
-                    return Err(format!("cannot create a private index directory: {error}"));
-                }
+                Err(error) => return Err(error),
             }
         }
     }

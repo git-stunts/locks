@@ -21,11 +21,14 @@ mod support {
 use support::objects::{FORMATS, blob_oid, snapshot};
 
 /// A store that always holds `snapshot`, or fails to read, and hashes in
-/// SHA-1 unless told to fail.
+/// SHA-1 unless told to fail; it records every hash request.
 struct FakeSource {
     snapshot: Result<Snapshot, ReadError>,
     hash_fails: bool,
+    batch_fails: bool,
     reads: RefCell<usize>,
+    singles: RefCell<Vec<Vec<u8>>>,
+    batches: RefCell<Vec<Vec<String>>>,
 }
 
 impl FakeSource {
@@ -33,7 +36,10 @@ impl FakeSource {
         Self {
             snapshot: Ok(Snapshot::default()),
             hash_fails: false,
+            batch_fails: false,
             reads: RefCell::new(0),
+            singles: RefCell::new(Vec::new()),
+            batches: RefCell::new(Vec::new()),
         }
     }
 }
@@ -45,11 +51,45 @@ impl Source for FakeSource {
     }
 
     fn hash(&self, bytes: &[u8]) -> Result<String, ReadError> {
+        self.singles.borrow_mut().push(bytes.to_vec());
         if self.hash_fails {
             return Err(ReadError::Operational("could not hash an object".into()));
         }
         Ok(blob_oid("sha1", bytes))
     }
+
+    fn hash_paths(&self, paths: &[&str]) -> Result<Vec<String>, ReadError> {
+        if paths.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.batches
+            .borrow_mut()
+            .push(paths.iter().map(|path| (*path).to_owned()).collect());
+        if self.batch_fails {
+            return Err(ReadError::Operational(
+                "cannot create temporary path-hashing storage".into(),
+            ));
+        }
+        Ok(paths
+            .iter()
+            .map(|path| blob_oid("sha1", path.as_bytes()))
+            .collect())
+    }
+}
+
+/// A root holding one live lock `a` over `x` and `y/`, with its path index.
+fn one_lock() -> Snapshot {
+    let record = b"schema: git-locks/1\njob: a\nholder: h\nclaimed: 1\nexpires: 2000000\nacquisition: a-a\npaths:\nx\ny/\n";
+    let x = format!("paths/{}", blob_oid(FORMATS[0], b"x"));
+    let y = format!("paths/{}", blob_oid(FORMATS[0], b"y/"));
+    snapshot(
+        FORMATS[0],
+        &[
+            ("jobs/a", record.as_slice()),
+            (x.as_str(), record.as_slice()),
+            (y.as_str(), record.as_slice()),
+        ],
+    )
 }
 
 /// A backend that answers publications from a script (repeating the last
@@ -454,4 +494,60 @@ fn a_hash_git_cannot_compute_is_store_read_and_writes_nothing() {
     );
     assert!(backend.writes.borrow().is_empty());
     assert!(backend.publications.borrow().is_empty());
+}
+
+#[test]
+fn stored_paths_hash_in_one_batch_per_invocation_before_the_read_gate() {
+    let mut source = FakeSource::empty();
+    source.snapshot = Ok(one_lock());
+    let backend = FakeBackend::answering(&[mismatch(), Publication::Published("r".into())]);
+    let mut writer = Writer::new(false);
+    let result = commit(
+        &source,
+        &backend,
+        &FakeClock::new(),
+        RetryPolicy::REPLAN,
+        SplitMix64::new(10),
+        &mut writer,
+    );
+    assert!(
+        matches!(result, Ok(Committed::Published { .. })),
+        "{result:?}"
+    );
+    // Two attempts read the same root; its paths are hashed once, together.
+    assert_eq!(*source.reads.borrow(), 2);
+    assert_eq!(
+        *source.batches.borrow(),
+        [vec!["x".to_owned(), "y/".to_owned()]]
+    );
+    // Only the writer's own inputs, one per distinct record, hash singly.
+    assert_eq!(
+        *source.singles.borrow(),
+        [b"record 1\n".to_vec(), b"record 2\n".to_vec()]
+    );
+}
+
+#[test]
+fn a_path_batch_git_cannot_hash_is_store_read_before_the_read_gate() {
+    let mut source = FakeSource::empty();
+    source.snapshot = Ok(one_lock());
+    source.batch_fails = true;
+    let backend = FakeBackend::answering(&[Publication::Published("r".into())]);
+    let mut writer = Writer::new(false);
+    let result = commit(
+        &source,
+        &backend,
+        &FakeClock::new(),
+        RetryPolicy::REPLAN,
+        SplitMix64::new(11),
+        &mut writer,
+    );
+    assert_eq!(
+        result,
+        Err(CommitError::Read(ReadError::Operational(
+            "cannot create temporary path-hashing storage".into()
+        )))
+    );
+    assert!(writer.events.is_empty(), "{:?}", writer.events);
+    assert!(backend.writes.borrow().is_empty());
 }

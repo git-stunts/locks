@@ -52,6 +52,7 @@ pub use retry::{Backoff, Clock, Random, RetryPolicy, SplitMix64, SystemClock};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fmt;
+use std::os::unix::ffi::OsStringExt;
 use std::path::PathBuf;
 
 /// The one ref that holds a store's state authority.
@@ -211,5 +212,68 @@ impl Store {
             )));
         }
         Ok(said)
+    }
+
+    /// The object IDs of blobs holding exactly each of `paths`, in order, from
+    /// one Git process, as `hash_paths` (`lib/035-path-hashes.sh`) computes
+    /// them: each path becomes a file in a private directory under the store
+    /// environment's `TMPDIR`, and `hash-object --no-filters --stdin-paths`
+    /// hashes them all. An empty list runs nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ReadError::Operational`] when the private directory or an
+    /// input file cannot be written, or Git fails or prints anything but one
+    /// object ID per path.
+    pub fn hash_paths(&self, paths: &[&str]) -> Result<Vec<String>, ReadError> {
+        if paths.is_empty() {
+            return Ok(Vec::new());
+        }
+        let fail = |detail: String| ReadError::Operational(detail);
+        let parent = publish::temp_dir(self);
+        let scratch =
+            publish::PrivateIndex::named(&parent, "git-locks-hashes").map_err(|error| {
+                fail(format!(
+                    "cannot create temporary path-hashing storage: {error}"
+                ))
+            })?;
+        let mut list = Vec::new();
+        for (number, path) in paths.iter().enumerate() {
+            let file = scratch.0.join(number.to_string());
+            std::fs::write(&file, path.as_bytes())
+                .map_err(|_| fail("cannot write temporary path-hashing input".to_owned()))?;
+            let name = file.into_os_string().into_vec();
+            if name.contains(&b'\n') {
+                return Err(fail(
+                    "temporary path-hashing storage has a newline in its path".to_owned(),
+                ));
+            }
+            list.extend_from_slice(&name);
+            list.push(b'\n');
+        }
+        let runner = git::Runner::new(&self.git_dir, &self.environment);
+        let output = runner
+            .run_with_input(&["hash-object", "--no-filters", "--stdin-paths"], list)
+            .map_err(|error| fail(format!("cannot run git hash-object: {error}")))?;
+        if !output.status.success() {
+            return Err(fail(format!(
+                "hash-object exited {}: {}",
+                output.status.code().unwrap_or(-1),
+                String::from_utf8_lossy(&output.stderr).trim_end()
+            )));
+        }
+        let text = String::from_utf8_lossy(&output.stdout);
+        let hashes: Vec<String> = text.lines().map(str::to_owned).collect();
+        if let Some(bad) = hashes.iter().find(|oid| !batch::valid_oid(oid)) {
+            return Err(fail(format!("hash-object line does not parse: {bad}")));
+        }
+        if hashes.len() != paths.len() {
+            return Err(fail(format!(
+                "hash-object returned {} hashes for {} paths",
+                hashes.len(),
+                paths.len()
+            )));
+        }
+        Ok(hashes)
     }
 }
