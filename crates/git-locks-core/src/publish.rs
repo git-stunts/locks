@@ -1,0 +1,459 @@
+//! Publication through the Git CLI: record blobs, a successor tree built from
+//! the observed root in a private index, and one expected-old-root
+//! `update-ref --no-deref --stdin` transaction.
+//!
+//! Mirrors `write_blob` in `lib/050-the-snapshot.sh`, `state_tree` in
+//! `lib/045-state-tree.sh`, and `transact` with `publication_conflict` and
+//! `publication_lock_busy` in `lib/060-the-transition-plan.sh`, and steps 4 to
+//! 6 of `docs/state-protocol.md`. Only a root comparison Git refuses asks the
+//! caller to replan; a busy ref lock retries the same candidate; anything else
+//! is a `store-write` failure, and a transaction killed at the caller's
+//! deadline has an unknown outcome.
+
+use std::ffi::{OsStr, OsString};
+use std::fmt;
+use std::fs;
+use std::os::unix::fs::DirBuilderExt;
+use std::path::{Path, PathBuf};
+use std::process::Output;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Instant;
+
+use crate::git::{Bounded, Runner};
+use crate::read::valid_name;
+use crate::retry::{Backoff, Clock, Random, RetryPolicy, SplitMix64, SystemClock};
+use crate::{STATE_REF, Store};
+
+/// One change to an entry of the state tree.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Edit {
+    /// Set the entry at `path` to the ordinary (`100644`) blob `blob`.
+    Put {
+        /// The entry path relative to the root.
+        path: String,
+        /// The blob's lowercase hexadecimal object ID.
+        blob: String,
+    },
+    /// Remove the entry at `path`; removing an absent entry changes nothing.
+    Delete {
+        /// The entry path relative to the root.
+        path: String,
+    },
+}
+
+/// The outcome of one publication.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Publication {
+    /// `refs/locks/state` now holds this root, which may equal the expected one.
+    Published(String),
+    /// The root was not the expected one, so nothing moved; the caller re-reads
+    /// and replans. Git's message is kept.
+    RootMismatch(String),
+    /// The ref lock stayed held through every retry of the same candidate. The
+    /// lock file is left in place. A `store-write` failure.
+    LockBusy(String),
+    /// Nothing was published, for the reason given: Git could not run, an
+    /// input was invalid, the store refused a write, or the deadline passed
+    /// before the transaction started. A `store-write` failure.
+    Failed(String),
+    /// The transaction was killed at the caller's deadline, or talking to it
+    /// failed, after it started: the new root may or may not be published.
+    Uncertain(String),
+}
+
+impl Publication {
+    /// The public error reason of an unsuccessful publication that is not a
+    /// root mismatch: always `store-write`.
+    #[must_use]
+    pub const fn reason(&self) -> Option<&'static str> {
+        match self {
+            Self::Published(_) | Self::RootMismatch(_) => None,
+            Self::LockBusy(_) | Self::Failed(_) | Self::Uncertain(_) => Some("store-write"),
+        }
+    }
+}
+
+/// Why a blob could not be written. Maps to the `store-write` reason.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WriteError(
+    /// What failed, with Git's message when it gave one.
+    pub String,
+);
+
+impl WriteError {
+    /// The public error reason: always `store-write`.
+    #[must_use]
+    pub const fn reason(&self) -> &'static str {
+        "store-write"
+    }
+}
+
+impl fmt::Display for WriteError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "could not write the record: {}", self.0)
+    }
+}
+
+impl std::error::Error for WriteError {}
+
+/// The object and ref operations publication needs.
+pub trait Backend {
+    /// Write `bytes` as a blob and return its object ID. An unpublished blob
+    /// grants nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`WriteError`] when Git cannot write the object, or when
+    /// `deadline` passes first.
+    fn write_blob(&self, bytes: &[u8], deadline: Option<Instant>) -> Result<String, WriteError>;
+
+    /// Publish the tree `expected` with `edits` applied, only while
+    /// `refs/locks/state` holds `expected` (`None`: no root exists). Every Git
+    /// invocation is killed when `deadline` passes.
+    fn publish(
+        &self,
+        expected: Option<&str>,
+        edits: &[Edit],
+        deadline: Option<Instant>,
+    ) -> Publication;
+}
+
+/// The Git CLI backend for one store.
+pub struct GitCli {
+    git: Runner,
+    temp: PathBuf,
+    clock: Arc<dyn Clock>,
+    lock_retry: RetryPolicy,
+    seeds: Mutex<SplitMix64>,
+}
+
+impl fmt::Debug for GitCli {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("GitCli")
+            .field("temp", &self.temp)
+            .field("lock_retry", &self.lock_retry)
+            .finish_non_exhaustive()
+    }
+}
+
+impl GitCli {
+    /// The backend for `store`, with the system clock, entropy-seeded jitter
+    /// and [`RetryPolicy::LOCK_BUSY`]. Private indexes go under the store
+    /// environment's `TMPDIR`, or the system temporary directory.
+    #[must_use]
+    pub fn new(store: &Store) -> Self {
+        let temp = store
+            .environment
+            .iter()
+            .find(|(name, value)| name == "TMPDIR" && !value.is_empty())
+            .map_or_else(std::env::temp_dir, |(_, value)| PathBuf::from(value));
+        Self {
+            git: Runner::new(&store.git_dir, &store.environment),
+            temp,
+            clock: Arc::new(SystemClock),
+            lock_retry: RetryPolicy::LOCK_BUSY,
+            seeds: Mutex::new(SplitMix64::from_entropy()),
+        }
+    }
+
+    /// Measure deadlines and pause on `clock`.
+    #[must_use]
+    pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
+        self.clock = clock;
+        self
+    }
+
+    /// Retry a busy ref lock under `policy`.
+    #[must_use]
+    pub const fn with_lock_retry(mut self, policy: RetryPolicy) -> Self {
+        self.lock_retry = policy;
+        self
+    }
+
+    /// Draw jitter from a generator seeded with `seed`.
+    #[must_use]
+    pub fn with_seed(self, seed: u64) -> Self {
+        Self {
+            seeds: Mutex::new(SplitMix64::new(seed)),
+            ..self
+        }
+    }
+
+    fn run(
+        &self,
+        args: &[&str],
+        env: &[(&str, &OsStr)],
+        input: &[u8],
+        deadline: Option<Instant>,
+    ) -> Result<Output, Bounded> {
+        let bound = deadline.map(|deadline| (deadline, &*self.clock));
+        self.git.run_bounded(args, env, input, bound)
+    }
+
+    /// A step before the transaction: every failure publishes nothing.
+    fn step(
+        &self,
+        what: &str,
+        args: &[&str],
+        env: &[(&str, &OsStr)],
+        input: &[u8],
+        deadline: Option<Instant>,
+    ) -> Result<String, String> {
+        let output = self
+            .run(args, env, input, deadline)
+            .map_err(|error| match error {
+                Bounded::Spawn(error) | Bounded::Io(error) => {
+                    format!("cannot run git {what}: {error}")
+                }
+                Bounded::Deadline => format!("git {what} timed out at the deadline"),
+            })?;
+        if !output.status.success() {
+            return Err(format!("git {what} failed: {}", text(&output.stderr)));
+        }
+        Ok(text(&output.stdout))
+    }
+
+    /// The object ID length of the store's object format.
+    fn width(&self, deadline: Option<Instant>) -> Result<usize, String> {
+        match self
+            .step(
+                "rev-parse",
+                &["rev-parse", "--show-object-format"],
+                &[],
+                &[],
+                deadline,
+            )?
+            .as_str()
+        {
+            "sha1" => Ok(40),
+            "sha256" => Ok(64),
+            other => Err(format!("unsupported object format {other}")),
+        }
+    }
+
+    /// Build the successor tree in a private index, removed on every path.
+    fn successor(
+        &self,
+        expected: Option<&str>,
+        edits: &[Edit],
+        width: usize,
+        deadline: Option<Instant>,
+    ) -> Result<String, String> {
+        let index = PrivateIndex::create(&self.temp)?;
+        let file = index.0.join("index");
+        let env: [(&str, &OsStr); 1] = [("GIT_INDEX_FILE", file.as_os_str())];
+        let base = expected.unwrap_or("--empty");
+        self.step("read-tree", &["read-tree", base], &env, &[], deadline)?;
+        let zero = "0".repeat(width);
+        let info: String = edits
+            .iter()
+            .map(|edit| match edit {
+                Edit::Put { path, blob } => format!("100644 {blob}\t{path}\n"),
+                Edit::Delete { path } => format!("0 {zero}\t{path}\n"),
+            })
+            .collect();
+        self.step(
+            "update-index",
+            &["update-index", "--index-info"],
+            &env,
+            info.as_bytes(),
+            deadline,
+        )?;
+        let next = self.step("write-tree", &["write-tree"], &env, &[], deadline)?;
+        if !oid_of_width(&next, width) {
+            return Err(format!("invalid successor state object id {next}"));
+        }
+        Ok(next)
+    }
+
+    fn seed(&self) -> u64 {
+        self.seeds
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .next_u64()
+    }
+}
+
+impl Backend for GitCli {
+    fn write_blob(&self, bytes: &[u8], deadline: Option<Instant>) -> Result<String, WriteError> {
+        let width = self.width(deadline).map_err(WriteError)?;
+        let oid = self
+            .step(
+                "hash-object",
+                &["hash-object", "-w", "--no-filters", "--stdin"],
+                &[],
+                bytes,
+                deadline,
+            )
+            .map_err(WriteError)?;
+        if !oid_of_width(&oid, width) {
+            return Err(WriteError(format!("invalid blob object id {oid}")));
+        }
+        Ok(oid)
+    }
+
+    fn publish(
+        &self,
+        expected: Option<&str>,
+        edits: &[Edit],
+        deadline: Option<Instant>,
+    ) -> Publication {
+        let width = match self.width(deadline) {
+            Ok(width) => width,
+            Err(detail) => return Publication::Failed(detail),
+        };
+        if let Some(root) = expected.filter(|root| !oid_of_width(root, width)) {
+            return Publication::Failed(format!("invalid expected root object id {root}"));
+        }
+        for edit in edits {
+            let (Edit::Put { path, .. } | Edit::Delete { path }) = edit;
+            if !valid_name(path.as_bytes()) {
+                return Publication::Failed(format!("invalid state entry name {path}"));
+            }
+            if let Edit::Put { blob, .. } = edit
+                && !oid_of_width(blob, width)
+            {
+                return Publication::Failed(format!("invalid blob object id {blob} for {path}"));
+            }
+        }
+        let next = match self.successor(expected, edits, width, deadline) {
+            Ok(next) => next,
+            Err(detail) => {
+                return Publication::Failed(format!(
+                    "could not build the successor state tree: {detail}"
+                ));
+            }
+        };
+        let script = match expected {
+            Some(old) => format!("start\nupdate {STATE_REF} {next} {old}\nprepare\ncommit\n"),
+            None => format!("start\ncreate {STATE_REF} {next}\nprepare\ncommit\n"),
+        };
+        // Git does not identify a .lock file's owner. Retry the SAME candidate
+        // to let an active publisher finish; never delete its lock.
+        let mut backoff = Backoff::new(
+            self.lock_retry,
+            SplitMix64::new(self.seed()),
+            self.clock.now(),
+        );
+        loop {
+            if deadline.is_some_and(|deadline| self.clock.now() >= deadline) {
+                return Publication::Failed(
+                    "the deadline passed before the state root could be published".into(),
+                );
+            }
+            let output = match self.run(
+                &[
+                    "-c",
+                    "core.filesRefLockTimeout=0",
+                    "-c",
+                    "core.packedRefsTimeout=0",
+                    "update-ref",
+                    "--no-deref",
+                    "--stdin",
+                ],
+                &[],
+                script.as_bytes(),
+                deadline,
+            ) {
+                Ok(output) => output,
+                Err(Bounded::Spawn(error)) => {
+                    return Publication::Failed(format!("cannot run git update-ref: {error}"));
+                }
+                Err(Bounded::Io(error)) => {
+                    return Publication::Uncertain(format!(
+                        "lost contact with git update-ref: {error}"
+                    ));
+                }
+                Err(Bounded::Deadline) => {
+                    return Publication::Uncertain(
+                        "git update-ref was killed at the deadline; the state root may have been published"
+                            .into(),
+                    );
+                }
+            };
+            if output.status.success() {
+                return Publication::Published(next);
+            }
+            let error = text(&output.stderr);
+            if conflict(&error, expected) {
+                return Publication::RootMismatch(error);
+            }
+            if !lock_busy(&error) {
+                return Publication::Failed(format!("could not publish the state root: {error}"));
+            }
+            match backoff.next_delay(self.clock.now(), deadline) {
+                Some(delay) => self.clock.sleep(delay),
+                None => {
+                    return Publication::LockBusy(format!(
+                        "could not publish the state root: {error}"
+                    ));
+                }
+            }
+        }
+    }
+}
+
+/// Only Git's old-value mismatch can ask for a new plan (`publication_conflict`).
+fn conflict(error: &str, expected: Option<&str>) -> bool {
+    let prefix = format!("cannot lock ref '{STATE_REF}': ");
+    match expected {
+        Some(old) => error.split(&prefix).skip(1).any(|rest| {
+            rest.starts_with("is at ") && rest.contains(&format!(" but expected {old}"))
+        }),
+        None => error.contains(&format!("{prefix}reference already exists")),
+    }
+}
+
+/// A files-backend ref lock that may belong to an active publisher
+/// (`publication_lock_busy`).
+fn lock_busy(error: &str) -> bool {
+    let prefix = format!("cannot lock ref '{STATE_REF}': Unable to create ");
+    error
+        .split(&prefix)
+        .skip(1)
+        .any(|rest| rest.contains(&format!("{STATE_REF}.lock': File exists.")))
+}
+
+fn oid_of_width(oid: &str, width: usize) -> bool {
+    oid.len() == width
+        && oid
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn text(output: &[u8]) -> String {
+    String::from_utf8_lossy(output).trim_end().to_owned()
+}
+
+/// A private directory holding one temporary index, removed when dropped.
+struct PrivateIndex(PathBuf);
+
+impl PrivateIndex {
+    fn create(parent: &Path) -> Result<Self, String> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let mut random = SplitMix64::from_entropy();
+        loop {
+            let name = OsString::from(format!(
+                "git-locks-index.{}.{}.{:016x}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed),
+                random.next_u64()
+            ));
+            let path = parent.join(name);
+            match fs::DirBuilder::new().mode(0o700).create(&path) {
+                Ok(()) => return Ok(Self(path)),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(error) => {
+                    return Err(format!("cannot create a private index directory: {error}"));
+                }
+            }
+        }
+    }
+}
+
+impl Drop for PrivateIndex {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
