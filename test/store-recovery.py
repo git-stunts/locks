@@ -133,8 +133,14 @@ class Fixture:
 
     def damage(self, mode):
         pa = path_key(self.store, 'src/a.md')
-        pb = path_key(self.store, 'src/b.md')
-        if mode in ('legacy-030', 'legacy-022'):
+        if mode == 'legacy-shadow':
+            # An expired legacy record still named by the index entry of a path that live job a lists.
+            oid = blob(self.store, LEGACY_030.format(job='old', path='src/a.md'))
+            self.values['jobs/old'] = oid
+            self.values[pa] = oid
+        elif mode == 'nul-record':
+            self.values['jobs/old'] = blob(self.store, LEGACY_030.format(job='old', path='legacy/a.md') + '\0\n')
+        elif mode in ('legacy-030', 'legacy-022'):
             text = LEGACY_030.format(job='old', path='legacy/a.md') if mode == 'legacy-030' else LEGACY_022
             oid = blob(self.store, text)
             self.values['jobs/old'] = oid
@@ -180,7 +186,6 @@ class Fixture:
             pass  # written after the root is published
         else:
             raise AssertionError(mode)
-        assert pb  # every mode hashes paths in the store's own object format
         root = publish(self.store, self.values)
         if mode == 'state-lock':
             (self.store / 'refs/locks/state.lock').write_text('left behind\n')
@@ -281,13 +286,14 @@ def repaired(fixture, name, damaged_root, clock, jobs, then=None):
     keep_evidence(name, result, doctor)
 
 
-def refused(fixture, name, mode, clock, classes, self_mode=False):
+def refused(fixture, name, mode, clock, classes):
     fixture.damage(mode)
     before = authority(fixture.store)
     result = fixture.recover(clock)
     assert result.returncode == 1 and not result.stdout, result
     lines = rows(result.stderr)
-    assert lines and all(line['event'] == 'refused' and line['reason'] == 'recovery' for line in lines), lines
+    assert lines and all(line['event'] == 'refused' and line['reason'] == 'recovery' and line['detail']
+                         for line in lines), lines
     assert {line['class'] for line in lines} == set(classes), lines
     assert authority(fixture.store) == before, 'a refusal changed the root, the objects or the refs'
     assert not fixture.backup.exists() and not Path(str(fixture.backup) + '.receipt.json').exists()
@@ -298,6 +304,7 @@ REPAIRS = [
     # name, damage mode, clock, surviving jobs
     ('legacy-030-expired', 'legacy-030', 100, ['a', 'b']),
     ('legacy-022-expired', 'legacy-022', 100, ['a', 'b']),
+    ('legacy-shadow-expired', 'legacy-shadow', 100, ['a', 'b']),
     ('legacy-slot-expired', 'legacy-slot', 100, ['a', 'b']),
     ('missing-path', 'missing-path', 100, ['a', 'b']),
     ('wrong-path', 'wrong-path', 100, ['a', 'b']),
@@ -309,6 +316,7 @@ REPAIRS = [
 REFUSALS = [
     # name, damage mode, clock, classes named
     ('legacy-030-live', 'legacy-030', 50, ['malformed-record']),
+    ('nul-record', 'nul-record', 100, ['malformed-record']),
     ('legacy-parent', 'legacy-parent', 100, ['malformed-record']),
     ('bad-meta', 'bad-meta', 100, ['other']),
     ('missing-object', 'missing-object', 100, ['missing-object']),
@@ -358,6 +366,8 @@ def index_check(name):
     if name == 'orphan-expired':
         return lambda f, r, l: (_index(f, {path_key(f.store, 'src/b.md'): None}),
                                 _assert(l[0]['state'] == 'expired', l))
+    if name == 'legacy-shadow-expired':
+        return lambda f, r, l: _index(f, {path_key(f.store, 'src/a.md'): f.values['jobs/a'], 'jobs/old': None})
     if name in ('state-lock', 'packed-refs-lock'):
         return root_kept
     return {'legacy-030-expired': legacy_gone, 'legacy-022-expired': legacy_gone,
@@ -401,27 +411,43 @@ for fmt in ('sha1', 'sha256'):
             with tempfile.TemporaryDirectory(prefix='locks-recovery-') as tmp:
                 refused(Fixture(Path(tmp), fmt), f'{name}-{fmt}', mode, clock, classes)
 
+    @case(f'self mode repairs only the lock store ({fmt})')
+    def _():
+        with tempfile.TemporaryDirectory(prefix='locks-recovery-') as tmp:
+            fixture = Fixture(Path(tmp), fmt, self_mode=True)
+            git(fixture.store, 'branch', 'feature')
+            git(fixture.store, 'tag', 'v1')
+            (fixture.store / 'unknown-file').write_bytes(b'project bytes\x00\n')
+            foreign = git(fixture.store, 'for-each-ref', '--format=%(refname) %(objectname)', 'refs/heads',
+                          'refs/tags')
+            keep = {name: (fixture.store / name).read_bytes() for name in ('HEAD', 'config', 'unknown-file')}
+            repaired(fixture, f'self-mode-{fmt}', fixture.damage('legacy-030'), 100, ['a', 'b'], legacy_gone)
+            assert git(fixture.store, 'for-each-ref', '--format=%(refname) %(objectname)', 'refs/heads',
+                       'refs/tags') == foreign
+            assert {name: (fixture.store / name).read_bytes() for name in keep} == keep
 
-@case('self mode repairs only the lock store')
+    @case(f'self-packed-lock is refused ({fmt})')
+    def _():
+        with tempfile.TemporaryDirectory(prefix='locks-recovery-') as tmp:
+            refused(Fixture(Path(tmp), fmt, self_mode=True), f'self-packed-lock-{fmt}', 'packed-refs-lock', 100,
+                    ['lock-residue'])
+
+
+@case('a store selected through a symbolic link is copied, not linked')
 def _():
     with tempfile.TemporaryDirectory(prefix='locks-recovery-') as tmp:
-        fixture = Fixture(Path(tmp), 'sha1', self_mode=True)
-        git(fixture.store, 'branch', 'feature')
-        git(fixture.store, 'tag', 'v1')
-        (fixture.store / 'unknown-file').write_bytes(b'project bytes\x00\n')
-        foreign = git(fixture.store, 'for-each-ref', '--format=%(refname) %(objectname)', 'refs/heads', 'refs/tags')
-        keep = {name: (fixture.store / name).read_bytes() for name in ('HEAD', 'config', 'unknown-file')}
-        repaired(fixture, 'self-mode', fixture.damage('legacy-030'), 100, ['a', 'b'], legacy_gone)
-        assert git(fixture.store, 'for-each-ref', '--format=%(refname) %(objectname)', 'refs/heads',
-                   'refs/tags') == foreign
-        assert {name: (fixture.store / name).read_bytes() for name in keep} == keep
-
-
-@case('self-packed-lock is refused')
-def _():
-    with tempfile.TemporaryDirectory(prefix='locks-recovery-') as tmp:
-        refused(Fixture(Path(tmp), 'sha1', self_mode=True), 'self-packed-lock', 'packed-refs-lock', 100,
-                ['lock-residue'])
+        fixture = Fixture(Path(tmp), 'sha1')
+        link = fixture.base / 'link.git'
+        link.symlink_to(fixture.store)
+        fixture.env['GIT_LOCKS_STORE'] = str(link)
+        fixture.damage('state-lock')
+        before = tree_state(fixture.store)
+        result = fixture.recover()
+        assert result.returncode == 0 and [line['status'] for line in rows(result.stdout)] == \
+            ['pending', 'repaired'], result
+        assert not fixture.backup.is_symlink() and fixture.backup.is_dir(), 'the backup is a link to the store'
+        assert tree_state(fixture.backup) == before, 'the backup is not the input store byte for byte'
+        assert not (fixture.store / 'refs/locks/state.lock').exists(), 'the lock file was not removed'
 
 
 @case('a healthy store has nothing to repair')
@@ -450,6 +476,29 @@ def _():
             line = json.loads(result.stderr)
             assert line['reason'] == 'usage' and '--offline' in line['detail'], line
         assert not (base / 'absent.git').exists() and not (base / 'backup').exists() and not trace.exists()
+
+
+@case('without --offline a damaged store is neither read nor written')
+def _():
+    with tempfile.TemporaryDirectory(prefix='locks-recovery-') as tmp:
+        fixture = Fixture(Path(tmp), 'sha1')
+        fixture.damage('legacy-030')
+        (fixture.store / 'refs/locks/state.lock').write_text('left behind\n')
+        before = (authority(fixture.store), tree_state(fixture.store))
+        trace = fixture.base / 'trace'
+        env = dict(fixture.env, GIT_LOCKS_TRACE=str(trace))
+        for args in (['recover', '--backup', str(fixture.backup)], ['recover', '--backup', str(fixture.backup),
+                                                                     '--bogus']):
+            result = locks(env, args)
+            assert result.returncode == 2 and not result.stdout, result
+            line = json.loads(result.stderr)
+            assert line['reason'] == 'usage', line
+        assert '--offline' in json.loads(locks(env, ['recover', '--backup', str(fixture.backup)]).stderr)['detail']
+        assert (authority(fixture.store), tree_state(fixture.store)) == before, 'the store changed'
+        assert not trace.exists() and not fixture.backup.exists()
+        # The same environment does read the store once --offline is given: the trace is a live oracle.
+        assert locks(env, ['recover', '--offline', '--backup', str(fixture.backup)]).returncode == 0
+        assert 'snapshot' in trace.read_text()
 
 
 def gated(fixture, clock, during):

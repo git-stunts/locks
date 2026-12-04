@@ -19,6 +19,7 @@ RV_FILES=0
 RV_BYTES=0
 RV_MANIFEST=''
 RV_REFS=''
+RV_DIR='' # the store's physical directory
 
 recover_args() { # the arguments of recover; runs before the store is resolved, so nothing is read without --offline
   local seen_backup=0
@@ -51,6 +52,7 @@ recover_backup_path() { # make RECOVER_BACKUP absolute and check it is new and o
   [[ -n "${name}" && "${name}" != . && "${name}" != .. ]] || fail "recover: the backup path must name a new directory: ${RECOVER_BACKUP}" 2
   parent_phys="$(builtin cd -P -- "${parent}" 2>/dev/null && pwd -P)" || fail "recover: the backup's parent directory does not exist: ${parent}" 2
   store_phys="$(builtin cd -P -- "${STORE}" && pwd -P)" || store_error "cannot resolve the store directory: ${STORE}"
+  RV_DIR="${store_phys}" # the physical directory: a store selected through a symbolic link is copied, scanned and measured, never the link
   RECOVER_BACKUP="${parent_phys%/}/${name}"
   RECOVER_RECEIPT="${RECOVER_BACKUP}.receipt.json"
   [[ ! -e "${RECOVER_BACKUP}" && ! -L "${RECOVER_BACKUP}" ]] || fail "recover: the backup path already exists: ${RECOVER_BACKUP}" 2
@@ -248,7 +250,10 @@ recover_plan() { # classify records and the path index; plan repairs without wri
     case "${ref}" in
       "${NS}"/jobs/*) [[ -z "${remove[${oid}]+x}" ]] || RV_DEL["${ref}"]=1 ;;
       "${NS}"/paths/*)
-        if [[ -n "${remove[${oid}]+x}" ]]; then
+        if [[ -n "${remove[${oid}]+x}" && -n "${expected[${ref}]+x}" ]]; then # a valid job lists the path: point it there
+          RV_SET["${ref}"]="${expected[${ref}]}"
+          RV_CLASS["path-index"]=1
+        elif [[ -n "${remove[${oid}]+x}" ]]; then
           RV_DEL["${ref}"]=1
         elif [[ "${expected[${ref}]:-}" == "${oid}" ]]; then
           :
@@ -275,13 +280,13 @@ recover_plan() { # classify records and the path index; plan repairs without wri
 recover_lock_scan() { # VAR: every *.lock under the store, one per line; RV_LOCKS gets the removable ones
   local _rl_list='' _rl_file _rl_rel _rl_tmp
   _rl_tmp="$(mktemp "${TMPDIR:-/tmp}/git-locks-recover.XXXXXX")" || store_error 'cannot create a temporary file'
-  if ! find "${STORE}" -name '*.lock' -print0 >"${_rl_tmp}" 2>/dev/null; then
+  if ! find "${RV_DIR}" -name '*.lock' -print0 >"${_rl_tmp}" 2>/dev/null; then
     rm -f -- "${_rl_tmp}"
     store_error 'cannot search the store for lock files'
   fi
   RV_LOCKS=()
   while IFS= read -r -d '' _rl_file; do
-    _rl_rel="${_rl_file#"${STORE}"/}"
+    _rl_rel="${_rl_file#"${RV_DIR}"/}"
     _rl_list+="${_rl_rel}"$'\n'
     if [[ ! -f "${_rl_file}" || -L "${_rl_file}" ]]; then
       recover_refuse lock-residue "${_rl_rel}" 'not a regular lock file'
@@ -353,21 +358,22 @@ recover_manifest() ( # dir -> the manifest on stdout, then a "files bytes" line;
 
 recover_backup() { # copy the store, verify the copy, and set RV_FILES RV_BYTES RV_MANIFEST
   local before after need avail result
-  before="$(recover_manifest "${STORE}")" || {
+  before="$(recover_manifest "${RV_DIR}")" || {
     recover_refuse backup "${STORE}" 'the store holds a special file or cannot be read; nothing was copied'
     recover_refused
   }
-  need="$(du -sk -- "${STORE}" 2>/dev/null)" && need="${need%%[[:space:]]*}"
+  need="$(du -sk -- "${RV_DIR}" 2>/dev/null)" && need="${need%%[[:space:]]*}"
   avail="$(df -Pk -- "${RECOVER_BACKUP%/*}/" 2>/dev/null)" && avail="${avail##*$'\n'}" && read -r _ _ _ avail _ <<<"${avail}"
   if [[ "${need}" =~ ^[0-9]+$ && "${avail}" =~ ^[0-9]+$ ]] && ((need > avail)); then
     recover_refuse backup "${RECOVER_BACKUP}" "the backup needs ${need} KiB and its filesystem has ${avail} KiB free; nothing was copied"
     recover_refused
   fi
-  if ! result="$(cp -PRp -- "${STORE}" "${RECOVER_BACKUP}" 2>&1)"; then
+  if ! result="$(cp -PRp -- "${RV_DIR}" "${RECOVER_BACKUP}" 2>&1)"; then
     recover_refuse backup "${RECOVER_BACKUP}" "the copy failed and is left for inspection; the store is untouched: ${result}"
     recover_refused
   fi
-  after="$(recover_manifest "${RECOVER_BACKUP}")"
+  after=''
+  [[ -L "${RECOVER_BACKUP}" || ! -d "${RECOVER_BACKUP}" ]] || after="$(recover_manifest "${RECOVER_BACKUP}")"
   if [[ "${after}" != "${before}" ]]; then
     recover_refuse backup "${RECOVER_BACKUP}" 'the copy differs from the store and is left for inspection; the store is untouched'
     recover_refused
@@ -422,10 +428,10 @@ cmd_recover() {
   # shellcheck disable=SC2329 # the override is called by snapshot inside the subshell
   if ! probe="$(
     store_error() {
-      printf '%s' "$1"
+      printf '%s' "$1" >&3
       exit 2
     }
-    snapshot >/dev/null
+    snapshot 3>&1 >/dev/null
   )"; then
     recover_unreadable "${probe}"
     recover_refused
@@ -440,6 +446,15 @@ cmd_recover() {
   recover_plan
   recover_lock_scan locks_before
   ((${#RV_LOCKS[@]} == 0)) || RV_CLASS["lock-residue"]=1
+  # Plan the entry changes now, before any backup, so a contradiction is a refusal that writes nothing.
+  # Generation tokens are new objects and are planned only after the receipt.
+  plan_reset
+  for ref in "${!RV_DEL[@]}"; do
+    plan_set "${ref}" "${REF_OID[${ref}]}" '' || recover_refuse other "${ref#"${NS}"/}" "${PLAN_CONFLICT}"
+  done
+  for ref in "${!RV_SET[@]}"; do
+    plan_set "${ref}" "${REF_OID[${ref}]:-}" "${RV_SET[${ref}]}" || recover_refuse other "${ref#"${NS}"/}" "${PLAN_CONFLICT}"
+  done
   ((${#RV_REFUSALS[@]} == 0)) || recover_refused
   changes=$((${#RV_SET[@]} + ${#RV_DEL[@]} + ${#RV_GEN[@]}))
   if ((changes == 0 && ${#RV_LOCKS[@]} == 0)); then
@@ -466,12 +481,12 @@ cmd_recover() {
   fi
   next="${STATE_OID}"
   if ((changes > 0)); then
-    plan_reset
-    for ref in "${!RV_DEL[@]}"; do plan_set "${ref}" "${REF_OID[${ref}]}" '' || store_write_error "${PLAN_CONFLICT}"; done
-    for ref in "${!RV_SET[@]}"; do plan_set "${ref}" "${REF_OID[${ref}]:-}" "${RV_SET[${ref}]}" || store_write_error "${PLAN_CONFLICT}"; done
     for ref in "${!RV_GEN[@]}"; do
       gen_blob token
-      plan_set "${NS}/sem/${ref}/gen" "${REF_OID["${NS}/sem/${ref}/gen"]}" "${token}" || store_write_error "${PLAN_CONFLICT}"
+      plan_set "${NS}/sem/${ref}/gen" "${REF_OID["${NS}/sem/${ref}/gen"]}" "${token}" || {
+        recover_receipt failed
+        store_write_error "${PLAN_CONFLICT}"
+      }
     done
     next="$(state_tree 2>&1)" || {
       recover_receipt failed
