@@ -1,0 +1,291 @@
+#!/usr/bin/env python3
+"""The test-controlled clock and blocking gate readiness.
+
+No case here reads the wall clock, sleeps, or bounds anything by elapsed real
+time. Each case synchronizes on events only: a readiness line the CLI writes to
+a FIFO (the gate's `<file>.ready`, or `<clock>.ready` when the CLI waits for the
+clock), the clock file the test rewrites, and process exit. A regression that
+stops the CLI from announcing makes the case fail when the process exits first;
+one that leaves it blocked is ended by the suite's watchdog, not by a deadline
+in the case.
+"""
+from pathlib import Path
+import subprocess
+
+ROOT = Path(__file__).resolve().parents[1]
+subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
+
+import json
+import os
+import queue
+import tempfile
+import threading
+
+import jsonschema
+
+CLI = str(ROOT / 'bin/git-locks')
+BASE = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
+VALIDATOR = jsonschema.Draft202012Validator(json.loads((ROOT / 'schema/git-locks.schema.json').read_text()))
+T = 1000  # a fixed epoch: nothing here depends on the host's clock
+failures = []
+checks = 0
+
+
+def lines(text):
+    rows = [json.loads(line) for line in text.splitlines()]
+    for row in rows:
+        VALIDATOR.validate(row)
+    return rows
+
+
+def set_clock(clock, value):
+    """Replace the clock file in one rename so the CLI never reads a partial write."""
+    staged = clock.with_name(clock.name + '.next')
+    staged.write_text(f'{value}\n')
+    os.replace(staged, clock)
+
+
+class Run:
+    """A CLI process whose exit is an event, so a readiness read cannot outlive it."""
+
+    def __init__(self, env, *args):
+        self.process = subprocess.Popen([CLI, *args], env=env, text=True, stdin=subprocess.DEVNULL,
+                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+        self.events = queue.Queue()
+        self.result = None
+        threading.Thread(target=self._drain, daemon=True).start()
+
+    def _drain(self):
+        stdout, stderr = self.process.communicate()
+        self.result = subprocess.CompletedProcess(self.process.args, self.process.returncode, stdout, stderr)
+        self.events.put(('exit', None))
+
+    def ready(self, fifo):
+        """Block until the CLI writes one readiness line to fifo; fail if it exits first."""
+        def read():
+            with open(fifo, encoding='utf-8') as stream:
+                self.events.put(('ready', stream.read()))
+        threading.Thread(target=read, daemon=True).start()
+        kind, line = self.events.get()
+        assert kind == 'ready', f'exited {self.result.returncode} before writing {fifo.name}: {self.result.stderr!r}'
+        return line
+
+    def finish(self):
+        while self.events.get()[0] != 'exit':
+            pass
+        return self.result
+
+
+def run(env, *args):
+    return Run(env, *args).finish()
+
+
+def fixture(base):
+    base.mkdir(parents=True, exist_ok=True)
+    clock = base / 'clock'
+    set_clock(clock, T)
+    os.mkfifo(base / 'clock.ready')
+    env = dict(BASE, GIT_LOCKS_STORE=str(base / 'store.git'), GIT_LOCKS_TEST_HOOKS='1', GIT_LOCKS_CLOCK=str(clock))
+    return env, clock
+
+
+def hold(env, job='holder', path='x.md'):
+    result = run(env, 'claim', '--job', job, '--holder', 'alice', '--ttl', '1000', path)
+    assert result.returncode == 0, result
+    return lines(result.stdout)[0]
+
+
+def snapshots(trace):
+    return sum(1 for line in trace.read_text().splitlines() if line.startswith('snapshot '))
+
+
+def case(label, body):
+    global checks
+    try:
+        with tempfile.TemporaryDirectory(prefix='locks-test-clock-') as tmp:
+            body(Path(tmp))
+        checks += 1
+        print('PASS', label, flush=True)
+    except Exception as error:
+        failures.append(label)
+        print('FAIL', label, repr(error), flush=True)
+
+
+def lease_time(base):
+    env, clock = fixture(base)
+    record = hold(env)
+    assert record['claimed'] == T and record['expires'] == T + 1000, record
+    set_clock(clock, T + 1000)
+    assert run(env, 'check', 'x.md').returncode == 0, 'the lease clock did not follow the clock file'
+
+
+case('every read of the current time uses the clock file', lease_time)
+
+
+def wait_deadline(base):
+    env, clock = fixture(base)
+    hold(env)
+    trace = base / 'trace'
+    marker = base / 'ran'
+    waiter = Run(dict(env, GIT_LOCKS_TRACE=str(trace)), 'with', '--job', 'waiter', '--holder', 'bob', '--ttl', '5',
+                 '--wait', '10', 'x.md', '--', 'touch', str(marker))
+    assert waiter.ready(base / 'clock.ready') == f'{T + 1}\n', 'the first retry must wait for one clock second'
+    set_clock(clock, T + 11)  # past the deadline, and past ten retry intervals at once
+    result = waiter.finish()
+    assert result.returncode == 1 and not result.stdout, result
+    assert lines(result.stderr)[-1]['event'] == 'refused', result.stderr
+    assert not marker.exists(), 'the command ran without admission'
+    assert snapshots(trace) == 2, f'expected one attempt at T and one at T+11, got {snapshots(trace)} reads'
+
+
+case('with --wait 10 refuses on its deadline once the clock passes T+10', wait_deadline)
+
+
+def retry_interval(base):
+    env, clock = fixture(base)
+    trace = base / 'trace'
+    traced = dict(env, GIT_LOCKS_TRACE=str(trace))
+    result = run(traced, 'with', '--job', 'baseline', '--holder', 'bob', '--ttl', '5', 'y.md', '--', 'true')
+    assert result.returncode == 0, result
+    admitted = snapshots(trace)
+    trace.unlink()
+    hold(env)
+    waiter = Run(traced, 'with', '--job', 'waiter', '--holder', 'bob', '--ttl', '5', '--wait', '10', 'x.md', '--', 'true')
+    assert waiter.ready(base / 'clock.ready') == f'{T + 1}\n'
+    set_clock(clock, T + 1)
+    assert waiter.ready(base / 'clock.ready') == f'{T + 2}\n', 'one interval must allow exactly one retry'
+    released = run(env, 'release', '--job', 'holder')
+    assert released.returncode == 0, released
+    set_clock(clock, T + 2)
+    result = waiter.finish()
+    assert result.returncode == 0, result
+    rows = lines(result.stderr)
+    assert rows[0]['claimed'] == T + 2 and rows[0]['expires'] == T + 7, rows
+    assert snapshots(trace) == admitted + 2, f'expected two refused attempts, got {snapshots(trace) - admitted}'
+
+
+case('each clock second of a with --wait allows exactly one retry', retry_interval)
+
+
+def backwards(base):
+    env, clock = fixture(base)
+    hold(env)
+    waiter = Run(env, 'with', '--job', 'waiter', '--holder', 'bob', '--wait', '10', 'x.md', '--', 'true')
+    assert waiter.ready(base / 'clock.ready') == f'{T + 1}\n'
+    set_clock(clock, T - 1)
+    result = waiter.finish()
+    assert result.returncode == 2, result
+    row = lines(result.stderr)[-1]
+    assert row['reason'] == 'clock' and 'backwards' in row['detail'], row
+
+
+case('a clock moved backwards during a wait is refused', backwards)
+
+
+def unreadable_during_wait(base):
+    env, clock = fixture(base)
+    hold(env)
+    waiter = Run(env, 'with', '--job', 'waiter', '--holder', 'bob', '--wait', '10', 'x.md', '--', 'true')
+    assert waiter.ready(base / 'clock.ready') == f'{T + 1}\n'
+    set_clock(clock, 'soon')
+    result = waiter.finish()
+    assert result.returncode == 2, result
+    row = lines(result.stderr)[-1]
+    assert row['reason'] == 'clock' and 'GIT_LOCKS_CLOCK' in row['detail'], row
+
+
+case('a clock file that stops holding an epoch during a wait exits 2', unreadable_during_wait)
+
+
+def semaphore_wait(base):
+    env, clock = fixture(base)
+    assert run(env, 'sem', 'create', 's', '--capacity', '1').returncode == 0
+    held = run(env, 'sem', 'acquire', 's', '--job', 'a', '--holder', 'alice', '--ttl', '1000')
+    assert held.returncode == 0, held
+    waiter = Run(env, 'sem', 'acquire', 's', '--job', 'b', '--holder', 'bob', '--wait', '5')
+    assert waiter.ready(base / 'clock.ready') == f'{T + 1}\n'
+    set_clock(clock, T + 6)
+    result = waiter.finish()
+    assert result.returncode == 1 and not result.stdout, result
+    assert lines(result.stderr)[-1]['event'] == 'refused', result.stderr
+
+
+case('sem acquire --wait refuses on its deadline once the clock passes it', semaphore_wait)
+
+
+def fifo_gate(base, name):
+    env, _ = fixture(base)
+    hold(env, 'other', 'other.md')
+    gate = base / 'gate'
+    os.mkfifo(base / 'gate.ready')
+    paused = Run(dict(env, **{name: str(gate)}), 'claim', '--job', 'gated', '--holder', 'bob', 'gated.md')
+    assert paused.ready(base / 'gate.ready') == 'ready\n', 'the gate must write one readiness line'
+    assert (base / 'gate.ready').is_fifo(), 'the gate replaced the FIFO'
+    assert run(env, 'check', 'gated.md').returncode == 0, 'the paused claim published before its gate opened'
+    gate.touch()
+    result = paused.finish()
+    assert result.returncode == 0, result
+    assert lines(result.stdout)[0]['job'] == 'gated'
+    assert run(env, 'check', 'gated.md').returncode == 1
+
+
+for hook in ('GIT_LOCKS_PAUSE_BEFORE_COMMIT', 'GIT_LOCKS_PAUSE_AFTER_READ'):
+    case(f'{hook} writes one readiness line to a FIFO and waits for the gate',
+         lambda base, h=hook: fifo_gate(base, h))
+
+
+def refused(base, env, *needles):
+    result = run(env, 'list')
+    assert result.returncode == 2 and not result.stdout, result
+    rows = lines(result.stderr)
+    assert len(rows) == 1 and rows[0]['event'] == 'error', rows
+    for needle in needles:
+        assert needle in rows[0]['detail'], rows
+    assert not (base / 'store.git').exists(), 'a refused clock reached store discovery'
+
+
+def without_opt_in(base):
+    for selector in (None, '', '0'):
+        env, _ = fixture(base / f'selector-{selector}')
+        if selector is None:
+            del env['GIT_LOCKS_TEST_HOOKS']
+        else:
+            env['GIT_LOCKS_TEST_HOOKS'] = selector
+        refused(base / f'selector-{selector}', env, 'GIT_LOCKS_TEST_HOOKS=1')
+
+
+case('GIT_LOCKS_CLOCK without GIT_LOCKS_TEST_HOOKS=1 exits 2', without_opt_in)
+
+
+def unreadable(base):
+    env, clock = fixture(base)
+    clock.unlink()
+    refused(base, env, 'GIT_LOCKS_CLOCK')
+    clock.mkdir()
+    refused(base, env, 'GIT_LOCKS_CLOCK')
+    clock.rmdir()
+    refused(base, dict(env, GIT_LOCKS_CLOCK=''), 'GIT_LOCKS_CLOCK')
+
+
+case('an unreadable clock file exits 2 naming GIT_LOCKS_CLOCK', unreadable)
+
+
+def non_decimal(base):
+    env, clock = fixture(base)
+    for text in ('', '\n', 'soon\n', '-1\n', '+5\n', '1.5\n', ' 5\n', '12\n13\n', '9223372036854775808\n'):
+        clock.write_text(text)
+        refused(base, env, 'GIT_LOCKS_CLOCK')
+
+
+case('a non-decimal clock file exits 2 naming GIT_LOCKS_CLOCK', non_decimal)
+
+
+def exclusive(base):
+    env, _ = fixture(base)
+    refused(base, dict(env, GIT_LOCKS_NOW=str(T)), 'GIT_LOCKS_CLOCK', 'GIT_LOCKS_NOW')
+
+
+case('GIT_LOCKS_CLOCK and GIT_LOCKS_NOW together exit 2', exclusive)
+
+print(f'Test clock: {checks} passed; {len(failures)} failed', flush=True)
+raise SystemExit(bool(failures))
