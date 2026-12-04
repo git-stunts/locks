@@ -6,7 +6,7 @@ The owner authorized this bounded probe class on 2026-12-04 (git-stunts/locks#13
 
 ## Executables
 
-The candidate is a directory holding the preview built natively (`cargo build --locked --release --bin git-locks-preview`) from commit `ebb497e`, the branch's last change to the preview's source, and a router named `git-locks` (the one in [development](../../development.md#rust-preview-binary)) that sends `with` and the other ported commands to the preview and everything else to `bin/git-locks`. Each report's header records the SHA-256 of every file in that directory (preview `f27edb96…bc76`, router `649f240d…10e5`); `<candidate>` stands for its path, `<run>` for each attempt's temporary directory and `~` for the home directory.
+The candidate is a directory holding the preview built natively (`cargo build --locked --release --bin git-locks-preview`) from commit `2a21118`, this branch merged with `main` after its last change to the preview's source, and a router named `git-locks` (the one in [development](../../development.md#rust-preview-binary)) that sends `with` and the other ported commands to the preview and everything else to `bin/git-locks`. Each report's header records the SHA-256 of every file in that directory (preview `5ff80b89…f4dd8`, router `fa6cb5b4…165b1e`); `<candidate>` stands for its path, `<run>` for each attempt's temporary directory and `~` for the home directory.
 
 - macOS 26.7.3 (25G342), arm64, kernel 25.6.0; the interactive caller is GNU Bash 5.3.20.
 
