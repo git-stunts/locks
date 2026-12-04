@@ -1,7 +1,8 @@
 ---
 schema: "git-locks-decision/1"
 id: "weighted-semaphore-admission"
-status: "proposed"
+status: "accepted"
+accepted: "on merge"
 issue: "https://github.com/git-stunts/locks/issues/131"
 created: "2026-12-03"
 decided: "2026-12-03"
@@ -17,7 +18,7 @@ One `git locks with` admission may claim several distinct semaphores, more than 
 
 James Ross made the decision on 2026-12-03 by merging [PR #126](https://github.com/git-stunts/locks/pull/126) into `main` at 20:31:16 UTC (merge commit `15d5aa9`) and releasing it as [0.9.0](../../CHANGELOG.md). Of the three options in [issue #131](https://github.com/git-stunts/locks/issues/131), this is the first: adopt in the Bash reference now.
 
-This record writes down a decision already in effect. Its status stays `proposed` until the owner confirms that it describes the decision correctly. It does not reopen the choice.
+This record writes down a decision already in effect. It does not reopen the choice. Only the owner merges decision records, so merging this record is the owner's acceptance that it describes the decision correctly.
 
 ## What changed since the issue was written
 
