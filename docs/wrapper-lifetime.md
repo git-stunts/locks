@@ -43,9 +43,17 @@ stderr; the command retains its own stdin, stdout, and stderr.
 Bash job control puts the command in a separate process group. A short-lived
 Bash supervisor preserves terminal input, foreground/background ownership, and
 Ctrl-Z/resume behavior. The system `ps` utility supplies the caller's process
-and terminal group IDs (the `pgid` and `tpgid` fields on Linux and macOS). A
-private start gate delays execution until the wrapper knows the command group's
-PID. Failure to establish this launch boundary prevents command execution.
+and terminal group IDs (the `pgid` and `tpgid` fields on Linux and macOS). When
+the caller is in the terminal's foreground group, the supervisor hands the
+terminal to the command; otherwise it resumes the command in the background and
+waits for it. If `ps` cannot be executed, as on macOS inside a sandbox that
+forbids setuid binaries, the supervisor takes the background path: signals,
+command status and cleanup behave as usual, but the command does not own the
+terminal's foreground, so a command that reads the terminal stops. A `ps` that
+runs but prints groups the supervisor cannot parse prevents command execution.
+A private start gate delays execution until the wrapper knows the command
+group's PID. Failure to establish this launch boundary prevents command
+execution.
 
 INT and TERM received by the wrapper are forwarded to the command group. After
 a two-second grace period, the wrapper sends KILL to that group and waits for
