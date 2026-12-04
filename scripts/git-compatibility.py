@@ -18,7 +18,8 @@ ROOT = Path(__file__).resolve().parents[1]
 FLOOR = '2.39.0'
 # Release: (SHA-256 and byte size of git-<release>.tar.xz from
 # https://www.kernel.org/pub/software/scm/git/sha256sums.asc, the families the
-# binary must reject, and whether it runs the full contract suite).
+# binary must reject, and whether it runs the full contract suite). Only the floor
+# runs it: below the floor a store-reading line hangs (git-stunts/locks#221).
 SOURCES = {
     '2.31.0': ('e8f162cbdb3283e13cd7388d864ed23485f1b046a19e969f12ed2685fb789a40', 6414252,
                ('environment', 'symbolic-ref'), False),
@@ -183,7 +184,8 @@ def test():
         failed, missing_option = suite(selected, receipts)
         if REJECTS:
             # Below the floor the contract suite must fail, and for the reason
-            # the inventory found; a pass would mean the floor is not tight.
+            # the inventory found; a pass would mean the floor is not tight. No
+            # release takes this branch until #221 lets 2.38.5 run the suite again.
             require(failed, f'the contract suite passed on git {args.release}, below the floor')
             require(missing_option, f'no failing suite line on git {args.release} reports {MISSING_OPTION!r}')
             print(f'SUITE git {args.release}: contract suite fails below the floor; '
