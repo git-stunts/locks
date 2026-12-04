@@ -83,7 +83,7 @@ def damaged(base, mode):
             assert json.loads(result.stderr)['reason'] == 'store-read', result.stderr
             assert files(store) == before, 'damaged store or target was modified'
             assert not marker.exists(), 'wrapped command executed'
-        except Exception as error:
+        except Exception as error:  # noqa: BLE001 - check every verb, then assert that none failed
             errors.append((args[0], str(error)))
     assert not errors, errors
 
@@ -173,7 +173,7 @@ def case(label, body):
             body(Path(tmp))
         checks += 1
         print('PASS', label, flush=True)
-    except Exception as error:
+    except Exception as error:  # noqa: BLE001 - report every case, then fail the suite
         failures.append((label, str(error)))
         print('FAIL', label, str(error), flush=True)
 

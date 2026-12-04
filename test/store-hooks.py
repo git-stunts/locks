@@ -94,7 +94,7 @@ for mode in modes:
     try:
         with tempfile.TemporaryDirectory(prefix='locks-hooks-') as tmp:
             exercise(Path(tmp), mode)
-    except Exception as error:
+    except Exception as error:  # noqa: BLE001 - report every mode, then fail the suite
         failures.append((mode, str(error)))
         print(f'FAIL store hooks ({mode}): {error}', flush=True)
 print(f'store hooks: {len(modes) - len(failures)} modes passed; {len(failures)} failed')

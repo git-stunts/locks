@@ -230,7 +230,7 @@ def case(name, body):
             body(Path(tmp))
         passed += 1
         print('PASS', name, flush=True)
-    except Exception as error:
+    except Exception as error:  # noqa: BLE001 - report every case, then fail the suite
         failures.append((name, str(error)))
         print('FAIL', name, str(error), flush=True)
 

@@ -354,7 +354,7 @@ def main():
             try:
                 function(Path(scratch))
                 scenarios[name] = {'ok': True}
-            except Exception as error:  # any failure is this scenario's outcome; keep the others and the receipt
+            except Exception as error:  # noqa: BLE001 - any failure is this scenario's outcome; keep the others and the receipt
                 floor = isinstance(error, CliMismatch) and error.result.returncode == 2 and FLOOR_REFUSAL in error.result.stderr
                 scenarios[name] = {'ok': False, 'floor_refusal': floor, 'detail': f'{type(error).__name__}: {error}'[:800]}
     receipt = {'git': version, 'families': {name: {'accepted': probe.accepted, 'checks': probe.checks}

@@ -1079,7 +1079,7 @@ def main():
                 function(Case(name, Path(tmp)))
             checks += 1
             print('PASS', name, flush=True)
-        except Exception as error:
+        except Exception as error:  # noqa: BLE001 - report every case, then fail the suite
             failures.append(name)
             print('FAIL', name, repr(error), flush=True)
         finally:

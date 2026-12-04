@@ -144,7 +144,7 @@ for mode in ('missing-path', 'wrong-path', 'orphan-path', 'stray-path', 'missing
                 assert git(store, 'cat-file', '--batch-all-objects', '--batch-check=%(objectname)') == before_objects, 'objects were written before refusing damaged authority'
                 assert not marker.exists(), 'wrapped command ran'
                 checks += 1
-            except Exception as error:
+            except Exception as error:  # noqa: BLE001 - report every case, then fail the suite
                 failures.append((mode, args[0], str(error)))
                 print('FAIL', mode, args, str(error), flush=True)
         git(store, 'update-ref', 'refs/locks/state', bad_root)
@@ -157,7 +157,7 @@ for mode in ('missing-path', 'wrong-path', 'orphan-path', 'stray-path', 'missing
             assert rows[-1]['healthy'] is False and rows[-1]['findings'] > 0
             assert git(store, 'rev-parse', 'refs/locks/state') == bad_root
             checks += 1
-        except Exception as error:
+        except Exception as error:  # noqa: BLE001 - report every case, then fail the suite
             failures.append((mode, 'doctor', str(error)))
             print('FAIL', mode, 'doctor', str(error), flush=True)
         print('checked', mode, flush=True)

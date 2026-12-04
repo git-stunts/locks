@@ -132,7 +132,7 @@ for label, case, args in cases:
         try:
             case(Path(tmp), *args)
             print('PASS', label, flush=True)
-        except Exception as error:
+        except Exception as error:  # noqa: BLE001 - report every case, then fail the suite
             failures.append((label, repr(error)))
             print('FAIL', *failures[-1], flush=True)
 

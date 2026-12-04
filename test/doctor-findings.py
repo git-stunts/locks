@@ -114,7 +114,7 @@ for mode in modes:
         try:
             exercise(Path(tmp), mode)
             print('PASS', mode, flush=True)
-        except Exception as error:
+        except Exception as error:  # noqa: BLE001 - report every case, then fail the suite
             failures.append((mode, repr(error)))
             print('FAIL', mode, repr(error), flush=True)
 print(f'doctor findings: {len(modes) - len(failures)} passed; {len(failures)} failed')

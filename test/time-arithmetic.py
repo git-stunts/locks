@@ -101,7 +101,7 @@ def case(label, body):
         with tempfile.TemporaryDirectory(prefix='locks-time-') as tmp:
             body(Path(tmp))
         checks += 1
-    except Exception as error:
+    except Exception as error:  # noqa: BLE001 - report every case, then fail the suite
         detail = error.message if isinstance(error, jsonschema.ValidationError) else str(error)
         failures.append((label, detail))
         print(f'FAIL {label}: {detail}', flush=True)

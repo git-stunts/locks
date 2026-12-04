@@ -328,7 +328,7 @@ def interactive(run, condition):
         term.drain()
         os.waitpid(pid, 0)
         return run.finish(report, term.data)
-    except Exception as error:
+    except Exception as error:  # noqa: BLE001 - any probe fault is recorded in the report, which is still written
         report['error'] = repr(error)
         return run.finish(report, term.data)
     finally:
@@ -356,7 +356,7 @@ def job_control_script(run, condition):
         term.drain()
         os.waitpid(pid, 0)
         return run.finish(report, term.data)
-    except Exception as error:
+    except Exception as error:  # noqa: BLE001 - any probe fault is recorded in the report, which is still written
         report['error'] = repr(error)
         return run.finish(report, term.data)
     finally:

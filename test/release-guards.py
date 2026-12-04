@@ -85,7 +85,7 @@ for kind in ('path', 'semaphore', 'multi-job'):
                 exercise(Path(tmp), kind, value)
                 checks += 1
                 print('PASS', kind, repr(value), flush=True)
-            except Exception as error:
+            except Exception as error:  # noqa: BLE001 - report every case, then fail the suite
                 failures.append((kind, repr(value), repr(error)))
                 print('FAIL', *failures[-1], flush=True)
 def guard_pair(base, kind, mode, reverse):
@@ -133,7 +133,7 @@ for kind in ('semaphore', 'path'):
                     guard_pair(Path(tmp), kind, mode, reverse)
                     checks += 1
                     print('PASS', kind, 'guards', mode, reverse, flush=True)
-                except Exception as error:
+                except Exception as error:  # noqa: BLE001 - report every case, then fail the suite
                     failures.append((kind + ' guards', mode, reverse, repr(error)))
                     print('FAIL', *failures[-1], flush=True)
 
@@ -165,7 +165,7 @@ for kind in ('path', 'semaphore'):
             absent_guard(Path(tmp), kind)
             checks += 1
             print('PASS absent guard', kind, flush=True)
-        except Exception as error:
+        except Exception as error:  # noqa: BLE001 - report every case, then fail the suite
             failures.append(('absent guard', kind, repr(error)))
             print('FAIL', *failures[-1], flush=True)
 

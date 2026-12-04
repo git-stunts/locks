@@ -1067,7 +1067,7 @@ def case(label, body):
         with tempfile.TemporaryDirectory(prefix='locks-wrapper-') as tmp:
             body(Path(tmp))
         checks += 1
-    except Exception as error:
+    except Exception as error:  # noqa: BLE001 - report every case, then fail the suite
         failures.append((label, str(error)))
         print(f'FAIL wrapper ({label}): {error}', flush=True)
 

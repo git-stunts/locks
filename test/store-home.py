@@ -120,7 +120,7 @@ for layout in ('outside', 'normal', 'linked'):
                 exercise(Path(tmp), layout, home, selector)
                 checks += 1
                 print('PASS', layout, home, selector, flush=True)
-            except Exception as error:
+            except Exception as error:  # noqa: BLE001 - report every case, then fail the suite
                 failures.append((layout, home, selector, repr(error)))
                 print('FAIL', *failures[-1], flush=True)
 
@@ -183,7 +183,7 @@ for variable in ('GIT_LOCKS_HOME', 'GIT_LOCKS_STORE'):
                 malformed(Path(tmp), variable, args, expected, *stdin)
                 checks += 1
                 print('PASS malformed', variable, *args, flush=True)
-            except Exception as error:
+            except Exception as error:  # noqa: BLE001 - report every case, then fail the suite
                 failures.append(('malformed', variable, *args, repr(error)))
                 print('FAIL', *failures[-1], flush=True)
 print(f'home selection: {checks} passed; {len(failures)} failed')

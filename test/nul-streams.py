@@ -86,7 +86,7 @@ def case(label, body):
             body(Path(tmp))
         checks += 1
         print('PASS', label, flush=True)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - report every case, then fail the suite
         failures.append(label)
         print('FAIL', label, repr(exc), flush=True)
 

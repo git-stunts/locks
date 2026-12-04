@@ -282,7 +282,7 @@ def study(args, shim):
 if __name__ == "__main__":
     try:
         sys.exit(main())
-    except Exception as exc:  # any harness fault is exit 2; exit 1 is reserved for the FAIL verdict
+    except Exception as exc:  # noqa: BLE001 - any harness fault is exit 2; exit 1 is reserved for the FAIL verdict
         traceback.print_exc()
         print(f"STUDY ERROR: {exc!r}", file=sys.stderr)
         sys.exit(2)

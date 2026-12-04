@@ -140,7 +140,7 @@ def main(command=None, evidence=Path('/evidence')):
                     sys.stdout.buffer.write(data)
                     sys.stdout.buffer.flush()
         return process.wait()
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - any guard fault fails closed with exit 2 and a message
         error = str(exc)
         print(f'Docker resource guard: {error}', file=sys.stderr, flush=True)
         return 2
