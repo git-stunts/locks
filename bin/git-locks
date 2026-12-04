@@ -1128,7 +1128,10 @@ validate_record() { # oid lock|meta|slot: parsed values are safe before arithmet
   }
   for key in ${numbers}; do
     value="${R_FIELD["${oid} ${key}"]:-}"
-    # Older lock records may omit family; no membership changes means zero.
+    # Lock records from 0.2.x and earlier omit family. They also omit acquisition, which
+    # was added in 0.3.1, so this zero default does not admit them: they fail on acquisition
+    # below. The offline recovery decision allows removing them once expired
+    # (docs/decisions/offline-recovery.md).
     [[ "${role}" == lock && "${key}" == family && -z "${R_FIELD["${oid} family"]+x}" ]] && value=0
     decimal_uint value "${value}" || {
       record_invalid "invalid ${key}"

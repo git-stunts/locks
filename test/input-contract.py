@@ -6,6 +6,13 @@ the fixture names the deliberate-difference rows that permit each departing key,
 merged outcome instead. A departure with no register row fails, and so does a register row that no longer
 describes a departure. The lease clock comes from GIT_LOCKS_NOW; no fixture waits (every --wait is 0 or refused
 before admission), and nothing here sleeps, polls or measures time.
+
+With LOCKS_TEST_CANDIDATE set (test/candidate.py), the catalogue runs against that candidate, such as the Rust
+preview (#68), and every fixture must meet its contract outcome: register rows describe the Bash reference only.
+Fixture setup still runs bin/git-locks. A fixture whose contract outcome is success may instead get the
+preview's "not available in this preview" usage error, with no store effect, for a command whose port has
+not merged; the run counts those. Every refused fixture without setup also runs once more with no
+GIT_LOCKS_STORE and GIT_LOCKS_HOME naming a directory that does not exist, which must still not exist after.
 """
 from pathlib import Path
 import subprocess
@@ -21,7 +28,7 @@ import tempfile
 
 import jsonschema
 
-CLI = str(ROOT / 'bin/git-locks')
+from candidate import CANDIDATE, CLI, REFERENCE  # bin/git-locks, or LOCKS_TEST_CANDIDATE
 CATALOGUE = json.loads((ROOT / 'test/input-contract.json').read_text())
 CONTRACT_DOC = ROOT / 'docs/contract.md'
 SCHEMA = json.loads((ROOT / 'schema/git-locks.schema.json').read_text())
@@ -62,17 +69,23 @@ def store_state(store):
                           check=True, capture_output=True).stdout
 
 
-def run_fixture(fixture, full_usage):
-    """Run one fixture in a fresh scratch store and return what happened."""
+def run_fixture(fixture, full_usage, home_only=False):
+    """Run one fixture in a fresh scratch store and return what happened. With home_only, the store is not
+    selected by GIT_LOCKS_STORE but would be the default under a GIT_LOCKS_HOME that does not exist."""
     with tempfile.TemporaryDirectory(prefix='git-locks-contract-') as tmp:
         base = Path(tmp)
         subject = base / 'subject'
         subject.mkdir()
         store = base / 'store.git'
+        locks_home = base / 'locks-home'
         env = dict(BASE, HOME=str(base), GIT_LOCKS_STORE=str(store), GIT_LOCKS_TEST_HOOKS='1',
                    GIT_LOCKS_NOW='1000000', LC_ALL='C')
+        if home_only:
+            del env['GIT_LOCKS_STORE']
+            env['GIT_LOCKS_HOME'] = str(locks_home)
         for step in fixture.get('setup', []):
-            done = subprocess.run([CLI, *step], env=env, cwd=subject, capture_output=True, stdin=subprocess.DEVNULL)
+            done = subprocess.run([REFERENCE, *step], env=env, cwd=subject, capture_output=True,
+                                  stdin=subprocess.DEVNULL)
             if done.returncode != 0:
                 return {'setup_failed': step, 'detail': done.stderr.decode('utf-8', 'replace')}
         before = store_state(store)
@@ -81,6 +94,8 @@ def run_fixture(fixture, full_usage):
                               input=None if stdin is None else stdin.encode(),
                               stdin=subprocess.DEVNULL if stdin is None else None)
         after = store_state(store)
+        if home_only:
+            return {'home_created': locks_home.exists(), 'rc': done.returncode}
     if before is None and after is not None:
         store_effect = 'created'
     elif before == after:
@@ -174,11 +189,27 @@ def bash_outcome(fixture):
     return merged
 
 
+def not_available(observed):
+    """The preview's refusal of a command whose port has not merged: one usage error line naming that, exit 2,
+    nothing on stdout and no store effect."""
+    rows = [parse(line) for line in observed.get('stderr', [])]
+    return (observed.get('rc') == 2 and not observed.get('stdout') and len(rows) == 1 and rows[0] is not None
+            and rows[0].get('event') == 'error' and rows[0].get('reason') == 'usage'
+            and 'is not available in this preview' in rows[0].get('detail', '')
+            and observed.get('store') == 'unchanged')
+
+
 def verdict(fixture, observed):
-    """Problems for one fixture, each prefixed with its ID so a failure names the fixture."""
-    found = problems(bash_outcome(fixture), observed, fixture['args'])
-    if 'bash' in fixture and not problems(fixture['contract'], observed, fixture['args']):
-        found.append('the Bash reference now meets the contract; remove the registered difference')
+    """Problems for one fixture, each prefixed with its ID so a failure names the fixture. A candidate must meet
+    the contract outcome; the Bash reference must meet it except where a register row permits a departure."""
+    if CANDIDATE:
+        if fixture['contract']['kind'] == 'ok' and not_available(observed):
+            return []
+        found = problems(fixture['contract'], observed, fixture['args'])
+    else:
+        found = problems(bash_outcome(fixture), observed, fixture['args'])
+        if 'bash' in fixture and not problems(fixture['contract'], observed, fixture['args']):
+            found.append('the Bash reference now meets the contract; remove the registered difference')
     return [f"{fixture['id']}: {problem}" for problem in found]
 
 
@@ -294,8 +325,14 @@ full_usage = help_line('help')
 # The full usage opens with every synopsis from sub_usage_text, one per line (scripts/generate-help.py).
 synopses = [line.strip().removeprefix('usage: ') for line in full_usage.split('\n\n', 1)[0].splitlines()]
 check('full usage lists one synopsis per command', len(synopses) == len(COMMANDS))
-for command in COMMANDS[:-3]:  # version, schema and help have no command help in the Bash reference (D5)
+# version and schema have no command help in the Bash reference (D5); a candidate meets the contract.
+for command in COMMANDS[:-1] if CANDIDATE else COMMANDS[:-3]:
     check(f'{command} --help prints its synopsis', help_line(command, '--help').removeprefix('usage: ') in synopses)
+if CANDIDATE:
+    # `git locks schema` is byte for byte the repository schema on one line, as `jq -c .` prints it.
+    schema_line = subprocess.run([CLI, 'schema'], capture_output=True, stdin=subprocess.DEVNULL, env=BASE).stdout
+    compact = json.dumps(SCHEMA, separators=(',', ':'), ensure_ascii=False) + '\n'
+    check('schema prints the repository schema on one line', schema_line == compact.encode())
 fixtures = CATALOGUE['fixtures']
 register = CATALOGUE['register']
 by_id = {f['id']: f for f in fixtures}
@@ -315,19 +352,30 @@ for command in ('claim', 'batch', 'release', 'check', 'list', 'sweep', 'store', 
     check(f'catalogue has an unknown option for {command}', f'F-{command}-unknown-option' in by_id)
 
 observed = {}
+unavailable = []
 for fixture in fixtures:
     observed[fixture['id']] = run_fixture(fixture, full_usage)
     found = verdict(fixture, observed[fixture['id']])
     for problem in found:
         print('  ' + problem)
     check(fixture['id'], not found)
+    if CANDIDATE and not_available(observed[fixture['id']]):
+        unavailable.append(fixture['id'])
+    if CANDIDATE and 'setup' not in fixture and (fixture['contract']['kind'] != 'ok' or not_available(
+            observed[fixture['id']])):
+        home = run_fixture(fixture, full_usage, home_only=True)
+        check(f"{fixture['id']} leaves an absent GIT_LOCKS_HOME absent", not home['home_created'])
+if CANDIDATE:
+    print(f'{len(unavailable)} success fixtures are not available in this candidate yet: {" ".join(unavailable)}')
 
 # A scratch copy with one expected outcome edited must fail, naming the fixture: once for a parity fixture
-# (no registered difference), once for a fixture whose registered difference is dropped.
+# (no registered difference), once for a fixture whose registered difference is dropped (for a candidate,
+# which ignores the register, whose named argument is changed).
 check('F-sem-count-zero is a parity fixture', 'bash' not in by_id['F-sem-count-zero'])
 check('F-claim-no-paths is a registered fixture', 'bash' in by_id['F-claim-no-paths'])
 for fid, edit in (('F-sem-count-zero', lambda f: f['contract'].update(kind='ok')),
-                  ('F-claim-no-paths', lambda f: f.pop('bash'))):
+                  ('F-claim-no-paths', (lambda f: f['contract'].update(names='--no-such-option')) if CANDIDATE
+                   else (lambda f: f.pop('bash')))):
     scratch = copy.deepcopy(by_id[fid])
     edit(scratch)
     found = verdict(scratch, observed[fid])
