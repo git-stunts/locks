@@ -2894,8 +2894,13 @@ with_supervise() { # wrapper-pid work input-fd error-fd command...; fresh Bash
       return "${command_status}"
     fi
     kill -TSTP "${parent_pid}"
+    # Wait without job control (#139): each external here would be a foreground
+    # job that takes the terminal from the caller's shell, and on its exit Bash
+    # hands the terminal to this stopped wrapper's group.
+    set +m
     while [[ ! -e "${work}/continue" ]]; do sleep 0.01; done
     rm -f -- "${work}/continue"
+    set -m 2>/dev/null
     with_foreground
   }
   with_foreground
