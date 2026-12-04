@@ -84,6 +84,30 @@ now() {
   printf '%s' "${v}"
 }
 
+ttl_in_range() { # canonical-ttl: before the store is read, refuse a TTL whose expiry would pass the range at this clock
+  local _tr_at _tr_expires
+  now_v _tr_at # cached until the first snapshot, which reads the lease clock again; planning repeats the check
+  expiry_v _tr_expires "${_tr_at}" "$1"
+}
+
+WAIT_START=''    # wait_deadline: the wait clock when the arguments were checked
+WAIT_DEADLINE='' # wait_deadline: the last second in which a pass or replan may start
+
+wait_deadline() {                   # canonical-wait: before the store is read, sample the wait clock once into WAIT_START and WAIT_DEADLINE, or exit 2
+  system_now_v WAIT_START || exit 2 # the wait clock (real time, or GIT_LOCKS_CLOCK), independent of GIT_LOCKS_NOW
+  time_sum_v WAIT_DEADLINE "${WAIT_START}" "$1" || {
+    path_error "--wait exceeds the available deadline range ($((INTEGER_MAX - WAIT_START)) seconds at this clock)"
+    exit 2
+  }
+}
+
+paths_valid() { # path...: before the store is read, refuse the first operand normalize_path refuses (exit 2)
+  local _pv_p
+  for _pv_p in "$@"; do
+    normalize_path "${_pv_p}" >/dev/null || exit 2
+  done
+}
+
 declare -A PATH_HASH=() # path -> git's hash of the path string, memoised per invocation
 
 path_ref() { # VAR path: set VAR to the path's ref; the hash is memoised in this shell (never call inside $(…))

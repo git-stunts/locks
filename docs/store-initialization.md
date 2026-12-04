@@ -30,7 +30,7 @@ or an explicit Git repository environment prevents fallback. An absent
 `locks.store` key is allowed; other configuration read errors are not treated as
 an unset key. Subject discovery continues to honor the caller's Git environment.
 
-Most commands initialize a missing store on first use, including `store`.
+Most commands initialize a missing store on first use, including `store`. An argument error never creates a store: every command checks its arguments, `batch` its stdin records, and the clock-relative `--ttl` and `--wait` limits before it discovers, creates or reads the store.
 Use an absent path for a new store. An existing destination must already be a
 valid bare Git repository, or the subject's common Git directory in `self` mode.
 An empty directory, a directory containing unrelated files, and a file named
