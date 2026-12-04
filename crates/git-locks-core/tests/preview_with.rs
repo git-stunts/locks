@@ -838,7 +838,8 @@ fn a_terminal_command_owns_the_foreground_before_it_reads() {
 struct Gated {
     running: Running,
     ready: Fifo,
-    /// The wrapper's PID, which leads its own group under `script`.
+    /// The wrapper's PID. `script`'s shell has no job control, so the wrapper
+    /// stays in that shell's group, the terminal's foreground group.
     wrapper: String,
     marker: PathBuf,
 }
@@ -942,6 +943,40 @@ fn a_setup_failure_while_the_launch_gate_is_closed_restores_the_terminal() {
     gate.send("fail");
     let lines = gated.finish(&fixture, "status=125", &child);
     assert!(lines.iter().any(|line| line == LAUNCH_FAILED), "{lines:?}");
+}
+
+#[test]
+fn a_ctrl_z_after_the_handoff_and_before_exec_does_not_stop_the_launch() {
+    // Review F-2 on git-stunts/locks#266. Once the launching child holds the
+    // terminal, a Ctrl-Z goes to its group alone. Stopped before `exec`, it
+    // would leave the wrapper blocked in `spawn()` and the caller's shell
+    // waiting on a job that never stops: the session would hang. The child
+    // ignores the stop until `exec`, so the command runs once the gate opens.
+    // A regression hangs here rather than failing; the job's limit ends it.
+    let fixture = Fixture::new();
+    let gate = fixture.fifo("launch");
+    let gated = gated(&fixture, &gate);
+    let child = gated.child_owns_the_terminal();
+    let sent = Command::new("kill")
+        .args(["-TSTP", "--", &format!("-{child}")])
+        .status()
+        .expect("run kill");
+    assert!(sent.success());
+    gate.send("g");
+    let output = gated.running.output();
+    drop(gated.ready);
+    let lines = terminal_lines(&output);
+    assert_eq!(
+        after(&lines, "status=0"),
+        Some("foreground"),
+        "the terminal was not restored: {lines:?}"
+    );
+    assert!(gated.marker.exists(), "the command never ran: {lines:?}");
+    assert!(
+        !lines.iter().any(|line| line.contains("with-failed")),
+        "{lines:?}"
+    );
+    fixture.assert_empty();
 }
 
 #[test]
