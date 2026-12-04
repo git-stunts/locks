@@ -3276,6 +3276,21 @@ cmd_sem() {
   shift
   valid_job "${name}" || fail "semaphore name '${name}' must match [A-Za-z0-9][A-Za-z0-9._-]*" 2
   while (($# > 0)); do
+    # Per-verb allowlist, from each sem synopsis in sub_usage_text: a verb refuses any option it would otherwise
+    # parse and ignore, before the semaphore is read or any ref is written (store discovery and the
+    # snapshot happen first, as for every subcommand usage error).
+    case "${verb} $1" in
+      'create --capacity' | 'acquire --job' | 'acquire --holder' | 'acquire --ttl' | 'acquire --wait') ;;
+      'release --job' | 'release --record' | 'release --acquisition') ;;
+      'acquire --record' | 'acquire --acquisition')
+        # Release-only guards: an acquire that parsed and ignored them would refresh a slot the caller may no longer own.
+        fail "$1 is a release guard; sem acquire does not accept it" 2
+        ;;
+      *' --job' | *' --holder' | *' --ttl' | *' --wait' | *' --capacity' | *' --record' | *' --acquisition')
+        fail "sem ${verb} does not accept $1" 2
+        ;;
+      *) ;;
+    esac
     case "$1" in
       --job)
         [[ $# -ge 2 ]] || usage
@@ -3302,10 +3317,6 @@ cmd_sem() {
         capacity="$2"
         shift 2
         ;;
-      --record | --acquisition)
-        # Release-only guards: an acquire that parsed and ignored them would refresh a slot the caller may no longer own.
-        [[ "${verb}" != acquire ]] || fail "$1 is a release guard; sem acquire does not accept it" 2
-        ;;&
       --record)
         [[ $# -ge 2 ]] || usage
         valid_oid "$2" || fail '--record is an object id' 2
