@@ -716,7 +716,6 @@ fn a_stopped_command_stops_the_wrapper_until_it_is_continued() {
     fixture.assert_empty();
 }
 
-
 /// `/proc/<pid>/stat` fields after the command name: state, ppid, pgrp,
 /// session, `tty_nr` and tpgid (the terminal's foreground group) first.
 fn stat(pid: &str) -> Vec<String> {
@@ -806,7 +805,11 @@ fn a_terminal_command_owns_the_foreground_before_it_reads() {
     let lines = terminal_lines(&output);
     assert!(lines.iter().any(|line| line == "read:typed"), "{lines:?}");
     assert_eq!(after(&lines, "status=4"), Some("foreground"), "{lines:?}");
-    assert_eq!(after(&lines, "redirected=0"), Some("foreground"), "{lines:?}");
+    assert_eq!(
+        after(&lines, "redirected=0"),
+        Some("foreground"),
+        "{lines:?}"
+    );
     assert_eq!(
         fs::read_to_string(&redirected).expect("read the redirected output"),
         "foreground\n"
