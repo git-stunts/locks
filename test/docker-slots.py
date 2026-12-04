@@ -47,6 +47,42 @@ with tempfile.TemporaryDirectory() as tmp:
     check('GIT_LOCKS_DOCKER_SLOT must be one digit from 1 to 9' in result.stderr, f'bad slot message: {result.stderr}')
     check(not marker.exists(), 'a bad slot contacted Docker')
 
+# A checkout holds one Docker run at a time whatever its slot: with the
+# checkout lock held, a slotted run refuses before it writes a receipt or
+# contacts Docker.
+import fcntl
+from collections import namedtuple
+
+with tempfile.TemporaryDirectory() as tmp:
+    checkout = Path(tmp) / 'checkout'
+    receipts = checkout / '.test-results'
+    receipts.mkdir(parents=True)
+    (receipts / 'result.json').write_text('earlier receipt\n')
+    stub = Path(tmp) / 'docker'
+    marker = Path(tmp) / 'docker-called'
+    stub.write_text(f'#!/bin/sh\ntouch "{marker}"\nexit 99\n')
+    stub.chmod(0o755)
+    saved = (docker_run.ROOT, docker_run.shutil.disk_usage, tempfile.tempdir, dict(os.environ))
+    usage = namedtuple('usage', 'total used free')
+    docker_run.ROOT = checkout
+    docker_run.shutil.disk_usage = lambda _path: usage(2**50, 0, 2**50)
+    tempfile.tempdir = tmp
+    os.environ.update(PATH=f'{tmp}:{os.environ["PATH"]}', GIT_LOCKS_DOCKER_SLOT='1')
+    with (receipts / '.run.lock').open('a') as held:
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            docker_run.main()
+        except RuntimeError as error:
+            check('this checkout already has a Docker test run in progress' in str(error), f'checkout lock message: {error}')
+        else:
+            check(False, 'a second run in a locked checkout went ahead')
+        finally:
+            docker_run.ROOT, docker_run.shutil.disk_usage, tempfile.tempdir = saved[:3]
+            os.environ.clear()
+            os.environ.update(saved[3])
+    check((receipts / 'result.json').read_text() == 'earlier receipt\n', 'the refused run rewrote result.json')
+    check(not marker.exists(), 'the refused run contacted Docker')
+
 # Every Docker call in the script names the run's worker, never a module-level
 # default that a slot could fail to replace.
 source = (ROOT / 'scripts/docker-run.py').read_text()
