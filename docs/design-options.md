@@ -99,8 +99,9 @@ and would not protect candidates that never became reachable. The isolated
 [SHA-1/SHA-256 GC experiment](studies/hierarchical-intentions/README.md#gc-experiment-an-empty-parent-is-not-a-retention-root)
 demonstrates both cases.
 
-For now, prefer destructive pruning only after all clients are stopped and
-in-flight operations have finished. Online reclamation requires a designed
+The [storage lifecycle decision](decisions/storage-lifecycle.md) states the
+retention, quiescence, durability, format, and growth contract that maintenance
+must follow. It is a proposal until accepted. Online reclamation requires a designed
 retention/admission protocol, with actual Git object edges or refs protecting
 objects; an OID written as text inside a JSON blob is not a reachability edge.
 Any reader-pin scheme must close the race between selecting a snapshot and

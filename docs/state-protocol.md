@@ -159,7 +159,9 @@ TTL policy, clock changes, lease renewal, and stopping wrapped commands are
 separate correctness concerns. Cooperating callers remain responsible for
 staying within their reservation. Hostile manual edits and aggressive concurrent
 object pruning are outside the publication protocol; unreadable objects fail
-closed. Use Git's normal object retention grace when maintaining an active store.
+closed. Maintenance follows the [storage lifecycle decision](decisions/storage-lifecycle.md):
+Git's default two-week grace beside active clients, and shorter prune horizons
+only after every client has stopped.
 
 `test/state-coherence.py` uses real Git to check the physical single-root layout,
 structural sharing, controlled conflicting/disjoint publication races,

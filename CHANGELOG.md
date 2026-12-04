@@ -4,6 +4,10 @@ All notable changes to this project are recorded here. The format follows Keep a
 
 ## [Unreleased]
 
+### Added
+
+- Propose the lock store's storage lifecycle contract in `docs/decisions/storage-lifecycle.md`: retention and the two-week grace, quiescent destructive maintenance, the process-crash durability model, format identification and rollback, and a testable growth bound (#69). Link it from the README, `docs/design-options.md`, and `docs/state-protocol.md`.
+
 ## [0.9.0] - 2026-12-03
 
 ### Added

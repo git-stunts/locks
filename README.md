@@ -105,6 +105,10 @@ All writers contend on one Git ref. Store scans grow with stored state.
 Measure your workload before use at high volume.
 Tests cover specified cases; they do not prove correctness for every possible execution.
 
+## Limits
+
+The store never runs Git garbage collection, so superseded state accumulates as unreachable objects until you maintain it. Beside running clients, use only Git's default two-week prune grace; prune sooner, for example with `git gc --prune=now`, only after every client, including `with` wrappers, has stopped. Publication is atomic if a process crashes, but the store sets no fsync options, so a power loss or operating-system crash can roll back recent reservations or leave a store that refuses to open. The proposed [storage lifecycle decision](docs/decisions/storage-lifecycle.md) states the full contract.
+
 ## How it works
 
 ```mermaid
