@@ -1,0 +1,720 @@
+//! `git-locks-preview check`, `list`, `show` and `ttl` beside the Bash
+//! reference `bin/git-locks` (git-stunts/locks#136). Each case builds a store
+//! through the reference at fixed clocks, then runs both implementations'
+//! command on the same store at the same `GIT_LOCKS_NOW`. They must print
+//! identical stdout and stderr and exit with the same status, and neither
+//! may change the `refs/locks/state` OID or add an object.
+//!
+//! The cross-implementation fixture holds a live reservation with a note,
+//! one that expires exactly at the fixed clock, a parent with a child, a
+//! `dist/` prefix, an expired prefix, a path under a prefix, Unicode (one
+//! normalization form held, the other not) and literal-`*` paths, and a
+//! semaphore slot. The edges are an empty store, a store of only semaphore
+//! slots and a missing store, which both create. Each corruption of
+//! `test/store-integrity.py` and an undecodable record make every command a
+//! `store-read` error, exit 2, with nothing on stdout. A seeded generator
+//! builds random stores and compares again. Every clock is `GIT_LOCKS_NOW`;
+//! no test sleeps or measures time.
+
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::fmt::Write as _;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+mod support {
+    pub mod random;
+}
+use support::random::Bytes;
+
+const PREVIEW: &str = env!("CARGO_BIN_EXE_git-locks-preview");
+
+/// Which executable runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Program {
+    Preview,
+    Reference,
+}
+
+/// The parent's environment minus every `GIT_*` variable and `HOME`.
+fn base_environment() -> Vec<(OsString, OsString)> {
+    let mut environment: Vec<(OsString, OsString)> = std::env::vars_os()
+        .filter(|(name, _)| !name.as_encoded_bytes().starts_with(b"GIT_") && name != "HOME")
+        .collect();
+    environment.push(("GIT_CONFIG_NOSYSTEM".into(), "1".into()));
+    environment.push(("GIT_CONFIG_GLOBAL".into(), "/dev/null".into()));
+    environment.push(("LC_ALL".into(), "C".into()));
+    environment
+}
+
+/// Git in `cwd`, with `GIT_INDEX_FILE` set to `index` when given.
+fn git(args: &[&str], cwd: &Path, index: Option<&Path>, input: Option<&[u8]>) -> Output {
+    let mut command = Command::new("git");
+    command
+        .env_clear()
+        .envs(base_environment())
+        .args(args)
+        .current_dir(cwd)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(index) = index {
+        command.env("GIT_INDEX_FILE", index);
+    }
+    command.stdin(if input.is_some() {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    });
+    let mut child = command.spawn().expect("run git");
+    if let Some(input) = input {
+        use std::io::Write as _;
+        child
+            .stdin
+            .take()
+            .expect("stdin")
+            .write_all(input)
+            .expect("write stdin");
+    }
+    child.wait_with_output().expect("wait for git")
+}
+
+/// A subject repository and its store under a private directory, removed
+/// when dropped.
+struct Fixture {
+    root: PathBuf,
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+/// What one command printed and its exit status.
+#[derive(Debug, PartialEq, Eq)]
+struct Answer {
+    exit: Option<i32>,
+    stdout: String,
+    stderr: String,
+}
+
+impl Answer {
+    /// The `reason` of the one `error` line on stderr.
+    fn reason(&self) -> Option<&str> {
+        let line = self.stderr.strip_suffix('\n')?;
+        if line.contains('\n') || !line.starts_with("{\"event\":\"error\"") {
+            return None;
+        }
+        line.split("\"reason\":\"").nth(1)?.split('"').next()
+    }
+}
+
+impl Fixture {
+    fn new() -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let base = fs::canonicalize(std::env::temp_dir()).expect("resolve the temporary directory");
+        let root = base.join(format!(
+            "git-locks-read-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("subject")).expect("create the subject");
+        let fixture = Self { root };
+        let init = git(
+            &["init", "-q", "-b", "main"],
+            &fixture.subject(),
+            None,
+            None,
+        );
+        assert!(init.status.success(), "{init:?}");
+        fixture
+    }
+
+    fn subject(&self) -> PathBuf {
+        self.root.join("subject")
+    }
+
+    fn store(&self) -> PathBuf {
+        self.root.join("store")
+    }
+
+    /// `program ARGS` in the subject at lease clock `now`, with `extra`
+    /// variables.
+    fn run_with(
+        &self,
+        program: Program,
+        args: &[&str],
+        now: u64,
+        extra: &[(&str, &Path)],
+    ) -> Output {
+        let mut command = match program {
+            Program::Preview => Command::new(PREVIEW),
+            Program::Reference => {
+                let mut bash = Command::new("bash");
+                bash.arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../bin/git-locks"));
+                bash
+            }
+        };
+        command
+            .env_clear()
+            .envs(base_environment())
+            .env("GIT_LOCKS_TEST_HOOKS", "1")
+            .env("GIT_LOCKS_NOW", now.to_string())
+            .env("GIT_LOCKS_STORE", self.store())
+            .envs(extra.iter().map(|(name, value)| (*name, *value)))
+            .args(args)
+            .current_dir(self.subject())
+            .stdin(Stdio::null())
+            .output()
+            .expect("run a CLI")
+    }
+
+    fn run(&self, program: Program, args: &[&str], now: u64) -> Output {
+        self.run_with(program, args, now, &[])
+    }
+
+    /// The reference must succeed.
+    fn reference(&self, args: &[&str], now: u64) {
+        let output = self.run(Program::Reference, args, now);
+        assert!(output.status.success(), "{args:?}: {output:?}");
+    }
+
+    /// Git against the store; it must succeed.
+    fn store_git(&self, args: &[&str], index: Option<&Path>, input: Option<&[u8]>) -> String {
+        let store = self.store();
+        let mut full = vec!["--git-dir", store.to_str().expect("UTF-8 store")];
+        full.extend_from_slice(args);
+        let output = git(&full, &self.root, index, input);
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        String::from_utf8_lossy(&output.stdout).trim().to_owned()
+    }
+
+    /// The root's entries: object ID by entry name.
+    fn entries(&self) -> BTreeMap<String, String> {
+        self.store_git(&["ls-tree", "-r", "refs/locks/state"], None, None)
+            .lines()
+            .map(|line| {
+                let (meta, name) = line.split_once('\t').expect("an ls-tree row");
+                let oid = meta.rsplit(' ').next().expect("an object ID");
+                (name.to_owned(), oid.to_owned())
+            })
+            .collect()
+    }
+
+    /// Publish a root of exactly `entries`, built independently of either
+    /// implementation's publisher.
+    fn publish(&self, entries: &BTreeMap<String, String>) {
+        let index = self.root.join("fixture-index");
+        let _ = fs::remove_file(&index);
+        self.store_git(&["read-tree", "--empty"], Some(&index), None);
+        let mut rows = String::new();
+        for (name, oid) in entries {
+            writeln!(rows, "100644 {oid}\t{name}").expect("write to a String");
+        }
+        self.store_git(
+            &["update-index", "--index-info"],
+            Some(&index),
+            Some(rows.as_bytes()),
+        );
+        let tree = self.store_git(&["write-tree"], Some(&index), None);
+        self.store_git(&["update-ref", "refs/locks/state", &tree], None, None);
+        let _ = fs::remove_file(&index);
+    }
+
+    /// Write `bytes` as a blob; its object ID.
+    fn blob(&self, bytes: &[u8]) -> String {
+        self.store_git(&["hash-object", "-w", "--stdin"], None, Some(bytes))
+    }
+
+    /// The `paths/` entry name of `path`.
+    fn path_entry(&self, path: &str) -> String {
+        format!(
+            "paths/{}",
+            self.store_git(&["hash-object", "--stdin"], None, Some(path.as_bytes()))
+        )
+    }
+
+    /// The bytes of the record `entry` names, edited by `edit`, written as a
+    /// new blob that replaces every entry naming the old record.
+    fn rewrite(&self, entries: &mut BTreeMap<String, String>, entry: &str, edit: (&str, &str)) {
+        let old = entries[entry].clone();
+        let record = self.store_git(&["cat-file", "blob", &old], None, None);
+        assert!(record.contains(edit.0), "{entry}: {record}");
+        let new = self.blob(format!("{}\n", record.replace(edit.0, edit.1)).as_bytes());
+        for oid in entries.values_mut() {
+            if *oid == old {
+                oid.clone_from(&new);
+            }
+        }
+    }
+
+    /// The root OID and every object in the store.
+    fn authority(&self) -> (String, String) {
+        let root = git(
+            &[
+                "--git-dir",
+                self.store().to_str().expect("UTF-8 store"),
+                "rev-parse",
+                "-q",
+                "--verify",
+                "refs/locks/state",
+            ],
+            &self.root,
+            None,
+            None,
+        );
+        let objects = self.store_git(
+            &[
+                "cat-file",
+                "--batch-all-objects",
+                "--batch-check=%(objectname)",
+            ],
+            None,
+            None,
+        );
+        (String::from_utf8_lossy(&root.stdout).into_owned(), objects)
+    }
+
+    /// One implementation's answer at `now`; it must change nothing.
+    fn answer(&self, program: Program, args: &[&str], now: u64) -> Answer {
+        let before = self.authority();
+        let output = self.run(program, args, now);
+        assert_eq!(
+            self.authority(),
+            before,
+            "{program:?} {args:?} changed the root or wrote an object"
+        );
+        Answer {
+            exit: output.status.code(),
+            stdout: String::from_utf8(output.stdout).expect("UTF-8 stdout"),
+            stderr: String::from_utf8(output.stderr).expect("UTF-8 stderr"),
+        }
+    }
+
+    /// Both implementations print the same bytes and exit alike at `now`;
+    /// the reference's answer.
+    fn agree(&self, args: &[&str], now: u64) -> Answer {
+        let reference = self.answer(Program::Reference, args, now);
+        let preview = self.answer(Program::Preview, args, now);
+        assert_eq!(preview, reference, "{args:?} at {now}");
+        reference
+    }
+}
+
+// --------------------------------------------- the cross-implementation fixture
+
+/// When the fixture's reservations are taken.
+const CLAIMED: u64 = 1000;
+/// The fixed clock: `edge` expires exactly now.
+const NOW: u64 = 1100;
+/// `é` as one code point and as `e` with a combining acute accent.
+const NFC: &str = "docs/caf\u{e9}.md";
+const NFD: &str = "docs/cafe\u{301}.md";
+
+fn fixture_store() -> Fixture {
+    let fixture = Fixture::new();
+    // An expired prefix, claimed earlier.
+    fixture.reference(
+        &[
+            "claim", "--job", "old", "--holder", "olga", "--ttl", "50", "old/",
+        ],
+        900,
+    );
+    for args in [
+        &[
+            "claim",
+            "--job",
+            "live",
+            "--holder",
+            "alice",
+            "--note",
+            "first\tnote \"quoted\"",
+            "--ttl",
+            "300",
+            "src/a.md",
+            "lit/*.md",
+        ][..],
+        &[
+            "claim", "--job", "edge", "--holder", "bob", "--ttl", "100", "edge.md",
+        ],
+        &[
+            "claim", "--job", "parent", "--holder", "carol", "--ttl", "600", "fam/p.md",
+        ],
+        &[
+            "claim", "--job", "child", "--holder", "carol", "--parent", "parent", "--ttl", "300",
+            "fam/c.md",
+        ],
+        &[
+            "claim", "--job", "dist", "--holder", "dave", "--ttl", "600", "dist/",
+        ],
+        &[
+            "claim",
+            "--job",
+            "uni",
+            "--holder",
+            "\u{e9}mile \u{2603}",
+            "--ttl",
+            "600",
+            NFC,
+        ],
+        &[
+            "claim",
+            "--job",
+            "under",
+            "--holder",
+            "erin",
+            "--ttl",
+            "600",
+            "pkg/sub/x.md",
+        ],
+        &["sem", "create", "gpu", "--capacity", "2"],
+        &[
+            "sem", "acquire", "gpu", "--job", "s1", "--holder", "frank", "--ttl", "600",
+        ],
+    ] {
+        fixture.reference(args, CLAIMED);
+    }
+    fixture
+}
+
+/// Every path the fixture asks `check` about, with what it is at `NOW`.
+const PATHS: [(&str, &str); 20] = [
+    ("src/a.md", "held"),
+    ("src/", "held via src/a.md, a path under the prefix"),
+    ("src/b.md", "free"),
+    ("lit/*.md", "held: the star is a literal byte"),
+    ("lit/x.md", "free: the star is not a pattern"),
+    ("edge.md", "expired at equality"),
+    ("fam/", "held via fam/c.md: jobs in byte order"),
+    ("fam/p.md", "held"),
+    ("dist/", "held"),
+    ("dist/x/y.md", "held via dist/"),
+    ("dist", "free: a file key, not the prefix"),
+    (NFC, "held"),
+    (NFD, "free: normalization forms stay distinct"),
+    ("old/", "expired"),
+    ("old/a.md", "free: the prefix above has expired"),
+    ("pkg/", "held via pkg/sub/x.md"),
+    ("pkg/sub/", "held via pkg/sub/x.md"),
+    ("free.md", "free"),
+    ("gpu", "free: a semaphore is not a path"),
+    ("./src//a.md", "held, reported normalized"),
+];
+
+const JOBS: [&str; 10] = [
+    "old", "live", "edge", "parent", "child", "dist", "uni", "under", "s1", "nobody",
+];
+
+/// The clocks around the fixture's expiries.
+const CLOCKS: [u64; 5] = [NOW - 1, NOW, CLAIMED + 300, CLAIMED + 600, 5000];
+
+#[test]
+fn check_answers_each_path_as_the_reference_does() {
+    let fixture = fixture_store();
+    for (path, why) in PATHS {
+        let answer = fixture.agree(&["check", path], NOW);
+        let state = answer
+            .stdout
+            .split("\"state\":\"")
+            .nth(1)
+            .and_then(|rest| rest.split('"').next())
+            .unwrap_or_default();
+        assert!(why.starts_with(state), "{path}: {state}, expected {why}");
+        assert_eq!(answer.exit, Some(i32::from(state == "held")), "{path}");
+        assert_eq!(
+            answer.stdout.contains("\"via\":"),
+            why.contains(" via "),
+            "{path}: {answer:?}"
+        );
+    }
+    let all: Vec<&str> = std::iter::once("check")
+        .chain(PATHS.iter().map(|(path, _)| *path))
+        .collect();
+    for now in CLOCKS {
+        fixture.agree(&all, now);
+    }
+}
+
+#[test]
+fn list_show_and_ttl_answer_as_the_reference_does() {
+    let fixture = fixture_store();
+    for now in CLOCKS {
+        let list = fixture.agree(&["list"], now);
+        assert_eq!((list.exit, list.stdout.lines().count()), (Some(0), 8));
+        for job in JOBS {
+            let show = fixture.agree(&["show", "--job", job], now);
+            let ttl = fixture.agree(&["ttl", "--job", job], now);
+            let found = !matches!(job, "s1" | "nobody");
+            for answer in [&show, &ttl] {
+                assert_eq!(answer.exit, Some(i32::from(!found)), "{job}: {answer:?}");
+                assert_eq!(
+                    answer.stderr.starts_with("{\"event\":\"missing\""),
+                    !found,
+                    "{job}"
+                );
+            }
+        }
+    }
+}
+
+/// One root read per invocation, as `snapshot` traces it.
+#[test]
+fn each_command_reads_one_root() {
+    let fixture = fixture_store();
+    for args in [
+        &["check", "src/", "fam/", "dist/x/y.md"][..],
+        &["list"],
+        &["show", "--job", "live"],
+        &["ttl", "--job", "live"],
+    ] {
+        let trace = fixture.root.join("trace");
+        let _ = fs::remove_file(&trace);
+        let output = fixture.run_with(Program::Preview, args, NOW, &[("GIT_LOCKS_TRACE", &trace)]);
+        assert!(
+            output.status.code().is_some_and(|code| code < 2),
+            "{output:?}"
+        );
+        let read = fs::read_to_string(&trace).expect("a trace");
+        assert_eq!(
+            read.lines()
+                .filter(|line| line.starts_with("snapshot "))
+                .count(),
+            1,
+            "{args:?}: {read}"
+        );
+    }
+}
+
+// ------------------------------------------------------------------ edges
+
+#[test]
+fn empty_and_semaphore_only_stores_answer_alike() {
+    let fixture = Fixture::new();
+    fixture.reference(&["store"], NOW);
+    let reads: [&[&str]; 4] = [
+        &["check", "a.md", "dir/"],
+        &["list"],
+        &["show", "--job", "a"],
+        &["ttl", "--job", "a"],
+    ];
+    for args in reads {
+        fixture.agree(args, NOW);
+    }
+    fixture.reference(&["sem", "create", "gpu", "--capacity", "1"], NOW);
+    fixture.reference(
+        &[
+            "sem", "acquire", "gpu", "--job", "w", "--holder", "h", "--ttl", "10",
+        ],
+        NOW,
+    );
+    for args in reads.iter().chain([&["show", "--job", "w"][..]].iter()) {
+        fixture.agree(args, NOW);
+    }
+    assert_eq!(fixture.agree(&["list"], NOW).stdout, "");
+}
+
+/// A missing store is created first, as the reference creates it.
+#[test]
+fn a_missing_store_is_created_and_read_alike() {
+    for args in [
+        &["check", "a.md"][..],
+        &["list"],
+        &["show", "--job", "a"],
+        &["ttl", "--job", "a"],
+    ] {
+        let answers: Vec<Answer> = [Program::Reference, Program::Preview]
+            .into_iter()
+            .map(|program| {
+                let fixture = Fixture::new();
+                let output = fixture.run(program, args, NOW);
+                assert!(
+                    fixture.store().join("HEAD").is_file(),
+                    "{program:?} {args:?}"
+                );
+                Answer {
+                    exit: output.status.code(),
+                    stdout: String::from_utf8(output.stdout).expect("UTF-8"),
+                    stderr: String::from_utf8(output.stderr).expect("UTF-8"),
+                }
+            })
+            .collect();
+        assert_eq!(answers[1], answers[0], "{args:?}");
+    }
+}
+
+// ------------------------------------------------- test/store-integrity.py
+
+const INTEGRITY_NOW: u64 = 100;
+
+/// `setup` of `test/store-integrity.py`.
+fn integrity_store() -> (Fixture, BTreeMap<String, String>) {
+    let fixture = Fixture::new();
+    for args in [
+        &[
+            "claim", "--job", "a", "--holder", "alice", "--ttl", "60", "src/a.md",
+        ][..],
+        &[
+            "claim", "--job", "b", "--holder", "alice", "--parent", "a", "--ttl", "60", "src/b.md",
+        ],
+        &["sem", "create", "gpu", "--capacity", "2"],
+        &[
+            "sem", "acquire", "gpu", "--job", "s1", "--holder", "alice", "--ttl", "60",
+        ],
+        &[
+            "sem", "acquire", "gpu", "--job", "s2", "--holder", "bob", "--ttl", "60",
+        ],
+    ] {
+        fixture.reference(args, INTEGRITY_NOW);
+    }
+    let entries = fixture.entries();
+    (fixture, entries)
+}
+
+/// `corrupt` of `test/store-integrity.py`, plus a record that does not
+/// decode.
+fn corrupt(fixture: &Fixture, entries: &mut BTreeMap<String, String>, mode: &str) {
+    let pa = fixture.path_entry("src/a.md");
+    match mode {
+        "missing-path" => {
+            entries.remove(&pa);
+        }
+        "wrong-path" => {
+            let b = entries["jobs/b"].clone();
+            entries.insert(pa, b);
+        }
+        "orphan-path" => {
+            entries.remove("jobs/b");
+        }
+        "stray-path" => {
+            let b = entries["jobs/b"].clone();
+            entries.insert(format!("paths/{}", "f".repeat(40)), b);
+        }
+        "missing-parent" => fixture.rewrite(entries, "jobs/b", ("parent: a", "parent: absent")),
+        "parent-holder" => fixture.rewrite(entries, "jobs/b", ("holder: alice", "holder: bob")),
+        "family-cycle" => fixture.rewrite(
+            entries,
+            "jobs/a",
+            ("holder: alice", "holder: alice\nparent: b"),
+        ),
+        "missing-meta" => {
+            entries.remove("sem/gpu/meta");
+        }
+        "missing-gen" => {
+            entries.remove("sem/gpu/gen");
+        }
+        "over-capacity" => {
+            fixture.rewrite(entries, "sem/gpu/meta", ("capacity: 2", "capacity: 1"));
+        }
+        "prefix-overlap" => {
+            fixture.rewrite(entries, "jobs/a", ("src/a.md", "src/"));
+            entries.remove(&pa);
+            let a = entries["jobs/a"].clone();
+            entries.insert(fixture.path_entry("src/"), a);
+        }
+        "unknown-entry" => {
+            let a = entries["jobs/a"].clone();
+            entries.insert("future/authority".to_owned(), a);
+        }
+        "undecodable" => {
+            let bad = fixture.blob(b"not a lock record\n");
+            let a = entries["jobs/a"].clone();
+            for oid in entries.values_mut() {
+                if *oid == a {
+                    oid.clone_from(&bad);
+                }
+            }
+        }
+        _ => unreachable!("{mode}"),
+    }
+}
+
+#[test]
+fn damaged_stores_are_store_read_errors_with_nothing_free_or_held() {
+    for mode in [
+        "missing-path",
+        "wrong-path",
+        "orphan-path",
+        "stray-path",
+        "missing-parent",
+        "parent-holder",
+        "family-cycle",
+        "missing-meta",
+        "missing-gen",
+        "over-capacity",
+        "prefix-overlap",
+        "unknown-entry",
+        "undecodable",
+    ] {
+        let (fixture, mut entries) = integrity_store();
+        corrupt(&fixture, &mut entries, mode);
+        fixture.publish(&entries);
+        for args in [
+            &["check", "src/a.md", "unrelated.md"][..],
+            &["list"],
+            &["show", "--job", "a"],
+            &["ttl", "--job", "a"],
+        ] {
+            for program in [Program::Reference, Program::Preview] {
+                let answer = fixture.answer(program, args, INTEGRITY_NOW);
+                assert_eq!(
+                    (answer.exit, answer.stdout.as_str(), answer.reason()),
+                    (Some(2), "", Some("store-read")),
+                    "{mode}: {program:?} {args:?}: {answer:?}"
+                );
+            }
+        }
+    }
+}
+
+// --------------------------------------------------------------- generated
+
+/// Seeded random stores: claims of random paths (prefixes, children of
+/// earlier jobs, notes) at random clocks, some refused, then every read at
+/// clocks around their expiries must agree.
+#[test]
+fn random_stores_answer_alike() {
+    const POOL: [&str; 10] = [
+        "a/", "a/b.md", "a/c/", "a/c/d.md", "b.md", "b/", "c/*", "c/x", "d/e/f/", "d/e/f/g",
+    ];
+    let mut random = Bytes(0x0136_0136_0136);
+    for round in 0..6 {
+        let fixture = Fixture::new();
+        fixture.reference(&["store"], CLAIMED);
+        let mut jobs: Vec<String> = Vec::new();
+        for number in 0..6 {
+            let job = format!("j{number}");
+            let at = (CLAIMED + 10 * u64::try_from(random.below(5)).expect("small")).to_string();
+            let ttl = (1 + 10 * random.below(6)).to_string();
+            let mut args = vec!["claim", "--job", &job, "--holder", "h", "--ttl", &ttl];
+            let parent;
+            if !jobs.is_empty() && random.below(3) == 0 {
+                parent = jobs[random.below(jobs.len())].clone();
+                args.extend(["--parent", &parent]);
+            }
+            if random.below(2) == 0 {
+                args.extend(["--note", "n"]);
+            }
+            for _ in 0..=random.below(2) {
+                args.push(POOL[random.below(POOL.len())]);
+            }
+            let output = fixture.run(Program::Reference, &args, at.parse().expect("clock"));
+            if output.status.success() {
+                jobs.push(job);
+            }
+        }
+        for now in [CLAIMED + 21, CLAIMED + 40, CLAIMED + 61] {
+            let mut check = vec!["check"];
+            check.extend(POOL);
+            fixture.agree(&check, now);
+            fixture.agree(&["list"], now);
+            for job in &jobs {
+                fixture.agree(&["show", "--job", job], now);
+                fixture.agree(&["ttl", "--job", job], now);
+            }
+        }
+        eprintln!("round {round}: {} jobs", jobs.len());
+    }
+}

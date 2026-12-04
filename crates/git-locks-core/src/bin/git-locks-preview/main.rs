@@ -5,7 +5,8 @@
 //! reads the environment's store selection, discovers, creates or reads a
 //! store. `help`, `version`, `schema`, `store`, `claim`, `batch`, `sem`
 //! (with `sem acquire --wait`, git-stunts/locks#14), `extend`, `release`,
-//! `sweep` and `doctor` run; every other command
+//! `sweep`, `doctor`, `check`, `list` (without `--no-init`), `show` and `ttl`
+//! run; every other command
 //! parses, checks its values and the environment as the Bash reference does
 //! before store discovery, and then returns a stable "not available in this
 //! preview" error until its port merges. It is built by the guarded
@@ -17,6 +18,7 @@ mod decision;
 mod doctor;
 mod environment;
 mod grammar;
+mod inspect;
 mod lifecycle;
 mod parse;
 mod sem;
@@ -133,6 +135,26 @@ fn store_command(
             selected(environment)?.path,
         )),
         Request::Doctor => Ok(doctor::run(environment, &selected(environment)?.path)),
+        Request::Check(paths) => Ok(inspect::run(
+            inspect::Inspect::Check(paths),
+            environment,
+            selected(environment)?.path,
+        )),
+        Request::List { no_init: false } => Ok(inspect::run(
+            inspect::Inspect::List,
+            environment,
+            selected(environment)?.path,
+        )),
+        Request::Show { job } => Ok(inspect::run(
+            inspect::Inspect::Show(job),
+            environment,
+            selected(environment)?.path,
+        )),
+        Request::Ttl { job } => Ok(inspect::run(
+            inspect::Inspect::Ttl(job),
+            environment,
+            selected(environment)?.path,
+        )),
         _ => {
             environment::store_home(environment)?;
             Ok(Decision::not_available(request.command()))
