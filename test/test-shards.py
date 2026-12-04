@@ -213,5 +213,11 @@ with tempfile.TemporaryDirectory(prefix='git-locks-test-shards-') as tmp:
     unsharded = mutated(scratch, 'unsharded.yml', WORKFLOW, f"          - {{release: '{FLOOR}', target: {shards[0]}}}\n",
                         f"          - {{release: '{FLOOR}'}}\n")
     expect(check(MAKEFILE, unsharded, TESTS), 'the git-compatibility floor entries are not TEST_SHARDS')
+    # A git-compatibility job that drops the shard option, and so runs the whole suite in every floor entry, is reported.
+    whole = mutated(scratch, 'whole.yml', WORKFLOW, ' ${TARGET:+--suite-target "$TARGET"}', '')
+    expect(check(MAKEFILE, whole, TESTS), 'the git-compatibility job does not run its floor shard')
+    # Floor entries that would upload receipts under one shared artifact name are reported.
+    shared = mutated(scratch, 'shared.yml', WORKFLOW, "-${{ matrix.target || 'inventory' }}-receipts", '-receipts')
+    expect(check(MAKEFILE, shared, TESTS), 'the git-compatibility job does not upload receipts under one artifact name per entry')
 
 print(f'Test shards: {len(shards)} shards cover every suite exactly once; lint-and-test requires all of them')
