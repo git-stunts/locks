@@ -27,7 +27,11 @@ cmd_sweep() {
       fi
       sleep 0.01
     done
-    ((swept)) || continue
+    if ((swept == 0)); then # removed, replaced, or every publication lost: say so instead of dropping it silently
+      json_str _j1 "${rjob}"
+      printf '{"event":"skipped","job":%s,"reason":"changed underneath"}\n' "${_j1}" >&2
+      continue
+    fi
     done_jobs+=("${rjob}")
     local d
     for d in "${DESC[@]}"; do done_jobs+=("${d}"); done

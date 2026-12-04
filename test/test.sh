@@ -1562,7 +1562,7 @@ R="$(mkrepo)"
 cd "${R}" || exit 2
 GIT_LOCKS_NOW=1000 git-locks claim --job renew --holder h --ttl 10 r.md >/dev/null 2>&1
 GATE6="$(mktemp -d "${TMPDIR:-/tmp}/git-locks-gate6.XXXXXX")/go"
-GIT_LOCKS_NOW=2000 GIT_LOCKS_PAUSE_AFTER_READ="${GATE6}" git-locks sweep >"${OUT_SWEEP}" 2>&1 &
+GIT_LOCKS_NOW=2000 GIT_LOCKS_PAUSE_AFTER_READ="${GATE6}" git-locks sweep >"${OUT_SWEEP}" 2>"${ERR_PRE}" &
 spid=$!
 reached "${GATE6}"
 GIT_LOCKS_NOW=2000 git-locks claim --job renew --holder h --ttl 100 r.md >/dev/null 2>&1
@@ -1571,6 +1571,8 @@ wait "${spid}"
 check "sweep exits 0 when the expired acquisition it saw was replaced underneath" "$?" "0"
 out="$(cat "${OUT_SWEEP}")"
 check "and sweeps nothing" "${out}" ""
+out="$(cat "${ERR_PRE}")"
+jfields "and reports the lock it skipped on stderr" "${out}" 'event="skipped"' 'job="renew"' 'reason="changed underneath"'
 out="$(GIT_LOCKS_NOW=2000 git-locks ttl --job renew 2>&1)"
 jfields "the replacement lock is still there with its new expiry" "${out}" 'expires=2100'
 

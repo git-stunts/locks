@@ -371,7 +371,7 @@ cmd_sem() {
       W_HOLDER="${holder}"
       W_TTL="${ttl}"
       local errfile rc
-      errfile="$(mktemp "${TMPDIR:-/tmp}/git-locks-sem.XXXXXX")" || fail 'cannot create a temporary file'
+      errfile="$(mktemp "${TMPDIR:-/tmp}/git-locks-sem.XXXXXX" 2>&1)" || fail "cannot create a temporary file: ${errfile}" # mktemp's words go in the line, never raw on stderr
       sem_acquire_with_wait "${wait}" "${errfile}"
       rc=$?
       rm -f "${errfile}"

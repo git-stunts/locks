@@ -32,6 +32,23 @@ For possible native-library, tree-index, notification, maintenance, and fencing
 extensions, see [Git-backed design options](design-options.md). That discussion
 distinguishes proposed behavior from this protocol's current guarantees.
 
+## Record formats
+
+Each authoritative entry is a blob of UTF-8 header lines, `key: value`, one per line, with no NUL byte. A lock record ends with a `paths:` line followed by one stored path per line. The `schema` field names the format, and it must match the entry's role. `dirs/` entries and semaphore `gen` blobs are opaque tokens and are never decoded ([storage lifecycle](decisions/storage-lifecycle.md)).
+
+| Schema | Entries | Fields |
+| --- | --- | --- |
+| `git-locks/1` | `jobs/<job>` and every `paths/<hash>` of its paths | `schema`, `job`, `holder`, `claimed`, `expires`, `family`, `acquisition`; optional `parent` and `note`; then `paths:` and at least one path |
+| `git-locks-sem/1` | `sem/<name>/meta` | `schema`, `semaphore`, `capacity` (at least 1), `created` |
+| `git-locks-slot/1` | `sem/<name>/slots/<job>` holding one slot | `schema`, `semaphore`, `job`, `holder`, `claimed`, `expires`, `acquisition`; no `count` |
+| `git-locks-slot/2` | `sem/<name>/slots/<job>` holding COUNT slots | the `git-locks-slot/1` fields plus `count`, from 2 through 4,294,967,295 |
+
+A semaphore's live count is the sum of its live slots' counts, where a `git-locks-slot/1` record counts as one. The Bash reference writes `git-locks-slot/2` only for a count of 2 or more ([weighted semaphore admission](decisions/weighted-semaphore-admission.md)). `job`, `semaphore` and `parent` follow the job-id grammar; `holder` and `acquisition` are nonempty single lines and `note` a single line ([acquisition identifiers](decisions/acquisition-identifiers.md)). `family` may be absent from records older clients wrote and then reads as 0.
+
+Numeric fields (`claimed`, `expires`, `family`, `capacity`, `created`, `count`) are decimal digits with a value from 0 through 9,223,372,036,854,775,807, within each field's own range. Leading zeros are accepted and read as the decimal value they spell: a stored `count: 02` is a weight of 2, and every output line reports the canonical value. Writers write canonical decimals without leading zeros. This is the rule the Bash reference has always applied, and it matches the command line, where `--sem 'pool*02'` requests two slots.
+
+Every reader refuses the whole store with `store-read`, exit 2 (`doctor` reports a finding instead), when an entry's record is not valid UTF-8, has a duplicate key or a line that is not `key: value`, names another schema, lacks a required field, or has a field outside its rule, including a `git-locks-slot/1` record with a `count` and a `git-locks-slot/2` record without one or with a count outside its range. The Bash reference ignores a header key it does not use, so a new field or a new meaning for an existing one needs a new schema label: an older client then refuses the record instead of misreading it. `test/output-contract.py` checks the weighted-slot rows and the leading-zero rule against `bin/git-locks`; `test/test.sh` and `test/acquisition-identity.py` cover the other malformed records.
+
 ## Read, plan, publish
 
 1. Read the root OID. Reject legacy refs, a non-tree root, unreadable objects,
