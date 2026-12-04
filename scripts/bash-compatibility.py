@@ -22,6 +22,8 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('operation', choices=['fetch', 'test'])
 parser.add_argument('--sources', type=Path, default=ROOT / 'bash-compat-input')
 parser.add_argument('--interpreters', type=Path, help='reuse explicitly supplied, locally built interpreters for a test run')
+parser.add_argument('--save-interpreters', type=Path,
+                    help='after the checks pass, copy the two interpreters built from source into this new directory')
 parser.add_argument('--full', action='store_true', help='also run the full production suite through Bash 4.4')
 parser.add_argument('--suite-target', default='test-container',
                     help='the make target --full runs: test-container (every suite) or one shard of its TEST_SHARDS')
@@ -139,6 +141,7 @@ def test():
     subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
     require(SUITE_TARGET.fullmatch(args.suite_target), f'--suite-target must name test-container or a test shard: {args.suite_target!r}')
     require(args.full or args.suite_target == 'test-container', '--suite-target applies only with --full')
+    require(not (args.save_interpreters and args.interpreters), '--save-interpreters keeps only interpreters built from source')
     bounded(['python3', str(ROOT / 'test/bash-input-integrity.py')], timeout=None)
     # The runner supplies CPU/memory limits, tmpfs quotas, a process-tree
     # deadline, and continuous data/log guards. Never compile on the host.
@@ -176,10 +179,17 @@ def test():
         if args.full:
             bounded(['python3', str(ROOT / 'test/bash-floor-suite.py'),
                      '--bash44', binaries[1], '--target', args.suite_target], timeout=None)
+        if args.save_interpreters:
+            # CI's bash-interpreters job keeps them for every bash-compatibility shard (--interpreters).
+            args.save_interpreters.mkdir()
+            for binary in binaries:
+                shutil.copyfile(binary, args.save_interpreters / Path(binary).name)
+            print(f'SAVED: {", ".join(Path(binary).name for binary in binaries)} in {args.save_interpreters}', flush=True)
 
 
 if args.operation == 'fetch':
-    require(args.interpreters is None and not args.full and args.suite_target == 'test-container',
+    require(args.interpreters is None and args.save_interpreters is None and not args.full
+            and args.suite_target == 'test-container',
             'test options do not apply to fetch')
     fetch()
 else:

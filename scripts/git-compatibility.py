@@ -4,6 +4,7 @@ from pathlib import Path
 import argparse
 import hashlib
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -45,9 +46,14 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('operation', choices=['fetch', 'test'])
 parser.add_argument('--release', required=True, choices=sorted(SOURCES))
 parser.add_argument('--sources', type=Path, default=ROOT / 'git-compat-input')
+parser.add_argument('--suite-target', default='test-container',
+                    help='the make target the contract suite runs: test-container (every suite) or one shard of its TEST_SHARDS')
 args = parser.parse_args()
 DIGEST, SIZE, REJECTS, FULL_SUITE = SOURCES[args.release]
 ARCHIVE = args.sources / f'git-{args.release}.tar.xz'
+# A shard's receipt carries the shard name, so shard jobs never write the same receipt.
+SUITE_RECEIPT = f'git-{args.release}-suite.txt' if args.suite_target == 'test-container' else \
+    f'git-{args.release}-{args.suite_target}-suite.txt'
 
 
 def require(condition, detail):
@@ -140,7 +146,7 @@ def build(base):
 
 
 def suite(selected, receipts):
-    """Run every recipe line of make test-container with the built Git first on PATH."""
+    """Run every recipe line of make <--suite-target> with the built Git first on PATH."""
     trace = selected.parent / 'invocations'
     shim = selected.parent / 'selector'
     shim.mkdir()
@@ -150,8 +156,10 @@ def suite(selected, receipts):
                               f'exec {shlex.quote(str(selected / "git"))} "$@"\n')
     (shim / 'git').chmod(0o700)
     env = dict(os.environ, PATH=str(shim) + os.pathsep + os.environ['PATH'])
-    lines = subprocess.check_output(['make', '-s', '-n', 'test-container'], cwd=ROOT, text=True).splitlines()
-    require(len(lines) > 20, f'unexpected test-container recipe: {lines}')
+    lines = subprocess.check_output(['make', '-s', '-n', args.suite_target], cwd=ROOT, text=True).splitlines()
+    # Every target starts with the Docker guard; the whole suite has more than 20 lines, a shard at least one suite.
+    require(len(lines) > (20 if args.suite_target == 'test-container' else 1),
+            f'unexpected {args.suite_target} recipe: {lines}')
     outcomes = []
     missing_option = []
     for line in lines:
@@ -165,7 +173,7 @@ def suite(selected, receipts):
     count = trace.stat().st_size if trace.exists() else 0
     print(f'SUITE git {args.release}: {sum(c == 0 for _, c in outcomes)}/{len(outcomes)} recipe lines passed; '
           f'{count} invocations of the built git', flush=True)
-    (receipts / f'git-{args.release}-suite.txt').write_text(
+    (receipts / SUITE_RECEIPT).write_text(
         ''.join(f'{code}\t{line}\n' for line, code in outcomes) + f'invocations\t{count}\n')
     require(count > 0, 'the suite never invoked the built git')
     return [line for line, code in outcomes if code], missing_option
@@ -173,6 +181,10 @@ def suite(selected, receipts):
 
 def test():
     subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
+    require(re.fullmatch(r'test-container|test-shard-[0-9]+', args.suite_target),
+            f'--suite-target must name test-container or a test shard: {args.suite_target!r}')
+    require(FULL_SUITE or args.suite_target == 'test-container',
+            f'--suite-target applies only to a release that runs the contract suite, not {args.release}')
     receipts = Path('/work/artifacts')
     with tempfile.TemporaryDirectory(prefix='locks-git-compat-') as scratch:
         selected = build(Path(scratch))
@@ -195,6 +207,7 @@ def test():
 
 
 if args.operation == 'fetch':
+    require(args.suite_target == 'test-container', '--suite-target does not apply to fetch')
     fetch()
 else:
     test()
