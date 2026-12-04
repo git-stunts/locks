@@ -118,27 +118,28 @@ pub(crate) fn semaphore_request(text: &[u8]) -> Result<(String, u64), String> {
 /// A path operand in its lexical, repo-relative form, as `normalize_path`
 /// produces it: `./`, empty and `.` segments are dropped, a trailing `/` is
 /// kept as a prefix, glob characters are literal, and an absolute path or a
-/// `..` segment is refused.
+/// `..` segment is refused. Every refusal names `<path>` and quotes the value.
 pub(crate) fn path(text: &[u8]) -> Result<String, String> {
+    let refuse = |why: &str| format!("<path> '{}'{why}", display(text));
     let Ok(value) = std::str::from_utf8(text) else {
-        return Err("a path must be valid UTF-8".to_owned());
+        return Err(refuse(" must be valid UTF-8"));
     };
     if value.starts_with('/') {
-        return Err(format!("{value}: paths are repo-relative"));
+        return Err(refuse(": paths are repo-relative"));
     }
     if value.contains('\n') {
-        return Err("a path with a newline is not supported".to_owned());
+        return Err(refuse(" has a newline, which is not supported"));
     }
     let mut parts = Vec::new();
     for part in value.split('/') {
         match part {
             "" | "." => {}
-            ".." => return Err(format!("{value}: no .. components")),
+            ".." => return Err(refuse(": no .. components")),
             _ => parts.push(part),
         }
     }
     if parts.is_empty() {
-        return Err("an empty path".to_owned());
+        return Err(refuse(" is empty"));
     }
     let prefix = if value.ends_with('/') { "/" } else { "" };
     Ok(format!("{}{prefix}", parts.join("/")))
@@ -240,14 +241,32 @@ mod tests {
         assert_eq!(path(b"*.md"), Ok("*.md".to_owned()));
         assert_eq!(path(b"a/?/[x]"), Ok("a/?/[x]".to_owned()));
         assert_eq!(path(b"-p"), Ok("-p".to_owned()));
-        assert_eq!(path(b"/x"), Err("/x: paths are repo-relative".to_owned()));
-        assert_eq!(path(b"../x"), Err("../x: no .. components".to_owned()));
-        assert_eq!(path(b"a/../b"), Err("a/../b: no .. components".to_owned()));
-        for empty in [&b""[..], b".", b"./", b"//"] {
-            assert!(path(empty).is_err(), "{empty:?}");
+        assert_eq!(
+            path(b"/x"),
+            Err("<path> '/x': paths are repo-relative".to_owned())
+        );
+        assert_eq!(
+            path(b"../x"),
+            Err("<path> '../x': no .. components".to_owned())
+        );
+        assert_eq!(
+            path(b"a/../b"),
+            Err("<path> 'a/../b': no .. components".to_owned())
+        );
+        assert_eq!(path(b"."), Err("<path> '.' is empty".to_owned()));
+        assert_eq!(
+            path(b"a\nb"),
+            Err("<path> 'a\nb' has a newline, which is not supported".to_owned())
+        );
+        assert_eq!(
+            path(b"\xff"),
+            Err("<path> '\u{FFFD}' must be valid UTF-8".to_owned())
+        );
+        for refused in [&b""[..], b"./", b"//", b"/"] {
+            assert!(
+                path(refused).unwrap_err().starts_with("<path> '"),
+                "{refused:?}"
+            );
         }
-        assert!(path(b"/").is_err());
-        assert!(path(b"a\nb").is_err());
-        assert!(path(b"\xff").is_err());
     }
 }
