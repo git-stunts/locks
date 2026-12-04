@@ -41,7 +41,8 @@ Every row of this table is decided contract except the last, which records obser
 | `--sem` repeated with distinct names | Accumulates. Every named semaphore, every slot count and every path is admitted in one root publication, or none is. |
 | `--sem` repeated with the same name, with or without a count | Usage error, exit 2, before store discovery. The store is not created or changed. |
 | COUNT zero, above 4,294,967,295, or not a decimal | Usage error, exit 2, before store discovery. |
-| Any semaphore missing or without COUNT free slots, the job already live, or any path held | Refusal, exit 1. No reservation from this invocation is published and the command does not start. |
+| Any semaphore missing or without COUNT free slots, or any path held | Refusal, exit 1. No reservation from this invocation is published and the command does not start. |
+| The job already has a live job record (from an earlier path claim) and the invocation requests paths, or the job already holds a live slot on a semaphore the invocation requests | Refusal with reason `active`, exit 1. No reservation is published and the command does not start. A live slot of the job on a semaphore the invocation does not request does not cause this refusal, and neither does a live job record when the invocation requests no paths. A live job record refuses every invocation that requests paths, including paths the job does not hold. |
 | Cleanup after the command exits | Releases every member of the acquisition in one publication, guarded by the acquisition identity. |
 | `git locks sem acquire` on a job's live weighted slot | Refreshes it and keeps its count and acquisition. `sem acquire` has no count option. |
 | `git locks sem acquire` after that slot expired | Writes a new one-slot `git-locks-slot/1` record with a new acquisition. |
