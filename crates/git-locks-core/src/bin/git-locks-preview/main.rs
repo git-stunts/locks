@@ -1,0 +1,279 @@
+//! `git-locks-preview`: the non-default Rust preview of `git locks`.
+//!
+//! It parses every synopsis of the frozen input contract (`docs/contract.md`)
+//! and refuses a malformed invocation with one `usage` error line before it
+//! reads the environment's store selection, discovers, creates or reads a
+//! store. `help`, `version` and `schema` run; every other command parses, checks
+//! its values and the environment as the Bash reference does before store
+//! discovery, and then returns a stable "not available in this preview" error
+//! until its port merges. It is built by the guarded toolchain and not
+//! installed by `make install`.
+
+mod batch;
+mod decision;
+mod environment;
+mod grammar;
+mod parse;
+mod text;
+
+use std::ffi::OsString;
+use std::process::ExitCode;
+
+use decision::{Decision, Reason};
+use environment::{Clocks, Environment};
+use grammar::{INTEGER_MAX, past_range};
+use parse::{Invocation, Request, Semaphore, Usage};
+
+fn main() -> ExitCode {
+    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    run(&args, &Environment::process(), &mut std::io::stdin()).emit()
+}
+
+/// The decision for one invocation. `input` is read only by `batch`.
+fn run(args: &[OsString], environment: &Environment, input: &mut dyn std::io::Read) -> Decision {
+    let missing = || {
+        Decision::error(
+            Reason::Failed,
+            "the preview was built without the reference texts",
+        )
+    };
+    let invocation = match parse::invocation(args) {
+        Ok(invocation) => invocation,
+        Err(Usage(detail)) => return Decision::error(Reason::Usage, &detail),
+    };
+    match invocation {
+        Invocation::UsageObject => {
+            text::full_usage().map_or_else(missing, |text| Decision::usage_object(text, false))
+        }
+        Invocation::FullHelp => {
+            text::full_usage().map_or_else(missing, |text| Decision::usage_object(text, true))
+        }
+        Invocation::CommandHelp(command) => {
+            text::synopsis(command).map_or_else(missing, |text| Decision::usage_object(text, true))
+        }
+        Invocation::Version => text::version().map_or_else(missing, |version| {
+            Decision::output(format!(
+                "{{\"name\":\"git-locks\",\"version\":\"{version}\"}}"
+            ))
+        }),
+        Invocation::Schema => {
+            text::schema().map_or_else(missing, |schema| Decision::output(schema.to_owned()))
+        }
+        Invocation::Run(request) => {
+            store_command(&request, environment, input).unwrap_or_else(|refusal| refusal)
+        }
+    }
+}
+
+/// Everything a store command checks before store discovery, in the Bash
+/// reference's order; then the command's port, or "not available".
+fn store_command(
+    request: &Request,
+    environment: &Environment,
+    input: &mut dyn std::io::Read,
+) -> Result<Decision, Decision> {
+    let records = if *request == Request::Batch {
+        let mut bytes = Vec::new();
+        input.read_to_end(&mut bytes).map_err(|error| {
+            Decision::error(Reason::Usage, &format!("batch: cannot read stdin: {error}"))
+        })?;
+        batch::records(&bytes).map_err(|Usage(detail)| Decision::error(Reason::Usage, &detail))?
+    } else {
+        Vec::new()
+    };
+    let clocks = environment::clocks(environment)?;
+    time_limits(request, &records, clocks)
+        .map_err(|detail| Decision::error(Reason::Usage, &detail))?;
+    environment::store_home(environment)?;
+    Ok(Decision::not_available(request.command()))
+}
+
+/// The clock-relative limits: a TTL's expiry and a wait's deadline must not
+/// pass [`INTEGER_MAX`] at the current lease and wait clocks.
+fn time_limits(request: &Request, records: &[parse::Claim], clocks: Clocks) -> Result<(), String> {
+    let expiry = |ttl: u64| {
+        if ttl > INTEGER_MAX - clocks.lease {
+            Err(past_range("--ttl", "expiry", clocks.lease))
+        } else {
+            Ok(())
+        }
+    };
+    let deadline = |wait: u64| {
+        if wait > INTEGER_MAX - clocks.wait {
+            Err(past_range("--wait", "deadline", clocks.wait))
+        } else {
+            Ok(())
+        }
+    };
+    match request {
+        Request::Claim(claim) => expiry(claim.ttl),
+        Request::Batch => records.iter().try_for_each(|claim| expiry(claim.ttl)),
+        Request::Extend { ttl, .. } => expiry(*ttl),
+        Request::With(with) => expiry(with.claim.ttl).and_then(|()| deadline(with.wait)),
+        Request::Sem(Semaphore::Acquire { ttl, wait, .. }) => {
+            expiry(*ttl).and_then(|()| deadline(*wait))
+        }
+        _ => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsString;
+
+    use super::run;
+    use crate::decision::{Reason, Stream};
+    use crate::environment::Environment;
+
+    fn decide(args: &[&str], variables: &[(&str, &str)], input: &str) -> crate::decision::Decision {
+        let args: Vec<OsString> = args.iter().map(OsString::from).collect();
+        run(&args, &Environment::fixed(variables), &mut input.as_bytes())
+    }
+
+    const TEST_CLOCK: [(&str, &str); 3] = [
+        ("GIT_LOCKS_TEST_HOOKS", "1"),
+        ("GIT_LOCKS_NOW", "1000000"),
+        ("GIT_LOCKS_STORE", "/nonexistent/store"),
+    ];
+
+    #[test]
+    fn clock_relative_limits_use_the_lease_clock() {
+        let at_max = decide(
+            &[
+                "claim",
+                "--job",
+                "j",
+                "--holder",
+                "h",
+                "--ttl",
+                "9223372036853775807",
+                "p",
+            ],
+            &TEST_CLOCK,
+            "",
+        );
+        assert!(
+            at_max.only_error().unwrap().1.contains("not available"),
+            "{at_max:?}"
+        );
+        for args in [
+            &[
+                "claim",
+                "--job",
+                "j",
+                "--holder",
+                "h",
+                "--ttl",
+                "9223372036853775808",
+                "p",
+            ][..],
+            &[
+                "with",
+                "--job",
+                "j",
+                "--holder",
+                "h",
+                "--ttl",
+                "9223372036853775808",
+                "p",
+                "--",
+                "true",
+            ],
+            &["extend", "--job", "j", "--ttl", "9223372036853775808"],
+            &[
+                "sem",
+                "acquire",
+                "s",
+                "--job",
+                "j",
+                "--holder",
+                "h",
+                "--ttl",
+                "9223372036853775808",
+            ],
+        ] {
+            let (reason, detail) = decide(args, &TEST_CLOCK, "").only_error().unwrap();
+            assert_eq!(reason, Reason::Usage);
+            assert!(
+                detail.starts_with("--ttl exceeds the available expiry range"),
+                "{args:?}: {detail}"
+            );
+        }
+        let batch = decide(
+            &["batch"],
+            &TEST_CLOCK,
+            "job: j\nholder: h\nttl: 9223372036853775808\npaths:\nx\n",
+        );
+        assert!(
+            batch.only_error().unwrap().1.contains("--ttl exceeds"),
+            "{batch:?}"
+        );
+    }
+
+    #[test]
+    fn wait_limits_use_the_wait_clock() {
+        for args in [
+            &[
+                "with",
+                "--job",
+                "j",
+                "--holder",
+                "h",
+                "--wait",
+                "9223372036854775807",
+                "p",
+                "--",
+                "true",
+            ][..],
+            &[
+                "sem",
+                "acquire",
+                "s",
+                "--job",
+                "j",
+                "--holder",
+                "h",
+                "--wait",
+                "9223372036854775807",
+            ],
+        ] {
+            let (_, detail) = decide(args, &TEST_CLOCK, "").only_error().unwrap();
+            assert!(
+                detail.starts_with("--wait exceeds the available deadline range"),
+                "{args:?}: {detail}"
+            );
+        }
+    }
+
+    #[test]
+    fn batch_reads_its_records_first() {
+        let (_, detail) = decide(&["batch"], &[], "").only_error().unwrap();
+        assert_eq!(detail, "batch: no records on stdin");
+        let ok = decide(&["batch"], &TEST_CLOCK, "job: b1\nholder: h\npaths:\nx\n");
+        assert!(
+            ok.only_error()
+                .unwrap()
+                .1
+                .starts_with("batch is not available"),
+            "{ok:?}"
+        );
+    }
+
+    #[test]
+    fn help_version_and_schema_ignore_the_environment() {
+        let hostile = [("GIT_LOCKS_NOW", "abc")];
+        for args in [
+            &["help"][..],
+            &["version"],
+            &["schema"],
+            &["claim", "--help"],
+        ] {
+            let decision = decide(args, &hostile, "");
+            assert_eq!(decision.exit, 0, "{args:?}");
+            assert!(
+                matches!(decision.lines.as_slice(), [(Stream::Stdout, _)]),
+                "{args:?}"
+            );
+        }
+    }
+}

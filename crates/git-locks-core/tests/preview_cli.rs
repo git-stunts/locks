@@ -1,0 +1,502 @@
+//! Drives the `git-locks-preview` binary as a caller does, beside the Bash
+//! reference `bin/git-locks`: help, version and schema match the reference;
+//! every argument error is one short `usage` line with nothing on stdout and no
+//! filesystem effect; unported commands are refused as not available; and the
+//! environment refusals give the reference's reason and exit status
+//! (git-stunts/locks#68). `test/input-contract.py` runs the whole fixture
+//! catalogue against the preview through `LOCKS_TEST_CANDIDATE`.
+
+use std::ffi::OsString;
+use std::fs;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+/// Environment variables a case sets.
+type Variables<'a> = Vec<(&'a str, &'a Path)>;
+
+const PREVIEW: &str = env!("CARGO_BIN_EXE_git-locks-preview");
+
+/// The contract's bound on a diagnostic, besides any argument value it quotes.
+const DIAGNOSTIC_LIMIT: usize = 512;
+
+/// A private directory, removed when dropped, holding an empty `subject`
+/// directory that commands run in. Nothing else may appear in it.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new() -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        loop {
+            let n = NEXT.fetch_add(1, Ordering::Relaxed);
+            let path =
+                std::env::temp_dir().join(format!("git-locks-preview-{}-{n}", std::process::id()));
+            if fs::create_dir(&path).is_ok() {
+                fs::create_dir(path.join("subject")).expect("create the subject directory");
+                return Self(path);
+            }
+        }
+    }
+
+    /// A `GIT_LOCKS_HOME` that does not exist and must still not exist afterwards.
+    fn home(&self) -> PathBuf {
+        self.0.join("locks-home")
+    }
+
+    /// The names in the scratch directory: only `subject` when nothing was created.
+    fn contents(&self) -> Vec<OsString> {
+        let mut names: Vec<OsString> = fs::read_dir(&self.0)
+            .expect("list scratch")
+            .map(|entry| entry.expect("entry").file_name())
+            .collect();
+        names.sort();
+        names
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Which executable runs.
+#[derive(Clone, Copy, Debug)]
+enum Program {
+    Preview,
+    Reference,
+}
+
+/// One run in `scratch/subject` with the parent environment minus every `GIT_*`
+/// variable and `HOME`, plus `variables`, and `input` on stdin.
+fn run(
+    program: Program,
+    scratch: &Scratch,
+    args: &[&str],
+    variables: &[(&str, &Path)],
+    input: &[u8],
+) -> Output {
+    let mut command = match program {
+        Program::Preview => Command::new(PREVIEW),
+        Program::Reference => {
+            let mut bash = Command::new("bash");
+            bash.arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../bin/git-locks"));
+            bash
+        }
+    };
+    command.env_clear();
+    for (name, value) in std::env::vars_os() {
+        if !name.as_encoded_bytes().starts_with(b"GIT_") && name != "HOME" {
+            command.env(name, value);
+        }
+    }
+    command
+        .env("LC_ALL", "C")
+        .envs(variables.iter().copied())
+        .args(args)
+        .current_dir(scratch.0.join("subject"));
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start the command");
+    child
+        .stdin
+        .take()
+        .expect("stdin")
+        .write_all(input)
+        .expect("write stdin");
+    child.wait_with_output().expect("wait for the command")
+}
+
+fn lines(bytes: &[u8]) -> Vec<String> {
+    String::from_utf8(bytes.to_vec())
+        .expect("UTF-8 output")
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The `reason` of a single `error` line, or a description of what is there instead.
+fn reason(output: &Output) -> String {
+    let stderr = lines(&output.stderr);
+    match stderr.as_slice() {
+        [line] if line.starts_with("{\"event\":\"error\",\"reason\":\"") => line
+            ["{\"event\":\"error\",\"reason\":\"".len()..]
+            .split('"')
+            .next()
+            .unwrap_or_default()
+            .to_owned(),
+        _ => format!("not one error line: {stderr:?}"),
+    }
+}
+
+/// The preview's argument diagnostics, each with text its `detail` must contain.
+const ARGUMENT_ERRORS: &[(&[&str], &str)] = &[
+    (&["claim"], "--job"),
+    (&["claim", "--job", "j", "--holder", "h"], "<path>"),
+    (&["claim", "--job", "j", "p"], "--holder"),
+    (&["claim", "--job"], "--job"),
+    (
+        &["claim", "--job", "j", "--holder", "h", "--ttl", "abc", "p"],
+        "--ttl",
+    ),
+    (
+        &["claim", "--job", "j", "--holder", "h", "--ttl", "0", "p"],
+        "--ttl",
+    ),
+    (
+        &[
+            "claim",
+            "--job",
+            "j",
+            "--holder",
+            "h",
+            "--ttl",
+            "9223372036854775808",
+            "p",
+        ],
+        "--ttl",
+    ),
+    (
+        &["claim", "--job", "j", "--holder", "h", "--ttl", "-5", "p"],
+        "--ttl",
+    ),
+    (&["claim", "--job", "j", "--holder", "a\nb", "p"], "holder"),
+    (&["claim", "--job", "j", "--holder", "", "p"], "--holder"),
+    (
+        &["claim", "--job", "j", "--holder", "h", "--bogus", "p"],
+        "--bogus",
+    ),
+    (&["claim", "--job", "a/b", "--holder", "h", "p"], "a/b"),
+    (
+        &["release", "--job", "j", "--acquisition", ""],
+        "--acquisition",
+    ),
+    (&["release", "--job", "j", "--record", "abc"], "--record"),
+    (&["release"], "--job"),
+    (&["check"], "<path>"),
+    (&["check", "--bogus"], "--bogus"),
+    (&["list", "extra"], "extra"),
+    (&["sweep", "--bogus"], "--bogus"),
+    (&["store", "extra"], "extra"),
+    (&["show"], "--job"),
+    (&["ttl", "--job", "j", "--ttl", "5"], "--ttl"),
+    (&["extend", "--job", "j"], "--ttl"),
+    (&["with", "--job", "j", "--holder", "h", "p"], "--"),
+    (
+        &["with", "--job", "j", "--holder", "h", "p", "--"],
+        "<command>",
+    ),
+    (
+        &["with", "--job", "j", "--holder", "h", "--", "true"],
+        "--sem",
+    ),
+    (
+        &[
+            "with", "--job", "j", "--holder", "h", "--sem", "pool*0", "--", "true",
+        ],
+        "count",
+    ),
+    (
+        &["with", "--job", "j", "--holder", "h", "/x", "--", "true"],
+        "/x",
+    ),
+    (
+        &[
+            "with",
+            "--job",
+            "j",
+            "--holder",
+            "h",
+            "--wait",
+            "9223372036854775807",
+            "p",
+            "--",
+            "true",
+        ],
+        "--wait",
+    ),
+    (&["doctor", "extra"], "extra"),
+    (&["migrate"], "--offline"),
+    (&["migrate", "--bogus"], "--bogus"),
+    (&["sem"], "sem"),
+    (&["sem", "bogus"], "bogus"),
+    (&["sem", "create", "s"], "--capacity"),
+    (
+        &[
+            "sem",
+            "acquire",
+            "s",
+            "--job",
+            "j",
+            "--holder",
+            "h",
+            "--record",
+            "0000000000000000000000000000000000000000",
+        ],
+        "--record",
+    ),
+    (&["sem", "show", "s", "--job", "j"], "--job"),
+    (&["sem", "delete"], "<name>"),
+    (&["version", "extra"], "extra"),
+    (&["schema", "--bogus"], "--bogus"),
+];
+
+/// Valid invocations of every command whose port has not merged.
+const UNPORTED: &[&[&str]] = &[
+    &[
+        "claim",
+        "--job",
+        "j",
+        "--holder",
+        "héloïse",
+        "--ttl",
+        "010",
+        "*.md",
+        "a?",
+        "src/",
+    ],
+    &["claim", "--job", "j", "--holder", "h", "--note", "-h", "p"],
+    &[
+        "release",
+        "--job",
+        "j",
+        "--record",
+        "0000000000000000000000000000000000000000",
+        "--job",
+        "k",
+        "--acquisition",
+        "a",
+    ],
+    &["check", "--", "-p"],
+    &["list", "--no-init"],
+    &["sweep"],
+    &["store"],
+    &["show", "--job", "j"],
+    &["ttl", "--job", "j"],
+    &["extend", "--job", "j", "--ttl", "60"],
+    &[
+        "with", "--job", "w", "--holder", "h", "--wait", "0", "--sem", "s*2", "p", "--", "sh",
+        "-c", "exit 0", "--help",
+    ],
+    &["doctor"],
+    &["migrate", "--offline"],
+    &["sem", "create", "s", "--capacity", "1"],
+    &[
+        "sem", "acquire", "s", "--job", "j", "--holder", "h", "--wait", "0",
+    ],
+    &["sem", "release", "s", "--job", "j"],
+    &["sem", "show", "s"],
+    &["sem", "list"],
+    &["sem", "delete", "s"],
+];
+
+#[test]
+fn help_version_and_schema_match_the_reference() {
+    let scratch = Scratch::new();
+    let mut cases: Vec<Vec<&str>> = vec![
+        vec!["help"],
+        vec!["--help"],
+        vec!["-h"],
+        vec!["help", "extra"],
+        vec!["version"],
+        vec!["--version"],
+        vec!["schema"],
+    ];
+    for command in [
+        "claim", "batch", "release", "check", "list", "sweep", "store", "show", "ttl", "extend",
+        "with", "doctor", "migrate", "sem",
+    ] {
+        cases.push(vec![command, "--help"]);
+        cases.push(vec![command, "-h"]);
+    }
+    for args in &cases {
+        let preview = run(Program::Preview, &scratch, args, &[], b"");
+        let reference = run(Program::Reference, &scratch, args, &[], b"");
+        assert_eq!(preview.status.code(), Some(0), "{args:?}: {preview:?}");
+        assert!(preview.stderr.is_empty(), "{args:?}: {preview:?}");
+        assert_eq!(lines(&preview.stdout).len(), 1, "{args:?}: {preview:?}");
+        assert_eq!(preview.stdout, reference.stdout, "{args:?}");
+    }
+    for command in ["version", "schema", "help"] {
+        for help in ["--help", "-h"] {
+            let preview = run(Program::Preview, &scratch, &[command, help], &[], b"");
+            let expected = if command == "help" {
+                run(Program::Reference, &scratch, &["help"], &[], b"").stdout
+            } else {
+                format!("{{\"event\":\"usage\",\"usage\":\"usage: git locks {command}\"}}\n")
+                    .into_bytes()
+            };
+            assert_eq!(
+                (preview.status.code(), &preview.stdout),
+                (Some(0), &expected),
+                "{command} {help}"
+            );
+        }
+    }
+    assert_eq!(scratch.contents(), ["subject"]);
+}
+
+/// `jq -c .` of a JSON document whose strings need no re-escaping: every byte
+/// outside a string that is whitespace is dropped.
+fn compact(json: &str) -> String {
+    let (mut out, mut in_string, mut escaped) = (String::new(), false, false);
+    for character in json.chars() {
+        if in_string {
+            in_string = escaped || character != '"';
+            escaped = !escaped && character == '\\';
+        } else if character.is_ascii_whitespace() {
+            continue;
+        } else {
+            in_string = character == '"';
+        }
+        out.push(character);
+    }
+    out
+}
+
+#[test]
+fn schema_is_the_repository_schema_on_one_line() {
+    let scratch = Scratch::new();
+    let schema = fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schema/git-locks.schema.json"),
+    )
+    .expect("read the schema");
+    let preview = run(Program::Preview, &scratch, &["schema"], &[], b"");
+    assert_eq!(
+        String::from_utf8(preview.stdout).expect("UTF-8"),
+        compact(&schema) + "\n"
+    );
+}
+
+#[test]
+fn argument_errors_are_one_short_line_with_no_filesystem_effect() {
+    let mut cases: Vec<(&[&str], &str, &[u8])> = ARGUMENT_ERRORS
+        .iter()
+        .map(|(args, names)| (*args, *names, &b""[..]))
+        .collect();
+    cases.push((&["batch"], "records", b""));
+    cases.push((&["batch", "extra"], "extra", b""));
+    cases.push((
+        &["batch"],
+        "--ttl",
+        b"job: j\nholder: h\nttl: 9223372036854775807\npaths:\nx\n",
+    ));
+    for (args, names, input) in cases {
+        let scratch = Scratch::new();
+        let home = scratch.home();
+        let output = run(
+            Program::Preview,
+            &scratch,
+            args,
+            &[("GIT_LOCKS_HOME", &home), ("HOME", &scratch.0)],
+            input,
+        );
+        let stderr = lines(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
+        assert!(output.stdout.is_empty(), "{args:?}: {output:?}");
+        assert_eq!(reason(&output), "usage", "{args:?}");
+        let quoted = args.iter().map(|arg| arg.len()).max().unwrap_or(0);
+        assert!(
+            stderr[0].contains(names),
+            "{args:?} does not name {names:?}: {}",
+            stderr[0]
+        );
+        assert!(
+            stderr[0].len() < DIAGNOSTIC_LIMIT + quoted,
+            "{args:?}: {} bytes",
+            stderr[0].len()
+        );
+        assert_eq!(scratch.contents(), ["subject"], "{args:?}");
+    }
+}
+
+#[test]
+fn unported_commands_are_not_available_and_touch_nothing() {
+    for args in UNPORTED {
+        let scratch = Scratch::new();
+        let home = scratch.home();
+        let output = run(
+            Program::Preview,
+            &scratch,
+            args,
+            &[("GIT_LOCKS_HOME", &home), ("HOME", &scratch.0)],
+            b"",
+        );
+        assert_eq!(
+            (output.status.code(), reason(&output)),
+            (Some(2), "usage".to_owned()),
+            "{args:?}: {output:?}"
+        );
+        assert!(output.stdout.is_empty(), "{args:?}");
+        assert!(
+            lines(&output.stderr)[0].contains("is not available in this preview"),
+            "{args:?}: {output:?}"
+        );
+        assert_eq!(scratch.contents(), ["subject"], "{args:?}");
+    }
+    let scratch = Scratch::new();
+    let home = scratch.home();
+    let batch = run(
+        Program::Preview,
+        &scratch,
+        &["batch"],
+        &[("GIT_LOCKS_HOME", &home)],
+        b"job: b\nholder: h\npaths:\nx\n",
+    );
+    assert!(
+        lines(&batch.stderr)[0].contains("batch is not available"),
+        "{batch:?}"
+    );
+    assert_eq!(scratch.contents(), ["subject"]);
+}
+
+#[test]
+fn environment_refusals_match_the_reference() {
+    let claim: &[&str] = &["claim", "--job", "j", "--holder", "h", "p"];
+    let probe = Scratch::new();
+    let store = probe.0.join("store.git");
+    let abc = Path::new("abc");
+    let one = Path::new("1");
+    let cases: Vec<(&[&str], Variables)> = vec![
+        (claim, vec![]),
+        (&["list"], vec![]),
+        (&["sem", "list"], vec![]),
+        (
+            claim,
+            vec![("GIT_LOCKS_STORE", &store), ("GIT_LOCKS_NOW", abc)],
+        ),
+        (
+            claim,
+            vec![
+                ("GIT_LOCKS_STORE", &store),
+                ("GIT_LOCKS_NOW", abc),
+                ("GIT_LOCKS_TEST_HOOKS", one),
+            ],
+        ),
+        (
+            &["sweep"],
+            vec![
+                ("GIT_LOCKS_STORE", &store),
+                ("GIT_LOCKS_NOW", abc),
+                ("GIT_LOCKS_TEST_HOOKS", one),
+            ],
+        ),
+    ];
+    for (args, variables) in &cases {
+        let mut seen = Vec::new();
+        for program in [Program::Reference, Program::Preview] {
+            let scratch = Scratch::new();
+            let output = run(program, &scratch, args, variables, b"");
+            assert!(output.stdout.is_empty(), "{program:?} {args:?}: {output:?}");
+            assert_eq!(scratch.contents(), ["subject"], "{program:?} {args:?}");
+            seen.push((output.status.code(), reason(&output)));
+        }
+        assert_eq!(seen[0], seen[1], "{args:?} {variables:?}");
+        assert_eq!(seen[0].0, Some(2), "{args:?} {variables:?}");
+    }
+    assert!(!store.exists());
+}
