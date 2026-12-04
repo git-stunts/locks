@@ -162,6 +162,7 @@ Workers must agree on one admission method for a shared resource.
 
 Reservation commands support `--help`. Use `git locks help` for the full command list. Help also uses JSON Lines.
 The tables summarize syntax; the sections above explain lifetime and identity conditions.
+The [public input contract](contract.md) states which names, option values and arguments are accepted, the diagnostic each rejection produces, the version and upgrade policy, and where the Bash reference deliberately differs.
 
 | Command | Result |
 | --- | --- |
@@ -217,7 +218,7 @@ Read failures never mean a free path. Permanent write failures return errors ins
 A persistent Git ref lock causes an error; git-locks does not delete it.
 See [store errors](store-errors.md) and [state integrity and recovery](state-integrity.md).
 
-Job IDs match `[A-Za-z0-9][A-Za-z0-9._-]*`.
+Job IDs, parent IDs and semaphore names match `[A-Za-z0-9][A-Za-z0-9._-]*`, with no length limit; case is significant. See the [key grammar](contract.md#key-grammar).
 Holder names and notes contain one line; JSON output escapes control characters.
 TTL is a positive decimal integer; wait duration can be zero. Leading zeros do not mean octal.
 Expiry, wait deadlines, capacity, and clock values must fit `0..9223372036854775807`; capacity must be positive.

@@ -268,19 +268,147 @@ def leftover_child(base):
     assert not invoke(env, 'list').stdout
 
 
-def launch_error(base):
-    env = setup(base)
+def ps_shim(base, env, body):
     shim = base / 'shim'
     shim.mkdir()
-    (shim / 'ps').write_text('#!/bin/sh\nexit 1\n')
+    (shim / 'ps').write_text('#!/bin/sh\n' + body)
     (shim / 'ps').chmod(0o755)
     env['PATH'] = str(shim) + os.pathsep + env['PATH']
+
+
+# A macOS seatbelt sandbox that forbids setuid exec refuses /bin/ps this way.
+DENIED_PS = 'echo "/bin/ps: Operation not permitted" >&2\nexit 126\n'
+
+
+def launch_error(base):
+    # ps runs but reports groups the supervisor cannot parse: launching would guess.
+    env = setup(base)
+    ps_shim(base, env, 'echo "not a process group"\n')
     marker = base / 'forbidden'
     result = invoke(env, 'with', '--job', 'w', '--holder', 'alice', 'x.md', '--', 'touch', str(marker))
     assert result.returncode == 125 and not marker.exists(), result
     events = rows(result.stderr)
     assert any(row.get('event') == 'with-failed' and row['reason'] == 'launch' and row['command_status'] is None for row in events), events
     assert not invoke(env, 'list').stdout
+
+
+def ps_fails(base):
+    # ps runs and fails: not the "cannot be executed" fallback, so launching would guess.
+    env = setup(base)
+    ps_shim(base, env, 'exit 1\n')
+    marker = base / 'forbidden'
+    result = invoke(env, 'with', '--job', 'w', '--holder', 'alice', 'x.md', '--', 'touch', str(marker))
+    assert result.returncode == 125 and not marker.exists(), result
+    events = rows(result.stderr)
+    assert any(row.get('event') == 'with-failed' and row['reason'] == 'launch' and row['command_status'] is None for row in events), events
+    assert not invoke(env, 'list').stdout
+
+
+def ps_denied_runs(base, ps=DENIED_PS):
+    env = setup(base)
+    ps_shim(base, env, ps)
+    result = invoke(env, 'with', '--job', 'probe-1', '--holder', 'probe', '--ttl', '30', 'x/', '--', '/bin/echo', 'COMMAND-RAN')
+    events = rows(result.stderr)
+    assert result.returncode == 0 and result.stdout == 'COMMAND-RAN\n', result
+    assert [row['event'] for row in events] == ['claimed', 'released'], events
+    assert not invoke(env, 'list').stdout
+
+
+def ps_denied_status(base):
+    env = setup(base)
+    ps_shim(base, env, DENIED_PS)
+    result = invoke(env, 'with', '--job', 'probe-1', '--holder', 'probe', 'x/', '--', 'sh', '-c', 'exit 7')
+    events = rows(result.stderr)
+    assert result.returncode == 7 and not result.stdout, result
+    assert not any(row['event'] == 'with-failed' for row in events), events
+    assert not invoke(env, 'list').stdout
+
+
+def ps_denied_interrupt(base):
+    env = setup(base)
+    ps_shim(base, env, DENIED_PS)
+    marker = base / 'interrupted'
+    script = base / 'interruptible.py'
+    script.write_text('''import signal, sys
+from pathlib import Path
+def interrupted(*_):
+    Path(sys.argv[1]).touch()
+    sys.exit(130)
+signal.signal(signal.SIGINT, interrupted)
+print('COMMAND READY', flush=True)
+while True:
+    signal.pause()
+''')
+    # Synchronize on the command's own output, not on time.
+    process = subprocess.Popen([CLI, 'with', '--job', 'probe-1', '--holder', 'probe', '--sem', 'gpu', 'x/', '--',
+                                'python3', str(script), str(marker)],
+                               env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+    try:
+        assert process.stdout.readline() == 'COMMAND READY\n', 'command never started'
+        process.send_signal(signal.SIGINT)
+        out, err = process.communicate()
+        events = rows(err)
+        assert process.returncode == 130 and not out, (process.returncode, out, err)
+        assert marker.exists(), 'INT never reached the command'
+        assert not any(row['event'] == 'with-failed' for row in events), events
+        assert not invoke(env, 'list').stdout
+        assert json.loads(invoke(env, 'sem', 'show', 'gpu').stdout)['live'] == 0
+    finally:
+        if process.poll() is None:
+            os.killpg(process.pid, signal.SIGKILL)
+            process.wait()
+
+
+def ps_denied_terminal(base):
+    # The wrapper owns the terminal's foreground, but without ps it cannot know
+    # that: the command must not be handed the terminal.
+    env = setup(base)
+    ps_shim(base, env, DENIED_PS)
+    release = base / 'release'
+    os.mkfifo(release)
+    script = base / 'terminal.py'
+    script.write_text('''import sys
+print('COMMAND READY', flush=True)
+with open(sys.argv[1]) as gate:
+    gate.read()
+''')
+    pid, fd = pty.fork()
+    if pid == 0:
+        os.execvpe(CLI, [CLI, 'with', '--job', 'w', '--holder', 'alice', 'x.md', '--',
+                         'python3', str(script), str(release)], env)
+    output = b''
+    status = None
+    try:
+        # Synchronize on the command's own output, not on time.
+        while b'COMMAND READY' not in output:
+            chunk = os.read(fd, 65536)
+            assert chunk, output
+            output += chunk
+        assert os.tcgetpgrp(fd) == pid, 'command was handed the terminal without knowing the caller owns it'
+        with open(release, 'w') as gate:
+            gate.write('go')
+        while True:
+            try:
+                chunk = os.read(fd, 65536)
+            except OSError:
+                break  # PTY EIO after the last slave closes.
+            if not chunk:
+                break
+            output += chunk
+        _, status = os.waitpid(pid, 0)
+        assert os.waitstatus_to_exitcode(status) == 0, (status, output)
+        assert b'with-failed' not in output, output
+        assert not invoke(env, 'list').stdout
+    finally:
+        if status is None:
+            # Unblock a command still opening the gate, then stop the wrapper.
+            os.close(os.open(release, os.O_RDWR))
+            try:
+                os.killpg(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            os.waitpid(pid, 0)
+        os.close(fd)
 
 
 
@@ -623,6 +751,12 @@ case('stdin and command status', pass_through)
 case('command exit statuses', command_statuses)
 case('remaining command group stops before cleanup', leftover_child)
 case('launch fails closed', launch_error)
+case('failing ps fails closed', ps_fails)
+case('denied ps still runs the command', ps_denied_runs)
+case('missing ps still runs the command', lambda base: ps_denied_runs(base, 'exit 127\n'))
+case('denied ps leaves the terminal with the caller', ps_denied_terminal)
+case('denied ps preserves command status', ps_denied_status)
+case('denied ps still forwards INT', ps_denied_interrupt)
 case('terminal background ownership', terminal_background)
 for mode in ('input', 'interrupt', 'terminate', 'suspend', 'caller', 'redirected'):
     case(f'terminal {mode}', lambda base, m=mode: terminal(base, m))

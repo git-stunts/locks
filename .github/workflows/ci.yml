@@ -22,6 +22,27 @@ jobs:
           path: .test-results/
           include-hidden-files: true
 
+  git-compatibility:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        # The floor, the release immediately below it, and the formerly advertised floor.
+        release: ['2.39.0', '2.38.5', '2.31.0']
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch the size-limited, SHA-256-pinned Git ${{ matrix.release }} source
+        run: python3 scripts/git-compatibility.py fetch --release ${{ matrix.release }}
+      - name: Build Git ${{ matrix.release }} and run the operation inventory and contract suite inside the guarded worker
+        run: python3 scripts/docker-run.py python3 scripts/git-compatibility.py test --release ${{ matrix.release }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: git-compatibility-${{ matrix.release }}-receipts
+          path: .test-results/
+          include-hidden-files: true
+
   unicode-without-en-us:
     runs-on: ubuntu-latest
     steps:
@@ -49,7 +70,7 @@ jobs:
           include-hidden-files: true
 
   release:
-    needs: [lint-and-test, unicode-without-en-us, bash-compatibility]
+    needs: [lint-and-test, unicode-without-en-us, bash-compatibility, git-compatibility]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
