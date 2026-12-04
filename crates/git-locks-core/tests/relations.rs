@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use git_locks_core::{
     FamilyFault, LockRecord, ReadError, Record, State, Violation, ancestors, covers, decode,
     diagnose_relations, family_admissible, has_children, has_room, is_live, live_slot_count,
-    on_parent_cycle, validate_relations, within_capacity,
+    on_parent_cycle, remaining, validate_relations, within_capacity,
 };
 
 mod support {
@@ -76,6 +76,16 @@ fn liveness_is_one_comparison_where_equality_is_expired() {
     assert!(is_live(NOW + 1, NOW), "expires = now + 1 is live");
     assert!(!is_live(0, 0));
     assert!(is_live(u64::MAX, u64::MAX - 1));
+}
+
+#[test]
+fn remaining_time_is_zero_once_expired_and_never_wraps() {
+    assert_eq!(remaining(NOW + 14_400, NOW), 14_400);
+    assert_eq!(remaining(NOW + 1, NOW), 1, "the last live second");
+    assert_eq!(remaining(NOW, NOW), 0, "expires = now is expired");
+    assert_eq!(remaining(NOW - 1, NOW), 0, "an expired slot has none left");
+    assert_eq!(remaining(0, u64::MAX), 0);
+    assert_eq!(remaining(u64::MAX, 0), u64::MAX);
 }
 
 #[test]
@@ -942,12 +952,16 @@ fn no_module_but_predicates_compares_an_expiry() {
         let text = fs::read_to_string(path).expect("read a source file");
         let found = expires_comparisons(&text);
         if path.file_name().is_some_and(|name| name == "predicates.rs") {
-            // The one definition of liveness, and the integer bound of the
-            // one definition of a new expiry (`lease_expiry`).
+            // The one definition of liveness, the integer bound of the one
+            // definition of a new expiry (`lease_expiry`), and the time left.
             assert_eq!(
                 found,
-                ["expires > now", "Some(expires) if expires <= INTEGER_MAX"],
-                "the definitions of liveness and of a new expiry"
+                [
+                    "expires > now",
+                    "Some(expires) if expires <= INTEGER_MAX",
+                    "expires.saturating_sub(now)"
+                ],
+                "the definitions of liveness, of a new expiry and of the time left"
             );
         } else {
             assert!(

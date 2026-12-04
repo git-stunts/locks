@@ -93,6 +93,14 @@ pub const fn lease_room(now: u64) -> u64 {
     INTEGER_MAX.saturating_sub(now)
 }
 
+/// The whole seconds a reservation that expires at `expires` has left at
+/// `now`: `expires - now` while it is [live](is_live), and 0 once it has
+/// expired, as `sem show` reports a slot's `remaining`.
+#[must_use]
+pub const fn remaining(expires: u64, now: u64) -> u64 {
+    expires.saturating_sub(now)
+}
+
 /// The directory keys above a lexical path key, shortest first, as
 /// `ancestors_v` (`lib/030-time-refs-records.sh`) lists them: `a/b/c.md` has
 /// `a/` and `a/b/`, `a/b/` has `a/`, and `c.md` and `a/` have none.

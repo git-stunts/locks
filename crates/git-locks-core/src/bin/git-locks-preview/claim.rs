@@ -92,11 +92,8 @@ struct Writer<'c> {
 }
 
 impl Writer<'_> {
-    /// `new_acquisition`: the clock, the process ID and two 15-bit draws.
     fn acquisition(&mut self, now: u64) -> String {
-        let first = self.random.next_u64() % 32_768;
-        let second = self.random.next_u64() % 32_768;
-        format!("{now}-{:05}-{first:05}{second:05}", std::process::id())
+        new_acquisition(&mut self.random, now)
     }
 
     fn request(&mut self, claim: &parse::Claim, now: u64) -> Result<ClaimRequest, Decision> {
@@ -166,7 +163,7 @@ impl Planner for Writer<'_> {
 /// the pause in `<file>.ready` and wait until the file exists. A FIFO the test
 /// made gets one `ready` line and the wait has no cap; otherwise the marker
 /// is created and the wait ends after 600 checks 50 ms apart.
-fn test_gate(environment: &Environment, name: &str) {
+pub(crate) fn test_gate(environment: &Environment, name: &str) {
     if environment
         .get("GIT_LOCKS_TEST_HOOKS")
         .is_none_or(|value| value != "1")
@@ -193,6 +190,13 @@ fn test_gate(environment: &Environment, name: &str) {
         std::thread::sleep(Duration::from_millis(50));
         checks = checks.saturating_add(1);
     }
+}
+
+/// `new_acquisition`: the clock, the process ID and two 15-bit draws.
+pub(crate) fn new_acquisition(random: &mut SplitMix64, now: u64) -> String {
+    let first = random.next_u64() % 32_768;
+    let second = random.next_u64() % 32_768;
+    format!("{now}-{:05}-{first:05}{second:05}", std::process::id())
 }
 
 /// `"key":<json>` when `value` is present, with a leading comma.

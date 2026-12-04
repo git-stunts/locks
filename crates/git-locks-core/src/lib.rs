@@ -56,7 +56,7 @@ pub use plan::{After, Plan, PlanConflict, Transition};
 pub use predicates::{
     FamilyFault, Violation, ancestors, covers, diagnose_relations, family_admissible, has_children,
     has_room, holders_agree, is_live, lease_expiry, lease_room, live_slot_count, on_parent_cycle,
-    validate_relations, within_capacity,
+    remaining, validate_relations, within_capacity,
 };
 pub use publish::{Backend, Edit, GitCli, Publication, WriteError};
 pub use retry::{Backoff, Clock, Random, RetryPolicy, SplitMix64, SystemClock};
