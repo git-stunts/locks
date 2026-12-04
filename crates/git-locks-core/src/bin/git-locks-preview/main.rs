@@ -182,37 +182,11 @@ mod tests {
         ("GIT_LOCKS_STORE", "/nonexistent/store"),
     ];
 
-    /// A store `claim` and `batch` select but cannot create: its parent is a
-    /// file.
-    const UNCREATABLE_STORE: [(&str, &str); 3] = [
-        ("GIT_LOCKS_TEST_HOOKS", "1"),
-        ("GIT_LOCKS_NOW", "1000000"),
-        ("GIT_LOCKS_STORE", "/dev/null/store"),
-    ];
-
+    /// Refusals only: `claim` and `batch` past their limits discover a store
+    /// from the working directory, so the largest TTL that passes is run in a
+    /// fixture repository by `tests/preview_claim.rs`.
     #[test]
     fn clock_relative_limits_use_the_lease_clock() {
-        // The largest TTL passes the limit and reaches store selection, which
-        // cannot create a store under a file, even as root.
-        let at_max = decide(
-            &[
-                "claim",
-                "--job",
-                "j",
-                "--holder",
-                "h",
-                "--ttl",
-                "9223372036853775807",
-                "p",
-            ],
-            &UNCREATABLE_STORE,
-            "",
-        );
-        assert_eq!(
-            at_max.only_error().map(|(reason, _)| reason),
-            Some(Reason::StoreWrite),
-            "{at_max:?}"
-        );
         for args in [
             &[
                 "claim",
@@ -306,16 +280,17 @@ mod tests {
     fn batch_reads_its_records_first() {
         let (_, detail) = decide(&["batch"], &[], "").only_error().unwrap();
         assert_eq!(detail, "batch: no records on stdin");
-        let ok = decide(
+        // Records come before the environment: a valid record reaches the
+        // test-control check, which refuses a clock without the opt-in.
+        let (reason, detail) = decide(
             &["batch"],
-            &UNCREATABLE_STORE,
+            &[("GIT_LOCKS_NOW", "1")],
             "job: b1\nholder: h\npaths:\nx\n",
-        );
-        assert_eq!(
-            ok.only_error().map(|(reason, _)| reason),
-            Some(Reason::StoreWrite),
-            "{ok:?}"
-        );
+        )
+        .only_error()
+        .unwrap();
+        assert_eq!(reason, Reason::Usage);
+        assert!(detail.contains("GIT_LOCKS_TEST_HOOKS=1"), "{detail}");
     }
 
     #[test]

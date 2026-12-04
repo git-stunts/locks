@@ -251,6 +251,27 @@ const CASES: &[Case] = &[
         exit: 0,
     },
     Case {
+        name: "the largest TTL the clock allows",
+        setup: &[],
+        step: at(&[
+            "claim",
+            "--job",
+            "j",
+            "--holder",
+            "h",
+            "--ttl",
+            "9223372036853775807",
+            "a",
+        ]),
+        exit: 0,
+    },
+    Case {
+        name: "a batch record with the largest TTL the clock allows",
+        setup: &[],
+        step: batch("job: b1\nholder: h\nttl: 9223372036853775807\npaths:\nx\n"),
+        exit: 0,
+    },
+    Case {
         name: "a UTF-8 holder, a zero-padded TTL and glob characters as literal paths",
         setup: &[],
         step: at(&[
