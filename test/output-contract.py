@@ -33,7 +33,7 @@ import tempfile
 import threading
 
 import jsonschema
-from candidate import CLI  # bin/git-locks, or LOCKS_TEST_CANDIDATE
+from candidate import CANDIDATE, CLI  # bin/git-locks, or LOCKS_TEST_CANDIDATE
 
 SCHEMA = json.loads((ROOT / 'schema/git-locks.schema.json').read_text())
 VALIDATOR = jsonschema.Draft202012Validator(SCHEMA)
@@ -971,6 +971,26 @@ def with_terminated(f):
 
 
 @fixture
+def with_failed_renewal(f):
+    """`with --renew` (#78): a stray ref makes the first renewal cycle's read fail, so the wrapper stops the
+    command and reports with-failed reason renewal; cleanup reads the same store and fails too. The Bash reference
+    does not implement --renew and refuses it as an unknown option (docs/contract.md, D7)."""
+    args = ('with', '--renew', '--ttl', '3', '--job', 'w', '--holder', 'alice', 'x.md')
+    if not CANDIDATE:
+        f.run(*args, *wrapped(CHILD_SCRIPT), expect=['usage'], status=2)
+        return
+    env, clock = f.clock(NOW)
+    started = f.fifo('started')
+    script = f'printf "started\\n" >"{started}"; while :; do sleep 300 & wait; done'
+    proc = f.start(*args, *wrapped(script), env=env)
+    proc.ready(started)
+    f.stray_ref()
+    set_clock(clock, NOW + 1)  # one renewal interval: the cycle falls due
+    f.run('with', proc=proc, expect=['claimed', 'error/exit-2', 'with-failed', 'error/exit-2', 'with-failed'],
+          status=125, child={})
+
+
+@fixture
 def with_wait_clock_backwards(f):
     f.setup('claim', '--job', 'held', '--holder', 'bob', 'x.md')
     env, clock = f.clock(NOW)
@@ -1028,6 +1048,14 @@ INVARIANT_ONLY = {
 }
 
 
+# Outcomes only the Rust preview emits, because they need an option the Bash reference refuses (docs/contract.md
+# deliberate differences). Run against the reference, each is printed instead of required; a candidate must
+# produce it.
+PREVIEW_ONLY = {
+    ('with-failed', 'reason', 'renewal'): '`with --renew` (#78); the Bash reference refuses --renew (D7)',
+}
+
+
 def coverage():
     problems = []
     table = []
@@ -1051,6 +1079,9 @@ def coverage():
             problems.append(f'{route.id}: no fixture produces field {name}')
         values = {(n, o[2][n]) for o in rows for n in ENUM_FIELDS if n in o[2]}
         for name, value in sorted(outcomes(route.schema) - values):
+            if not CANDIDATE and (route.id, name, value) in PREVIEW_ONLY:
+                print(f'PREVIEW-ONLY {route.id} {name} {value!r}: {PREVIEW_ONLY[route.id, name, value]}', flush=True)
+                continue
             problems.append(f'{route.id}: no fixture produces {name} {value!r}')
         names = sorted({o[3] for o in rows})
         streams = sorted({f'{route.stream.get(route.key(o[1]))}' for o in rows}) if rows else []

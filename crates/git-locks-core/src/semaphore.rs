@@ -635,6 +635,44 @@ fn acquire_one(
     }))
 }
 
+/// Plan the rewrite of `slot` with expiry `expires` and every other field
+/// kept (its schema and count, holder, `claimed` value and acquisition), for
+/// the supervised renewal of `with --renew`. The membership of the semaphore
+/// does not change, so neither its generation entry nor any other slot does.
+/// Returns the new record's object ID and bytes.
+pub(crate) fn rewrite_slot_expiry(
+    plan: &mut Plan,
+    slot: &SlotRecord,
+    expires: u64,
+    hash: &dyn Fn(&[u8]) -> String,
+) -> Result<(String, Vec<u8>), SemPlanError> {
+    let name = slot.semaphore();
+    let job = slot.job();
+    let (schema, count_line) = match slot.count() {
+        Some(count) => (WEIGHTED_SLOT_SCHEMA, format!("\ncount: {count}")),
+        None => (SLOT_SCHEMA, String::new()),
+    };
+    // As `Planning::blob` writes it: the text and the newline `write_blob` adds.
+    let bytes = format!(
+        "schema: {schema}\nsemaphore: {name}\njob: {job}\nholder: {}\nclaimed: {}\nexpires: {expires}\nacquisition: {}{count_line}\n",
+        slot.holder(),
+        slot.claimed(),
+        slot.acquisition().as_str(),
+    )
+    .into_bytes();
+    let record = hash(&bytes);
+    slot_record(record.clone(), bytes.clone()).map_err(|problem| SemPlanError::Record {
+        semaphore: name.to_owned(),
+        problem,
+    })?;
+    plan.set(
+        &slot_entry(name, job),
+        Some(slot.raw().oid()),
+        After::Write(record.clone()),
+    )?;
+    Ok((record, bytes))
+}
+
 /// Plan `sem release` against `state` at `now`: the job's slot, live or
 /// expired, is deleted when each given guard matches its own field (the
 /// record guard the slot's object ID, the acquisition guard its acquisition),

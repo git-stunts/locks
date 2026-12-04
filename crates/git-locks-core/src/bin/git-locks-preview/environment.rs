@@ -11,7 +11,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::FileTypeExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use git_locks_core::{Clock, ClockFault, SystemClock, SystemWaitClock, WaitClock};
@@ -171,9 +171,10 @@ pub(crate) fn wait_clock(environment: &Environment) -> Box<dyn WaitClock> {
     }
 }
 
-/// The monotonic clock of Git budgets, retry pauses and the wait's backstop:
-/// under the test clock, its whole seconds since the first reading (never
-/// earlier), so a test lets time pass by rewriting the file; otherwise the
+/// The monotonic clock of Git budgets, retry pauses, the wait's backstop and
+/// `with --renew`'s schedule: under the test clock, the whole seconds the
+/// file has moved forwards since the first reading, so a test lets time pass
+/// by rewriting the file and a backward step stops nothing; otherwise the
 /// process's monotonic clock.
 pub(crate) fn monotonic(environment: &Environment) -> Arc<dyn Clock> {
     match test_clock(environment) {
@@ -181,11 +182,80 @@ pub(crate) fn monotonic(environment: &Environment) -> Arc<dyn Clock> {
             let base = clock_file(file.as_os_str()).unwrap_or(0);
             Arc::new(FileClock {
                 file,
-                base,
+                read: Mutex::new(Elapsed {
+                    last: base,
+                    seconds: 0,
+                }),
                 started: Instant::now(),
             })
         }
         None => Arc::new(SystemClock),
+    }
+}
+
+/// How long the `with` supervisor waits between checks of a renewal that is
+/// not yet due, under the test clock: the test moves the file, which wakes
+/// nothing, so the supervisor reads it again this often.
+const TEST_CLOCK_POLL: Duration = Duration::from_millis(20);
+
+/// How the `with` supervisor waits for its next renewal cycle
+/// (git-stunts/locks#78).
+pub(crate) struct Pace {
+    /// The test clock file, under the test hooks.
+    file: Option<PathBuf>,
+}
+
+/// The pace of `environment`.
+pub(crate) fn pace(environment: &Environment) -> Pace {
+    Pace {
+        file: test_clock(environment),
+    }
+}
+
+impl Pace {
+    /// How long to wait for a cycle due in `remaining`: all of it on the
+    /// process's monotonic clock, or one poll under the test clock.
+    pub(crate) fn wait(&self, remaining: Duration) -> Duration {
+        match self.file {
+            Some(_) => remaining.min(TEST_CLOCK_POLL),
+            None => remaining,
+        }
+    }
+
+    /// Under the test clock, the file reading at which a cycle due at `next`
+    /// on `monotonic` falls due: the reading now plus the whole seconds left,
+    /// measured after the file is read, so a move of the file between the two
+    /// readings never yields a target later than the true one. `None` on the
+    /// process's monotonic clock, for an unreadable file, or when the cycle
+    /// is already due.
+    pub(crate) fn target(&self, monotonic: &dyn Clock, next: Instant) -> Option<u64> {
+        let now = clock_file(self.file.as_ref()?.as_os_str()).ok()?;
+        let remaining = next.saturating_duration_since(monotonic.now());
+        if remaining.is_zero() {
+            return None;
+        }
+        let mut seconds = remaining.as_secs();
+        if remaining.subsec_nanos() > 0 {
+            seconds = seconds.saturating_add(1);
+        }
+        Some(now.saturating_add(seconds))
+    }
+
+    /// Announce `target` on `<clock>.ready` when the test made it a FIFO, as
+    /// [`FileWaitClock`]'s pause announces its target. The write blocks until
+    /// the test reads it, so the test learns that the previous cycle has
+    /// ended, or that the wrapper has read a clock it stepped, before it
+    /// moves the clock again.
+    pub(crate) fn announce(&self, target: u64) {
+        let Some(file) = &self.file else {
+            return;
+        };
+        let mut ready = file.clone().into_os_string();
+        ready.push(".ready");
+        let fifo = std::fs::metadata(&ready).is_ok_and(|metadata| metadata.file_type().is_fifo());
+        if fifo && let Ok(mut pipe) = OpenOptions::new().write(true).open(&ready) {
+            let _ = writeln!(pipe, "{target}");
+        }
     }
 }
 
@@ -226,20 +296,38 @@ impl WaitClock for FileWaitClock {
     }
 }
 
-/// The test clock file read as a monotonic clock: whole seconds past its
-/// first reading, added to the instant of that reading. A clock moved
-/// backwards reads as the first reading; an unreadable clock reads as far in
-/// the future, so a budget measured on it ends at once.
+/// The test clock file read as a monotonic clock: the whole seconds of every
+/// forward move of the file since its first reading, added to the instant of
+/// that reading. A backward move adds nothing, and the next forward move
+/// counts from the reading after the step, so the clock never goes back and
+/// keeps running after a step back. An unreadable clock reads as far in the
+/// future, so a budget measured on it ends at once.
 struct FileClock {
     file: PathBuf,
-    base: u64,
+    read: Mutex<Elapsed>,
     started: Instant,
+}
+
+/// The last reading of a [`FileClock`] and the seconds it has counted.
+struct Elapsed {
+    last: u64,
+    seconds: u64,
 }
 
 impl Clock for FileClock {
     fn now(&self) -> Instant {
-        let seconds = clock_file(self.file.as_os_str())
-            .map_or(u64::from(u32::MAX), |now| now.saturating_sub(self.base));
+        let seconds = match clock_file(self.file.as_os_str()) {
+            Ok(now) => {
+                let mut read = self
+                    .read
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                read.seconds = read.seconds.saturating_add(now.saturating_sub(read.last));
+                read.last = now;
+                read.seconds
+            }
+            Err(_) => u64::from(u32::MAX),
+        };
         self.started
             .checked_add(Duration::from_secs(seconds))
             .unwrap_or(self.started)
@@ -291,7 +379,7 @@ pub(crate) fn store_home(environment: &Environment) -> Result<(), Decision> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Clocks, Environment, clocks};
+    use super::{Clocks, Environment, clocks, monotonic};
     use crate::decision::Reason;
 
     fn refusal(variables: &[(&str, &str)]) -> (Reason, String) {
@@ -356,5 +444,29 @@ mod tests {
             }
         );
         assert!(malformed.contains("one decimal epoch"), "{malformed}");
+    }
+
+    /// The monotonic clock under the test clock counts only forward moves:
+    /// a backward step stops nothing, and time runs on after it.
+    #[test]
+    fn the_test_monotonic_clock_never_goes_back_and_runs_on_after_a_step_back() {
+        let file = std::env::temp_dir().join(format!(
+            "git-locks-preview-monotonic-{}",
+            std::process::id()
+        ));
+        let path = file.to_str().unwrap().to_owned();
+        std::fs::write(&file, "1000000\n").unwrap();
+        let clock = monotonic(&Environment::fixed(&[
+            ("GIT_LOCKS_TEST_HOOKS", "1"),
+            ("GIT_LOCKS_CLOCK", &path),
+        ]));
+        let start = clock.now();
+        let mut elapsed = Vec::new();
+        for reading in ["1000003", "996400", "996401", "1000000"] {
+            std::fs::write(&file, format!("{reading}\n")).unwrap();
+            elapsed.push(clock.now().duration_since(start).as_secs());
+        }
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(elapsed, [3, 3, 4, 3_603]);
     }
 }
