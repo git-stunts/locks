@@ -259,6 +259,24 @@ fn every_bash_refusal_and_doctor_code_has_a_fixture() {
             "no fixture for {refusal}"
         );
     }
+    // The rows recording the known `doctor` bug are refused roots whose Rust
+    // diagnosis says why; the Bash `doctor` reports less there.
+    for relation in RELATIONS {
+        if let Some(doctor) = relation.doctor {
+            assert!(
+                relation.label.starts_with("bare sem/"),
+                "{}",
+                relation.label
+            );
+            assert!(relation.bash.is_some(), "{}", relation.label);
+            assert!(
+                doctor.iter().all(|code| relation.codes.contains(code)),
+                "{}",
+                relation.label
+            );
+            assert!(doctor.len() < relation.codes.len(), "{}", relation.label);
+        }
+    }
     let mut seen: Vec<&str> = RELATIONS
         .iter()
         .flat_map(|relation| relation.codes.iter().copied())
@@ -504,17 +522,30 @@ fn mutation_refuses_exactly_when_diagnosis_finds_more_than_parent_expired() {
 // ---------------------------------------------------------------- single sourcing
 
 /// The comparison operators and ordering methods an `expires` comparison uses.
-const COMPARISONS: [&str; 10] = [
+/// A comparison through a variable that does not name `expires` is out of
+/// reach of a text scan; such checks are reviewed against the module.
+const COMPARISONS: [&str; 21] = [
     " > ",
     " < ",
     ">=",
     "<=",
-    ".cmp(",
-    "partial_cmp",
-    ".max(",
-    ".min(",
-    ".clamp(",
+    "==",
+    "!=",
+    ".gt(",
+    ".lt(",
+    ".ge(",
+    ".le(",
+    ".eq(",
+    ".ne(",
+    "cmp(",
+    "max(",
+    "min(",
+    "clamp(",
     "checked_sub",
+    "saturating_sub",
+    "wrapping_sub",
+    "overflowing_sub",
+    "abs_diff",
 ];
 
 /// The statements of Rust source `text`, with line comments removed and
@@ -548,7 +579,32 @@ fn the_expiry_detector_finds_comparisons_spread_over_lines() {
         expires_comparisons("let x = rexp <= at && expires;").len(),
         1
     );
-    assert_eq!(expires_comparisons("a.expires().cmp(&now);").len(), 1);
+    for spelling in [
+        "a.expires().cmp(&now);",
+        "a.expires().partial_cmp(&now);",
+        "let live = expires == now;",
+        "let live = expires != now;",
+        "expires.gt(&now);",
+        "expires.lt(&now);",
+        "expires.ge(&now);",
+        "expires.le(&now);",
+        "expires.eq(&now);",
+        "expires.ne(&now);",
+        "u64::max(expires, now);",
+        "std::cmp::min(expires, now);",
+        "expires.clamp(now, now);",
+        "expires.checked_sub(now);",
+        "expires.saturating_sub(now);",
+        "expires.wrapping_sub(now);",
+        "expires.overflowing_sub(now);",
+        "expires.abs_diff(now);",
+    ] {
+        assert_eq!(expires_comparisons(spelling).len(), 1, "{spelling}");
+    }
+    assert!(
+        expires_comparisons("Some(expires) => expires,").is_empty(),
+        "a match arm is not a comparison"
+    );
     assert!(
         expires_comparisons("pub const fn expires(&self) -> u64 {").is_empty(),
         "a signature is not a comparison"
@@ -583,10 +639,10 @@ fn the_predicates_module_denies_printing_exit_and_panics() {
     let text = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/predicates.rs"))
         .expect("read predicates.rs");
     let attribute = text
-        .split_once("#![deny(")
+        .split_once("#![forbid(")
         .and_then(|(_, rest)| rest.split_once(")]"))
         .map(|(lints, _)| lints)
-        .expect("a module-level deny attribute");
+        .expect("a module-level forbid attribute, which no item-level allow can override");
     for lint in [
         "clippy::print_stdout",
         "clippy::print_stderr",
@@ -598,7 +654,8 @@ fn the_predicates_module_denies_printing_exit_and_panics() {
         "clippy::indexing_slicing",
         "clippy::string_slice",
         "clippy::unreachable",
+        "clippy::arithmetic_side_effects",
     ] {
-        assert!(attribute.contains(lint), "predicates.rs must deny {lint}");
+        assert!(attribute.contains(lint), "predicates.rs must forbid {lint}");
     }
 }

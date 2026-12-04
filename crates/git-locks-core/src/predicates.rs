@@ -4,8 +4,10 @@
 //! Liveness ([`is_live`]), path coverage ([`ancestors`], [`covers`]), family
 //! admissibility ([`holders_agree`], [`on_parent_cycle`], [`has_children`],
 //! [`family_admissible`]) and semaphore room ([`live_slot_count`],
-//! [`within_capacity`], [`has_room`]) live here and nowhere else in the crate;
-//! a crate test fails if an `expires` comparison appears in another module.
+//! [`within_capacity`], [`has_room`]) live here and nowhere else in the crate.
+//! A crate test fails if a statement in another module compares a value it
+//! names `expires`; it cannot see a comparison through a renamed variable, so
+//! new liveness checks are also reviewed against this module.
 //!
 //! [`validate_relations`] is the mutation mode: it stops at the first
 //! violation and returns it as a [`ReadError::Relation`], which maps to
@@ -22,9 +24,19 @@
 //! overlaps) and, within a phase, jobs, entries, semaphores and paths in byte
 //! order. The Bash reference visits records within its first phase in its
 //! associative array's hash order, so on a root with several violations the
-//! two may report different ones first. Both refuse the root.
+//! two may report different ones first. Both refuse the root. Diagnosis
+//! findings come in this evaluation order, not in the Bash `doctor`'s order
+//! (path index, overlaps, families, semaphores).
+//!
+//! A semaphore's metadata, generation and slots are read only from the exact
+//! entries `sem/<name>/meta`, `sem/<name>/gen` and `sem/<name>/slots/<job>`,
+//! as `validate_relations` reads them; a bare `sem/<name>` entry names the
+//! semaphore and supplies nothing. The Bash `doctor` reads a bare `sem/meta`
+//! or `sem/gen` as that semaphore's metadata or generation, so on such a
+//! root its codes differ from [`diagnose_relations`] (git-stunts/locks#213).
 
-#![deny(
+#![forbid(
+    clippy::arithmetic_side_effects,
     clippy::dbg_macro,
     clippy::exit,
     clippy::expect_used,
@@ -69,7 +81,9 @@ pub fn ancestors(path: &str) -> impl Iterator<Item = &str> {
 }
 
 /// Whether the lexical key `key` covers `path`: the same key, or a directory
-/// key (ending in `/`) that `path` lies under.
+/// key (ending in `/`) that `path` lies under. Unlike the Bash `covers`
+/// (`lib/030-time-refs-records.sh`), which asks whether a prefix lies strictly
+/// above a path, a key covers itself here.
 #[must_use]
 pub fn covers(key: &str, path: &str) -> bool {
     key == path || (key.ends_with('/') && path.starts_with(key))
@@ -122,6 +136,8 @@ pub enum FamilyFault {
 /// present, live and held by the same holder. Relationship validation applies
 /// the same predicates but accepts an existing child of an expired parent,
 /// because time passes without publication and sweep removes that family.
+/// A planner also needs [`on_parent_cycle`] for the chain the child would
+/// join and [`has_children`] before replacing a lock that is a parent.
 ///
 /// # Errors
 ///
@@ -297,6 +313,8 @@ impl Violation {
 
 impl fmt::Display for Violation {
     /// The Bash reference's `store_error` detail from `validate_relations`.
+    /// A diagnosis-only violation has no Bash detail; its text says the same
+    /// in that form.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::ParentMissing { job, parent } => write!(f, "job {job}: missing parent {parent}"),
@@ -373,13 +391,16 @@ impl<'a> Index<'a> {
         for entry in &state.entries {
             let name = String::from_utf8_lossy(&entry.name);
             if let Some(rest) = name.strip_prefix("sem/") {
-                let (semaphore, role) = rest.split_once('/').unwrap_or((rest, rest));
+                // A bare `sem/<name>` names the semaphore and supplies nothing.
+                let (semaphore, role) = rest.split_once('/').unwrap_or((rest, ""));
                 let semaphore = index.semaphores.entry(semaphore.to_owned()).or_default();
                 match &entry.record {
-                    Record::SemaphoreMeta(meta) => semaphore.meta = Some(meta),
-                    Record::Slot(slot) => semaphore.slots.push(slot),
+                    Record::SemaphoreMeta(meta) if role == "meta" => semaphore.meta = Some(meta),
+                    Record::Slot(slot) if role.starts_with("slots/") => {
+                        semaphore.slots.push(slot);
+                    }
                     Record::Opaque(_) if role == "gen" => semaphore.generation = true,
-                    Record::Lock(_) | Record::Opaque(_) => {}
+                    _ => {}
                 }
             } else if let Record::Lock(lock) = &entry.record {
                 if name.starts_with("jobs/") {
@@ -567,8 +588,10 @@ impl Index<'_> {
 
 /// The mutation mode: check every relationship between the records of
 /// `state` at `now`, as `validate_relations` does before a writer plans.
-/// `path_hash` returns the store's blob object ID for a path's bytes, the
-/// name of its `paths/` entry.
+/// `path_hash` must return, for a stored path, the lowercase hexadecimal
+/// object ID of a blob holding exactly the path's bytes in the store's hash
+/// format (`git hash-object --stdin`, as `path_ref` computes it): the name of
+/// the path's `paths/` entry. It is called once per listed path.
 ///
 /// # Errors
 ///

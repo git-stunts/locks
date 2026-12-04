@@ -495,7 +495,8 @@ fn tree_of(fixture: &Fixture, rows: &[(Vec<u8>, String)]) -> String {
 /// reference's `validate_relations` (through `list`) refuses it with the
 /// table's detail or accepts it, its `doctor` reports the table's codes, and
 /// the Rust mutation and diagnosis modes reach the same verdicts. Bash refuses
-/// a root exactly when its `doctor` reports a finding other than `parent-expired`.
+/// a root exactly when its `doctor` reports a finding other than
+/// `parent-expired`, except on the rows that record a known `doctor` bug.
 #[test]
 fn bash_and_both_rust_modes_agree_on_every_relationship_fixture() {
     for format in FORMATS {
@@ -539,12 +540,18 @@ fn bash_and_both_rust_modes_agree_on_every_relationship_fixture() {
                 ),
             }
             let doctor = doctor_codes(&fixture);
-            assert_eq!(doctor, relation.codes, "{label}: the Bash doctor");
             assert_eq!(
-                bash.is_some(),
-                doctor.iter().any(|code| code != "parent-expired"),
-                "{label}: the Bash writers and doctor disagree"
+                doctor,
+                relation.doctor.unwrap_or(relation.codes),
+                "{label}: the Bash doctor"
             );
+            if relation.doctor.is_none() {
+                assert_eq!(
+                    bash.is_some(),
+                    doctor.iter().any(|code| code != "parent-expired"),
+                    "{label}: the Bash writers and doctor disagree"
+                );
+            }
 
             let state = decode(&fixture.read().expect("read")).expect("decode");
             assert_eq!(

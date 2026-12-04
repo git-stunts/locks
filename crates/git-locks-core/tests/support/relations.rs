@@ -57,6 +57,12 @@ macro_rules! slot {
 /// A semaphore generation token; never decoded.
 const GEN: &str = "generation 1 1 1";
 
+/// Metadata for a semaphore named `meta`, stored at the bare entry `sem/meta`.
+const BARE_META: &str = "schema: git-locks-sem/1\nsemaphore: meta\ncapacity: 1\ncreated: 1";
+
+/// Metadata for a semaphore named `gen`, stored at `sem/gen/meta`.
+const BARE_GEN_META: &str = "schema: git-locks-sem/1\nsemaphore: gen\ncapacity: 1\ncreated: 1";
+
 const P: &str = lock!("p", "h", "2000000", "", "p.md");
 const C: &str = lock!("c", "h", "2000000", "parent: p\n", "c.md");
 const J: &str = lock!("j", "h", "2000000", "", "j.md");
@@ -72,15 +78,21 @@ pub struct Relation {
     /// The Bash reference's `store-read` detail from `validate_relations`, or
     /// `None` when it accepts the root.
     pub bash: Option<&'static str>,
-    /// The codes of the Bash `doctor` findings, sorted.
+    /// The codes of the Rust diagnosis, sorted; also the Bash `doctor`'s
+    /// unless `doctor` says otherwise.
     pub codes: &'static [&'static str],
+    /// The Bash `doctor` codes, sorted, where a known Bash reference bug makes
+    /// them differ from `codes`: `doctor` reads a bare `sem/meta` or `sem/gen`
+    /// as a semaphore's metadata or generation, and `validate_relations` does
+    /// not (git-stunts/locks#213).
+    pub doctor: Option<&'static [&'static str]>,
 }
 
 /// Each refusal of `validate_relations` at least once, the one finding only
 /// diagnosis reports, a healthy store, and three independent violations.
 pub const RELATIONS: &[Relation] = &[
     Relation {
-        label: "healthy: a family, an expired lock under a live prefix, a filled semaphore",
+        label: "healthy: a family, an expired lock under a live prefix, one job holding a prefix and a path under it, a filled semaphore",
         rows: &[
             ("jobs/p", P),
             ("paths/<h:p.md>", P),
@@ -97,6 +109,18 @@ pub const RELATIONS: &[Relation] = &[
             ("paths/<h:a>", lock!("file", "h", "2000000", "", "a")),
             ("jobs/dir", lock!("dir", "h", "2000000", "", "a/")),
             ("paths/<h:a/>", lock!("dir", "h", "2000000", "", "a/")),
+            (
+                "jobs/own",
+                lock!("own", "h", "2000000", "", "lib/\nlib/x.md"),
+            ),
+            (
+                "paths/<h:lib/>",
+                lock!("own", "h", "2000000", "", "lib/\nlib/x.md"),
+            ),
+            (
+                "paths/<h:lib/x.md>",
+                lock!("own", "h", "2000000", "", "lib/\nlib/x.md"),
+            ),
             ("sem/s/meta", meta!("2")),
             ("sem/s/gen", GEN),
             ("sem/s/slots/one", slot!("one", "2000000")),
@@ -105,12 +129,14 @@ pub const RELATIONS: &[Relation] = &[
         ],
         bash: None,
         codes: &[],
+        doctor: None,
     },
     Relation {
         label: "missing parent",
         rows: &[("jobs/c", C), ("paths/<h:c.md>", C)],
         bash: Some("job c: missing parent p"),
         codes: &["parent-missing"],
+        doctor: None,
     },
     Relation {
         label: "holder differs from the parent",
@@ -128,6 +154,7 @@ pub const RELATIONS: &[Relation] = &[
         ],
         bash: Some("job c: holder differs from parent p"),
         codes: &["parent-holder"],
+        doctor: None,
     },
     Relation {
         label: "parent cycle",
@@ -140,12 +167,14 @@ pub const RELATIONS: &[Relation] = &[
         ],
         bash: Some("job a: cycle through parent a"),
         codes: &["family-cycle"],
+        doctor: None,
     },
     Relation {
         label: "missing path index",
         rows: &[("jobs/j", J)],
         bash: Some("job j: missing or inconsistent path index for 'j.md'"),
         codes: &["path-ref-missing"],
+        doctor: None,
     },
     Relation {
         label: "inconsistent path index",
@@ -157,6 +186,7 @@ pub const RELATIONS: &[Relation] = &[
         ],
         bash: Some("job j: missing or inconsistent path index for 'j.md'"),
         codes: &["path-ref-elsewhere", "path-ref-stray"],
+        doctor: None,
     },
     Relation {
         label: "orphan path index",
@@ -167,12 +197,14 @@ pub const RELATIONS: &[Relation] = &[
         ],
         bash: Some("refs/locks/paths/<h:x.md>: orphan or stray path index"),
         codes: &["path-ref-orphan"],
+        doctor: None,
     },
     Relation {
         label: "stray path index",
         rows: &[("jobs/j", J), ("paths/<h:j.md>", J), ("paths/<h:x.md>", J)],
         bash: Some("refs/locks/paths/<h:x.md>: orphan or stray path index"),
         codes: &["path-ref-stray"],
+        doctor: None,
     },
     Relation {
         label: "live overlap between case-distinct jobs",
@@ -187,6 +219,7 @@ pub const RELATIONS: &[Relation] = &[
         ],
         bash: Some("job b: live path 'src/x.md' overlaps 'src/' owned by job B"),
         codes: &["path-overlap"],
+        doctor: None,
     },
     Relation {
         label: "live overlap of a prefix under a prefix",
@@ -198,18 +231,42 @@ pub const RELATIONS: &[Relation] = &[
         ],
         bash: Some("job b: live path 'src/x/' overlaps 'src/' owned by job a"),
         codes: &["path-overlap"],
+        doctor: None,
     },
     Relation {
         label: "missing semaphore metadata",
         rows: &[("sem/s/gen", GEN)],
         bash: Some("semaphore s: missing capacity metadata"),
         codes: &["sem-meta"],
+        doctor: None,
     },
     Relation {
         label: "missing semaphore generation",
         rows: &[("sem/s/meta", meta!("1"))],
         bash: Some("semaphore s: missing generation"),
         codes: &["sem-gen"],
+        doctor: None,
+    },
+    Relation {
+        label: "bare sem/meta beside sem/meta/gen: metadata only at sem/meta/meta",
+        rows: &[("sem/meta", BARE_META), ("sem/meta/gen", GEN)],
+        bash: Some("semaphore meta: missing capacity metadata"),
+        codes: &["sem-meta"],
+        doctor: Some(&[]),
+    },
+    Relation {
+        label: "bare sem/gen beside sem/gen/meta: a generation only at sem/gen/gen",
+        rows: &[("sem/gen", GEN), ("sem/gen/meta", BARE_GEN_META)],
+        bash: Some("semaphore gen: missing generation"),
+        codes: &["sem-gen"],
+        doctor: Some(&[]),
+    },
+    Relation {
+        label: "bare sem/meta alone names a semaphore with neither metadata nor generation",
+        rows: &[("sem/meta", BARE_META)],
+        bash: Some("semaphore meta: missing capacity metadata"),
+        codes: &["sem-gen", "sem-meta"],
+        doctor: Some(&["sem-gen"]),
     },
     Relation {
         label: "live slots over capacity",
@@ -221,6 +278,7 @@ pub const RELATIONS: &[Relation] = &[
         ],
         bash: Some("semaphore s: live slots exceed capacity"),
         codes: &["sem-capacity"],
+        doctor: None,
     },
     Relation {
         label: "a weighted slot over capacity",
@@ -234,6 +292,7 @@ pub const RELATIONS: &[Relation] = &[
         ],
         bash: Some("semaphore s: live slots exceed capacity"),
         codes: &["sem-capacity"],
+        doctor: None,
     },
     Relation {
         label: "a child of an expired parent: the one diagnosis-only finding",
@@ -245,6 +304,7 @@ pub const RELATIONS: &[Relation] = &[
         ],
         bash: None,
         codes: &["parent-expired"],
+        doctor: None,
     },
     Relation {
         label: "three independent violations",
@@ -256,6 +316,7 @@ pub const RELATIONS: &[Relation] = &[
         ],
         bash: Some("job c: missing parent p"),
         codes: &["parent-missing", "path-ref-orphan", "sem-gen"],
+        doctor: None,
     },
 ];
 
