@@ -57,7 +57,8 @@ pub enum Publication {
     /// input was invalid, the store refused a write, or the deadline passed
     /// before the transaction started. A `store-write` failure.
     Failed(String),
-    /// The transaction was killed at the caller's deadline, or talking to it
+    /// The transaction was killed at the caller's deadline or its budget
+    /// ([`GitCli::with_budget`]), or talking to it
     /// failed, after it started: the new root may or may not be published.
     /// The kill is `SIGKILL`, so a `refs/locks/state.lock` that `update-ref`
     /// held may remain, and later publications report [`Self::LockBusy`]

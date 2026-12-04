@@ -943,54 +943,10 @@ fn sem_acquire_waits_on_the_test_clock_until_its_deadline() {
         "{acquired}"
     );
     let root = fixture.root_oid();
-    let clock = fixture.root.join("clock");
-    let set_clock = |epoch: u64| {
-        let staged = fixture.root.join("clock.next");
-        fs::write(&staged, format!("{epoch}\n")).expect("write the clock");
-        fs::rename(&staged, &clock).expect("replace the clock");
-    };
-    set_clock(1000);
-    let ready = fixture.root.join("clock.ready");
-    let made = Command::new("mkfifo")
-        .arg(&ready)
-        .status()
-        .expect("run mkfifo");
-    assert!(made.success());
-    let child = Command::new(PREVIEW)
-        .env_clear()
-        .envs(base_environment())
-        .env("GIT_LOCKS_TEST_HOOKS", "1")
-        .env("GIT_LOCKS_CLOCK", &clock)
-        .env("GIT_LOCKS_STORE", fixture.store())
-        .args([
-            "sem", "acquire", "gpu", "--job", "b", "--holder", "h", "--wait", "5",
-        ])
-        .current_dir(fixture.subject())
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("start the waiter");
-    let (events, next) = std::sync::mpsc::channel();
-    let reader = events.clone();
-    let fifo = ready.clone();
-    std::thread::spawn(move || {
-        if let Ok(line) = fs::read_to_string(&fifo) {
-            let _ = reader.send(Next::Ready(line));
-        }
-    });
-    std::thread::spawn(move || {
-        let _ = events.send(Next::Exit(child.wait_with_output().expect("wait")));
-    });
-    match next.recv().expect("an event") {
-        Next::Ready(line) => assert_eq!(line, "1001\n"),
-        Next::Exit(output) => panic!("the waiter exited before waiting: {output:?}"),
-    }
-    set_clock(1006);
-    let output = match next.recv().expect("an event") {
-        Next::Exit(output) => output,
-        Next::Ready(line) => panic!("the waiter waited again past its deadline: {line}"),
-    };
+    let waiter = Waiter::start(&fixture, 1000, "b", "5");
+    waiter.paused_to(1001);
+    waiter.set_clock(1006);
+    let output = waiter.exit();
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     assert!(output.stdout.is_empty(), "{output:?}");
     assert_eq!(
@@ -998,4 +954,113 @@ fn sem_acquire_waits_on_the_test_clock_until_its_deadline() {
         "{\"event\":\"refused\",\"reason\":\"capacity\",\"semaphore\":\"gpu\",\"capacity\":1,\"live\":1}\n"
     );
     assert_eq!(fixture.root_oid(), root);
+}
+
+/// `sem acquire --wait` (git-stunts/locks#14): a slot that expires while a
+/// waiter pauses frees its capacity, and the waiter's next pass, on fresh
+/// lease time, evicts it and acquires. Synchronized on the FIFO and process
+/// exit only.
+#[test]
+fn sem_acquire_takes_a_slot_freed_by_expiry_during_the_wait() {
+    let fixture = Fixture::new();
+    fixture.reference(&["sem", "create", "gpu", "--capacity", "1"], NOW);
+    fixture.ok(
+        Program::Preview,
+        &[
+            "sem", "acquire", "gpu", "--job", "a", "--holder", "h", "--ttl", "3",
+        ],
+        1000,
+    );
+    let waiter = Waiter::start(&fixture, 1000, "b", "5");
+    waiter.paused_to(1001);
+    // Slot a expires at 1003, inside the deadline 1005.
+    waiter.set_clock(1003);
+    let output = waiter.exit();
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.starts_with("{\"event\":\"acquired\",\"semaphore\":\"gpu\",\"job\":\"b\""),
+        "{stdout}"
+    );
+    // At 1000, a still-present slot of a would be live and shown.
+    let show = fixture.reference(&["sem", "show", "gpu"], 1000);
+    assert!(!show.contains("\"job\":\"a\""), "{show}");
+    assert!(show.contains("\"job\":\"b\""), "{show}");
+}
+
+/// Replace `<root>/clock` with `epoch` in one rename.
+fn set_clock(fixture: &Fixture, epoch: u64) {
+    let staged = fixture.root.join("clock.next");
+    fs::write(&staged, format!("{epoch}\n")).expect("write the clock");
+    fs::rename(&staged, fixture.root.join("clock")).expect("replace the clock");
+}
+
+/// A preview `sem acquire --wait` on `<root>/clock`, whose pauses are read
+/// from `<root>/clock.ready` for as long as it runs.
+struct Waiter<'f> {
+    fixture: &'f Fixture,
+    next: std::sync::mpsc::Receiver<Next>,
+}
+
+impl<'f> Waiter<'f> {
+    fn start(fixture: &'f Fixture, epoch: u64, job: &str, wait: &str) -> Self {
+        set_clock(fixture, epoch);
+        let ready = fixture.root.join("clock.ready");
+        let made = Command::new("mkfifo")
+            .arg(&ready)
+            .status()
+            .expect("run mkfifo");
+        assert!(made.success());
+        let child = Command::new(PREVIEW)
+            .env_clear()
+            .envs(base_environment())
+            .env("GIT_LOCKS_TEST_HOOKS", "1")
+            .env("GIT_LOCKS_CLOCK", fixture.root.join("clock"))
+            .env("GIT_LOCKS_STORE", fixture.store())
+            .args([
+                "sem", "acquire", "gpu", "--job", job, "--holder", "h", "--wait", wait,
+            ])
+            .current_dir(fixture.subject())
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("start the waiter");
+        let (events, next) = std::sync::mpsc::channel();
+        let reader = events.clone();
+        // Every announcement is read, so a pause the test did not expect
+        // arrives as an event instead of blocking the waiter.
+        std::thread::spawn(move || {
+            while let Ok(line) = fs::read_to_string(&ready) {
+                if reader.send(Next::Ready(line)).is_err() {
+                    break;
+                }
+            }
+        });
+        std::thread::spawn(move || {
+            let _ = events.send(Next::Exit(child.wait_with_output().expect("wait")));
+        });
+        Self { fixture, next }
+    }
+
+    fn set_clock(&self, epoch: u64) {
+        set_clock(self.fixture, epoch);
+    }
+
+    /// The waiter's next event must be a pause to `target`.
+    fn paused_to(&self, target: u64) {
+        match self.next.recv().expect("an event") {
+            Next::Ready(line) => assert_eq!(line, format!("{target}\n")),
+            Next::Exit(output) => panic!("the waiter exited before waiting: {output:?}"),
+        }
+    }
+
+    /// The waiter's next event must be its exit.
+    fn exit(self) -> Output {
+        match self.next.recv().expect("an event") {
+            Next::Exit(output) => output,
+            Next::Ready(line) => panic!("the waiter paused again: {line}"),
+        }
+    }
 }

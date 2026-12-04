@@ -13,7 +13,9 @@
 //! `sem acquire` reads the root once before admission, as `main` does, then
 //! runs its passes through the crate's one acquire-and-wait loop
 //! ([`acquire_and_wait`], git-stunts/locks#14) under the `--wait` deadline,
-//! with the 10-second budget on every Git call of a publication.
+//! with the 10-second budget on every Git call the backend makes to publish.
+//! The snapshot read and the planner's hashing of new record bytes are not
+//! yet bounded, as in the reference.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -83,8 +85,8 @@ fn failure(error: CommitError<Decision>) -> Decision {
 /// `sem acquire [--wait N]`: one read before admission, as `main` takes
 /// one for every command but `with`, then the passes of the crate's one
 /// acquire-and-wait loop, `acquire_and_wait`, as the reference's
-/// `sem_acquire_with_wait` does. Every Git call of a
-/// publication has the 10-second budget; a slot committed by a publication
+/// `sem_acquire_with_wait` does. Every Git call the backend makes to
+/// publish has the 10-second budget; a slot committed by a publication
 /// killed at its budget stays until its TTL, as in the reference.
 fn acquire(store: &Store, source: &Traced<'_>, writer: &mut Writer<'_>, wait: u64) -> Decision {
     let environment = writer.environment;
@@ -122,9 +124,11 @@ fn acquire(store: &Store, source: &Traced<'_>, writer: &mut Writer<'_>, wait: u6
             Err(CommitError::Transaction(detail)) => {
                 PassEnd::Refused(failure(CommitError::Transaction(detail)))
             }
+            // Unreachable: only a pass after the first is stopped, and the
+            // wait loop then reports the refusal of the pass before it.
             Err(CommitError::Plan(Stopped::Deadline)) => PassEnd::Failed(Decision::error(
                 Reason::Failed,
-                "the admission deadline stopped the first pass",
+                "the admission deadline stopped a replan",
             )),
             Err(CommitError::Plan(Stopped::Writer(decision))) => PassEnd::Failed(decision),
             Err(CommitError::Read(error)) => PassEnd::Failed(failure(CommitError::Read(error))),

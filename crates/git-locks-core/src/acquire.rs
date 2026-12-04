@@ -13,7 +13,9 @@
 //! no deadline: at most 200 attempts, as `with_cleanup` makes them.
 //!
 //! Every Git call of the backend should carry the 10-second budget
-//! ([`crate::GitCli::with_budget`], [`crate::GIT_BUDGET`]). A publication
+//! ([`crate::GitCli::with_budget`], [`crate::GIT_BUDGET`]); the snapshot read
+//! and the planner's hashing through the [`crate::Source`] are not yet
+//! bounded. A publication
 //! killed at its budget, or whose Git process could not be talked to, may
 //! have committed; [`AdmitError::Write`] says so in `uncertain`, and the
 //! caller then releases by the request's [`crate::Claimant`] instead of
@@ -101,8 +103,9 @@ pub enum AdmitError {
     /// Every release attempt lost its root comparison; Git's words from the
     /// last. Only [`release`] reports it.
     Transaction(String),
-    /// The deadline stopped a replan before any pass was refused; the wait
-    /// loop never reports it, because its first pass is never stopped.
+    /// The deadline stopped a replan. Unreachable through [`admit`]: only a
+    /// pass after the first can be stopped, and the wait loop then reports
+    /// the refusal of the pass before it.
     Stopped,
 }
 
