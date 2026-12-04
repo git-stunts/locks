@@ -156,7 +156,7 @@ root while conditionally deleting every observed legacy ref in one transaction.
 New readers reject a mixture of old refs and a root during publication. Retrying
 migration on an already migrated healthy store returns the same root.
 
-Records written by 0.3.0 and earlier have no `acquisition`, and migration refuses them with `invalid acquisition`. Remove them in the repair step above with a 0.3.1 to 0.7.x client: for a lock record, `git locks sweep` once it has expired, or `git locks release --job <job>` once its holder confirms the job is finished; for a semaphore slot record, `git locks sem release <name> --job <job>`. Do not delete refs by hand. A root alongside legacy refs is refused by every command, including `migrate`, and offline repair does not fix it; see the [offline recovery decision](decisions/offline-recovery.md), which also covers restoring the backup.
+Records written by 0.3.0 and earlier have no `acquisition`, and migration refuses them with `invalid acquisition`. Remove them in the repair step above with a 0.3.1 to 0.7.x client: for a lock record, `git locks sweep` once it has expired, or `git locks release --job <job>` once its holder confirms the job is finished; for a semaphore slot record, `git locks sem release <name> --job <job>` once the slot has expired or its holder confirms it is finished. Do not delete refs by hand. A root alongside legacy refs is refused by every command, including `migrate`, and offline repair does not fix it; see the [offline recovery decision](decisions/offline-recovery.md), which also covers restoring the backup.
 
 Normal commands never silently import legacy state. Clients from 0.3.0 through
 0.7.x expect blobs at refs and reject the new tree root, but an already running
