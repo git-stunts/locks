@@ -1,7 +1,7 @@
 ---
 schema: "git-locks-decision/1"
 id: "acquisition-identifiers"
-status: "proposed"
+status: "accepted"
 task: "GL-006"
 issue: "https://github.com/git-stunts/locks/issues/74"
 created: "2026-10-05"
@@ -9,19 +9,19 @@ baseline_commit: "6735e52007ab86a37feda8b43b1d43742fdb5f94"
 decision_issue: "https://github.com/git-stunts/locks/issues/143"
 reviewed: "2026-12-03"
 review_commit: "15d5aa9ef072fc8986902d9f9931fc8fd3e6da53"
-decided_by: "pending: James Ross"
-decided: "pending"
+decided_by: "James Ross"
+decided: "on merge"
 ---
 
 # Acquisition identifiers
 
 ## Status
 
-Proposed and reviewed; awaiting the owner's decision. James Ross decides, because the contract fixes a public identifier guarantee. Until he records `accepted` or `rejected` here, with his name and the date, the contract is not accepted, and git-stunts/locks#74 and git-stunts/locks#73 stay blocked on it.
+Accepted by James Ross on merge of the pull request that sets this status (git-stunts/locks#143). He decides because the contract fixes a public identifier guarantee, and only he merges decision records, so the merge is the acceptance and its date is the decision date. Until that merge the record on `main` is the earlier proposal, and git-stunts/locks#74 and git-stunts/locks#73 stay blocked on it.
 
-The review for git-stunts/locks#143 recommends accepting the opaque, exact-byte contract. Every row of the required-behavior table now cites a passing test, current CLI behavior already matches the contract, and weighted semaphore admission in 0.9.0 changes none of its rules. Accepting it changes no runtime behavior. Rejecting it would need a replacement grammar, a stored-identity migration, and an issue that owns the migration.
+The review for git-stunts/locks#143 recommended accepting the opaque, exact-byte contract. Every row of the required-behavior table cites a passing test, current CLI behavior already matches the contract, and weighted semaphore admission in 0.9.0 changes none of its rules. Accepting it changes no runtime behavior. Rejecting it would have needed a replacement grammar, a stored-identity migration, and an issue that owns the migration.
 
-## Proposed decision
+## Decision
 
 Keep acquisition identifiers opaque. The byte rule is exact: an identifier is nonempty, valid UTF-8, and one line, so it contains no carriage return (U+000D), line feed (U+000A), or NUL (U+0000). Two identifiers are equal only when their bytes are equal; readers compare the complete identifier byte for byte, without Unicode normalization. Do not require the current generator's numeric pattern.
 
@@ -29,7 +29,7 @@ An acquisition identifies one reservation lifetime. A record object ID identifie
 
 A release whose acquisition guard is well formed but matches nothing reports `nothing` with reason `superseded` and exits 0. It is a stale guard, not a malformed one.
 
-This proposal does not complete issue #74 or GL-007.
+This decision does not complete issue #74 or GL-007.
 
 ## Why
 
@@ -70,7 +70,7 @@ A weighted slot stores its weight in a separate `count` field. The weight is not
 | --- | --- |
 | Require the current numeric generator pattern | Couples readers to one implementation and rejects previously accepted identities without a migration plan. Reject this option. |
 | Introduce a versioned identifier grammar | Can support future semantics, but requires a format decision, compatibility rules, and migration evidence. Defer this option. |
-| Keep opaque identifiers with explicit text validation | Matches current readers and migration. Select this option, subject to review. |
+| Keep opaque identifiers with explicit text validation | Matches current readers and migration. Selected. |
 
 ## Evidence and limits
 
