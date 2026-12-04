@@ -16,12 +16,15 @@
 //! [`view_sem`] do the same for semaphores, admitting several semaphores
 //! together or not at all. Its lifecycle planners ([`plan_extend`],
 //! [`plan_release`], [`plan_sweep`]) renew a lease, release jobs with their
-//! descendants, and sweep every expired family the same way. It does not
-//! convert plans into edits. Nothing in
-//! `bin/git-locks` calls it.
+//! descendants, and sweep every expired family the same way. Its one
+//! publication retry loop ([`commit`]) reads a
+//! root, checks its invariants, asks a writer's [`Planner`] for a plan, and
+//! publishes it over that root, replanning a lost race a bounded number of
+//! times. Nothing in `bin/git-locks` calls it.
 
 mod batch;
 mod claim;
+mod commit;
 mod decode;
 mod git;
 mod lifecycle;
@@ -39,6 +42,7 @@ pub use claim::{
     ClaimRequest, Decision, Grant, ParentDetail, PlanError, Planned, Refusal, plan_batch,
     plan_claim,
 };
+pub use commit::{CommitError, Committed, Gate, Pass, Planner, Source, commit};
 pub use decode::{
     Acquisition, LOCK_SCHEMA, LockRecord, RawRecord, Record, RecordClass, RecordError,
     RecordProblem, SEMAPHORE_SCHEMA, SLOT_COUNT_MAX, SLOT_SCHEMA, SemaphoreMeta, SlotRecord, State,
@@ -65,6 +69,7 @@ pub use semaphore::{
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fmt;
+use std::os::unix::ffi::OsStringExt;
 use std::path::PathBuf;
 
 /// The one ref that holds a store's state authority.
@@ -191,5 +196,101 @@ impl Store {
     /// or Git itself prevents a complete read.
     pub fn read_state(&self) -> Result<Snapshot, ReadError> {
         read::read_state(&git::Runner::new(&self.git_dir, &self.environment))
+    }
+
+    /// The object ID of a blob holding exactly `bytes` in the store's object
+    /// format, without writing it, as `path_ref` asks `git hash-object
+    /// --stdin` for a path's.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ReadError::Operational`] when Git cannot hash the bytes or
+    /// prints something other than one object ID.
+    pub fn hash(&self, bytes: &[u8]) -> Result<String, ReadError> {
+        let runner = git::Runner::new(&self.git_dir, &self.environment);
+        let output = runner
+            .run_with_input(&["hash-object", "--stdin"], bytes.to_vec())
+            .map_err(|error| {
+                ReadError::Operational(format!("could not hash an object: {error}"))
+            })?;
+        let said = String::from_utf8_lossy(&output.stdout)
+            .trim_end()
+            .to_owned();
+        if !output.status.success() {
+            let error = String::from_utf8_lossy(&output.stderr);
+            return Err(ReadError::Operational(format!(
+                "could not hash an object: {}",
+                error.trim_end()
+            )));
+        }
+        if !batch::valid_oid(&said) {
+            return Err(ReadError::Operational(format!(
+                "hash-object returned an invalid object id: {said}"
+            )));
+        }
+        Ok(said)
+    }
+
+    /// The object IDs of blobs holding exactly each of `paths`, in order, from
+    /// one Git process, as `hash_paths` (`lib/035-path-hashes.sh`) computes
+    /// them: each path becomes a file in a private directory under the store
+    /// environment's `TMPDIR`, and `hash-object --no-filters --stdin-paths`
+    /// hashes them all. An empty list runs nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ReadError::Operational`] when the private directory or an
+    /// input file cannot be written, or Git fails or prints anything but one
+    /// object ID per path.
+    pub fn hash_paths(&self, paths: &[&str]) -> Result<Vec<String>, ReadError> {
+        if paths.is_empty() {
+            return Ok(Vec::new());
+        }
+        let fail = |detail: String| ReadError::Operational(detail);
+        let parent = publish::temp_dir(self);
+        let scratch =
+            publish::PrivateIndex::named(&parent, "git-locks-hashes").map_err(|error| {
+                fail(format!(
+                    "cannot create temporary path-hashing storage: {error}"
+                ))
+            })?;
+        let mut list = Vec::new();
+        for (number, path) in paths.iter().enumerate() {
+            let file = scratch.0.join(number.to_string());
+            std::fs::write(&file, path.as_bytes())
+                .map_err(|_| fail("cannot write temporary path-hashing input".to_owned()))?;
+            let name = file.into_os_string().into_vec();
+            if name.contains(&b'\n') {
+                return Err(fail(
+                    "temporary path-hashing storage has a newline in its path".to_owned(),
+                ));
+            }
+            list.extend_from_slice(&name);
+            list.push(b'\n');
+        }
+        let runner = git::Runner::new(&self.git_dir, &self.environment);
+        let output = runner
+            .run_with_input(&["hash-object", "--no-filters", "--stdin-paths"], list)
+            .map_err(|error| fail(format!("cannot run git hash-object: {error}")))?;
+        if !output.status.success() {
+            return Err(fail(format!(
+                "hash-object exited {}: {}",
+                output.status.code().unwrap_or(-1),
+                String::from_utf8_lossy(&output.stderr).trim_end()
+            )));
+        }
+        let text = String::from_utf8_lossy(&output.stdout);
+        let hashes: Vec<String> = text.lines().map(str::to_owned).collect();
+        if let Some(bad) = hashes.iter().find(|oid| !batch::valid_oid(oid)) {
+            return Err(fail(format!("hash-object line does not parse: {bad}")));
+        }
+        if hashes.len() != paths.len() {
+            return Err(fail(format!(
+                "hash-object returned {} hashes for {} paths",
+                hashes.len(),
+                paths.len()
+            )));
+        }
+        Ok(hashes)
     }
 }
