@@ -46,6 +46,7 @@ main() {
       else
         case "${a}" in
           --job | --holder | --ttl | --wait | --parent | --sem | --note | --existing-store) with_option="${a}" ;;
+          *) ;;
         esac
       fi
     fi
