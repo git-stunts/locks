@@ -5,6 +5,7 @@ Python 3, and Git; Node and the test dependencies live in the toolchain image.
 
 ```sh
 make test
+make check-fast
 make lint
 python3 scripts/docker-run.py python3 test/capacity.py
 python3 scripts/docker-run.py bash test/unicode-missing-locale.sh
@@ -19,6 +20,56 @@ on the host does not bypass the adapter. Production `bin/git-locks` has no
 Docker or Node dependency.
 
 On a pull request whose changed files all lie under `crates/` or `docs/`, or are `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml` or a top-level Markdown file, CI skips the `bash-compatibility`, `git-compatibility` and `unicode-without-en-us` jobs, which exercise only `bin/git-locks` and `lib/`. `lint-and-test` and `rust-core` always run, and a push to `main` runs every job.
+
+## Test tiers
+
+Validation runs as two tiers, both inside the guarded Docker worker.
+
+- The complete tier is `make test` (`make test-container` in the worker): every suite of every `test-shard-N` target. CI runs it as the `suite` jobs, and the required check `lint-and-test` passes only when the Docker lint and every shard pass. It is the only merge gate.
+- The fast tier is `make check-fast` (`make check-fast-container` in the worker), run by the `pre-push` hook. It runs the suites listed in the `Makefile`'s `FAST_TIER` through `scripts/test-tier.py`, which prints one `SKIP <suite> (complete tier only)` line for each complete-tier suite it omits, then one `PASS <suite> <seconds> s` or `FAIL <suite> <seconds> s` line per suite, then a total. It runs every listed suite even after a failure, and exits 1 if any failed. No CI job runs it, so a fast-tier pass never satisfies the merge gate.
+
+`FAST_TIER` holds suites of the complete tier only, chosen to finish, with the worker's start-up, within 120 seconds of wall time. `test/test-shards.py`, run by `make lint-container`, fails when a `FAST_TIER` suite is not in the complete tier or is listed twice, when `check-fast` or `check-fast-container` does not run exactly `FAST_TIER` through the runner and the guarded worker, when the `pre-push` hook does not run `make check-fast`, or when the workflow mentions the fast tier; with the shard checks below, a `test/*.py` or `test/*.sh` file in neither tier fails it too. It also fails when a `.py` or `.sh` file under `test/` or `scripts/` (outside `scripts/vendor/`) is executable without starting with `#!`, or starts with `#!` without being executable.
+
+A new suite always goes into a shard. Add it to `FAST_TIER` as well only if the fast tier, measured again, stays within 120 seconds. Cargo format, lint and tests (git-stunts/locks#73) and the cross-implementation parity matrix (git-stunts/locks#153) join the complete tier as CI jobs that the merge requires, in the Rust toolchain container or the guarded runner with its one capped `CARGO_TARGET_DIR`; they never join the fast tier, and they never fall back to host tools.
+
+### Fast tier measurement
+
+Recorded 2026-12-04 from the maintainer workstation, with the Docker daemon on the maintainer's `mac-node` host (Apple silicon, 18 CPUs) reached over SSH, through `scripts/docker-run.py` with `GIT_LOCKS_DOCKER_SLOT=1`. The worker had its standard limits, two CPUs and 2 GiB of memory including swap, and ran the toolchain image `sha256:e0afd87227692b22ba52532ffd07bb838e69af01a98477ecc61053c9fbdbcf84` built from this `scripts/docker/Dockerfile`. `make check-fast` took 67.7 seconds of wall time from the host, of which the suites took 49.5 seconds and the worker's start-up, input copy and receipt export the rest.
+
+| Suite | Seconds |
+| --- | --- |
+| `test/docker-boundary.py` | 1.3 |
+| `test/docker-resources.py` | 0.4 |
+| `test/docker-slots.py` | 0.0 |
+| `test/acquisition-identity.py` | 4.2 |
+| `test/state-coherence.py` | 1.4 |
+| `test/root-refs.py` | 1.5 |
+| `test/test-hooks.py` | 0.6 |
+| `test/store-hooks.py` | 1.8 |
+| `test/store-selection.py` | 1.7 |
+| `test/store-home.py` | 4.0 |
+| `test/planning-graph.py` | 0.8 |
+| `test/doctor-findings.py` | 1.1 |
+| `test/doctor-operational.py` | 0.8 |
+| `test/renewal.py` | 0.8 |
+| `test/sem-acquire-guards.py` | 1.2 |
+| `test/evidence-verifier.py` | 1.5 |
+| `test/nul-streams.py` | 3.9 |
+| `test/help-synopses.py` | 0.2 |
+| `test/build-help.py` | 0.1 |
+| `test/git-floor-docs.py` | 0.0 |
+| `test/sem-verb-options.py` | 3.0 |
+| `test/unicode-locale.sh` | 0.2 |
+| `test/unicode-locale-calibration.sh` | 0.3 |
+| `test/root-cas-calibration.py` | 2.6 |
+| `test/store-failures.py` | 4.1 |
+| `test/store-bootstrap.py` | 3.1 |
+| `test/store-environment.py` | 4.8 |
+| `test/release-guards.py` | 3.9 |
+
+The complete tier, timed suite by suite the same day in one worker (`scripts/test-tier.py` with every suite), took 346.5 seconds. The suites the fast tier omits took: `test/output-contract.py` 79.5, `test/test.sh` 71.8, `test/test-clock.py` 25.8, `test/store-recovery.py` 21.0, `test/wrapper-lifecycle.py` 19.8, `test/capacity.py` 13.1, `test/store-maintenance.py` 10.5, `test/store-integrity.py` 8.3, `test/input-contract.py` 8.3, `test/time-arithmetic.py` 7.7, `test/literal-paths.sh` 7.3, `test/directory-token-churn.sh` 7.3, `test/observation/study.py` 7.1, `test/utf8-json.py` 6.9 and `scripts/roadmap.py --check` 0.0 (the `pre-push` hook runs it on the host instead).
+
+Shortfall: `test/test.sh`, the core CLI suite, does not fit. It alone takes 72 to 80 seconds, which with the worker's start-up of 18 to 45 seconds leaves no room under 120 seconds for the safety suites above, so it runs in the complete tier only until it is split into files the fast tier can hold.
 
 ## CI shards
 
