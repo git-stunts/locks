@@ -2,7 +2,7 @@
 
 STORE=''
 STORE_SOURCE=''  # the selector that chose STORE: env, config or default
-STORE_SELF=false # true exactly when STORE is the subject's common Git directory
+STORE_SELF=false # true when STORE is the same text as the subject's common Git directory
 STORE_INDEX=''   # only state_tree may select the private index used by store Git
 
 store_git() ( # isolate store plumbing; subject discovery and wrapped commands keep the caller's environment

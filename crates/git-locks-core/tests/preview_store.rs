@@ -21,16 +21,25 @@ enum Program {
     Reference,
 }
 
-/// A fresh, empty, physical (symlink-free) directory. The same `slot` always
-/// names the same path, so a fixture rebuilt there has the same absolute paths.
-fn root(slot: &str) -> PathBuf {
+/// A fresh, empty, physical (symlink-free) directory, removed when dropped,
+/// including when an assertion fails. The same `slot` always names the same
+/// path, so a fixture rebuilt there has the same absolute paths.
+struct Root(PathBuf);
+
+impl Drop for Root {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn root(slot: &str) -> Root {
     let base = fs::canonicalize(std::env::temp_dir()).expect("resolve the temporary directory");
     let path = base.join(format!("git-locks-store-{}-{slot}", std::process::id()));
     if path.exists() {
         fs::remove_dir_all(&path).expect("clear the fixture root");
     }
     fs::create_dir(&path).expect("create the fixture root");
-    path
+    Root(path)
 }
 
 /// Every path below `path`, `path` included, without following symbolic links.
@@ -223,12 +232,13 @@ fn check(name: &str, program: Program, output: &Output, expect: &Expect) {
 
 /// Build the case twice at the same paths, once per implementation; both must
 /// meet the expectation with identical lines and leave identical files. Then
-/// the preview runs again on what the reference left. Returns the root.
-fn compare(slot: &str, build: &dyn Fn(&Path) -> Setup) -> PathBuf {
+/// the preview runs again on what the reference left. Prints the table row.
+fn compare(slot: &str, build: &dyn Fn(&Path) -> Setup) {
     let mut seen = Vec::new();
     let mut root_path = PathBuf::new();
     for program in [Program::Preview, Program::Reference] {
-        root_path = root(slot);
+        let fixture = root(slot);
+        root_path.clone_from(&fixture.0);
         let setup = build(&root_path);
         let output = store(program, &setup.cwd, &setup.environment);
         check(slot, program, &output, &setup.expect);
@@ -274,7 +284,6 @@ fn compare(slot: &str, build: &dyn Fn(&Path) -> Setup) -> PathBuf {
         shown(&preview.0),
         shown(&preview.1)
     );
-    root_path
 }
 
 fn ok(path: PathBuf, source: &'static str, is_self: bool) -> Expect {
@@ -283,6 +292,54 @@ fn ok(path: PathBuf, source: &'static str, is_self: bool) -> Expect {
         source,
         is_self,
     }
+}
+
+/// The absolute path of `program` on this process's `PATH`.
+fn which(program: &str) -> PathBuf {
+    std::env::split_paths(&std::env::var_os("PATH").expect("PATH"))
+        .map(|directory| directory.join(program))
+        .find(|candidate| candidate.is_file())
+        .unwrap_or_else(|| panic!("{program} is not on PATH"))
+}
+
+/// `variables` plus a caller locale other than `C` (`C.UTF-8`, which the
+/// image has, so Bash prints no `setlocale` warning) with `LANGUAGE=de`, and
+/// `git` and `mkdir` shims under `root/shim` that answer in German, as
+/// gettext would with translations installed, unless the caller forced
+/// `LC_ALL=C` as `bin/git-locks` does.
+fn translated(
+    root: &Path,
+    variables: &[(&'static str, OsString)],
+) -> Vec<(&'static str, OsString)> {
+    let shim = root.join("shim");
+    fs::create_dir(&shim).expect("shim directory");
+    let scripts = [
+        (
+            "git",
+            "#!/bin/sh\nif [ \"${LC_ALL-}\" != C ]; then\n  case \" $* \" in *' --git-common-dir '*)\n    echo 'fatal: kein Git-Repository (oder irgendeines der Elternverzeichnisse): .git' >&2\n    exit 128 ;;\n  esac\nfi\nexec \"$REAL_GIT\" \"$@\"\n",
+        ),
+        (
+            "mkdir",
+            "#!/bin/sh\nif [ \"${LC_ALL-}\" != C ]; then\n  \"$REAL_MKDIR\" \"$@\" 2>/dev/null && exit 0\n  echo 'mkdir: Verzeichnis kann nicht angelegt werden' >&2\n  exit 1\nfi\nexec \"$REAL_MKDIR\" \"$@\"\n",
+        ),
+    ];
+    for (name, script) in scripts {
+        let path = shim.join(name);
+        fs::write(&path, script).expect("shim");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod shim");
+    }
+    let mut path = shim.into_os_string();
+    path.push(":");
+    path.push(std::env::var_os("PATH").expect("PATH"));
+    let mut out = vec![
+        ("PATH", path),
+        ("LC_ALL", "C.UTF-8".into()),
+        ("LANGUAGE", "de".into()),
+        ("REAL_GIT", os(which("git"))),
+        ("REAL_MKDIR", os(which("mkdir"))),
+    ];
+    out.extend_from_slice(variables);
+    out
 }
 
 /// A linked worktree of `subject` at `root/linked`.
@@ -718,7 +775,10 @@ fn selectors_match_the_reference() {
             }),
         ),
         (
-            "unwritable-parent",
+            // A parent that cannot be created: mkdir -p fails. The worker runs
+            // as root, so a mode-based unwritable parent is not testable here;
+            // test/store-bootstrap.py covers it once claim is ported.
+            "parent-is-a-file",
             Box::new(|root| {
                 let subject = repository(root);
                 let blocker = root.join("blocker");
@@ -728,6 +788,59 @@ fn selectors_match_the_reference() {
                     &[("GIT_LOCKS_STORE", os(blocker.join("store.git")))],
                     Expect::Error("store-write"),
                 )
+            }),
+        ),
+        (
+            "translated-locale-outside",
+            Box::new(|root| {
+                let cwd = root.join("outside");
+                fs::create_dir(&cwd).expect("outside");
+                let expected = root
+                    .join("home/.git-stunts")
+                    .join(format!("locks{}", cwd.display()));
+                Setup::new(
+                    cwd,
+                    &translated(root, &[("HOME", os(root.join("home")))]),
+                    ok(expected, "default", false),
+                )
+            }),
+        ),
+        (
+            "translated-locale-parent-is-a-file",
+            Box::new(|root| {
+                let subject = repository(root);
+                let blocker = root.join("blocker");
+                fs::write(&blocker, "a file, not a directory\n").expect("blocker");
+                Setup::new(
+                    subject,
+                    &translated(root, &[("GIT_LOCKS_STORE", os(blocker.join("store.git")))]),
+                    Expect::Error("store-write"),
+                )
+            }),
+        ),
+        (
+            // `self` compares the selected path with Git's common directory as
+            // text: an alias of a bare subject is not reported as self.
+            "bare-subject-dot",
+            Box::new(|root| {
+                let subject = root.join("subject.git");
+                fs::create_dir(&subject).expect("bare subject");
+                git(&subject, &["init", "-q", "--bare"]);
+                let expected = subject.join(".");
+                Setup::new(
+                    subject,
+                    &[("GIT_LOCKS_STORE", ".".into())],
+                    ok(expected, "env", false),
+                )
+            }),
+        ),
+        (
+            "relative-config-names-the-git-dir",
+            Box::new(|root| {
+                let subject = repository(root);
+                git(&subject, &["config", "locks.store", ".git"]);
+                let expected = subject.join(".git");
+                Setup::new(subject, &[], ok(expected, "config", true))
             }),
         ),
         (
@@ -822,8 +935,7 @@ fn selectors_match_the_reference() {
         ),
     ];
     for (slot, build) in &table {
-        let root_path = compare(slot, build.as_ref());
-        fs::remove_dir_all(&root_path).expect("remove the fixture root");
+        compare(slot, build.as_ref());
     }
 }
 
@@ -844,7 +956,7 @@ fn unicode_directory_names_match_the_reference() {
             })
             .collect();
         let name = format!("{name}{index}");
-        let root_path = compare(&format!("unicode-{index}"), &|root: &Path| {
+        compare(&format!("unicode-{index}"), &|root: &Path| {
             let subject = root.join(&name);
             fs::create_dir(&subject).expect("subject");
             git(&subject, &["init", "-q"]);
@@ -857,7 +969,6 @@ fn unicode_directory_names_match_the_reference() {
                 ok(expected, "default", false),
             )
         });
-        fs::remove_dir_all(&root_path).expect("remove the fixture root");
     }
 }
 
@@ -865,7 +976,8 @@ fn unicode_directory_names_match_the_reference() {
 /// one valid bare store and leave no initialization directory behind.
 #[test]
 fn concurrent_initializers_publish_one_store() {
-    let root_path = root("concurrent");
+    let fixture = root("concurrent");
+    let root_path = fixture.0.clone();
     let subject = repository(&root_path);
     let target = root_path.join("parent/store.git");
     let mut environment = base_environment();
@@ -912,7 +1024,6 @@ fn concurrent_initializers_publish_one_store() {
         .map(|entry| entry.expect("entry").file_name())
         .collect();
     assert_eq!(parent, ["store.git"]);
-    fs::remove_dir_all(&root_path).expect("remove the fixture root");
 }
 
 /// A caller's `GIT_DIR`, `GIT_INDEX_FILE`, global hooks, `core.hooksPath` and
@@ -920,7 +1031,8 @@ fn concurrent_initializers_publish_one_store() {
 #[test]
 fn creation_runs_no_hook_in_a_hostile_environment() {
     for program in [Program::Preview, Program::Reference] {
-        let root_path = root(&format!("hooks-{program:?}"));
+        let fixture = root(&format!("hooks-{program:?}"));
+        let root_path = fixture.0.clone();
         let subject = repository(&root_path);
         let marker = root_path.join("hook-ran");
         let hooks = root_path.join("hooks");
@@ -982,11 +1094,14 @@ fn creation_runs_no_hook_in_a_hostile_environment() {
         let output = store(program, &setup.cwd, &setup.environment);
         check("hostile environment", program, &output, &setup.expect);
         assert!(!marker.exists(), "{program:?}: a hook ran");
-        let leaked: Vec<PathBuf> = fs::read_dir(target.join("hooks"))
-            .map(|entries| entries.map(|entry| entry.expect("entry").path()).collect())
-            .unwrap_or_default();
+        // An absent hooks/ directory is as good as an empty one; any other
+        // read error is a failure, not an empty listing.
+        let leaked: Vec<PathBuf> = match fs::read_dir(target.join("hooks")) {
+            Ok(entries) => entries.map(|entry| entry.expect("entry").path()).collect(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(error) => panic!("{program:?}: cannot list the store's hooks: {error}"),
+        };
         assert!(leaked.is_empty(), "{program:?}: {leaked:?}");
         assert!(!root_path.join("elsewhere.index").exists());
-        fs::remove_dir_all(&root_path).expect("remove the fixture root");
     }
 }

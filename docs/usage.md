@@ -35,7 +35,7 @@ git locks store
 An explicit shared store lets different repositories coordinate named resources.
 Relative overrides use a shared repository anchor. See [store selection and initialization](store-initialization.md) before changing an existing configuration.
 
-`git locks store` prints one line, `{"store":"<absolute path>","source":"env|config|default","self":true|false}`. `source` names the selector that chose the store: `env` for a nonempty `GIT_LOCKS_STORE`, `config` for a nonempty `locks.store`, and `default` for the per-user default store. `self` is true exactly when the store is the subject repository's own common Git directory, whether `self` or its absolute path selected it. Neither field says whether other users coordinate through the store: two users whose `source` is `default` each have their own store, and only an explicitly shared path coordinates them.
+`git locks store` prints one line, `{"store":"<absolute path>","source":"env|config|default","self":true|false}`. `source` names the selector that chose the store: `env` for a nonempty `GIT_LOCKS_STORE`, `config` for a nonempty `locks.store`, and `default` for the per-user default store. `self` is true exactly when the store path is the same text as the subject repository's common Git directory as Git reports it: `self` mode, that absolute path, or a relative selector such as `locks.store=.git`. An alias, such as a symbolic link or `subject.git/.` in a bare repository, reports `false`. Neither field says whether other users coordinate through the store: two users whose `source` is `default` each have their own store, and only an explicitly shared path coordinates them.
 
 ## Identity, renewal, and release
 

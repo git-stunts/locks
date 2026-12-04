@@ -907,7 +907,7 @@
           ]
         },
         "self": {
-          "description": "True exactly when the store path is the subject repository's common Git directory, as `self` or its absolute path selects it.",
+          "description": "True exactly when the store path, after trailing slashes are removed, is the same text as the subject repository's common Git directory as Git reports it: `self`, that absolute path, or a relative selector that resolves to it, such as `locks.store=.git`. An alias such as a symbolic link or `subject.git/.` reports false.",
           "type": "boolean"
         }
       },

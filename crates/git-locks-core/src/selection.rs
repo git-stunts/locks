@@ -2,7 +2,7 @@
 //! `create_store` and `validate_store` in `lib/040-the-store.sh` do them.
 //!
 //! Subject discovery and the `locks.store` read run Git with the caller's
-//! environment, as the Bash reference does; `git init` and validation run
+//! environment and `LC_ALL=C`, as the Bash reference does; `git init` and validation run
 //! through the isolated store plumbing of [`crate::git::Runner`]. The other
 //! steps of `create_store` (`mkdir -p`, `mktemp -d`, `mv -n`, `rm -rf`) run as
 //! the same commands, so their outcomes and diagnostics are the reference's.
@@ -47,7 +47,10 @@ pub struct SelectedStore {
     pub path: PathBuf,
     /// The selector that chose it.
     pub source: StoreSource,
-    /// Whether `path` is the subject repository's common Git directory.
+    /// Whether `path`, after trailing slashes are removed, is the same text as
+    /// the subject's common Git directory that Git reports, the comparison
+    /// `validate_store` makes. An alias such as `subject.git/.` or a symlink is
+    /// not `self`.
     pub is_self: bool,
 }
 
@@ -148,7 +151,10 @@ fn one_newline(bytes: &[u8]) -> &[u8] {
     bytes.strip_suffix(b"\n").unwrap_or(bytes)
 }
 
-/// Run a command as the caller would: the caller's environment, in `cwd`.
+/// Run a command as `bin/git-locks` runs it: the caller's environment, in
+/// `cwd`, with `LC_ALL=C` (`lib/000-prelude.sh` exports it for the whole
+/// script), so Git's and the tools' diagnostics are untranslated and
+/// `outside_repository` can recognize Git's ordinary absence.
 fn caller<S: AsRef<OsStr>>(
     program: &str,
     args: &[S],
@@ -157,7 +163,13 @@ fn caller<S: AsRef<OsStr>>(
 ) -> io::Result<Output> {
     Command::new(program)
         .env_clear()
-        .envs(environment.iter().map(|(name, value)| (name, value)))
+        .envs(
+            environment
+                .iter()
+                .filter(|(name, _)| name != "LC_ALL")
+                .map(|(name, value)| (name, value)),
+        )
+        .env("LC_ALL", "C")
         .args(args)
         .current_dir(cwd)
         .stdin(Stdio::null())
@@ -343,8 +355,11 @@ fn step(
     }
 }
 
-/// Removes the private initialization directory when dropped, as the
-/// `EXIT` trap of `create_store` does.
+/// Removes the private initialization directory when dropped: on every
+/// return and unwind, as the `EXIT` trap of `create_store` does on exit. Unlike
+/// that trap, it does not run when INT or TERM kills the process, so an
+/// interrupted preview can leave its `.git-locks.init.*` directory behind; no
+/// reader treats that directory as a store.
 struct Prepared(PathBuf);
 
 impl Drop for Prepared {
