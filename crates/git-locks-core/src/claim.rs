@@ -290,7 +290,7 @@ pub fn plan_batch(
 }
 
 /// The record text `record_text` writes, with the newline `write_blob` adds.
-fn record_text(record: &NewRecord<'_>) -> Vec<u8> {
+pub(crate) fn record_text(record: &NewRecord<'_>) -> Vec<u8> {
     let mut lines = vec![
         format!("schema: {LOCK_SCHEMA}"),
         format!("job: {}", record.job),
@@ -310,26 +310,26 @@ fn record_text(record: &NewRecord<'_>) -> Vec<u8> {
 }
 
 /// The fields of a record to write.
-struct NewRecord<'r> {
-    job: &'r str,
-    holder: &'r str,
-    claimed: u64,
-    expires: u64,
-    parent: Option<&'r str>,
-    family: u64,
-    acquisition: &'r str,
-    note: Option<&'r str>,
-    paths: &'r [String],
+pub(crate) struct NewRecord<'r> {
+    pub(crate) job: &'r str,
+    pub(crate) holder: &'r str,
+    pub(crate) claimed: u64,
+    pub(crate) expires: u64,
+    pub(crate) parent: Option<&'r str>,
+    pub(crate) family: u64,
+    pub(crate) acquisition: &'r str,
+    pub(crate) note: Option<&'r str>,
+    pub(crate) paths: &'r [String],
 }
 
 /// A state root's entries, by name, and its `jobs/` records, by job.
-struct View<'s> {
+pub(crate) struct View<'s> {
     entries: BTreeMap<&'s [u8], &'s Record>,
-    jobs: BTreeMap<&'s str, &'s LockRecord>,
+    pub(crate) jobs: BTreeMap<&'s str, &'s LockRecord>,
 }
 
 impl<'s> View<'s> {
-    fn new(state: &'s State) -> Self {
+    pub(crate) fn new(state: &'s State) -> Self {
         let mut view = Self {
             entries: BTreeMap::new(),
             jobs: BTreeMap::new(),
@@ -346,7 +346,7 @@ impl<'s> View<'s> {
     }
 
     /// The object ID `entry` names, or `None` when it is absent.
-    fn oid(&self, entry: &[u8]) -> Option<&'s str> {
+    pub(crate) fn oid(&self, entry: &[u8]) -> Option<&'s str> {
         self.entries.get(entry).map(|record| record.raw().oid())
     }
 
@@ -375,8 +375,58 @@ struct Batch<'s, 'h> {
     bumped: BTreeSet<String>,
 }
 
-fn job_entry(job: &str) -> Vec<u8> {
+pub(crate) fn job_entry(job: &str) -> Vec<u8> {
     format!("jobs/{job}").into_bytes()
+}
+
+/// The `paths/` entry of `path`, named by `hash` applied to its bytes.
+pub(crate) fn path_entry(hash: &dyn Fn(&[u8]) -> String, path: &str) -> Vec<u8> {
+    format!("paths/{}", hash(path.as_bytes())).into_bytes()
+}
+
+/// `descendants`: every stored job whose parent chain reaches `job`, without
+/// `job` itself, in byte order.
+pub(crate) fn descendants<'s>(view: &View<'s>, job: &str) -> BTreeSet<&'s str> {
+    let mut family: BTreeSet<&str> = BTreeSet::from([job]);
+    let mut found: BTreeSet<&'s str> = BTreeSet::new();
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for (&child, lock) in &view.jobs {
+            if !family.contains(child)
+                && lock.parent().is_some_and(|parent| family.contains(parent))
+            {
+                family.insert(child);
+                found.insert(child);
+                changed = true;
+            }
+        }
+    }
+    found
+}
+
+/// `plan_delete_job`: delete a stored job's entry and the path entries that
+/// name its record. Returns how many path entries it deletes.
+pub(crate) fn delete_job(
+    view: &View<'_>,
+    plan: &mut Plan,
+    hash: &dyn Fn(&[u8]) -> String,
+    job: &str,
+) -> Result<usize, PlanConflict> {
+    let Some(lock) = view.jobs.get(job).copied() else {
+        return Ok(0);
+    };
+    let oid = lock.raw().oid();
+    plan.set(&job_entry(job), Some(oid), After::Delete)?;
+    let mut deleted = 0_usize;
+    for path in lock.paths() {
+        let entry = path_entry(hash, path);
+        if view.oid(&entry) == Some(oid) {
+            plan.set(&entry, Some(oid), After::Delete)?;
+            deleted = deleted.saturating_add(1);
+        }
+    }
+    Ok(deleted)
 }
 
 fn held(path: &str, lock: &LockRecord, via: Option<&str>) -> Refusal {
@@ -398,7 +448,7 @@ fn evict<'s>(evicted: &mut Vec<&'s str>, job: &'s str) {
 
 impl<'s> Batch<'s, '_> {
     fn path_entry(&self, path: &str) -> Vec<u8> {
-        format!("paths/{}", (self.hash)(path.as_bytes())).into_bytes()
+        path_entry(self.hash, path)
     }
 
     fn dir_entry(&self, path: &str) -> Vec<u8> {
@@ -558,42 +608,12 @@ impl<'s> Batch<'s, '_> {
         Ok(())
     }
 
-    /// `plan_delete_job`: delete a stored job's entry and the path entries
-    /// that name its record.
-    fn delete_job(&mut self, job: &str) -> Result<(), PlanError> {
-        let Some(lock) = self.view.jobs.get(job).copied() else {
-            return Ok(());
-        };
-        let oid = lock.raw().oid();
-        self.plan.set(&job_entry(job), Some(oid), After::Delete)?;
-        for path in lock.paths() {
-            let entry = self.path_entry(path);
-            if self.view.oid(&entry) == Some(oid) {
-                self.plan.set(&entry, Some(oid), After::Delete)?;
-            }
-        }
-        Ok(())
-    }
-
     /// `plan_terminate`: delete a stored job and every stored descendant, the
     /// descendants in byte order.
     fn terminate(&mut self, job: &str) -> Result<(), PlanError> {
-        let mut family: BTreeSet<&str> = BTreeSet::from([job]);
-        let mut changed = true;
-        while changed {
-            changed = false;
-            for (child, lock) in &self.view.jobs {
-                if !family.contains(child)
-                    && lock.parent().is_some_and(|parent| family.contains(parent))
-                {
-                    family.insert(child);
-                    changed = true;
-                }
-            }
-        }
-        self.delete_job(job)?;
-        for descendant in family.into_iter().filter(|member| *member != job) {
-            self.delete_job(descendant)?;
+        delete_job(&self.view, &mut self.plan, self.hash, job)?;
+        for descendant in descendants(&self.view, job) {
+            delete_job(&self.view, &mut self.plan, self.hash, descendant)?;
         }
         Ok(())
     }

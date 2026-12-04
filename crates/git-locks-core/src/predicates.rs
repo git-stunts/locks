@@ -1,7 +1,8 @@
 //! The reservation invariants, each defined once, and the relationship check
 //! that evaluates them over a decoded [`State`] in two modes.
 //!
-//! Liveness ([`is_live`]), path coverage ([`ancestors`], [`covers`]), family
+//! Liveness ([`is_live`]), lease arithmetic ([`lease_expiry`],
+//! [`lease_room`]), path coverage ([`ancestors`], [`covers`]), family
 //! admissibility ([`holders_agree`], [`on_parent_cycle`], [`has_children`],
 //! [`family_admissible`]) and semaphore room ([`live_slot_count`],
 //! [`within_capacity`], [`has_room`]) live here and nowhere else in the crate.
@@ -71,6 +72,25 @@ const INTEGER_MAX: u64 = i64::MAX.unsigned_abs();
 #[must_use]
 pub const fn is_live(expires: u64, now: u64) -> bool {
     expires > now
+}
+
+/// The expiry of a lease taken or renewed at `now` for `ttl` seconds:
+/// `now + ttl`, or `None` when that passes `INTEGER_MAX`, where `expiry_v`
+/// (`lib/025-integers.sh`) fails. A renewal by `extend` sets exactly this,
+/// even when it is earlier than the current expiry (`docs/time.md`).
+#[must_use]
+pub const fn lease_expiry(now: u64, ttl: u64) -> Option<u64> {
+    match now.checked_add(ttl) {
+        Some(expires) if expires <= INTEGER_MAX => Some(expires),
+        _ => None,
+    }
+}
+
+/// The largest TTL [`lease_expiry`] accepts at `now`: `INTEGER_MAX - now`,
+/// or zero for a clock past `INTEGER_MAX`. The `expiry_v` error names it.
+#[must_use]
+pub const fn lease_room(now: u64) -> u64 {
+    INTEGER_MAX.saturating_sub(now)
 }
 
 /// The whole seconds a reservation that expires at `expires` has left at

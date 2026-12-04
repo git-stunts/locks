@@ -1,0 +1,826 @@
+//! The renewal, release and sweep planners on states built in memory, in both
+//! hash formats. `tests/support/lifecycles.rs` pairs each fixture with the
+//! Bash line of `lib/140-extend.sh`, `lib/110-release.sh` or
+//! `lib/150-sweep.sh`, which `tests/read_state.rs` checks against the Bash
+//! reference. The expected plans below are written out by hand, independent of
+//! the planners.
+//!
+//! The Bash cases these mirror, by test:
+//!
+//! | Bash case | Planner test |
+//! | --- | --- |
+//! | `test/renewal.py` `expired unguarded`, `expired guarded` | table cases "renew a lease whose expiry equals now", "renew an expired lease with a matching guard" |
+//! | `test/renewal.py` `live acquisition guard` | table cases "renew with a stale acquisition guard", "renew with a matching acquisition guard"; `a_renewal_keeps_the_acquisition_and_rewrites_every_entry_of_the_record` |
+//! | `test/renewal.py` `retry rechecks expired`, `retry rechecks superseded` | the replan loop of git-stunts/locks#147; each replan is a fresh `plan_extend`, so the two table refusals above are the per-pass decisions |
+//! | `test/renewal.py` `invalid guard` | none: a usage error of the command parser (git-stunts/locks#68), before planning |
+//! | `docs/time.md` (Renewal): `now + ttl` may shorten | table case "renewal shortens a lease"; `a_renewal_sets_now_plus_ttl_even_when_that_shortens_the_lease` |
+//! | `test/release-guards.py` `matching`, `omitted` | table cases "release with a matching acquisition guard", "release with no guard" |
+//! | `test/release-guards.py` stale values (`stale-acquisition`, `*`, `[0-9]*`, `?*`) | table cases "release with a stale acquisition guard", "release with a stale glob-shaped acquisition guard" |
+//! | `test/release-guards.py` `guard_pair` (`matching`, `stale-record`, `stale-acquisition`, `record-as-acquisition`, both orders) | the table cases "release with both guards matching", "... a stale record and a matching acquisition", "... a matching record and a stale acquisition" (each in both orders) and "release with the record ID as acquisition" |
+//! | `test/release-guards.py` `absent_guard` | table cases "release an absent job", "release an absent job with a guard" |
+//! | `test/release-guards.py` `multi-job` | table case "several jobs in one release" |
+//! | `test/release-guards.py` invalid values (empty, CR, LF, invalid UTF-8) | none: usage errors of the command parser (git-stunts/locks#68) |
+
+use std::collections::BTreeMap;
+
+use git_locks_core::{
+    After, ExtendDecision, ExtendPlanned, ExtendRequest, LifecycleError, Plan, ReleaseDecision,
+    ReleasePlanned, ReleaseRequest, RenewalRefusal, State, SweepPlanned, Swept, Transition, decode,
+    lease_expiry, plan_extend, plan_release, plan_sweep, validate_relations,
+};
+
+mod support {
+    pub mod lifecycles;
+    pub mod locks;
+    pub mod objects;
+    pub mod random;
+}
+use support::lifecycles::{
+    AcquisitionGuard, BASH_SKIPPED, CASES, Command, NOW, RecordGuard, Released,
+};
+use support::locks::{Lock, rows};
+use support::objects::{FORMATS, blob_oid, snapshot};
+use support::random::Bytes;
+
+const INTEGER_MAX: u64 = 9_223_372_036_854_775_807;
+
+/// A decoded state holding `locks`.
+fn state(format: &str, locks: &[Lock]) -> State {
+    let rows = rows(locks, |path| blob_oid(format, path.as_bytes()));
+    let rows: Vec<(&str, &[u8])> = rows
+        .iter()
+        .map(|(name, record)| (name.as_str(), record.as_bytes()))
+        .collect();
+    decode(&snapshot(format, &rows)).unwrap_or_else(|error| panic!("{format}: {error}"))
+}
+
+fn hash(format: &str) -> impl Fn(&[u8]) -> String + '_ {
+    move |bytes| blob_oid(format, bytes)
+}
+
+fn path_entry(format: &str, path: &str) -> String {
+    format!("paths/{}", blob_oid(format, path.as_bytes()))
+}
+
+/// The object ID of entry `name` of `state`.
+fn oid_of(state: &State, name: &str) -> Option<String> {
+    state
+        .entries
+        .iter()
+        .find(|entry| entry.name == name.as_bytes())
+        .map(|entry| entry.record.raw().oid().to_owned())
+}
+
+/// The planned transitions, in first-statement order, with entry names as text.
+fn transitions(plan: &Plan) -> Vec<(String, Transition)> {
+    plan.transitions()
+        .map(|(entry, transition)| {
+            (
+                String::from_utf8(entry.to_vec()).expect("UTF-8 entry"),
+                transition.clone(),
+            )
+        })
+        .collect()
+}
+
+fn transition(before: Option<String>, after: After) -> Transition {
+    Transition { before, after }
+}
+
+fn acquisition_guard(state: &State, job: &str, guard: AcquisitionGuard) -> Option<String> {
+    match guard {
+        AcquisitionGuard::Absent => None,
+        AcquisitionGuard::Value(value) => Some(value.to_owned()),
+        AcquisitionGuard::Record => oid_of(state, &format!("jobs/{job}")),
+    }
+}
+
+fn release_request(format: &str, state: &State, released: &Released) -> ReleaseRequest {
+    let current = oid_of(state, &format!("jobs/{}", released.job));
+    ReleaseRequest {
+        job: released.job.to_owned(),
+        record: match released.record {
+            RecordGuard::Absent => None,
+            RecordGuard::Current => current,
+            RecordGuard::Stale => Some("0".repeat(blob_oid(format, b"").len())),
+        },
+        acquisition: acquisition_guard(state, released.job, released.acquisition),
+    }
+}
+
+/// A JSON array of job IDs, which need no escapes.
+fn jobs(cascaded: &[String]) -> String {
+    let items: Vec<String> = cascaded.iter().map(|job| format!("\"{job}\"")).collect();
+    format!("[{}]", items.join(","))
+}
+
+/// The exit status and Bash lines of an extend decision.
+fn extend_lines(decision: &ExtendDecision) -> (i32, Vec<String>) {
+    match decision {
+        ExtendDecision::Extended { job, expires, .. } => (
+            0,
+            vec![format!(
+                r#"{{"event":"extended","job":"{job}","expires":{expires}}}"#
+            )],
+        ),
+        ExtendDecision::Missing { job } => {
+            (1, vec![format!(r#"{{"event":"missing","job":"{job}"}}"#)])
+        }
+        ExtendDecision::Refused { job, reason } => (
+            1,
+            vec![format!(
+                r#"{{"event":"refused","reason":"{}","job":"{job}"}}"#,
+                reason.as_str()
+            )],
+        ),
+    }
+}
+
+fn release_line(decision: &ReleaseDecision) -> String {
+    match decision {
+        ReleaseDecision::Released {
+            job,
+            paths,
+            cascaded,
+        } if cascaded.is_empty() => {
+            format!(r#"{{"event":"released","job":"{job}","paths":{paths}}}"#)
+        }
+        ReleaseDecision::Released {
+            job,
+            paths,
+            cascaded,
+        } => format!(
+            r#"{{"event":"released","job":"{job}","paths":{paths},"cascaded":{}}}"#,
+            jobs(cascaded)
+        ),
+        ReleaseDecision::Nothing {
+            job,
+            superseded: true,
+        } => format!(r#"{{"event":"nothing","job":"{job}","reason":"superseded"}}"#),
+        ReleaseDecision::Nothing {
+            job,
+            superseded: false,
+        } => format!(r#"{{"event":"nothing","job":"{job}"}}"#),
+    }
+}
+
+fn swept_line(swept: &Swept) -> String {
+    let cascaded = if swept.cascaded.is_empty() {
+        String::new()
+    } else {
+        format!(",\"cascaded\":{}", jobs(&swept.cascaded))
+    };
+    format!(
+        r#"{{"event":"swept","job":"{}","holder":"{}","expires":{}{cascaded}}}"#,
+        swept.job, swept.holder, swept.expires
+    )
+}
+
+/// The plan, blobs, exit status and Bash lines of one table command.
+fn run(format: &str, state: &State, command: &Command) -> (Plan, usize, i32, Vec<String>) {
+    match command {
+        Command::Extend {
+            job,
+            ttl,
+            acquisition,
+        } => {
+            let request = ExtendRequest {
+                job: (*job).to_owned(),
+                ttl: *ttl,
+                acquisition: acquisition_guard(state, job, *acquisition),
+            };
+            let planned = plan_extend(state, &request, NOW, hash(format))
+                .unwrap_or_else(|error| panic!("{format}: {error}"));
+            let (exit, lines) = extend_lines(&planned.decision);
+            (planned.plan, planned.blobs.len(), exit, lines)
+        }
+        Command::Release(released) => {
+            let requests: Vec<ReleaseRequest> = released
+                .iter()
+                .map(|released| release_request(format, state, released))
+                .collect();
+            let planned = plan_release(state, &requests, hash(format))
+                .unwrap_or_else(|error| panic!("{format}: {error}"));
+            let lines = planned.decisions.iter().map(release_line).collect();
+            (planned.plan, 0, 0, lines)
+        }
+        Command::Sweep => {
+            let planned = plan_sweep(state, NOW, hash(format))
+                .unwrap_or_else(|error| panic!("{format}: {error}"));
+            let lines = planned.swept.iter().map(swept_line).collect();
+            (planned.plan, 0, 0, lines)
+        }
+    }
+}
+
+// ---------------------------------------------------------------- table
+
+/// Every fixture yields the table's exit status and Bash lines; a refusal or
+/// a decision with nothing to change plans nothing.
+#[test]
+fn each_bash_line_has_a_fixture_with_the_matching_decision() {
+    for format in FORMATS {
+        for case in CASES {
+            let label = format!("{format} {}", case.label);
+            let state = state(format, case.locks);
+            let (plan, blobs, exit, lines) = run(format, &state, &case.command);
+            assert_eq!(
+                (exit, lines.clone()),
+                (
+                    case.exit,
+                    case.lines.iter().map(|line| (*line).to_owned()).collect()
+                ),
+                "{label}"
+            );
+            let changes = case.lines.iter().any(|line| {
+                ["extended", "released", "swept"]
+                    .iter()
+                    .any(|event| line.contains(&format!("\"event\":\"{event}\"")))
+            });
+            assert_eq!(plan.transitions().count() > 0, changes, "{label}: {plan:?}");
+            if !changes {
+                assert_eq!(blobs, 0, "{label}");
+            }
+            assert_eq!(plan.observed_root(), state.root.as_deref(), "{label}");
+            // The Bash reference's empty-job `skipped` lines come only from a
+            // sweep, and the planners never report one.
+            assert!(
+                case.bash_skipped == 0 || matches!(case.command, Command::Sweep),
+                "{label}"
+            );
+            assert!(!lines.contains(&BASH_SKIPPED.to_owned()), "{label}");
+        }
+    }
+}
+
+/// Option order must not remove a guard: every release case that gives
+/// `--acquisition` before `--record` has a twin with the other order, the
+/// same guards and the same lines. A request has no option order, so both
+/// twins are one request to the planner, and the table test above checks it
+/// against both Bash orders.
+#[test]
+fn every_reversed_guard_order_has_a_twin_with_the_same_lines() {
+    let guards = |released: &Released| format!("{:?} {:?}", released.record, released.acquisition);
+    let mut reversed = 0;
+    for case in CASES {
+        let Command::Release([one]) = case.command else {
+            continue;
+        };
+        if !one.reversed {
+            continue;
+        }
+        reversed += 1;
+        let twin = CASES.iter().find(|other| {
+            matches!(other.command, Command::Release([two])
+                if !two.reversed && two.job == one.job && guards(two) == guards(one))
+                && other.locks.len() == case.locks.len()
+        });
+        let twin = twin.unwrap_or_else(|| panic!("{}: no twin", case.label));
+        assert_eq!(twin.lines, case.lines, "{}", case.label);
+    }
+    assert_eq!(reversed, 3, "the three guard pairs of `guard_pair`");
+}
+
+// ---------------------------------------------------------------- extend
+
+/// The record text `record_text` writes for `j`, holding `x.md` and `src/`.
+fn renewed(expires: u64) -> String {
+    format!(
+        "schema: git-locks/1\njob: j\nholder: h\nclaimed: 1\nexpires: {expires}\nfamily: 0\nacquisition: a-j\npaths:\nx.md\nsrc/\n"
+    )
+}
+
+fn extend(format: &str, state: &State, ttl: u64, acquisition: Option<&str>) -> ExtendPlanned {
+    let request = ExtendRequest {
+        job: "j".into(),
+        ttl,
+        acquisition: acquisition.map(str::to_owned),
+    };
+    plan_extend(state, &request, NOW, hash(format))
+        .unwrap_or_else(|error| panic!("{format}: {error}"))
+}
+
+const TWO_PATHS: &[Lock] = &[Lock {
+    job: "j",
+    holder: "h",
+    expires: 2_000_000,
+    parent: None,
+    note: None,
+    paths: &["x.md", "src/"],
+}];
+
+#[test]
+fn a_renewal_keeps_the_acquisition_and_rewrites_every_entry_of_the_record() {
+    for format in FORMATS {
+        let state = state(format, TWO_PATHS);
+        let old = oid_of(&state, "jobs/j");
+        let planned = extend(format, &state, 1_000, Some("a-j"));
+        let text = renewed(1_001_000);
+        let new = blob_oid(format, text.as_bytes());
+        assert_eq!(
+            planned.decision,
+            ExtendDecision::Extended {
+                job: "j".into(),
+                expires: 1_001_000,
+                record: new.clone(),
+                acquisition: "a-j".into(),
+            },
+            "{format}"
+        );
+        let write = || After::Write(new.clone());
+        assert_eq!(
+            transitions(&planned.plan),
+            [
+                ("jobs/j".to_owned(), transition(old.clone(), write())),
+                (path_entry(format, "x.md"), transition(old.clone(), write())),
+                (path_entry(format, "src/"), transition(old.clone(), write())),
+            ],
+            "{format}"
+        );
+        assert_eq!(
+            planned.blobs,
+            BTreeMap::from([(new.clone(), text.into_bytes())]),
+            "{format}"
+        );
+    }
+}
+
+#[test]
+fn a_renewal_sets_now_plus_ttl_even_when_that_shortens_the_lease() {
+    let format = "sha1";
+    let state = state(format, TWO_PATHS);
+    let planned = extend(format, &state, 20, None);
+    let text = renewed(1_000_020);
+    assert!(
+        matches!(&planned.decision, ExtendDecision::Extended { expires: 1_000_020, record, .. }
+            if *record == blob_oid(format, text.as_bytes())),
+        "{:?}",
+        planned.decision
+    );
+}
+
+#[test]
+fn a_renewal_keeps_parent_family_and_note_and_leaves_children_alone() {
+    let format = "sha1";
+    let parent = "schema: git-locks/1\njob: p\nholder: h\nclaimed: 5\nexpires: 2000000\nfamily: 7\nacquisition: a-p\nnote: n\npaths:\np.md\n";
+    let child = "schema: git-locks/1\njob: c\nholder: h\nclaimed: 6\nexpires: 2000000\nparent: p\nfamily: 0\nacquisition: a-c\npaths:\nc.md\n";
+    let (c, p) = (path_entry(format, "c.md"), path_entry(format, "p.md"));
+    let rows = [
+        ("jobs/c", child.as_bytes()),
+        ("jobs/p", parent.as_bytes()),
+        (c.as_str(), child.as_bytes()),
+        (p.as_str(), parent.as_bytes()),
+    ];
+    let state = decode(&snapshot(format, &rows)).expect("decode");
+    validate_relations(&state, NOW, |path| blob_oid(format, path.as_bytes())).expect("valid");
+    let request = ExtendRequest {
+        job: "p".into(),
+        ttl: 10,
+        acquisition: None,
+    };
+    let planned = plan_extend(&state, &request, NOW, hash(format)).expect("plan");
+    let text = "schema: git-locks/1\njob: p\nholder: h\nclaimed: 5\nexpires: 1000010\nfamily: 7\nacquisition: a-p\nnote: n\npaths:\np.md\n";
+    let new = blob_oid(format, text.as_bytes());
+    assert_eq!(
+        planned.blobs,
+        BTreeMap::from([(new.clone(), text.as_bytes().to_vec())])
+    );
+    let names: Vec<String> = transitions(&planned.plan)
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect();
+    assert_eq!(names, ["jobs/p".to_owned(), path_entry(format, "p.md")]);
+}
+
+#[test]
+fn renewal_refusals_plan_nothing_and_check_the_guard_before_liveness() {
+    let format = "sha256";
+    for (expires, guard, refusal) in [
+        (NOW, None, RenewalRefusal::Expired),
+        (NOW - 1, Some("a-j"), RenewalRefusal::Expired),
+        (NOW, Some("other"), RenewalRefusal::Superseded),
+        (2_000_000, Some("other"), RenewalRefusal::Superseded),
+        (2_000_000, Some("A-J"), RenewalRefusal::Superseded),
+    ] {
+        let state = state(
+            format,
+            &[Lock {
+                job: "j",
+                holder: "h",
+                expires,
+                parent: None,
+                note: None,
+                paths: &["x.md"],
+            }],
+        );
+        let planned = extend(format, &state, 1_000, guard);
+        assert_eq!(
+            planned.decision,
+            ExtendDecision::Refused {
+                job: "j".into(),
+                reason: refusal,
+            },
+            "{expires} {guard:?}"
+        );
+        assert_eq!(planned.plan, Plan::new(state.root.clone()));
+        assert!(planned.blobs.is_empty());
+    }
+}
+
+#[test]
+fn the_renewal_expiry_is_bounded_by_the_integer_limit() {
+    assert_eq!(lease_expiry(NOW, 1_000), Some(1_001_000));
+    assert_eq!(lease_expiry(INTEGER_MAX - 6, 6), Some(INTEGER_MAX));
+    assert_eq!(lease_expiry(INTEGER_MAX - 6, 7), None);
+    assert_eq!(lease_expiry(INTEGER_MAX, 1), None);
+    assert_eq!(lease_expiry(u64::MAX, 1), None);
+
+    let format = "sha1";
+    let state = state(format, TWO_PATHS);
+    let request = ExtendRequest {
+        job: "j".into(),
+        ttl: INTEGER_MAX - NOW + 1,
+        acquisition: None,
+    };
+    assert_eq!(
+        plan_extend(&state, &request, NOW, hash(format)),
+        Err(LifecycleError::Expiry {
+            job: "j".into(),
+            now: NOW,
+            ttl: INTEGER_MAX - NOW + 1,
+        })
+    );
+    let at_limit = extend(format, &state, INTEGER_MAX - NOW, None);
+    assert!(
+        matches!(
+            at_limit.decision,
+            ExtendDecision::Extended {
+                expires: INTEGER_MAX,
+                ..
+            }
+        ),
+        "{:?}",
+        at_limit.decision
+    );
+}
+
+// ---------------------------------------------------------------- release
+
+#[test]
+fn releasing_a_parent_deletes_it_then_each_descendant_in_byte_order() {
+    for format in FORMATS {
+        let locks = &[
+            Lock {
+                job: "p",
+                holder: "h",
+                expires: 2_000_000,
+                parent: None,
+                note: None,
+                paths: &["p.md"],
+            },
+            Lock {
+                job: "d",
+                holder: "h",
+                expires: 2_000_000,
+                parent: Some("p"),
+                note: None,
+                paths: &["d.md"],
+            },
+            Lock {
+                job: "c",
+                holder: "h",
+                expires: 2_000_000,
+                parent: Some("d"),
+                note: None,
+                paths: &["c.md"],
+            },
+            Lock {
+                job: "x",
+                holder: "h",
+                expires: 2_000_000,
+                parent: None,
+                note: None,
+                paths: &["x.md"],
+            },
+        ];
+        let state = state(format, locks);
+        let request = ReleaseRequest {
+            job: "p".into(),
+            record: None,
+            acquisition: None,
+        };
+        let planned: ReleasePlanned = plan_release(&state, &[request], hash(format)).expect("plan");
+        let delete = |name: &str, job: &str| {
+            (
+                name.to_owned(),
+                transition(oid_of(&state, &format!("jobs/{job}")), After::Delete),
+            )
+        };
+        assert_eq!(
+            transitions(&planned.plan),
+            [
+                delete("jobs/p", "p"),
+                delete(&path_entry(format, "p.md"), "p"),
+                delete("jobs/c", "c"),
+                delete(&path_entry(format, "c.md"), "c"),
+                delete("jobs/d", "d"),
+                delete(&path_entry(format, "d.md"), "d"),
+            ],
+            "{format}"
+        );
+        assert_eq!(
+            planned.decisions,
+            [ReleaseDecision::Released {
+                job: "p".into(),
+                paths: 3,
+                cascaded: vec!["c".into(), "d".into()],
+            }]
+        );
+    }
+}
+
+// ---------------------------------------------------------------- sweep
+
+#[test]
+fn a_sweep_deletes_every_expired_family_and_nothing_live() {
+    for format in FORMATS {
+        let locks = &[
+            Lock {
+                job: "a",
+                holder: "h",
+                expires: NOW,
+                parent: None,
+                note: None,
+                paths: &["a.md"],
+            },
+            Lock {
+                job: "b",
+                holder: "h",
+                expires: 2_000_000,
+                parent: Some("a"),
+                note: None,
+                paths: &["b.md"],
+            },
+            Lock {
+                job: "c",
+                holder: "h",
+                expires: NOW + 1,
+                parent: None,
+                note: None,
+                paths: &["c.md"],
+            },
+        ];
+        let state = state(format, locks);
+        let planned: SweepPlanned = plan_sweep(&state, NOW, hash(format)).expect("plan");
+        let delete = |name: &str, job: &str| {
+            (
+                name.to_owned(),
+                transition(oid_of(&state, &format!("jobs/{job}")), After::Delete),
+            )
+        };
+        assert_eq!(
+            transitions(&planned.plan),
+            [
+                delete("jobs/a", "a"),
+                delete(&path_entry(format, "a.md"), "a"),
+                delete("jobs/b", "b"),
+                delete(&path_entry(format, "b.md"), "b"),
+            ],
+            "{format}"
+        );
+        assert_eq!(
+            planned.swept,
+            [Swept {
+                job: "a".into(),
+                holder: "h".into(),
+                expires: NOW,
+                cascaded: vec!["b".into()],
+            }]
+        );
+    }
+}
+
+// ---------------------------------------------------------------- property
+
+/// A random root that passes the mutation mode, built from a small vocabulary
+/// so that families, expiries and guards collide often.
+fn random_state(random: &mut Bytes, format: &str) -> Option<State> {
+    const JOBS: [&str; 5] = ["a", "b", "c", "d", "A"];
+    const PATHS: [&str; 7] = ["src/", "src/x.md", "docs/a.md", "a", "a/", "b.md", "c.md"];
+    const EXPIRES: [u64; 4] = [NOW - 1, NOW, NOW + 1, 2_000_000];
+    let hash = |text: &str| blob_oid(format, text.as_bytes());
+    let mut used: Vec<&str> = Vec::new();
+    let mut rows: Vec<(String, String)> = Vec::new();
+    for job in JOBS {
+        if random.below(4) == 0 {
+            continue;
+        }
+        let mut paths: Vec<&str> = (0..=random.below(2))
+            .map(|_| PATHS[random.below(PATHS.len())])
+            .filter(|path| !used.contains(path))
+            .collect();
+        paths.sort_unstable();
+        paths.dedup();
+        if paths.is_empty() {
+            continue;
+        }
+        used.extend(&paths);
+        let parent = (random.below(2) == 0).then(|| JOBS[random.below(JOBS.len())]);
+        let text = format!(
+            "schema: git-locks/1\njob: {job}\nholder: h\nclaimed: 1\nexpires: {}\n{}family: {}\nacquisition: a-{job}\npaths:\n{}\n",
+            EXPIRES[random.below(EXPIRES.len())],
+            parent.map_or_else(String::new, |parent| format!("parent: {parent}\n")),
+            random.below(3),
+            paths.join("\n")
+        );
+        rows.push((format!("jobs/{job}"), text.clone()));
+        for path in paths {
+            rows.push((format!("paths/{}", hash(path)), text.clone()));
+        }
+    }
+    let rows: Vec<(&str, &[u8])> = rows
+        .iter()
+        .map(|(name, text)| (name.as_str(), text.as_bytes()))
+        .collect();
+    let state = decode(&snapshot(format, &rows)).expect("decode");
+    validate_relations(&state, NOW, hash).ok().map(|()| state)
+}
+
+/// Apply `plan` to `state`: every expectation must hold, and every write must
+/// name a blob of the plan. Returns the successor's rows.
+fn apply(
+    state: &State,
+    plan: &Plan,
+    blobs: &BTreeMap<String, Vec<u8>>,
+) -> BTreeMap<String, Vec<u8>> {
+    let mut entries: BTreeMap<Vec<u8>, (String, Vec<u8>)> = state
+        .entries
+        .iter()
+        .map(|entry| {
+            let raw = entry.record.raw();
+            (
+                entry.name.clone(),
+                (raw.oid().to_owned(), raw.bytes().to_vec()),
+            )
+        })
+        .collect();
+    for (entry, transition) in plan.transitions() {
+        assert_eq!(
+            entries.get(entry).map(|(oid, _)| oid.as_str()),
+            transition.before.as_deref(),
+            "the expectation for {}",
+            String::from_utf8_lossy(entry)
+        );
+        match &transition.after {
+            After::Verify => {}
+            After::Delete => {
+                entries.remove(entry);
+            }
+            After::Write(oid) => {
+                let bytes = blobs
+                    .get(oid)
+                    .expect("a planned write names a planned blob");
+                entries.insert(entry.to_vec(), (oid.clone(), bytes.clone()));
+            }
+        }
+    }
+    entries
+        .into_iter()
+        .map(|(name, (_, bytes))| (String::from_utf8(name).expect("UTF-8 entry"), bytes))
+        .collect()
+}
+
+/// Decode `rows` and check them with the mutation mode at `NOW`.
+fn successor(format: &str, rows: &BTreeMap<String, Vec<u8>>, label: &str) -> State {
+    let rows: Vec<(&str, &[u8])> = rows
+        .iter()
+        .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
+        .collect();
+    let state = decode(&snapshot(format, &rows)).unwrap_or_else(|error| panic!("{label}: {error}"));
+    assert_eq!(
+        validate_relations(&state, NOW, |path| blob_oid(format, path.as_bytes())),
+        Ok(()),
+        "{label}"
+    );
+    state
+}
+
+fn jobs_of(state: &State) -> Vec<(String, u64)> {
+    state
+        .entries
+        .iter()
+        .filter_map(|entry| match &entry.record {
+            git_locks_core::Record::Lock(lock) if entry.name.starts_with(b"jobs/") => {
+                Some((lock.job().to_owned(), lock.expires()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Every plan of every planner, applied to its random root, leaves a root the
+/// mutation mode accepts. A renewal keeps the job's acquisition; a release
+/// removes the released jobs and their descendants; a sweep leaves no expired
+/// job.
+#[test]
+fn every_plan_preserves_the_invariants_of_its_random_root() {
+    const JOBS: [&str; 6] = ["a", "b", "c", "d", "A", "n"];
+    let mut random = Bytes(0x0DDB_1A5E_5BAD_5EED);
+    let (mut roots, mut extended, mut released, mut swept) = (0, 0, 0, 0);
+    for round in 0..4_000 {
+        let format = FORMATS[round % 2];
+        let Some(state) = random_state(&mut random, format) else {
+            continue;
+        };
+        roots += 1;
+        let label = format!("round {round} on {state:?}");
+
+        let job = JOBS[random.below(JOBS.len())];
+        let guard =
+            [None, Some(format!("a-{job}")), Some("a-x".to_owned())][random.below(3)].clone();
+        let request = ExtendRequest {
+            job: job.to_owned(),
+            ttl: [1, 20, 1_000, 2_000_000][random.below(4)],
+            acquisition: guard,
+        };
+        let planned = plan_extend(&state, &request, NOW, hash(format))
+            .unwrap_or_else(|error| panic!("{label}: {error}"));
+        let after = successor(
+            format,
+            &apply(&state, &planned.plan, &planned.blobs),
+            &label,
+        );
+        if let ExtendDecision::Extended {
+            expires,
+            acquisition,
+            ..
+        } = &planned.decision
+        {
+            extended += 1;
+            assert_eq!(*expires, NOW + request.ttl, "{label}");
+            assert_eq!(*acquisition, format!("a-{job}"), "{label}");
+            assert!(
+                jobs_of(&after).contains(&(job.to_owned(), *expires)),
+                "{label}"
+            );
+        } else {
+            assert_eq!(planned.plan.transitions().count(), 0, "{label}");
+        }
+
+        let requests: Vec<ReleaseRequest> = (0..=random.below(3))
+            .map(|_| {
+                let job = JOBS[random.below(JOBS.len())];
+                ReleaseRequest {
+                    job: job.to_owned(),
+                    record: [
+                        None,
+                        oid_of(&state, &format!("jobs/{job}")),
+                        Some("0".into()),
+                    ][random.below(3)]
+                    .clone(),
+                    acquisition: [None, Some(format!("a-{job}")), Some("a-x".to_owned())]
+                        [random.below(3)]
+                    .clone(),
+                }
+            })
+            .collect();
+        let planned = plan_release(&state, &requests, hash(format))
+            .unwrap_or_else(|error| panic!("{label}: {error}"));
+        let after = successor(
+            format,
+            &apply(&state, &planned.plan, &BTreeMap::new()),
+            &label,
+        );
+        let remaining: Vec<String> = jobs_of(&after).into_iter().map(|(job, _)| job).collect();
+        for decision in &planned.decisions {
+            if let ReleaseDecision::Released { job, cascaded, .. } = decision {
+                released += 1;
+                assert!(!remaining.contains(job), "{label}: {job} remains");
+                for descendant in cascaded {
+                    assert!(!remaining.contains(descendant), "{label}: {descendant}");
+                }
+            }
+        }
+
+        let planned = plan_sweep(&state, NOW, hash(format))
+            .unwrap_or_else(|error| panic!("{label}: {error}"));
+        let after = successor(
+            format,
+            &apply(&state, &planned.plan, &BTreeMap::new()),
+            &label,
+        );
+        swept += planned.swept.len();
+        for (job, expires) in jobs_of(&after) {
+            assert!(expires > NOW, "{label}: {job} expired and remains");
+        }
+        let before = jobs_of(&state);
+        if before.iter().all(|(_, expires)| *expires > NOW) {
+            assert_eq!(planned.plan.transitions().count(), 0, "{label}");
+            assert!(planned.swept.is_empty(), "{label}");
+        }
+    }
+    assert!(
+        roots > 1_000 && extended > 150 && released > 300 && swept > 300,
+        "the generator must reach every outcome: {roots} roots, {extended} extended, {released} released, {swept} swept"
+    );
+}

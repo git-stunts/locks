@@ -20,11 +20,18 @@ use git_locks_core::{
 
 mod support {
     pub mod claims;
+    pub mod lifecycles;
+    pub mod locks;
     pub mod rejections;
     pub mod relations;
     pub mod semaphores;
 }
-use support::claims::{CASES, Claim, Lock, NOW, TTL, rows};
+use support::claims::{CASES, Claim, NOW, TTL};
+use support::lifecycles::{
+    AcquisitionGuard, BASH_SKIPPED, CASES as LIFECYCLE_CASES, Command as LifecycleCommand,
+    RecordGuard as LifecycleRecordGuard,
+};
+use support::locks::{Lock, rows};
 use support::rejections::REJECTIONS;
 use support::relations::{RELATIONS, expand};
 use support::semaphores::{
@@ -994,6 +1001,104 @@ fn bash_prints_every_semaphore_fixture_line() {
                     case.lines.iter().map(|line| (*line).to_owned()).collect(),
                     String::new()
                 ),
+                "{label}"
+            );
+        }
+    }
+}
+
+/// The Bash reference run on one renewal, release or sweep table command: its
+/// exit status, stdout and stderr. `store_locks` must have stored the case.
+fn bash_lifecycle(fixture: &Fixture, command: &LifecycleCommand) -> (Option<i32>, String, String) {
+    let text = |bytes: Vec<u8>| String::from_utf8(bytes).expect("UTF-8 output");
+    let current = |job: &str| -> String {
+        let state = decode(&fixture.read().expect("read")).expect("decode");
+        state
+            .entries
+            .iter()
+            .find(|entry| entry.name == format!("jobs/{job}").as_bytes())
+            .map(|entry| entry.record.raw().oid().to_owned())
+            .unwrap_or_default()
+    };
+    let acquisition = |job: &str, guard: AcquisitionGuard| match guard {
+        AcquisitionGuard::Absent => None,
+        AcquisitionGuard::Value(value) => Some(value.to_owned()),
+        AcquisitionGuard::Record => Some(current(job)),
+    };
+    let mut args: Vec<String> = Vec::new();
+    match command {
+        LifecycleCommand::Extend {
+            job,
+            ttl,
+            acquisition: guard,
+        } => {
+            args.extend(["extend", "--job", job, "--ttl"].map(str::to_owned));
+            args.push(ttl.to_string());
+            if let Some(value) = acquisition(job, *guard) {
+                args.extend(["--acquisition".to_owned(), value]);
+            }
+        }
+        LifecycleCommand::Release(released) => {
+            args.push("release".to_owned());
+            for one in *released {
+                args.extend(["--job".to_owned(), one.job.to_owned()]);
+                let record = match one.record {
+                    LifecycleRecordGuard::Absent => None,
+                    LifecycleRecordGuard::Current => Some(current(one.job)),
+                    LifecycleRecordGuard::Stale => Some("0".repeat(fixture.oid_len())),
+                };
+                let mut guards: Vec<[String; 2]> = Vec::new();
+                if let Some(record) = record {
+                    guards.push(["--record".to_owned(), record]);
+                }
+                if let Some(value) = acquisition(one.job, one.acquisition) {
+                    guards.push(["--acquisition".to_owned(), value]);
+                }
+                if one.reversed {
+                    guards.reverse();
+                }
+                args.extend(guards.into_iter().flatten());
+            }
+        }
+        LifecycleCommand::Sweep => args.push("sweep".to_owned()),
+    }
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let output = fixture.locks_output(&args);
+    (
+        output.status.code(),
+        text(output.stdout),
+        text(output.stderr),
+    )
+}
+
+/// Each renewal, release and sweep fixture, stored in a real store in each
+/// format: the Bash reference prints exactly the table's lines, on stdout for
+/// an outcome and on stderr for a refusal, with the table's exit status and
+/// nothing on the other stream. `tests/lifecycle.rs` checks the Rust
+/// decisions against the same lines.
+#[test]
+fn bash_prints_every_lifecycle_fixture_line() {
+    for format in FORMATS {
+        for case in LIFECYCLE_CASES {
+            let label = format!("{format} {}", case.label);
+            let fixture = Fixture::new(format);
+            store_locks(&fixture, case.locks);
+            let (exit, stdout, stderr) = bash_lifecycle(&fixture, &case.command);
+            let (printed, mut silent) = if case.exit == 0 {
+                (stdout, stderr)
+            } else {
+                (stderr, stdout)
+            };
+            // The empty-job `skipped` lines are a reference bug the planners
+            // do not reproduce; the table counts them exactly.
+            let skipped = format!("{BASH_SKIPPED}\n").repeat(case.bash_skipped);
+            if case.bash_skipped > 0 {
+                assert_eq!(silent, skipped, "{label}: the counted reference bug");
+                silent.clear();
+            }
+            assert_eq!(
+                (exit, printed.lines().collect::<Vec<_>>(), silent),
+                (Some(case.exit), case.lines.to_vec(), String::new()),
                 "{label}"
             );
         }

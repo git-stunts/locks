@@ -16,10 +16,12 @@ use git_locks_core::{
 
 mod support {
     pub mod claims;
+    pub mod locks;
     pub mod objects;
     pub mod random;
 }
-use support::claims::{CASES, Claim, Lock, NOW, TTL, rows};
+use support::claims::{CASES, Claim, NOW, TTL};
+use support::locks::{Lock, rows};
 use support::objects::{FORMATS, blob_oid, snapshot};
 use support::random::Bytes;
 
@@ -825,7 +827,21 @@ fn the_semaphore_planner_module_names_only_pure_items() {
     assert_names_only_pure_items("semaphore.rs");
 }
 
+/// The renewal, release and sweep planners (git-stunts/locks#133) meet the
+/// same allow-list, and may also name the claim planner's record and family
+/// helpers, because `claim.rs` meets it too.
+#[test]
+fn the_lifecycle_planner_module_names_only_pure_items() {
+    assert_names_only_pure_items_or("lifecycle.rs", &["crate::claim::"]);
+}
+
 fn assert_names_only_pure_items(module: &str) {
+    assert_names_only_pure_items_or(module, &[]);
+}
+
+/// As [`assert_names_only_pure_items`], also allowing `use` of the items under
+/// each of `checked`, modules that meet the allow-list themselves.
+fn assert_names_only_pure_items_or(module: &str, checked: &[&str]) {
     let source = fs::read_to_string(
         Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("src")
@@ -855,6 +871,7 @@ fn assert_names_only_pure_items(module: &str) {
             let pure = allowed.contains(&leaf)
                 || ["crate::decode::", "crate::plan::", "crate::predicates::"]
                     .iter()
+                    .chain(checked)
                     .any(|module| leaf.starts_with(module))
                 || leaf.starts_with("std::collections::")
                 || leaf == "std::fmt";
