@@ -4,11 +4,21 @@ All notable changes to this project are recorded here. The format follows Keep a
 
 ## [Unreleased]
 
+### Added
+
+- Record the lock store's storage lifecycle contract in `docs/decisions/storage-lifecycle.md`: retention, pruning maintenance only with every client stopped, the process-crash durability model, format identification and rollback, and a testable growth bound (#69). Link it from the README, `docs/design-options.md`, and `docs/state-protocol.md`. This withdraws the earlier advice to rely on Git's normal retention grace when maintaining an active store: run pruning maintenance only with every client stopped, and give a `self`-mode project whose maintenance may prune a dedicated store.
+
+- Tests for the acquisition guard contract (#143): invalid UTF-8 release guards, glob characters compared as literal bytes in guards and in stored identities (path release, semaphore release and renewal), a well-formed guard on an absent job or slot, both guards on a path release in either order, malformed renewal guards, and empty, carriage-return, invalid UTF-8, or NUL acquisitions in stored lock and slot records.
+
 - Add a test-controlled clock and blocking gate readiness (#178), both inert unless `GIT_LOCKS_TEST_HOOKS=1`. `GIT_LOCKS_CLOCK=<file>` makes every time read use the file's decimal epoch and makes the `with --wait` and `sem acquire --wait` retry interval and deadline wait for the file to advance; before each wait the CLI writes the instant it waits for to `<file>.ready` when the test made that a FIFO. A `GIT_LOCKS_PAUSE_*` gate writes one line to `<file>.ready` when that is a FIFO, blocking until the test reads it, and then waits for its release with no 30-second cap. Once the test has read a `with`'s clock announcement, INT or TERM ends its wait with exit 130 or 143 and nothing published. A test clock moved backwards during a `with --wait` or `sem acquire --wait` is a `clock` error naming the test clock, raised before the next attempt. A clock file containing a NUL byte is refused. `docs/testing.md` lists every real-time pause that remains in the product and why. `GIT_LOCKS_CLOCK` without the opt-in, an unreadable or non-decimal clock file, and `GIT_LOCKS_CLOCK` with `GIT_LOCKS_NOW` each exit 2. `test/test-clock.py` covers them without a sleep, deadline or wall-clock read. Production timing is unchanged.
 
 - Record the weighted multi-semaphore admission decision (#131) in `docs/decisions/weighted-semaphore-admission.md`: the capability is adopted in the Bash reference by #126 and shipped in 0.9.0. The record covers the `git-locks-slot/2` format, how a 0.8.0 client behaves on a store with weighted records, the client upgrade order, and repeated `--sem`. The README now says that a 0.8.0 client refuses the whole store: `doctor` exits 1 with a `sem-record` finding, and every other command that reads the store exits 2 with `store-read`. A 0.8.0 `with` that was already running when the record appeared, and exits while it remains, exits 125 even when its command succeeded, and its reservations stay held until they expire or are released. It also says that a 0.8.0 client keeps only the last `--sem`, and that every `with` started by a 0.8.0 client must exit before anyone uses weighted slots.
 
-- Correct the `sweep` row in `docs/usage.md`: `sweep` removes expired path reservations only; expired semaphore slots are evicted by the next `sem acquire` or `sem release` on that semaphore.
+### Changed
+
+- **Breaking:** each `sem` verb refuses every option its synopsis does not list (#188). `sem create` accepts only `--capacity`; `sem acquire` only `--job`, `--holder`, `--ttl` and `--wait`; `sem release` only `--job`, `--record` and `--acquisition`; `sem show` and `sem delete` take no options. Any other of the `sem` options is a `usage` error (exit 2) whose detail names the option, before the semaphore is read or written. They used to be parsed and silently ignored, so `sem create gpu --capacity 2 --ttl 5` succeeded without setting any TTL. Compatibility: a caller that passed an ignored option to a `sem` verb now fails on its first run; drop the option. Documented invocations behave as before. The other commands already refused options they do not take.
+
+- **Breaking:** Bash 4.4 is the minimum supported interpreter (#66). Bash 4.0 to 4.3 crashed in `claim`, `release`, `with` and `doctor` with a raw `unbound variable` error and exit 1, the contention code; every command, including `help`, now refuses them at startup with one JSON error line on stderr naming the minimum and exit 2, before any store is resolved, created or touched. The refusal was plain text and admitted Bash 4.0 to 4.3. README.md, `docs/bash-compatibility.md` and the startup message name the same minimum, and a CI job runs the contract suite under real GNU Bash 4.4 and the refusal under real GNU Bash 4.3, both built from SHA-256-pinned source.
 
 - Run the git hooks on the host without Docker. Pre-commit lints with shellcheck and shfmt (`make lint-host`); pre-push adds the roadmap check. The complete Docker lint and test suite now runs only in CI as the required `lint-and-test` check, so a push no longer waits about five minutes on the shared Docker worker. Fix seven shellcheck 0.11 SC2319 warnings in `test/test.sh`.
 
@@ -20,21 +30,17 @@ All notable changes to this project are recorded here. The format follows Keep a
 
 - Split every issue sized above eight hours into issues of eight hours or less, and remove the `.blocked_by` edges another path already implies, so `taskalisk doctor` and `taskalisk plan` report no warnings. Each Prerequisites section keeps the reason for a removed edge.
 
-### Changed
-
-- **Breaking:** each `sem` verb refuses every option its synopsis does not list (#188). `sem create` accepts only `--capacity`; `sem acquire` only `--job`, `--holder`, `--ttl` and `--wait`; `sem release` only `--job`, `--record` and `--acquisition`; `sem show` and `sem delete` take no options. Any other of the `sem` options is a `usage` error (exit 2) whose detail names the option, before the semaphore is read or written. They used to be parsed and silently ignored, so `sem create gpu --capacity 2 --ttl 5` succeeded without setting any TTL. Compatibility: a caller that passed an ignored option to a `sem` verb now fails on its first run; drop the option. Documented invocations behave as before. The other commands already refused options they do not take.
-
-- **Breaking:** Bash 4.4 is the minimum supported interpreter (#66). Bash 4.0 to 4.3 crashed in `claim`, `release`, `with` and `doctor` with a raw `unbound variable` error and exit 1, the contention code; every command, including `help`, now refuses them at startup with one JSON error line on stderr naming the minimum and exit 2, before any store is resolved, created or touched. The refusal was plain text and admitted Bash 4.0 to 4.3. README.md, `docs/bash-compatibility.md` and the startup message name the same minimum, and a CI job runs the contract suite under real GNU Bash 4.4 and the refusal under real GNU Bash 4.3, both built from SHA-256-pinned source.
-
 - The acquisition identifier contract is accepted (#143): identifiers stay opaque, nonempty, valid UTF-8 single lines without carriage return, line feed or NUL, compared byte for byte without normalization. The decision record (`docs/decisions/acquisition-identifiers.md`) says that record object IDs are neither reservation lifetimes nor fencing tokens, cites a test for every row of its required-behavior table, and explains how wrapper and weighted semaphore admission share one acquisition. James Ross accepts it by merging this change; runtime behavior does not change.
 
 - Document a known gap (#130): `sem acquire` accepts `--acquisition` and `--record` but does not enforce them, so a refresh with a stale guard still renews the slot. `docs/usage.md` and the decision record now say so; #130 will make `sem acquire` refuse those options.
 
-### Added
-
-- Tests for the acquisition guard contract (#143): invalid UTF-8 release guards, glob characters compared as literal bytes in guards and in stored identities (path release, semaphore release and renewal), a well-formed guard on an absent job or slot, both guards on a path release in either order, malformed renewal guards, and empty, carriage-return, invalid UTF-8, or NUL acquisitions in stored lock and slot records.
-
 ### Fixed
+
+- Correct the `sweep` row in `docs/usage.md`: `sweep` removes expired path reservations only; expired semaphore slots are evicted by the next `sem acquire` or `sem release` on that semaphore.
+
+- Correct the upgrade notes: clients older than 0.3.0 do not refuse a migrated store; they ignore the root and grant conflicting claims.
+
+- Correct the 0.9.0 note that older clients refuse the weighted slot record: clients 0.3.0 through 0.8.x refuse it, but 0.1.x and 0.2.x ignore the state root entirely and grant conflicting claims. Never run them against a current store.
 
 - `sem acquire` refuses the release-only guards `--acquisition` and `--record` with a `usage` error (exit 2) that names the option, before it reads the semaphore or writes a reservation (#130). It used to accept them, ignore them, and acquire or refresh the slot, so a caller that passed a stale guard could renew a slot it no longer owned. This closes the known gap documented above: `docs/usage.md` and the decision record no longer carry it. Compatibility: a caller that passed either option to `sem acquire` now fails on its first run; drop the option. `sem release` guards are unchanged.
 
