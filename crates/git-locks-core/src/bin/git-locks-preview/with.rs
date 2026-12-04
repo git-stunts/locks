@@ -526,10 +526,10 @@ impl Supervised for Launched<'_> {
         self.terminal.as_ref().is_some_and(Terminal::owned)
     }
 
-    fn hand_terminal(&mut self) {
-        if let Some(terminal) = &self.terminal {
-            let _ = self.group.hand(terminal);
-        }
+    fn hand_terminal(&mut self) -> bool {
+        self.terminal
+            .as_ref()
+            .is_some_and(|terminal| self.group.hand(terminal).is_ok())
     }
 
     fn reclaim_terminal(&mut self) {

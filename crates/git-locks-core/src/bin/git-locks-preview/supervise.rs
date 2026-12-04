@@ -96,9 +96,10 @@ pub(crate) trait Supervised {
     /// without a terminal.
     fn owns_terminal(&mut self) -> bool;
 
-    /// Give the terminal's foreground to the child's group. Best effort: a
-    /// child that still lacks it stops again on its next terminal access.
-    fn hand_terminal(&mut self);
+    /// Give the terminal's foreground to the child's group: whether it now
+    /// holds it. A child that still lacks it stops again on its next
+    /// terminal access.
+    fn hand_terminal(&mut self) -> bool;
 
     /// Give the terminal's foreground back to the wrapper's group if the
     /// child's group holds it. Best effort: there is nothing more to do for a
@@ -177,32 +178,30 @@ fn run(
                 target.reclaim_terminal();
             }
         }
-        if phase == Phase::Running && status.is_none() && signal.is_none() {
-            match target.stopped()? {
-                None => {}
-                // A wrapper brought to the foreground after its child
-                // stopped in the background: hand over and go on. A second
-                // terminal stop finds the child's group in the foreground
-                // and takes the suspending path, so this never loops.
-                Some(Stop::Terminal) if target.owns_terminal() => {
-                    target.hand_terminal();
-                    target.signal_group(GroupSignal::Continue)?;
-                    continue;
-                }
-                // Any other stop stops the wrapper too, with its
-                // reservations held and the terminal back with its caller;
-                // continuing the wrapper continues the command, in the
-                // foreground only if the wrapper was continued there.
-                Some(_) => {
-                    target.reclaim_terminal();
-                    target.suspend()?;
-                    if target.owns_terminal() {
-                        target.hand_terminal();
-                    }
-                    target.signal_group(GroupSignal::Continue)?;
-                    continue;
+        if phase == Phase::Running
+            && status.is_none()
+            && signal.is_none()
+            && let Some(stop) = target.stopped()?
+        {
+            // A wrapper brought to the foreground after its child stopped on
+            // the terminal in the background hands over and goes on. A second
+            // terminal stop finds the child's group in the foreground, and a
+            // refused handoff leaves it without, so either takes the
+            // suspending path: this never loops.
+            let handed = stop == Stop::Terminal && target.owns_terminal() && target.hand_terminal();
+            if !handed {
+                // Any other stop stops the wrapper too, with its reservations
+                // held and the terminal back with its caller; continuing the
+                // wrapper continues the command, in the foreground only if the
+                // wrapper was continued there.
+                target.reclaim_terminal();
+                target.suspend()?;
+                if target.owns_terminal() {
+                    let _ = target.hand_terminal();
                 }
             }
+            target.signal_group(GroupSignal::Continue)?;
+            continue;
         }
         if phase == Phase::Running && (status.is_some() || signal.is_some()) {
             let stop = if *signal == Some(Signal::Interrupt) {
@@ -328,6 +327,8 @@ mod tests {
         /// The foreground at each suspension.
         held_at_suspend: Vec<Holder>,
         acts: Vec<Act>,
+        /// Whether the terminal refuses every handoff.
+        refuses: bool,
     }
 
     impl Supervised for Script<'_> {
@@ -349,9 +350,13 @@ mod tests {
             self.foreground == Holder::Wrapper
         }
 
-        fn hand_terminal(&mut self) {
+        fn hand_terminal(&mut self) -> bool {
             self.acts.push(Act::Hand);
+            if self.refuses {
+                return false;
+            }
             self.foreground = Holder::Child;
+            true
         }
 
         fn reclaim_terminal(&mut self) {
@@ -417,6 +422,7 @@ mod tests {
             resumed_by: Holder::Wrapper,
             held_at_suspend: Vec::new(),
             acts: Vec::new(),
+            refuses: false,
         }
     }
 
@@ -634,6 +640,36 @@ mod tests {
         assert_eq!(
             target.acts[..3],
             [Act::Suspend, Act::Hand, Act::Sent(GroupSignal::Continue)]
+        );
+    }
+
+    #[test]
+    fn a_refused_handoff_suspends_instead_of_spinning() {
+        // The wrapper holds the foreground but the terminal refuses the
+        // handoff: each terminal stop then stops the wrapper, never a loop of
+        // hand-and-continue.
+        let clock = clock();
+        let mut target = script(
+            &clock,
+            vec![
+                Step::Stops(Stop::Terminal),
+                Step::Stops(Stop::Terminal),
+                Step::Exits(1),
+            ],
+        );
+        target.foreground = Holder::Wrapper;
+        target.refuses = true;
+        let ended = supervise(&mut target, &clock).unwrap();
+        assert_eq!(ended.status, 1);
+        assert_eq!(target.suspended, 2);
+        assert_eq!(
+            target.acts[..4],
+            [
+                Act::Hand,
+                Act::Suspend,
+                Act::Hand,
+                Act::Sent(GroupSignal::Continue)
+            ]
         );
     }
 
