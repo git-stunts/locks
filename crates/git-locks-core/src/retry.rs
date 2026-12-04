@@ -105,8 +105,8 @@ impl RetryPolicy {
 /// `[max(min, c / 2), c]` where `c = min(max, min * 2^(n + 1))`: the window
 /// doubles from `[min, 2 * min]` until it reaches `[max / 2, max]`, and it
 /// always keeps a jitter range, so losers of one contention do not retry in
-/// lockstep. A pause never ends after the policy's total bound or the caller's
-/// deadline; the loop stops instead.
+/// lockstep. A pause never ends after the policy's total bound, nor at or
+/// after the caller's deadline; the loop stops instead.
 #[derive(Clone, Debug)]
 pub struct Backoff<R> {
     policy: RetryPolicy,
@@ -141,7 +141,8 @@ impl<R: Random> Backoff<R> {
 
     /// The pause before the next attempt, after an attempt failed at `now`,
     /// or `None` when the loop must stop: the attempts are used up, or the
-    /// pause would end after the total bound or after `deadline`.
+    /// pause would end after the total bound, or at or after `deadline` (no
+    /// attempt can start at the deadline).
     pub fn next_delay(&mut self, now: Instant, deadline: Option<Instant>) -> Option<Duration> {
         if self.retries.saturating_add(1) >= self.policy.attempts {
             return None;
@@ -157,7 +158,7 @@ impl<R: Random> Backoff<R> {
         // A total too large to represent as an instant bounds nothing.
         let limit = self.started.checked_add(self.policy.total);
         if limit.is_some_and(|limit| ends > limit)
-            || deadline.is_some_and(|deadline| ends > deadline)
+            || deadline.is_some_and(|deadline| ends >= deadline)
         {
             return None;
         }
@@ -282,6 +283,22 @@ mod tests {
         }
         let mut late = Backoff::new(POLICY, SplitMix64::new(3), start);
         assert_eq!(late.next_delay(start, Some(start)), None);
+
+        // A pause that would end exactly at the deadline is refused: no
+        // attempt could start after it.
+        let flat = RetryPolicy {
+            min: Duration::from_millis(20),
+            max: Duration::from_millis(20),
+            ..POLICY
+        };
+        let at = start + Duration::from_millis(20);
+        let mut exact = Backoff::new(flat, SplitMix64::new(3), start);
+        assert_eq!(exact.next_delay(start, Some(at)), None);
+        let mut room = Backoff::new(flat, SplitMix64::new(3), start);
+        assert_eq!(
+            room.next_delay(start, Some(at + Duration::from_nanos(1))),
+            Some(Duration::from_millis(20))
+        );
     }
 
     #[test]

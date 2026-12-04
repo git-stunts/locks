@@ -121,7 +121,15 @@ impl Runner {
         let stdout = thread::spawn(move || drain(stdout));
         let stderr = thread::spawn(move || drain(stderr));
         let status = match bound {
-            None => child.wait().map_err(Bounded::Io)?,
+            None => match child.wait() {
+                Ok(status) => status,
+                Err(error) => {
+                    // Never leave an owned child behind.
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(Bounded::Io(error));
+                }
+            },
             Some((deadline, clock)) => loop {
                 match child.try_wait() {
                     Ok(Some(status)) => break status,

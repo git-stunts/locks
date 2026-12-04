@@ -873,36 +873,57 @@ fn invalid_inputs_and_missing_objects_fail_without_publishing() {
         let a = fixture.blob(b"a\n");
         let root = published(backend.publish(None, &[put("jobs/a", &a)], None), format);
         let other_width = if format == "sha1" { 64 } else { 40 };
-        let cases: Vec<(Option<String>, Vec<Edit>)> = vec![
+        let blob_id = "invalid blob object id";
+        let root_id = "invalid expected root object id";
+        let name = "invalid state entry name";
+        let not_blob = "is not an existing blob";
+        let cases: Vec<(Option<String>, Vec<Edit>, &str)> = vec![
             (
                 Some(root.clone()),
                 vec![put("jobs/b", &"1".repeat(other_width))],
+                blob_id,
             ),
-            (Some(root.clone()), vec![put("jobs/b", &a.to_uppercase())]),
+            (
+                Some(root.clone()),
+                vec![put("jobs/b", &a.to_uppercase())],
+                blob_id,
+            ),
             (
                 Some(root.clone()),
                 vec![put("jobs/b", &format!("{}g", &a[1..]))],
+                blob_id,
             ),
-            (Some("1".repeat(other_width)), vec![put("jobs/b", &a)]),
-            (Some(root.to_uppercase()), vec![put("jobs/b", &a)]),
-            (Some(root.clone()), vec![put("../escape", &a)]),
-            (Some(root.clone()), vec![put("jobs/a\tb", &a)]),
-            (Some(root.clone()), vec![delete("")]),
+            (
+                Some("1".repeat(other_width)),
+                vec![put("jobs/b", &a)],
+                root_id,
+            ),
+            (Some(root.to_uppercase()), vec![put("jobs/b", &a)], root_id),
+            (Some(root.clone()), vec![put("../escape", &a)], name),
+            (Some(root.clone()), vec![put("jobs/a\tb", &a)], name),
+            (Some(root.clone()), vec![delete("")], name),
             // An existing object that is not a blob: the root tree itself.
-            (Some(root.clone()), vec![put("jobs/b", &root)]),
+            (Some(root.clone()), vec![put("jobs/b", &root)], not_blob),
             // Well-formed, but no such object exists.
             (
                 Some(root.clone()),
                 vec![put("jobs/b", &"1".repeat(fixture.width()))],
+                not_blob,
             ),
-            (Some("2".repeat(fixture.width())), vec![put("jobs/b", &a)]),
+            (
+                Some("2".repeat(fixture.width())),
+                vec![put("jobs/b", &a)],
+                "could not build the successor state tree",
+            ),
         ];
-        for (expected, edits) in cases {
+        for (expected, edits, detail) in cases {
             let publication = backend.publish(expected.as_deref(), &edits, None);
-            assert!(
-                matches!(publication, Publication::Failed(_)),
-                "{format} {edits:?}: {publication:?}"
-            );
+            match &publication {
+                Publication::Failed(text) => {
+                    assert!(text.contains(detail), "{format} {edits:?}: {text}");
+                }
+                other => panic!("{format} {edits:?}: {other:?}"),
+            }
             assert_eq!(fixture.root().as_ref(), Some(&root), "{format} {edits:?}");
             assert!(fixture.private_indexes().is_empty(), "{format} {edits:?}");
         }
