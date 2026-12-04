@@ -7,8 +7,9 @@ renewal_refusal() { # job reason -> a refused renewal, exit 1
   exit 1
 }
 
-cmd_extend() {
-  local _j1 oid jref at expires record new_oid paths p ref have claimed parent family attempt acq ttl note
+EA_TTL='' # extend_args: the canonical --ttl
+
+extend_args() { # parses extend arguments into JOB_ARG EA_TTL EA_ACQ; runs before the store is resolved
   local expected_acq='' ttl_arg='' options=()
   while (($# > 0)); do
     case "$1" in
@@ -32,7 +33,14 @@ cmd_extend() {
     esac
   done
   job_arg "${options[@]}"
-  valid_ttl ttl "${ttl_arg}" || fail '--ttl is a positive number of seconds' 2
+  valid_ttl EA_TTL "${ttl_arg}" || fail '--ttl is a positive number of seconds' 2
+  ttl_in_range "${EA_TTL}" # the renewal repeats it at the lease clock it reads
+  EA_ACQ="${expected_acq}"
+}
+
+cmd_extend() {
+  local _j1 oid jref at expires record new_oid paths p ref have claimed parent family attempt acq note
+  local ttl="${EA_TTL}" expected_acq="${EA_ACQ}"
   jref="$(job_ref "${JOB_ARG}")"
   for ((attempt = 0; attempt < RETRIES; attempt++)); do
     snapshot

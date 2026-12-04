@@ -203,7 +203,8 @@ impl WaitClock for FileWaitClock {
     /// Announce `target` on `<clock>.ready` when the test made it a FIFO
     /// (the write blocks until the test reads it), then re-read the file
     /// until it reaches `target`. The test, not the poll interval, decides
-    /// when time passes.
+    /// when time passes. A `with` wrapper's INT or TERM ends the pause, as
+    /// `clock_pause` ends it on `W_SIGNAL`; the caller then sees the signal.
     fn pause(&mut self, from: u64, target: u64) -> Result<(), ClockFault> {
         let mut ready = self.file.clone().into_os_string();
         ready.push(".ready");
@@ -211,7 +212,7 @@ impl WaitClock for FileWaitClock {
         if fifo && let Ok(mut pipe) = OpenOptions::new().write(true).open(&ready) {
             let _ = writeln!(pipe, "{target}");
         }
-        loop {
+        while !crate::unix::interrupted() {
             let now = self.sample()?;
             if now < from {
                 return Err(ClockFault::Backwards);
@@ -221,6 +222,7 @@ impl WaitClock for FileWaitClock {
             }
             std::thread::sleep(Duration::from_millis(10));
         }
+        Ok(())
     }
 }
 

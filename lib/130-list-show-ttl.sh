@@ -28,7 +28,7 @@ cmd_list() {
   return 0
 }
 
-job_arg() { # --job <id> -> JOB_ARG, or usage; any other argument, --ttl included, is unknown
+job_arg() { # --job <id> -> JOB_ARG, or usage; any other argument, --ttl included, is unknown; runs before the store is resolved
   JOB_ARG=''
   while (($# > 0)); do
     case "$1" in
@@ -54,7 +54,6 @@ missing() { # job -> one line on stderr, exit 1
 cmd_show() {
   ensure_snapshot # in this shell, so the $(…) reads below inherit one fresh snapshot instead of each taking their own
   local jref oid
-  job_arg "$@"
   jref="$(job_ref "${JOB_ARG}")"
   oid="$(ref_oid "${jref}")"
   [[ -n "${oid}" ]] || missing "${JOB_ARG}"
@@ -64,7 +63,6 @@ cmd_show() {
 cmd_ttl() {
   ensure_snapshot # in this shell, so the $(…) reads below inherit one fresh snapshot instead of each taking their own
   local _j1 jref oid
-  job_arg "$@"
   jref="$(job_ref "${JOB_ARG}")"
   oid="$(ref_oid "${jref}")"
   [[ -n "${oid}" ]] || missing "${JOB_ARG}"

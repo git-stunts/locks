@@ -111,15 +111,11 @@ sys.exit(int(sys.argv[2]))
 
 def lost(base, kind, mode, code=0):
     env = setup(base)
-    # A mutable clock exercises expiry inside the wrapper's own process.
-    shim = base / 'shim'
-    shim.mkdir()
+    # The test clock file exercises expiry inside the wrapper's own process.
     clock = base / 'clock'
     clock.write_text('100')
-    (shim / 'date').write_text('#!/bin/sh\ncat "$CLOCK_SAMPLE"\n')
-    (shim / 'date').chmod(0o755)
     env.pop('GIT_LOCKS_NOW')
-    env.update(PATH=str(shim) + os.pathsep + env['PATH'], CLOCK_SAMPLE=str(clock))
+    env.update(GIT_LOCKS_CLOCK=str(clock))
     process, gate = start(base, env, kind, code=code)
     try:
         if mode == 'expired':
@@ -265,6 +261,17 @@ def leftover_child(base):
     rows(result.stderr)
     state = Path(f'/proc/{int(pidfile.read_text())}/stat')
     assert not state.exists() or state.read_text().rsplit(')', 1)[1].split()[0] == 'Z', 'child outlived reservation cleanup'
+    assert not invoke(env, 'list').stdout
+
+
+def blocked_child_signal(base):
+    # A caller that blocks SIGCHLD must not leave the wrapper waiting forever.
+    env = setup(base)
+    result = subprocess.run([CLI, 'with', '--job', 'w', '--holder', 'alice', 'x.md', '--', 'sh', '-c', 'exit 5'],
+                            env=env, text=True, capture_output=True, timeout=10,
+                            preexec_fn=lambda: signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGCHLD}))
+    assert result.returncode == 5, result
+    assert [row['event'] for row in rows(result.stderr)] == ['claimed', 'released'], result
     assert not invoke(env, 'list').stdout
 
 
@@ -747,8 +754,6 @@ def publication_boundary(base, mode, weighted=False):
     shim.mkdir()
     clock = base / 'clock'
     clock.write_text('100')
-    (shim / 'date').write_text('#!/bin/sh\ncat "$CLOCK_SAMPLE"\n')
-    (shim / 'date').chmod(0o755)
     git_script = '''#!/usr/bin/python3
 import os, subprocess, sys, time
 from pathlib import Path
@@ -781,7 +786,7 @@ sys.exit(result.returncode)
     (shim / 'git').chmod(0o755)
     import shutil
     env.pop('GIT_LOCKS_NOW')
-    env.update(PATH=str(shim) + os.pathsep + env['PATH'], CLOCK_SAMPLE=str(clock), REAL_GIT=shutil.which('git'))
+    env.update(PATH=str(shim) + os.pathsep + env['PATH'], GIT_LOCKS_CLOCK=str(clock), REAL_GIT=shutil.which('git'))
     gate = base / 'publication'
     during_cleanup = mode in ('cleanup', 'slot-cleanup')
     paused = dict(env, PUBLICATION_GATE=str(gate), PUBLICATION_TARGET='2' if during_cleanup else '1',
@@ -947,6 +952,7 @@ for kind in ('path', 'sem', 'both', 'weighted'):
 case('stdin and command status', pass_through)
 case('command exit statuses', command_statuses)
 case('remaining command group stops before cleanup', leftover_child)
+case('blocked SIGCHLD in the caller', blocked_child_signal)
 case('launch fails closed', launch_error)
 case('failing ps fails closed', ps_fails)
 case('denied ps still runs the command', ps_denied_runs)

@@ -340,7 +340,7 @@ commit_claims() { # plan-fn -> 0 committed; exits 1 refused. plan-fn plans every
   exit 1
 }
 
-claim_args() { # parses claim arguments into CA_JOB CA_HOLDER CA_TTL CA_PARENT CA_NOTE CA_PATHS
+claim_args() { # parses claim arguments into CA_JOB CA_HOLDER CA_TTL CA_PARENT CA_NOTE CA_PATHS; runs before the store is resolved
   CA_JOB=''
   CA_HOLDER=''
   CA_TTL="${DEFAULT_TTL}"
@@ -392,12 +392,14 @@ claim_args() { # parses claim arguments into CA_JOB CA_HOLDER CA_TTL CA_PARENT C
   valid_holder "${CA_HOLDER}" || fail 'holder must be one valid UTF-8 line' 2
   valid_note "${CA_NOTE}" || fail '--note must be one valid UTF-8 line' 2
   ((${#CA_PATHS[@]} > 0)) || usage
+  paths_valid "${CA_PATHS[@]}" # planning repeats these checks, the TTL at the lease clock it reads then
+  ttl_in_range "${CA_TTL}"
+  [[ -z "${CA_PARENT}" ]] || valid_job "${CA_PARENT}" || fail "parent id '${CA_PARENT}' must match [A-Za-z0-9][A-Za-z0-9._-]*" 2
 }
 
 plan_one_claim() { plan_claim "${CA_JOB}" "${CA_HOLDER}" "${CA_TTL}" "${CA_PARENT}" "${CA_NOTE}" '' "${CA_PATHS[@]}"; }
 
 cmd_claim() {
-  claim_args "$@"
   commit_claims plan_one_claim
   printf '%s\n' "${CLAIM_LINE}"
 }
