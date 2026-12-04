@@ -28,7 +28,7 @@
     {"id": "F-schema", "args": ["schema"], "contract": {"kind": "ok", "stdout_lines": 1}},
     {"id": "F-schema-operand", "args": ["schema", "extra"], "contract": {"kind": "usage-error", "names": "extra"}, "bash": {"differences": ["D1"], "kind": "usage-object"}},
 
-    {"id": "F-claim", "args": ["claim", "--job", "j", "--holder", "h", "--ttl", "60", "--note", "n", "src/", "a.txt"], "contract": {"kind": "ok", "fields": [{"event": "claimed", "job": "j", "note": "n", "expires": 1000060, "paths": ["src/", "a.txt"]}]}},
+    {"id": "F-claim", "args": ["claim", "--job", "j", "--holder", "h", "--ttl", "60", "--note", "n", "src/", "a.txt"], "contract": {"kind": "ok", "fields": [{"event": "claimed", "job": "j", "note": "n", "expires": 1000060, "paths": ["a.txt", "src/"]}]}},
     {"id": "F-claim-parent", "setup": [["claim", "--job", "p", "--holder", "h", "a"]], "args": ["claim", "--job", "c", "--holder", "h", "--parent", "p", "b"], "contract": {"kind": "ok", "fields": [{"event": "claimed", "job": "c", "parent": "p"}]}},
     {"id": "F-claim-repeated-option", "args": ["claim", "--job", "a", "--job", "b", "--holder", "h", "p"], "contract": {"kind": "ok", "fields": [{"event": "claimed", "job": "b"}]}},
     {"id": "F-claim-dashdash-path", "args": ["claim", "--job", "j", "--holder", "h", "--", "-p"], "contract": {"kind": "ok", "fields": [{"event": "claimed", "paths": ["-p"]}]}},
