@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/git-stunts/locks/blob/main/schema/evidence-receipt.schema.json",
+  "title": "git-locks evidence receipt",
+  "description": "One retained run of the Bash reference, the Rust candidate or a differential comparison of both. Every path is relative to the evidence directory that holds the receipt, and test/observation/verify-evidence.py checks every listed digest against that directory's files. A receipt states integrity only: it records no coverage or review verdict.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "implementation", "source", "scripts", "tools", "fixture_seed", "command", "environment", "artifacts"],
+  "properties": {
+    "schema": { "const": "git-locks-evidence-receipt/1" },
+    "implementation": { "enum": ["bash-reference", "rust-candidate", "differential"] },
+    "source": {
+      "description": "The source the run executed: its revision, plus the digest of a source archive, retained copies of the source files, or both.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["revision"],
+      "properties": {
+        "revision": { "$ref": "#/$defs/digest" },
+        "archive_sha256": { "$ref": "#/$defs/sha256" },
+        "files": { "$ref": "#/$defs/hashes" }
+      },
+      "anyOf": [{ "required": ["archive_sha256"] }, { "required": ["files"] }]
+    },
+    "scripts": { "description": "Retained copies of the scripts the run executed.", "$ref": "#/$defs/hashes" },
+    "tools": {
+      "description": "External tools by name, such as git or bash, with the version they reported.",
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["version"],
+        "properties": {
+          "version": { "type": "string", "minLength": 1 },
+          "sha256": { "$ref": "#/$defs/sha256" }
+        }
+      }
+    },
+    "fixture_seed": {
+      "description": "The seed that generated the run's fixtures; a run without randomness records its fixed seed.",
+      "oneOf": [{ "type": "integer" }, { "type": "string", "minLength": 1 }]
+    },
+    "command": { "type": "array", "minItems": 1, "items": { "type": "string" } },
+    "environment": { "type": "object", "additionalProperties": { "type": "string" } },
+    "artifacts": { "description": "Every exported artifact of the run.", "$ref": "#/$defs/hashes", "minProperties": 1 }
+  },
+  "$defs": {
+    "digest": { "description": "SHA-1 or SHA-256, lowercase hex.", "type": "string", "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$" },
+    "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "hashes": {
+      "description": "Paths relative to the evidence directory, each mapped to its digest.",
+      "type": "object",
+      "additionalProperties": { "$ref": "#/$defs/digest" }
+    }
+  }
+}

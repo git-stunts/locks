@@ -1,0 +1,8 @@
+{
+  "environment.txt": "cf476ab23265d978e006b5adfccd5322ba16ece2300a41dac028906bc2907934",
+  "fixtures.csv": "3c24654f5a8869a5c06abf5218cc664dec8fd6cf9109f60a8e535d9a1c13a5f0",
+  "hardware.txt": "2583520dfd4c10bc53db0a7b25bd19ceef58025d301a9f514210cea8a395d387",
+  "native-time.txt": "745a6e32f69ce36d9e318fe94fd021d1a1eec7330d1aa1f11d68669224063318",
+  "observations.csv": "37061e11d26c6ddf0fd48d5fbbb97cc88418a21a64a9300cf7b3d8b005682c85",
+  "summary.csv": "1e6a99aeb708ffff81e5245d9026dc01299098ce51c96e29b589a8fdb34b8fad"
+}

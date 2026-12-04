@@ -1949,8 +1949,10 @@ runpy.run_path(study, run_name="__main__")
 ' "${STUDY}" "${OBS}/fault" 2>&1)"
 check "an unanticipated fault inside the study exits 2, not the FAIL verdict's 1" "$?" "2"
 contains "and names itself a study error" "${out}" "STUDY ERROR"
+# #70: every retained-evidence directory against its manifest, one "Verified <n> paths in <target>" line each.
 out="$(python3 "${HERE}/observation/verify-evidence.py" 2>&1)"
-check "every committed observation receipt matches its manifest hash" "$?" "0"
+check "every retained-evidence directory matches its manifest" "$?" "0"
+printf '%s\n' "${out}"
 python3 "${HERE}/child-setpgid-evidence.py" >/dev/null
 check "the child setpgid study states its evidence and publishes no machine-local paths (#139)" "$?" "0"
 # Family replacement coverage shares this suite's isolated HOME and helpers.

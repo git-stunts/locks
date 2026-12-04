@@ -1,0 +1,232 @@
+#!/usr/bin/env python3
+"""The retained-evidence verifier rejects changed, missing, unlisted and escaping paths, and checks receipts (#70)."""
+from pathlib import Path
+import subprocess
+
+ROOT = Path(__file__).resolve().parents[1]
+subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
+
+import hashlib
+import json
+import os
+import shutil
+import tempfile
+
+VERIFIER = ROOT / 'test/observation/verify-evidence.py'
+TARGETS = {
+    'docs/studies/membership-observation/evidence': 'docs/studies/membership-observation/evidence/sha256.json',
+    'docs/benchmarks/results/2026-09-22': 'docs/benchmarks/results/2026-09-22/sha256.json',
+    'docs/studies/hierarchical-intentions/evidence': 'docs/studies/hierarchical-intentions/evidence/sha256.json',
+    'examples/cooperating-workers/recorded-run.json': 'examples/cooperating-workers/recorded-run.sha256.json',
+}
+OBSERVATIONS = 'docs/benchmarks/results/2026-09-22/observations.csv'
+BENCHMARK = 'docs/benchmarks/results/2026-09-22'
+checks = 0
+
+
+def check(condition, detail):
+    global checks
+    assert condition, detail
+    checks += 1
+
+
+def verify(*args, root=None):
+    command = ['python3', str(VERIFIER), *args]
+    if root is not None:
+        command += ['--root', str(root)]
+    # A scratch working directory: the verifier never depends on the caller's cwd.
+    with tempfile.TemporaryDirectory(prefix='git-locks-verifier-cwd-') as cwd:
+        return subprocess.run(command, cwd=cwd, text=True, capture_output=True, check=False)
+
+
+def rejected(result, *needles):
+    """Exit 1, each needle named on stderr, no traceback."""
+    return (result.returncode == 1 and all(needle in result.stderr for needle in needles)
+            and 'Traceback' not in result.stderr)
+
+
+def copy_evidence(destination):
+    for target, manifest in TARGETS.items():
+        for relative in {target, manifest}:
+            source, copy = ROOT / relative, destination / relative
+            if source.is_dir():
+                shutil.copytree(source, copy, dirs_exist_ok=True)
+            else:
+                copy.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(source, copy)
+
+
+def rewrite(path, change):
+    data = json.loads(path.read_text())
+    change(data)
+    path.write_text(json.dumps(data, indent=2, sort_keys=True) + '\n')
+
+
+def fixture_git(directory, *args):
+    env = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
+    env.update(GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull, GIT_AUTHOR_NAME='t', GIT_AUTHOR_EMAIL='t@example.invalid',
+               GIT_COMMITTER_NAME='t', GIT_COMMITTER_EMAIL='t@example.invalid')
+    subprocess.run(['git', *args], cwd=directory, env=env, check=True, capture_output=True)
+
+
+def sha256(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+# Golden: every retained directory verifies, one "Verified <n> paths" line each.
+result = verify()
+check(result.returncode == 0, result)
+lines = result.stdout.splitlines()
+for target, manifest in TARGETS.items():
+    listed = len(json.loads((ROOT / manifest).read_text()))
+    check(f'Verified {listed} paths in {target}' in lines, (target, lines))
+check(len([line for line in lines if line.startswith('Verified ')]) == len(TARGETS), lines)
+
+with tempfile.TemporaryDirectory(prefix='git-locks-evidence-') as tmp:
+    scratch = Path(tmp)
+
+    def fresh(name):
+        tree = scratch / name
+        copy_evidence(tree)
+        return tree
+
+    # A copied tree that is not a Git repository verifies: nothing is read from HEAD.
+    plain = fresh('plain')
+    result = verify(root=plain)
+    check(result.returncode == 0 and result.stdout.count('Verified ') == len(TARGETS), result)
+
+    # One changed byte of observations.csv names that file.
+    tree = fresh('mutated')
+    path = tree / OBSERVATIONS
+    data = bytearray(path.read_bytes())
+    data[0] ^= 1
+    path.write_bytes(bytes(data))
+    result = verify(root=tree)
+    check(rejected(result, OBSERVATIONS), result)
+    check(f'in {BENCHMARK}' not in result.stdout, result.stdout)
+    print('negative: mutated byte ->', result.stderr.strip())
+
+    # A deleted manifest-listed file names the path.
+    tree = fresh('deleted')
+    (tree / BENCHMARK / 'summary.csv').unlink()
+    result = verify(root=tree)
+    check(rejected(result, f'{BENCHMARK}/summary.csv'), result)
+    print('negative: missing file ->', result.stderr.strip())
+
+    # An unlisted file, at the top or nested, names the path.
+    tree = fresh('unlisted')
+    (tree / BENCHMARK / 'extra.txt').write_text('unlisted\n')
+    nested = tree / 'docs/studies/membership-observation/evidence/family-38-00/extra.json'
+    nested.write_text('{}\n')
+    result = verify(root=tree)
+    check(rejected(result, f'{BENCHMARK}/extra.txt', 'docs/studies/membership-observation/evidence/family-38-00/extra.json'), result)
+    print('negative: unlisted file ->', result.stderr.strip())
+
+    # A symbolic link is not regular evidence, even when it points at listed bytes.
+    tree = fresh('symlink')
+    link = tree / BENCHMARK / 'summary.csv'
+    link.unlink()
+    link.symlink_to(tree / BENCHMARK / 'fixtures.csv')
+    result = verify(root=tree)
+    check(rejected(result, f'{BENCHMARK}/summary.csv'), result)
+
+    # A missing manifest names the manifest instead of raising.
+    tree = fresh('no-manifest')
+    (tree / TARGETS[BENCHMARK]).unlink()
+    result = verify(root=tree)
+    check(rejected(result, TARGETS[BENCHMARK]), result)
+
+    # A manifest entry that leaves its directory is rejected and named.
+    for escape in ('../escape.txt', '/etc/passwd', 'a/../../escape.txt', './summary.csv', 'a//b', ''):
+        tree = fresh('escape-' + sha256(escape.encode())[:8])
+        rewrite(tree / TARGETS[BENCHMARK], lambda m, e=escape: m.__setitem__(e, '0' * 64))
+        result = verify(root=tree)
+        check(rejected(result, 'outside its directory', repr(escape)), (escape, result))
+
+    # A single-file target lists exactly that file.
+    tree = fresh('single-extra')
+    rewrite(tree / TARGETS['examples/cooperating-workers/recorded-run.json'], lambda m: m.__setitem__('demo.sh', '0' * 64))
+    result = verify(root=tree)
+    check(rejected(result, 'examples/cooperating-workers/demo.sh'), result)
+
+    # SHA-1 and SHA-256 hex are both accepted, chosen by length; a wrong SHA-1 still fails; other lengths are refused.
+    tree = fresh('sha1')
+    observations = (tree / OBSERVATIONS).read_bytes()
+    rewrite(tree / TARGETS[BENCHMARK], lambda m: m.__setitem__('observations.csv', hashlib.sha1(observations).hexdigest()))
+    result = verify(root=tree)
+    check(result.returncode == 0, result)
+    rewrite(tree / TARGETS[BENCHMARK], lambda m: m.__setitem__('observations.csv', '0' * 40))
+    result = verify(root=tree)
+    check(rejected(result, OBSERVATIONS), result)
+    rewrite(tree / TARGETS[BENCHMARK], lambda m: m.__setitem__('observations.csv', 'A' * 64))
+    result = verify(root=tree)
+    check(rejected(result, OBSERVATIONS, 'digest'), result)
+
+    # The index, not HEAD: an evidence change that is staged but not committed verifies.
+    tree = fresh('staged')
+    fixture_git(tree, 'init', '-q')
+    fixture_git(tree, 'add', '--all')
+    fixture_git(tree, 'commit', '-qm', 'evidence')
+    path = tree / BENCHMARK / 'summary.csv'
+    path.write_bytes(path.read_bytes() + b'# staged addition\n')
+    rewrite(tree / TARGETS[BENCHMARK], lambda m: m.__setitem__('summary.csv', sha256(path.read_bytes())))
+    fixture_git(tree, 'add', '--all')
+    result = verify(root=tree)
+    check(result.returncode == 0 and f'in {BENCHMARK}' in result.stdout, result)
+
+    # Receipts in the shared schema bind source, scripts, tools, seed, command, environment and artifacts.
+    def receipt_tree(name):
+        tree = scratch / name
+        files = {'source/bin/git-locks': b'#!/usr/bin/env bash\n', 'scripts/run.sh': b'echo run\n',
+                 'artifacts/result.json': b'{"ok": true}\n'}
+        for relative, data in files.items():
+            (tree / 'evidence' / relative).parent.mkdir(parents=True, exist_ok=True)
+            (tree / 'evidence' / relative).write_bytes(data)
+        receipt = {
+            'schema': 'git-locks-evidence-receipt/1',
+            'implementation': 'bash-reference',
+            'source': {'revision': 'a' * 40, 'files': {'source/bin/git-locks': sha256(files['source/bin/git-locks'])}},
+            'scripts': {'scripts/run.sh': sha256(files['scripts/run.sh'])},
+            'tools': {'git': {'version': '2.39.0'}},
+            'fixture_seed': 7,
+            'command': ['bash', 'scripts/run.sh'],
+            'environment': {'LC_ALL': 'C'},
+            'artifacts': {'artifacts/result.json': sha256(files['artifacts/result.json'])},
+        }
+        (tree / 'evidence/receipt.json').write_text(json.dumps(receipt, indent=2) + '\n')
+        return tree
+
+    pair = ('--pair', 'evidence/receipt.json', 'evidence')
+    tree = receipt_tree('receipt-ok')
+    result = verify(*pair, '--json', root=tree)
+    check(result.returncode == 0, result)
+    report = json.loads(result.stdout)
+    # Integrity is reported apart from coverage and review, which a hash check cannot establish.
+    check(report == [{'target': 'evidence', 'manifest': 'evidence/receipt.json', 'integrity': 'pass', 'paths': 3,
+                      'coverage': 'not evaluated', 'review': 'not evaluated', 'failures': []}], report)
+
+    tree = receipt_tree('receipt-source')
+    (tree / 'evidence/source/bin/git-locks').write_bytes(b'#!/usr/bin/env bash\nchanged\n')
+    result = verify(*pair, '--json', root=tree)
+    check(rejected(result, 'evidence/source/bin/git-locks'), result)
+    report = json.loads(result.stdout)
+    check(report[0]['integrity'] == 'fail' and report[0]['coverage'] == 'not evaluated', report)
+    print('negative: receipt source mismatch ->', result.stderr.strip())
+
+    tree = receipt_tree('receipt-seed')
+    rewrite(tree / 'evidence/receipt.json', lambda r: r.pop('fixture_seed'))
+    result = verify(*pair, root=tree)
+    check(rejected(result, 'fixture_seed'), result)
+    print('negative: receipt without fixture seed ->', result.stderr.strip())
+
+    tree = receipt_tree('receipt-unlisted')
+    (tree / 'evidence/artifacts/extra.json').write_text('{}\n')
+    result = verify(*pair, root=tree)
+    check(rejected(result, 'evidence/artifacts/extra.json'), result)
+
+# The cooperating-workers run carries no unchecked source pin.
+recorded = json.loads((ROOT / 'examples/cooperating-workers/recorded-run.json').read_text())
+check('source_sha256' not in recorded, sorted(recorded))
+print('negative: stale source pin -> source_sha256 removed from recorded-run.json')
+
+print(f'evidence verifier: {checks} checks passed')
