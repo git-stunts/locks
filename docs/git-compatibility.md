@@ -26,13 +26,15 @@ The tests set no wall-clock deadlines; the CI job's timeout bounds a hang. `test
 
 | Release | Role | Source archive | SHA-256 | Bytes | Families rejected | Scenarios | Contract suite |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| 2.39.0 | Minimum | `git-2.39.0.tar.xz` | `ba199b13fb5a99ca3dec917b0bd736bc0eb5a9df87737d435eddfdf10d69265b` | 7157548 | none | 5 of 5 pass | every line passes |
-| 2.38.5 | Newest release below the minimum | `git-2.38.5.tar.xz` | `f1b3d39684545a1954a3ab6e11972405c8eb2cf16ae069e96d0502d97843aea5` | 7098548 | `symbolic-ref` | 0 of 5 pass | fails |
+| 2.39.0 | Minimum | `git-2.39.0.tar.xz` | `ba199b13fb5a99ca3dec917b0bd736bc0eb5a9df87737d435eddfdf10d69265b` | 7157548 | none | 5 of 5 pass | 37 of 37 recipe lines pass; 61753 invocations of the built Git |
+| 2.38.5 | Newest release below the minimum | `git-2.38.5.tar.xz` | `f1b3d39684545a1954a3ab6e11972405c8eb2cf16ae069e96d0502d97843aea5` | 7098548 | `symbolic-ref` | 0 of 5 pass | Fails: 8 of 37 recipe lines pass, 29 fail, 4 of the failing lines print ``unknown option `no-recurse'``; 11554 invocations of the built Git |
 | 2.31.0 | Previously advertised floor | `git-2.31.0.tar.xz` | `e8f162cbdb3283e13cd7388d864ed23485f1b046a19e969f12ed2685fb789a40` | 6414252 | `symbolic-ref`, store environment | 0 of 5 pass | not run |
 
 2.38.5 is the newest maintenance release of the series immediately below 2.39, and it rejects `--no-recurse`. The other 2.38 releases and every release from 2.32 through 2.37 were not executed; the 2.39.0 release notes are the only evidence that they lack the option too.
 
-Each row is asserted by the CI job, which fails if a release rejects a different set of families, passes a scenario below the floor, or produces a different suite outcome. CI runs are listed under [Runs](#runs).
+The eight lines that pass on 2.38.5 never run a store command: the Docker guard, the worker boundary and resource checks, help synopses, the help build, this document's agreement check, the roadmap check and the planning graph. Every line that exercises the store fails. On 2.38.5 and 2.31.0, all three `symbolic-ref` checks exit 129 with ``error: unknown option `no-recurse'``.
+
+Each row is asserted by the CI job, which fails if a release rejects a different set of families, passes a scenario below the floor, passes the contract suite below the floor or fails it without reporting the missing option, or fails any suite line on the floor. CI runs are listed under [Runs](#runs).
 
 ## Operation inventory
 
@@ -80,4 +82,5 @@ The store environment row is not a command family. Git 2.31 ignores `GIT_CONFIG_
 
 | Commit | Run | Result |
 | --- | --- | --- |
-| Pending | The first run of the `git-compatibility` job on pull request #194 | Pending |
+| `871803f` | [47265399314](https://github.com/git-stunts/locks/actions/runs/47265399314), 2026-12-04 04:16 to 04:25 UTC: jobs [2.39.0](https://github.com/git-stunts/locks/actions/runs/47265399314/job/144814657799), [2.38.5](https://github.com/git-stunts/locks/actions/runs/47265399314/job/144814657814), [2.31.0](https://github.com/git-stunts/locks/actions/runs/47265399314/job/144814657809) | All three green: the outcomes in the table above. Receipts are the job artifacts `git-compatibility-<release>-receipts`. |
+| `ced2c12`, `633ebf7` | [47265178292](https://github.com/git-stunts/locks/actions/runs/47265178292), [47264473561](https://github.com/git-stunts/locks/actions/runs/47264473561) | Failed before any check ran: the build first exceeded the worker's generated-data budget (one hardlink per dashed builtin), then lacked `gitweb/Makefile`. No binary from these runs is evidence. |

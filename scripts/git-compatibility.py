@@ -122,6 +122,9 @@ def build(base):
         # Install by hand what `make install` would for these commands: the
         # binary, the default templates its prefix names (git init warns
         # without them), and the exec-path entry subcommands re-execute.
+        # No transport helpers (git-upload-pack, git-receive-pack, remote
+        # helpers) are installed: no test clones, fetches or pushes today. A
+        # test that does would reach the worker's system Git through PATH.
         (install / 'bin').mkdir(parents=True)
         shutil.copy2(source / 'git', install / 'bin/git')
         subprocess.run(['make', '-C', 'templates', *flags, 'install'], cwd=source, check=True, stdout=subprocess.DEVNULL)
