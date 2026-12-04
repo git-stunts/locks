@@ -41,6 +41,14 @@ damaged store. Its `path-overlap` finding names conflicting live prefixes.
 Diagnosis never repairs state. An expired parent is a diagnostic finding even
 though it is not structural damage and normal sweep remains permitted.
 
+A healthy store is not proof that a writer can operate on it. `doctor` therefore also lists operational impediments in the `operational` field of its summary line, separately from its findings: they change neither `healthy` nor the exit status, and a healthy store with nothing in the way reports `"operational":[]`. Each entry has a `check`, a `subject` relative to the store, a `detail` and a `basis`, in this order of checks:
+
+- `lock-file`, basis `observed`: a Git lock file exists at `refs/locks/state.lock` or `packed-refs.lock`. A writer may hold it right now, or one may have stopped without finishing; `doctor` reads only whether the path exists, never its owner or age, and never removes it. With every client stopped, `recover --offline` removes `refs/locks/state.lock`, and `packed-refs.lock` in a dedicated store; it refuses `packed-refs.lock` in `self` mode, where the repository's own Git may hold it (see below).
+- `access`, basis `inferred`: the caller's permission checks deny write or search on the store directory (subject `.`), `objects`, `refs` or `refs/locks`, so a writer that creates files there would fail. This is an inference from permissions, not a guarantee in either direction: ACLs, mounts and network filesystems can decide differently, and a store that passes can still refuse a later write.
+- `hook-executable`, basis `observed`: one entry per executable hook in the summary's `hooks` report ([store trust](store-trust.md)). git-locks never runs it; other Git commands that write the store may.
+
+`doctor` makes no write to find these: no object, ref, lock file or probe file.
+
 The [offline recovery decision](decisions/offline-recovery.md) states which damage an offline repair may fix and which it must refuse. A repair may only remove reservations that have already expired, rebuild the path index from valid job records that do not conflict, and remove stale Git lock files. It never infers an owner. Any repair requires every client to be stopped and a verified byte-preserving backup first. Every ordinary command keeps refusing a damaged store as described above; only the offline procedure below writes to one.
 
 ### Offline recovery

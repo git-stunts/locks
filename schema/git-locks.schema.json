@@ -1713,14 +1713,15 @@
           1
         ]
       },
-      "description": "The last stdout line of `git locks doctor`: the store, the reading basis (how many refs and records one snapshot held, and the clock the liveness checks used), the checks run, the number of finding lines, and the verdict. Exit 0 when healthy, 1 with findings. An unreadable store prints an error line instead and exits 2; it is never reported healthy.",
+      "description": "The last stdout line of `git locks doctor`: the store, the reading basis (how many refs and records one snapshot held, and the clock the liveness checks used), the checks run, the number of finding lines, and the verdict. Exit 0 when healthy, 1 with findings. An unreadable store prints an error line instead and exits 2; it is never reported healthy. `operational` lists observed impediments to writing the store, separately from the structural verdict: they never change `healthy` or the exit status.",
       "required": [
         "event",
         "store",
         "basis",
         "checks",
         "findings",
-        "healthy"
+        "healthy",
+        "operational"
       ],
       "properties": {
         "event": {
@@ -1822,6 +1823,44 @@
             }
           },
           "additionalProperties": false
+        },
+        "operational": {
+          "type": "array",
+          "description": "Impediments to writing the store that doctor observed without changing it, in a fixed order: lock files, then access, then hooks. Empty when none is seen. `lock-file`: a Git lock file (a regular file, directory or symbolic link, dangling or not) exists at `refs/locks/state.lock` or `packed-refs.lock`; a live writer may hold it, and doctor neither judges its owner or age nor removes it. `access`: the caller's permission checks deny write or search on the store directory (`.`), `objects`, `refs` or `refs/locks`; this is inferred, not a guarantee in either direction. `hook-executable`: one entry per name in `hooks.executables`; git-locks never runs it, but other Git commands writing the store may. `subject` is a path relative to the store, or the hook's name.",
+          "items": {
+            "type": "object",
+            "required": [
+              "check",
+              "subject",
+              "detail",
+              "basis"
+            ],
+            "properties": {
+              "check": {
+                "enum": [
+                  "lock-file",
+                  "access",
+                  "hook-executable"
+                ]
+              },
+              "subject": {
+                "type": "string",
+                "minLength": 1
+              },
+              "detail": {
+                "type": "string",
+                "minLength": 1
+              },
+              "basis": {
+                "enum": [
+                  "observed",
+                  "inferred"
+                ],
+                "description": "observed: seen directly on the filesystem. inferred: concluded from permission bits and the caller's identity, which ACLs, mounts and network filesystems can contradict."
+              }
+            },
+            "additionalProperties": false
+          }
         }
       },
       "additionalProperties": false

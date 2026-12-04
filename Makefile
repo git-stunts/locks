@@ -52,6 +52,7 @@ test-container:
 	python3 test/store-recovery.py
 	python3 test/store-maintenance.py
 	python3 test/doctor-findings.py
+	python3 test/doctor-operational.py
 	python3 test/renewal.py
 	python3 test/release-guards.py
 	python3 test/sem-acquire-guards.py

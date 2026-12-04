@@ -101,6 +101,7 @@ def exercise(base, mode):
     actual = Counter((row['check'], row['subject']) for row in findings)
     assert actual == Counter(expected), (mode, actual, expected)
     assert rows[-1]['findings'] == len(expected) and rows[-1]['healthy'] == (not expected), rows[-1]
+    assert rows[-1]['operational'] == [], 'structural damage is not an operational impediment'
     assert git(store, 'rev-parse', 'refs/locks/state') == before, 'doctor changed the root'
     assert git(store, 'cat-file', '--batch-all-objects', '--batch-check=%(objectname)') == objects, 'doctor wrote objects'
 

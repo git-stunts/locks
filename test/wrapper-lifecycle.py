@@ -502,6 +502,126 @@ sys.exit(17)
         os.close(fd)
 
 
+def suspended_shell_keeps_terminal(base):
+    """git-stunts/locks#139: Ctrl-Z, then `fg`, from an interactive job-control shell.
+
+    Linux evidence only (this Docker worker); the native macOS probe is docs/studies/child-setpgid. After the
+    command stops, the supervisor waits for the wrapper to be resumed. It forked that wait's `sleep` as a
+    job-control foreground job, so each one took the terminal and handed it back to the stopped wrapper's
+    group, away from the caller's shell. A gated `sleep` shim makes the first such fork observable without a
+    clock. The case also checks that no `child setpgid` text appears, that the resumed command owns the
+    terminal and reads it, and the exit status, descendant lifetime and reservation release.
+    """
+    env = setup(base)
+    shim = base / 'shim'
+    shim.mkdir()
+    report, ack = base / 'sleep-report', base / 'sleep-ack'
+    os.mkfifo(report)
+    os.mkfifo(ack)
+    (shim / 'sleep').write_text(f'''#!/bin/sh
+case "$(ps -o args= -p "$PPID")" in
+  *" git-locks-supervisor "*)
+    if mkdir "{base}/sleep-seen" 2>/dev/null; then
+      echo "$$ $(ps -o pgid=,tpgid= -p "$$")" >"{report}"
+      read -r _ <"{ack}"
+    fi ;;
+esac
+exec /bin/sleep "$@"
+''')
+    (shim / 'sleep').chmod(0o755)
+    env.update(PATH=str(shim) + os.pathsep + env['PATH'], PS1='@@P@@ ', HISTFILE=os.devnull, TERM='dumb')
+    script = base / 'terminal.py'
+    script.write_text("""import json, os, subprocess, sys
+from pathlib import Path
+child = subprocess.Popen(['sleep', '300'])
+# The parent is the command shell; its parent, the supervisor, shares the wrapper's group.
+supervisor = int(Path(f'/proc/{os.getppid()}/stat').read_text().rsplit(')', 1)[1].split()[1])
+Path(sys.argv[1]).write_text(json.dumps({'pid': os.getpid(), 'child': child.pid, 'group': os.getpgrp(),
+                                         'wrapper_group': os.getpgid(supervisor)}))
+print('TERMINAL READY', flush=True)
+print('TERMINAL INPUT:' + input(), flush=True)
+sys.exit(17)
+""")
+    pid, fd = pty.fork()
+    if pid == 0:
+        os.execvpe('bash', ['bash', '--norc', '--noprofile', '--noediting', '-i'], env)
+    output = b''
+    transcript = []  # every byte the terminal showed, for the whole session
+
+    def expect(marker):
+        nonlocal output
+        while marker not in output:
+            try:
+                chunk = os.read(fd, 65536)
+            except OSError:
+                chunk = b''  # PTY EIO: the shell exited
+            assert chunk, ('terminal closed before', marker, output)
+            output += chunk
+            transcript.append(chunk)
+        output = output.split(marker, 1)[1]
+        return marker
+
+    try:
+        expect(b'@@P@@ ')
+        os.write(fd, b'set -b\n')
+        expect(b'@@P@@ ')
+        os.write(fd, f'{CLI} with --job w --holder alice x.md -- python3 {script} {base / "identity"}\n'.encode())
+        expect(b'TERMINAL READY')
+        identity = json.loads((base / 'identity').read_text())
+        assert os.tcgetpgrp(fd) == identity['group'], 'the foreground command does not own the terminal'
+        os.write(fd, b'\x1a')
+        # Hold the supervisor's first wait-loop child in the shim. A job-control foreground job there leads its own
+        # group, takes the terminal from the caller's shell, and on exit the supervisor hands the terminal to the
+        # stopped wrapper's group.
+        with open(report) as stream:
+            sleeper, group, owner = (int(field) for field in stream.read().split())
+        with open(ack, 'w') as stream:
+            stream.write('go\n')
+        assert group != sleeper and owner != sleeper, ('the supervisor ran its wait as a terminal job', sleeper, group, owner)
+        expect(b'Stopped')
+        expect(b'@@P@@ ')
+        os.write(fd, b'echo ALIVE-$((2+3))\n')
+        expect(b'ALIVE-5')
+        expect(b'@@P@@ ')
+        assert os.tcgetpgrp(fd) == pid, 'the stopped wrapper kept the terminal from the caller\'s shell'
+        assert invoke(env, 'list').stdout, 'a stopped command released its reservation'
+        os.write(fd, b'fg\n')
+        os.write(fd, b'resumed\n')
+        expect(b'TERMINAL INPUT:resumed')
+        expect(b'@@P@@ ')
+        os.write(fd, b'echo RC-$?\n')
+        expect(b'RC-17')
+        expect(b'@@P@@ ')
+        assert os.tcgetpgrp(fd) == pid, 'the wrapper did not return the terminal to its caller'
+        os.write(fd, b'exit\n')
+        while True:
+            try:
+                chunk = os.read(fd, 65536)
+            except OSError:
+                break
+            if not chunk:
+                break
+            transcript.append(chunk)
+        os.waitpid(pid, 0)
+        pid = None
+        assert b'setpgid' not in b''.join(transcript), b''.join(transcript)
+        assert not invoke(env, 'list').stdout, 'the reservation outlived the command'
+        path = Path(f'/proc/{identity["child"]}/stat')
+        assert not path.exists() or path.read_text().rsplit(')', 1)[1].split()[0] == 'Z', 'descendant outlived the wrapper'
+    finally:
+        if pid is not None:
+            groups = {pid}
+            if (base / 'identity').exists():
+                data = json.loads((base / 'identity').read_text())
+                groups.update((data['group'], data['wrapper_group']))
+            for group in groups - {os.getpgrp()}:
+                try:
+                    os.killpg(group, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            os.waitpid(pid, 0)
+        os.close(fd)
+
 
 def terminal_background(base):
     env = setup(base)
@@ -760,6 +880,7 @@ case('denied ps still forwards INT', ps_denied_interrupt)
 case('terminal background ownership', terminal_background)
 for mode in ('input', 'interrupt', 'terminate', 'suspend', 'caller', 'redirected'):
     case(f'terminal {mode}', lambda base, m=mode: terminal(base, m))
+case('child setpgid warning: ctrl-z and fg keep the shell terminal', suspended_shell_keeps_terminal)
 for mode in ('expired', 'superseded', 'cancel', 'group-cancel', 'cleanup'):
     case(f'publication boundary {mode}', lambda base, m=mode: publication_boundary(base, m))
 for mode in ('slot-superseded', 'cancel', 'slot-cleanup'):
