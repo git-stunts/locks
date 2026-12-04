@@ -414,7 +414,7 @@ fn int_during_the_command_ends_with_130_after_cleanup() {
     let mut ready = fixture.fifo("ready");
     let marker = fixture.path("interrupted");
     let script = format!(
-        "trap 'touch \"{}\"; exit 130' INT; sleep 300 & echo ready > '{}'; wait",
+        "trap 'kill $!; touch \"{}\"; exit 130' INT; sleep 300 & echo ready > '{}'; wait",
         marker.display(),
         ready.path.display()
     );
@@ -553,14 +553,159 @@ fn the_command_gets_the_default_signal_mask_and_dispositions() {
 }
 
 #[test]
+fn a_caller_ignored_interrupt_stays_ignored_in_the_command() {
+    let ignored = |status: &[u8]| -> String {
+        String::from_utf8_lossy(status)
+            .lines()
+            .find(|line| line.starts_with("SigIgn:"))
+            .map(str::to_owned)
+            .unwrap_or_default()
+    };
+    let fixture = Fixture::new();
+    let direct = Command::new("sh")
+        .args(["-c", "trap '' INT; exec cat /proc/self/status"])
+        .output()
+        .expect("run sh");
+    let line = format!(
+        "trap '' INT; exec '{PREVIEW}' with --job w --holder h x.md -- cat /proc/self/status"
+    );
+    let output = Command::new("sh")
+        .args(["-c", &line])
+        .env_clear()
+        .envs(fixture.environment())
+        .current_dir(&fixture.root)
+        .stdin(Stdio::null())
+        .output()
+        .expect("run with under sh");
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let wrapped = ignored(&output.stdout);
+    assert_eq!(wrapped, ignored(&direct.stdout));
+    let mask = u64::from_str_radix(wrapped.trim_start_matches("SigIgn:").trim(), 16)
+        .expect("a hexadecimal mask");
+    assert_ne!(mask & 0b10, 0, "INT is not ignored: {wrapped}");
+    fixture.assert_empty();
+}
+
+#[test]
+fn a_command_that_cannot_run_ends_like_the_shell_and_cleans_up() {
+    let fixture = Fixture::new();
+    let plain = fixture.path("plain");
+    fs::write(&plain, "exit 9\n").expect("write the script");
+    let script = fixture.path("script");
+    fs::write(&script, "exit 9\n").expect("write the script");
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).expect("chmod");
+    let missing = fixture.path("missing");
+    let cases = [
+        ("no-such-command-anywhere", 127),
+        (missing.to_str().expect("UTF-8 path"), 127),
+        (plain.to_str().expect("UTF-8 path"), 126),
+        (script.to_str().expect("UTF-8 path"), 9),
+    ];
+    for (program, status) in cases {
+        let output = fixture
+            .with(&["--job", "w", "--holder", "h", "x.md", "--", program])
+            .output()
+            .expect("run with");
+        assert_eq!(output.status.code(), Some(status), "{program}: {output:?}");
+        let lines = stderr_lines(&output);
+        assert!(
+            lines
+                .iter()
+                .any(|line| line == r#"{"event":"released","job":"w","paths":1}"#),
+            "{program}: {lines:?}"
+        );
+        assert!(
+            !lines.iter().any(|line| line.contains("with-failed")),
+            "{program}: {lines:?}"
+        );
+        fixture.assert_empty();
+    }
+}
+
+#[test]
+fn term_during_the_wait_ends_with_143_and_takes_nothing() {
+    let fixture = Fixture::new().with_clock_file();
+    fixture.ok(&["sem", "create", "gpu", "--capacity", "1"]);
+    fixture.ok(&["claim", "--job", "blocker", "--holder", "o", "held.md"]);
+    let mut paused = fixture.fifo("clock.ready");
+    let marker = fixture.path("marker");
+    let running = Fixture::watch(
+        &mut fixture.with(&[
+            "--job",
+            "waiter",
+            "--holder",
+            "h",
+            "--sem",
+            "gpu",
+            "--wait",
+            "30",
+            "held.md",
+            "--",
+            "touch",
+            marker.to_str().expect("UTF-8 path"),
+        ]),
+        &[&paused],
+    );
+    assert_eq!(paused.line(), "1000001");
+    running.signal("TERM");
+    let output = running.output();
+    assert_eq!(output.status.code(), Some(143), "{output:?}");
+    assert!(!marker.exists(), "the command ran after TERM");
+    let gpu = fixture.reference(&["sem", "show", "gpu"]);
+    assert!(
+        String::from_utf8_lossy(&gpu.stdout).contains("\"live\":0"),
+        "{gpu:?}"
+    );
+    let show = fixture.reference(&["show", "--job", "blocker"]);
+    assert!(show.status.success(), "{show:?}");
+    let waiter = fixture.reference(&["show", "--job", "waiter"]);
+    assert!(!waiter.status.success(), "{waiter:?}");
+}
+
+#[test]
+fn a_stopped_command_stops_the_wrapper_until_it_is_continued() {
+    // Under `set -m`, Bash's `wait` (without `-f`) returns when the job
+    // stops, with 128 plus SIGSTOP: the stop itself is the event.
+    let fixture = Fixture::new();
+    let line = format!(
+        "set -m; '{PREVIEW}' with --job w --holder h x.md -- sh -c 'kill -STOP $$; exit 5' & \
+         wait $!; echo \"stopped=$?\"; kill -CONT %1; wait $!; echo \"exit=$?\""
+    );
+    let output = Command::new("bash")
+        .args(["-c", &line])
+        .env_clear()
+        .envs(fixture.environment())
+        .current_dir(&fixture.root)
+        .stdin(Stdio::null())
+        .output()
+        .expect("run with under bash");
+    let text = String::from_utf8_lossy(&output.stdout);
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines, ["stopped=147", "exit=5"], "{output:?}");
+    let events = stderr_lines(&output);
+    assert!(
+        events
+            .iter()
+            .any(|line| line == r#"{"event":"released","job":"w","paths":1}"#),
+        "{events:?}"
+    );
+    fixture.assert_empty();
+}
+
+#[test]
 fn a_terminal_attached_invocation_is_refused_before_admission() {
-    // `script` (util-linux) runs the wrapper in a new session whose
-    // controlling terminal is its stdin, stdout and stderr, in the foreground.
+    // `script` (util-linux) runs the shell in a new session whose controlling
+    // terminal is its stdin, stdout and stderr, in the foreground. The second
+    // invocation redirects all three, and is still refused through /dev/tty.
     let fixture = Fixture::new();
     let marker = fixture.path("marker");
+    let errors = fixture.path("errors");
     let line = format!(
-        "'{PREVIEW}' with --job w --holder h x.md -- touch '{}'; echo \"status=$?\"",
-        marker.display()
+        "'{PREVIEW}' with --job w --holder h x.md -- touch '{marker}'; echo \"status=$?\"; \
+         '{PREVIEW}' with --job w --holder h x.md -- touch '{marker}' </dev/null >/dev/null \
+         2>'{errors}'; echo \"redirected=$?\"",
+        marker = marker.display(),
+        errors = errors.display()
     );
     let output = Command::new("script")
         .args(["-q", "-e", "-c", &line, "/dev/null"])
@@ -571,8 +716,15 @@ fn a_terminal_attached_invocation_is_refused_before_admission() {
         .output()
         .expect("run script");
     let text = String::from_utf8_lossy(&output.stdout);
-    assert!(text.contains("status=2"), "{output:?}");
+    let lines: Vec<&str> = text
+        .lines()
+        .map(|line| line.trim_end_matches('\r'))
+        .collect();
+    assert!(lines.contains(&"status=2"), "{output:?}");
+    assert!(lines.contains(&"redirected=2"), "{output:?}");
     assert!(text.contains("git-stunts/locks#266"), "{output:?}");
+    let redirected = fs::read_to_string(&errors).expect("read the redirected stderr");
+    assert!(redirected.contains("git-stunts/locks#266"), "{redirected}");
     assert!(!marker.exists(), "a terminal-attached command ran");
     assert!(
         !fixture.path("store").exists(),

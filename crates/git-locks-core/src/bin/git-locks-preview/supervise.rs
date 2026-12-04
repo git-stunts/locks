@@ -10,7 +10,9 @@
 //! member acts on it; it then waits until no member remains, and after a
 //! two-second grace on the monotonic clock sends KILL. The child's own status
 //! is its exit code, or 128 plus the signal that ended it, as a shell reports
-//! it. git-stunts/locks#266 adds the terminal states to this machine; it
+//! it. A child that stops while it runs, such as on SIGTTIN from a terminal
+//! it does not own, stops the wrapper too; continuing the wrapper continues
+//! the group. git-stunts/locks#266 adds the terminal states to this machine; it
 //! never adds a second loop.
 
 use std::io;
@@ -56,6 +58,21 @@ pub(crate) trait Supervised {
     ///
     /// The wait failed.
     fn wait_event(&mut self, timeout: Option<Duration>) -> io::Result<Vec<Signal>>;
+
+    /// Whether the child has stopped since the last call; the stop is
+    /// consumed.
+    ///
+    /// # Errors
+    ///
+    /// The child's state could not be read.
+    fn stopped(&mut self) -> io::Result<bool>;
+
+    /// Stop the wrapper until it is continued.
+    ///
+    /// # Errors
+    ///
+    /// The wrapper could not stop itself.
+    fn suspend(&mut self) -> io::Result<()>;
 }
 
 /// The supervisor's phase.
@@ -76,29 +93,38 @@ pub(crate) struct Ended {
     pub(crate) signal: Option<Signal>,
 }
 
+/// Why supervision failed, and the child's status if it was reaped.
+#[derive(Debug)]
+pub(crate) struct Failed {
+    /// The process operation that failed.
+    pub(crate) error: io::Error,
+    /// The child's status, which a launched child always has once reaped.
+    pub(crate) status: Option<i32>,
+}
+
 /// Supervise a launched child until it and its group are gone.
 ///
 /// # Errors
 ///
 /// A process operation failed. The group has then been sent KILL and the
 /// child reaped (as far as the operating system allowed), so nothing of it
-/// outlives the error.
-pub(crate) fn supervise(target: &mut dyn Supervised, clock: &dyn Clock) -> io::Result<Ended> {
+/// outlives the error; [`Failed::status`] holds its status.
+pub(crate) fn supervise(target: &mut dyn Supervised, clock: &dyn Clock) -> Result<Ended, Failed> {
     let mut status = None;
     let mut signal = None;
-    match run(target, clock, &mut status, &mut signal) {
-        Ok(()) => {}
-        Err(error) => {
-            let _ = target.signal_group(GroupSignal::Kill);
-            if status.is_none() {
-                let _ = target.wait_exit();
-            }
-            return Err(error);
+    if let Err(error) = run(target, clock, &mut status, &mut signal) {
+        let _ = target.signal_group(GroupSignal::Kill);
+        if status.is_none() {
+            status = target.wait_exit().ok();
         }
+        return Err(Failed { error, status });
     }
     let status = match status {
         Some(status) => status,
-        None => target.wait_exit()?,
+        None => target.wait_exit().map_err(|error| Failed {
+            error,
+            status: None,
+        })?,
     };
     Ok(Ended { status, signal })
 }
@@ -113,6 +139,15 @@ fn run(
     loop {
         if status.is_none() {
             *status = target.try_exit()?;
+        }
+        // A command stopped while it runs (SIGTTIN from a terminal it does
+        // not own, or SIGSTOP) stops the wrapper too, with its reservations
+        // held, as the Bash supervisor's background path does; continuing the
+        // wrapper continues the command.
+        if phase == Phase::Running && status.is_none() && signal.is_none() && target.stopped()? {
+            target.suspend()?;
+            target.signal_group(GroupSignal::Continue)?;
+            continue;
         }
         if phase == Phase::Running && (status.is_some() || signal.is_some()) {
             let stop = if *signal == Some(Signal::Interrupt) {
@@ -195,6 +230,8 @@ mod tests {
         Advance(Duration),
         /// The wait fails.
         Fails,
+        /// The child stops at this turn.
+        Stops,
     }
 
     struct Script<'c> {
@@ -206,9 +243,20 @@ mod tests {
         members: bool,
         sent: Vec<GroupSignal>,
         waited: bool,
+        stop: bool,
+        suspended: usize,
     }
 
     impl Supervised for Script<'_> {
+        fn stopped(&mut self) -> io::Result<bool> {
+            Ok(std::mem::take(&mut self.stop))
+        }
+
+        fn suspend(&mut self) -> io::Result<()> {
+            self.suspended += 1;
+            Ok(())
+        }
+
         fn try_exit(&mut self) -> io::Result<Option<i32>> {
             Ok(self.exited)
         }
@@ -241,6 +289,10 @@ mod tests {
                     Ok(Vec::new())
                 }
                 Some(Step::Fails) => Err(io::Error::other("poll failed")),
+                Some(Step::Stops) => {
+                    self.stop = true;
+                    Ok(Vec::new())
+                }
             }
         }
     }
@@ -254,6 +306,8 @@ mod tests {
             members: false,
             sent: Vec::new(),
             waited: false,
+            stop: false,
+            suspended: 0,
         }
     }
 
@@ -349,8 +403,20 @@ mod tests {
     fn a_failed_wait_kills_and_reaps_the_child_before_returning() {
         let clock = clock();
         let mut target = script(&clock, vec![Step::Fails]);
-        assert!(supervise(&mut target, &clock).is_err());
+        let failed = supervise(&mut target, &clock).unwrap_err();
         assert_eq!(target.sent, [GroupSignal::Kill]);
         assert!(target.waited, "the child outlived the failure");
+        // A launched child has a status once reaped, never null.
+        assert_eq!(failed.status, Some(137));
+    }
+
+    #[test]
+    fn a_stopped_child_stops_the_wrapper_and_resumes_with_it() {
+        let clock = clock();
+        let mut target = script(&clock, vec![Step::Stops, Step::Exits(4)]);
+        let ended = supervise(&mut target, &clock).unwrap();
+        assert_eq!(ended.status, 4);
+        assert_eq!(target.suspended, 1);
+        assert_eq!(target.sent.first(), Some(&GroupSignal::Continue));
     }
 }

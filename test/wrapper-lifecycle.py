@@ -264,6 +264,17 @@ def leftover_child(base):
     assert not invoke(env, 'list').stdout
 
 
+def blocked_child_signal(base):
+    # A caller that blocks SIGCHLD must not leave the wrapper waiting forever.
+    env = setup(base)
+    result = subprocess.run([CLI, 'with', '--job', 'w', '--holder', 'alice', 'x.md', '--', 'sh', '-c', 'exit 5'],
+                            env=env, text=True, capture_output=True, timeout=10,
+                            preexec_fn=lambda: signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGCHLD}))
+    assert result.returncode == 5, result
+    assert [row['event'] for row in rows(result.stderr)] == ['claimed', 'released'], result
+    assert not invoke(env, 'list').stdout
+
+
 def ps_shim(base, env, body):
     shim = base / 'shim'
     shim.mkdir()
@@ -941,6 +952,7 @@ for kind in ('path', 'sem', 'both', 'weighted'):
 case('stdin and command status', pass_through)
 case('command exit statuses', command_statuses)
 case('remaining command group stops before cleanup', leftover_child)
+case('blocked SIGCHLD in the caller', blocked_child_signal)
 case('launch fails closed', launch_error)
 case('failing ps fails closed', ps_fails)
 case('denied ps still runs the command', ps_denied_runs)

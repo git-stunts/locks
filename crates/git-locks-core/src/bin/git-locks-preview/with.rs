@@ -19,8 +19,8 @@
 //! `docs/wrapper-lifetime.md`.
 
 use std::io::{self, Write as _};
-use std::os::unix::process::CommandExt as _;
-use std::path::PathBuf;
+use std::os::unix::ffi::OsStrExt as _;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::Arc;
 use std::time::Duration;
@@ -40,14 +40,14 @@ use crate::parse;
 use crate::sem::{acquired_line, refused};
 use crate::supervise::{Supervised, supervise};
 use crate::text::json_string;
-use crate::unix::{Group, GroupSignal, Signal, SignalChannel};
+use crate::unix::{self, Group, GroupSignal, Signal, SignalChannel};
 
 /// The refusal of a terminal-attached invocation, before admission.
 pub(crate) fn terminal_refusal() -> Decision {
     Decision::error(
         Reason::Usage,
         "with: a command attached to the terminal's foreground is not available in this preview \
-         (git-stunts/locks#266); redirect stdin, stdout and stderr away from the terminal, or use bin/git-locks",
+         (git-stunts/locks#266); run it without a foreground terminal (in the background, or under setsid), or use bin/git-locks",
     )
 }
 
@@ -340,42 +340,47 @@ fn launch(
         say(&life.failed_line("launch"));
         return 125;
     };
-    let mut command = Command::new(program);
-    command.args(arguments).process_group(0);
-    let child = match command.spawn() {
-        Ok(child) => child,
+    let spawned = Group::spawn(Command::new(program).args(arguments)).or_else(|error| {
+        // As `execvp` and a shell do, a file the kernel cannot execute
+        // because it has no `#!` line runs as a `sh` script.
+        if error.raw_os_error() == Some(libc::ENOEXEC) {
+            Group::spawn(Command::new("/bin/sh").arg(program).args(arguments))
+        } else {
+            Err(error)
+        }
+    });
+    let (child, group) = match spawned {
+        Ok(spawned) => spawned,
         Err(error) => {
             // As the reference's command shell reports a command it cannot
-            // run: a diagnostic, and 127 or 126 as the command's status.
+            // run: a diagnostic, and 127 (not found) or 126 (found but not
+            // executable) as the command's status. A failure to create the
+            // process at all is a launch failure.
             let shown = program.to_string_lossy();
-            let status = match error.kind() {
-                io::ErrorKind::NotFound => {
-                    say(&format!("git-locks: {shown}: command not found"));
-                    127
-                }
-                io::ErrorKind::PermissionDenied => {
-                    say(&format!("git-locks: {shown}: Permission denied"));
-                    126
-                }
-                _ => {
+            let found = program.as_bytes().contains(&b'/') && Path::new(program).exists();
+            let status = match error.raw_os_error() {
+                Some(libc::EAGAIN | libc::ENOMEM) | None => {
                     say(&format!("git-locks: {shown}: {error}"));
                     say(&life.failed_line("launch"));
                     return 125;
+                }
+                Some(libc::ENOENT) if !found => {
+                    say(&format!("git-locks: {shown}: command not found"));
+                    127
+                }
+                Some(_) => {
+                    say(&format!("git-locks: {shown}: {error}"));
+                    126
                 }
             };
             life.command_status = Some(status);
             return status;
         }
     };
-    let mut launched = match Launched::new(child, channel) {
-        Ok(launched) => launched,
-        Err((mut child, error)) => {
-            let _ = child.kill();
-            let _ = child.wait();
-            say(&format!("git-locks: cannot supervise the command: {error}"));
-            say(&life.failed_line("launch"));
-            return 125;
-        }
+    let mut launched = Launched {
+        child,
+        group,
+        channel,
     };
     match supervise(&mut launched, monotonic) {
         Ok(ended) => {
@@ -383,8 +388,15 @@ fn launch(
             life.command_status = Some(status);
             status
         }
-        Err(error) => {
-            say(&format!("git-locks: cannot supervise the command: {error}"));
+        Err(failed) => {
+            // The command launched: its status, once reaped, is reported.
+            life.command_status = failed
+                .status
+                .map(|status| u8::try_from(status).unwrap_or(u8::MAX));
+            say(&format!(
+                "git-locks: cannot supervise the command: {}",
+                failed.error
+            ));
             say(&life.failed_line("launch"));
             125
         }
@@ -396,19 +408,6 @@ struct Launched<'c> {
     child: Child,
     group: Group,
     channel: &'c SignalChannel,
-}
-
-impl<'c> Launched<'c> {
-    fn new(child: Child, channel: &'c SignalChannel) -> Result<Self, (Child, io::Error)> {
-        match Group::of(&child) {
-            Ok(group) => Ok(Self {
-                child,
-                group,
-                channel,
-            }),
-            Err(error) => Err((child, error)),
-        }
-    }
 }
 
 /// A shell's status for an exit status: the code, or 128 plus the signal.
@@ -435,6 +434,14 @@ impl Supervised for Launched<'_> {
 
     fn wait_event(&mut self, timeout: Option<Duration>) -> io::Result<Vec<Signal>> {
         self.channel.wait(timeout)
+    }
+
+    fn stopped(&mut self) -> io::Result<bool> {
+        self.group.stopped()
+    }
+
+    fn suspend(&mut self) -> io::Result<()> {
+        unix::stop_self()
     }
 }
 
