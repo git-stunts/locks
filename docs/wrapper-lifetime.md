@@ -8,7 +8,10 @@ there is no daemon, external mutex, heartbeat service, or filesystem fence.
 The wrapper generates one acquisition identity and plans every requested path
 and semaphore claim against one state root. They publish together.
 Waiting holds no partial reservation, and one `--wait` deadline covers the whole
-admission. A live job or slot with the same name is refused with `reason: active`;
+admission. The Bash reference checks that deadline between admission passes; the
+[reservation lifecycle decision](decisions/reservation-lifecycle.md#admission)
+also bounds replans and Git calls, which [#151](https://github.com/git-stunts/locks/issues/151)
+implements. A live job or slot with the same name is refused with `reason: active`;
 a second wrapper cannot take over the first wrapper's running command.
 
 After publication, the wrapper reads another snapshot and checks that every
@@ -61,7 +64,14 @@ outside this cancellation mechanism and must manage their own lifetime.
 
 ## TTL remains a cooperative obligation
 
-There is no automatic renewal or termination at TTL expiry. A command that keeps
+The [reservation lifecycle decision](decisions/reservation-lifecycle.md) keeps
+this the default. Without `--renew` there is no automatic renewal or termination
+at TTL expiry, and the Bash reference has no `--renew`: it refuses the option as
+unknown, with exit 2. The decision defines `with --renew` for the Rust preview
+([#78](https://github.com/git-stunts/locks/issues/78)): it renews every
+acquisition of the invocation in one publication and stops the command when one
+is lost. Even then, stopping and renewal cannot fence a paused writer or retract
+effects outside the store. A command that keeps
 writing after expiry may overlap a later owner; reporting that loss cannot undo
 its writes. Keep work that holds semaphore slots within its TTL. The
 `extend --acquisition` operation renews path reservations. Clock changes,
