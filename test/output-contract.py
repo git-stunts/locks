@@ -631,7 +631,8 @@ def sweep_store_write_after_swept(f):
     f.setup('claim', '--job', 'a', '--holder', 'alice', '--ttl', '10', 'x.md')
     f.setup('claim', '--job', 'b', '--holder', 'alice', '--ttl', '10', 'y.md')
     later = dict(f.lose_every_swap(passing=1, fault='write'), GIT_LOCKS_NOW=str(NOW + 20))
-    f.run('sweep', env=later, expect=['swept', 'error/exit-2'], status=2)
+    result = f.run('sweep', env=later, expect=['swept', 'error/exit-2'], status=2)
+    assert json.loads(result.stderr)['reason'] == 'store-write', result.stderr
 
 
 @fixture
@@ -970,6 +971,13 @@ def outcomes(schema):
     return out
 
 
+# Annotated emitters that only a broken internal invariant can reach, so no fixture can produce them.
+# Each is printed on every run; a fixture that does produce one makes its entry unnecessary.
+INVARIANT_ONLY = {
+    ('error/failed', 'with'): 'only `fail "${PLAN_CONFLICT}" 1` in admission or cleanup planning emits it',
+}
+
+
 def coverage():
     problems = []
     table = []
@@ -982,7 +990,11 @@ def coverage():
                 hit = [o for o in rows if route.key(o[1]) == '*']
             else:
                 hit = [o for o in rows if o[1] == key]
-            if not hit:
+            if hit and (route.id, key) in INVARIANT_ONLY:
+                problems.append(f'{route.id}: a fixture produces it from {key!r}; remove its INVARIANT_ONLY entry')
+            elif not hit and (route.id, key) in INVARIANT_ONLY:
+                print(f'UNFIXTURED {route.id} from {key!r}: {INVARIANT_ONLY[route.id, key]}', flush=True)
+            elif not hit:
                 problems.append(f'{route.id}: no fixture produces it from {key!r}')
         seen = set().union(*(present(o[2]) for o in rows)) if rows else set()
         for name in sorted(fields(route.schema) - seen):
