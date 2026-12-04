@@ -5,15 +5,20 @@
 //! them into typed records that keep their stored bytes, and models a
 //! transition plan against that root. Its predicates module defines each
 //! reservation invariant once and checks the relations between a root's
-//! records in a mutation mode and a diagnosis mode. It does not write objects,
-//! select a store, or publish a root. Nothing in `bin/git-locks` calls it.
+//! records in a mutation mode and a diagnosis mode. Its Git CLI [`Backend`]
+//! writes record blobs and publishes a successor root only while the ref still
+//! holds the expected one, with jittered [`Backoff`] for retries. It does not
+//! select a store or convert plans into edits. Nothing in `bin/git-locks`
+//! calls it.
 
 mod batch;
 mod decode;
 mod git;
 mod plan;
 mod predicates;
+mod publish;
 mod read;
+mod retry;
 
 pub use decode::{
     Acquisition, LOCK_SCHEMA, LockRecord, RawRecord, Record, RecordClass, RecordError,
@@ -26,6 +31,8 @@ pub use predicates::{
     has_room, holders_agree, is_live, live_slot_count, on_parent_cycle, validate_relations,
     within_capacity,
 };
+pub use publish::{Backend, Edit, GitCli, Publication, WriteError};
+pub use retry::{Backoff, Clock, Random, RetryPolicy, SplitMix64, SystemClock};
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
