@@ -132,6 +132,9 @@ def refusal(detail):
     return json.dumps({'event': 'error', 'reason': 'usage', 'detail': detail}, separators=(',', ':')) + '\n'
 
 
+INTEGER_MAX = 2**63 - 1
+PAST_TTL = INTEGER_MAX - 1000000 + 1  # one second past the expiry range at GIT_LOCKS_NOW=1000000
+TTL_RANGE = refusal(f'--ttl exceeds the available expiry range ({INTEGER_MAX - 1000000} seconds at this clock)')
 MALFORMED = (
     (['claim'], USAGE),
     (['claim', '--job', 'a', '--holder', 'b'], USAGE),
@@ -149,17 +152,24 @@ MALFORMED = (
     (['batch', 'extra'], USAGE),
     (['store', 'extra'], USAGE),
     (['migrate'], refusal('migration requires stopped writers: git locks migrate --offline')),
+    # Checks that planning made after the store was read, and that now run first (GIT_LOCKS_NOW=1000000).
+    (['claim', '--job', 'a', '--holder', 'b', '/abs'], refusal('/abs: paths are repo-relative')),
+    (['check', 'ok.md', '/abs'], refusal('/abs: paths are repo-relative')),
+    (['extend', '--job', 'a', '--ttl', str(PAST_TTL)], TTL_RANGE),
+    (['sem', 'acquire', 's', '--job', 'a', '--holder', 'b', '--ttl', str(PAST_TTL)], TTL_RANGE),
+    (['batch'], refusal('/abs: paths are repo-relative'), 'job: a\nholder: b\npaths:\n/abs\n'),
+    (['batch'], TTL_RANGE, f'job: a\nholder: b\nttl: {PAST_TTL}\npaths:\nx.md\n'),
 )
 
 
-def malformed(base, variable, args, expected):
+def malformed(base, variable, args, expected, stdin=''):
     subject = base / 'subject'
     subject.mkdir()
     subprocess.run(['git', '-C', str(subject), 'init', '-q', '-b', 'main'], env=BASE, check=True)
     absent = base / 'absent'
-    env = dict(BASE, HOME=str(base / 'home'))
+    env = dict(BASE, HOME=str(base / 'home'), GIT_LOCKS_TEST_HOOKS='1', GIT_LOCKS_NOW='1000000')
     env[variable] = str(absent)
-    result = subprocess.run([CLI, *args], cwd=subject, env=env, capture_output=True, text=True)
+    result = subprocess.run([CLI, *args], cwd=subject, env=env, input=stdin, capture_output=True, text=True)
     assert result.returncode == 2 and not result.stdout, result
     assert result.stderr == expected, (result.stderr, expected)
     assert not absent.exists(), f'{variable}: an argument error created {sorted(map(str, absent.rglob("*")))}'
@@ -167,10 +177,10 @@ def malformed(base, variable, args, expected):
 
 
 for variable in ('GIT_LOCKS_HOME', 'GIT_LOCKS_STORE'):
-    for args, expected in MALFORMED:
+    for args, expected, *stdin in MALFORMED:
         with tempfile.TemporaryDirectory(prefix='locks-args-') as tmp:
             try:
-                malformed(Path(tmp), variable, args, expected)
+                malformed(Path(tmp), variable, args, expected, *stdin)
                 checks += 1
                 print('PASS malformed', variable, *args, flush=True)
             except Exception as error:

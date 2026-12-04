@@ -247,11 +247,11 @@ def parent_cancel(base, sig):
     env = setup(base)
     before, before_objects = root(env), objects(env)
     ready, cat_pid = base / 'read-ready', base / 'cat-pid'
-    # A test-only handshake proves that cmd_batch entered its input reader.
+    # A test-only handshake proves that batch_args, which reads stdin before the store is resolved, entered its input reader.
     # The cat shim also observes the old command-substitution implementation.
     startup = base / 'startup.sh'
     startup.write_text('read() {\n'
-                       '  if [[ "${FUNCNAME[1]:-}" == cmd_batch ]]; then printf ready >"$READ_READY"; fi\n'
+                       '  if [[ "${FUNCNAME[1]:-}" == batch_args ]]; then printf ready >"$READ_READY"; fi\n'
                        '  builtin read "$@"\n}\n')
     shim = base / 'shim'
     shim.mkdir()

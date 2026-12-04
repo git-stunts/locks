@@ -249,7 +249,7 @@ sem_release_attempt() { # one read-plan-transact; 0 done, 2 lost the race
   printf '{"event":"released","semaphore":%s,"job":%s,"live":%s,"capacity":%s}\n' "${_j1}" "${_j2}" "${live_after}" "${SEM_CAP}"
 }
 
-sem_args() { # parses sem arguments into SA_VERB SA_NAME SA_JOB SA_HOLDER SA_TTL SA_WAIT SA_CAPACITY SA_RECORD SA_ACQ; runs before the store is resolved
+sem_args() { # parses sem arguments into SA_VERB SA_NAME SA_JOB SA_HOLDER SA_TTL SA_CAPACITY SA_RECORD SA_ACQ; runs before the store is resolved
   (($# > 0)) || usage
   local verb="$1" name='' job='' holder='' ttl="${DEFAULT_TTL}" wait=0 capacity='' record='' acquisition=''
   shift
@@ -343,14 +343,13 @@ sem_args() { # parses sem arguments into SA_VERB SA_NAME SA_JOB SA_HOLDER SA_TTL
   SA_JOB="${job}"
   SA_HOLDER="${holder}"
   SA_TTL="${ttl}"
-  SA_WAIT="${wait}"
   SA_CAPACITY="${capacity}"
   SA_RECORD="${record}"
   SA_ACQ="${acquisition}"
 }
 
 cmd_sem() {
-  local verb="${SA_VERB}" name="${SA_NAME}" job="${SA_JOB}" holder="${SA_HOLDER}" ttl="${SA_TTL}" wait="${SA_WAIT}"
+  local verb="${SA_VERB}" name="${SA_NAME}" job="${SA_JOB}" holder="${SA_HOLDER}" ttl="${SA_TTL}"
   local capacity="${SA_CAPACITY}" record="${SA_RECORD}" acquisition="${SA_ACQ}" _j1
   case "${verb}" in
     list)
