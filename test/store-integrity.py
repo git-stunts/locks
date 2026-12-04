@@ -75,7 +75,6 @@ def replace_record(store, values, key, before, after):
 
 def corrupt(store, values, mode):
     pa = 'paths/' + git(store, 'hash-object', '--stdin', data='src/a.md')
-    pb = 'paths/' + git(store, 'hash-object', '--stdin', data='src/b.md')
     if mode == 'missing-path':
         del values[pa]
     elif mode == 'wrong-path':

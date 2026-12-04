@@ -105,7 +105,7 @@ def release_with_guards(base, guards):
 
 
 def release_with_stale_guard(base, flag):
-    env, receipt = held(base)
+    env, _receipt = held(base)
     before = snapshot(env)
     value = 'a-different-acquisition' if flag == '--acquisition' else before['root']
     result = run(env, 'sem', 'release', 'gpu', '--job', 'j', flag, value)

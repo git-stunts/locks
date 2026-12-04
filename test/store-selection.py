@@ -56,7 +56,7 @@ def selected(cwd, env):
 
 
 def consistent(base, mode, selector):
-    subject, common, anchor, env = setup(base, mode)
+    subject, _common, anchor, env = setup(base, mode)
     sub = subject / 'sub' / 'deep'
     sub.mkdir(parents=True)
     relative = '.reservations/store.git'
@@ -94,7 +94,7 @@ def files(base):
 
 
 def discovery_error(base, mode):
-    subject, common, anchor, env = setup(base)
+    subject, common, _anchor, env = setup(base)
     if mode == 'bad-config':
         (common / 'config').write_text('[broken\n')
     elif mode == 'unreadable-config':
@@ -191,7 +191,7 @@ def provenance(base):
 
 
 def newline_selector(base, selection):
-    subject, common, anchor, env = setup(base)
+    subject, _common, _anchor, env = setup(base)
     if selection == 'config':
         git(subject, 'config', 'locks.store', 'wrong.git\n')
     elif selection == 'home':

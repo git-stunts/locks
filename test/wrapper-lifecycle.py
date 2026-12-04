@@ -64,7 +64,7 @@ def stop(process, base):
     identity = base / 'identity'
     if identity.exists():
         data = json.loads(identity.read_text())
-        for pgid in set((data['group'], data['supervisor'], process.pid)):
+        for pgid in {data['group'], data['supervisor'], process.pid}:
             if pgid != os.getpgrp():
                 try:
                     os.killpg(pgid, signal.SIGKILL)
@@ -99,7 +99,7 @@ sys.exit(int(sys.argv[2]))
         args += ['x.md']
     process = subprocess.Popen([*args, '--', 'python3', str(script), str(base), str(code), 'stubborn' if stubborn else 'normal'],
                                env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                               start_new_session=not background, preexec_fn=os.setpgrp if background else None)
+                               start_new_session=not background, process_group=0 if background else None)
     try:
         if wait_ready:
             await_file(ready, process)
@@ -774,7 +774,7 @@ def terminal_background(base):
     if pid == 0:
         process, _ = start(base, env, background=True, wait_ready=False)
         (base / 'wrapper.pid').write_text(str(process.pid))
-        out, err = process.communicate(timeout=10)
+        process.communicate(timeout=10)
         os._exit(process.returncode)
     status = None
     try:

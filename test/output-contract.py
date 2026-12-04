@@ -459,8 +459,8 @@ def claim_store_write(f):
     objects = f.store / 'objects'
     modes = {p: p.stat().st_mode for p in [objects, *objects.rglob('*')] if p.is_dir()}
     try:
-        for path in modes:
-            path.chmod(stat.S_IMODE(modes[path]) & ~0o222)
+        for path, mode in modes.items():
+            path.chmod(stat.S_IMODE(mode) & ~0o222)
         f.run('claim', '--job', 'a', '--holder', 'alice', 'x.md', expect=['error/exit-2'], status=2)
     finally:
         for path, mode in modes.items():
@@ -913,7 +913,7 @@ def with_lost_superseded(f):
 
 @fixture
 def with_lost_expired_during_command(f):
-    env, clock = f.clock(NOW)
+    env, _clock = f.clock(NOW)
     script = f'printf "%s\\n" {NOW + 100} >"$GIT_LOCKS_CLOCK.next" && mv "$GIT_LOCKS_CLOCK.next" "$GIT_LOCKS_CLOCK"'
     f.run('with', '--job', 'w', '--holder', 'alice', '--ttl', '10', 'x.md', *wrapped(script), env=env,
           expect=['claimed', 'released/path', 'lost'], status=125, child={'status': 0})

@@ -55,7 +55,7 @@ with tempfile.TemporaryDirectory(prefix='locks-monitor-failure-') as tmp:
     def failed_counter():
         real_measure()
         if identity.exists():
-            parent, child = map(int, identity.read_text().split())
+            parent, _child = map(int, identity.read_text().split())
             state = Path(f'/proc/{parent}/stat')
             if not state.exists() or state.read_text().rsplit(')', 1)[1].split()[0] == 'Z':
                 raise ValueError('injected disk-counter decoding failure')
