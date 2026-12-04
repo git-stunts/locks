@@ -165,31 +165,31 @@ spawn() { # out err command...: run command in the background on the case's cloc
   BG=$!
 }
 
-read_event() { # VAR: exactly one line from fd 9; records BG_PID and BG_EXIT from the subshell's lines
-  local _line=''
-  IFS= read -r _line <&9
-  case "${_line}" in
-    'pid '*) BG_PID="${_line#pid }" ;;
-    'exit '*) BG_EXIT="${_line#exit }" ;;
+read_event() { # VAR: exactly one line from fd 9; records BG_PID and BG_EXIT (locals are prefixed: printf -v would fill a same-named local, not the caller's)
+  local _re_line=''
+  IFS= read -r _re_line <&9
+  case "${_re_line}" in
+    'pid '*) BG_PID="${_re_line#pid }" ;;
+    'exit '*) BG_EXIT="${_re_line#exit }" ;;
     *) ;;
   esac
-  printf -v "$1" '%s' "${_line}"
+  printf -v "$1" '%s' "${_re_line}"
 }
 
 next_event() { # VAR: the command's next announcement, or "exit N" once it has ended; the pid line, whenever it comes, is skipped
-  local _line
-  read_event _line
-  while [[ "${_line}" == 'pid '* ]]; do
-    read_event _line
+  local _ne_line
+  read_event _ne_line
+  while [[ "${_ne_line}" == 'pid '* ]]; do
+    read_event _ne_line
   done
-  printf -v "$1" '%s' "${_line}"
+  printf -v "$1" '%s' "${_ne_line}"
 }
 
 signal_bg() { # signal: send it to the background command itself, not its subshell, unless it has ended
-  local _line
+  local _sb_line
   # One line at a time: the pid line may follow the announcement, and nothing else arrives while the command waits.
   while [[ -z "${BG_PID}" && -z "${BG_EXIT}" ]]; do
-    read_event _line
+    read_event _sb_line
   done
   [[ -n "${BG_EXIT}" ]] || kill "-$1" "${BG_PID}" 2>/dev/null
 }
