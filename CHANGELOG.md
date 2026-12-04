@@ -20,7 +20,7 @@ All notable changes to this project are recorded here. The format follows Keep a
 
 ### Added
 
-- Tests for the acquisition guard contract (#143): invalid UTF-8 release guards, a well-formed guard on an absent job or slot, both guards on a path release in either order, malformed renewal guards, and empty, carriage-return, invalid UTF-8, or NUL acquisitions in stored lock and slot records.
+- Tests for the acquisition guard contract (#143): invalid UTF-8 release guards, glob characters compared as literal bytes, a well-formed guard on an absent job or slot, both guards on a path release in either order, malformed renewal guards, and empty, carriage-return, invalid UTF-8, or NUL acquisitions in stored lock and slot records.
 
 ## [0.9.0] - 2026-12-03
 

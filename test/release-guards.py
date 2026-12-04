@@ -15,6 +15,8 @@ import jsonschema
 CLI = str(ROOT / 'bin/git-locks')
 VALIDATOR = jsonschema.Draft202012Validator(json.loads((ROOT / 'schema/git-locks.schema.json').read_text()))
 BASE = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
+# Every reservation here is live at one fixed instant; no case reads the wall clock.
+FAKE_CLOCK = {'GIT_LOCKS_TEST_HOOKS': '1', 'GIT_LOCKS_NOW': '1000000'}
 
 
 def run(env, *args):
@@ -30,7 +32,7 @@ def state(env):
 
 
 def exercise(base, kind, value):
-    env = dict(BASE, GIT_LOCKS_STORE=str(base / 'store.git'))
+    env = dict(BASE, GIT_LOCKS_STORE=str(base / 'store.git'), **FAKE_CLOCK)
     if kind == 'semaphore':
         assert run(env, 'sem', 'create', 'gpu', '--capacity', '1').returncode == 0
         claim = run(env, 'sem', 'acquire', 'gpu', '--job', 'owner', '--holder', 'alice', '--ttl', '300')
@@ -55,9 +57,10 @@ def exercise(base, kind, value):
         assert result.returncode == 0 and not result.stderr, result
         assert all(json.loads(line)['event'] == 'released' for line in result.stdout.splitlines()), result
         assert state(env) != before
-    elif value == 'stale-acquisition':
+    elif value in STALE:
         assert result.returncode == 0 and not result.stderr, result
-        assert json.loads(result.stdout)['reason'] == 'superseded', result
+        row = json.loads(result.stdout)
+        assert row['event'] == 'nothing' and row['reason'] == 'superseded', result
         assert state(env) == before
     else:
         assert result.returncode == 2 and not result.stdout, (kind, repr(value), result)
@@ -66,12 +69,16 @@ def exercise(base, kind, value):
         assert state(env) == before, 'invalid guard changed authority'
 
 
+# Well-formed guards that match nothing. Glob characters are literal bytes: as shell
+# patterns, '*' and '[0-9]*' would match the generated acquisition.
+STALE = ('stale-acquisition', '*', '[0-9]*', '?*')
+
 failures = []
 checks = 0
 for kind in ('path', 'semaphore', 'multi-job'):
     values = ('', '\n', '\r', 'two\nlines', 'two\rlines', os.fsdecode(b'bad-\x80'), 'matching', 'omitted')
     if kind != 'multi-job':
-        values += ('stale-acquisition',)
+        values += STALE
     for value in values:
         with tempfile.TemporaryDirectory(prefix='locks-release-guard-') as tmp:
             try:
@@ -82,7 +89,7 @@ for kind in ('path', 'semaphore', 'multi-job'):
                 failures.append((kind, repr(value), repr(error)))
                 print('FAIL', *failures[-1], flush=True)
 def guard_pair(base, kind, mode, reverse):
-    env = dict(BASE, GIT_LOCKS_STORE=str(base / 'store.git'))
+    env = dict(BASE, GIT_LOCKS_STORE=str(base / 'store.git'), **FAKE_CLOCK)
     if kind == 'semaphore':
         assert run(env, 'sem', 'create', 'gpu', '--capacity', '1').returncode == 0
         claim = run(env, 'sem', 'acquire', 'gpu', '--job', 'owner', '--holder', 'alice', '--ttl', '300')
@@ -132,7 +139,7 @@ for kind in ('semaphore', 'path'):
 
 def absent_guard(base, kind):
     """A well-formed guard on an absent job or slot keeps the unguarded absence result."""
-    env = dict(BASE, GIT_LOCKS_STORE=str(base / 'store.git'))
+    env = dict(BASE, GIT_LOCKS_STORE=str(base / 'store.git'), **FAKE_CLOCK)
     if kind == 'semaphore':
         assert run(env, 'sem', 'create', 'gpu', '--capacity', '1').returncode == 0
         assert run(env, 'sem', 'acquire', 'gpu', '--job', 'owner', '--holder', 'alice').returncode == 0
