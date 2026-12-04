@@ -3719,6 +3719,17 @@ doctor_slot_record() { # subject oid name job -> 0 when the record decodes as a 
   return "${bad}"
 }
 
+doctor_meta_record() { # name oid -> 0 when the record decodes as semaphore metadata; a misnamed one still counts
+  local v
+  validate_record "$2" meta || {
+    finding sem-record "$1" "meta record ${2}: ${RECORD_ERROR}"
+    return 1
+  }
+  field_v v "$2" semaphore
+  [[ "${v}" == "$1" ]] || finding sem-record "$1" "meta record names semaphore '${v}'"
+  return 0
+}
+
 doctor_hook_policy() { # VAR -> report the configured hooks without invoking any
   local configured rc directory hook executables=() _j1 _j2 joined
   # These read-only commands inspect the store's local configuration, with the
@@ -3783,7 +3794,7 @@ cmd_doctor() {
   local rows ref oid job name rest at refs_n=0 recs_n="${#BLOB[@]}" hook_policy
   doctor_hook_policy hook_policy
   local -A JOB_OID=() OID_JOBS=() PATHREF_OID=() EXPECTED_PATHREF=() JOB_OK=() LOCK_OK=()
-  local -A SEM_META=() SEM_GEN=() SEM_SLOT_OIDS=() SEM_SLOT_JOBS=() SEM_NAMES=()
+  local -A SEM_META=() SEM_BARE_META=() SEM_GEN=() SEM_SLOT_OIDS=() SEM_SLOT_JOBS=() SEM_NAMES=()
   local jobs=() sems=() pathrefs=() all_paths=() p paths
   now_v at
   rows="$(refs_under "${NS}/")" # sorted, so findings come in a stable order
@@ -3805,11 +3816,23 @@ cmd_doctor() {
       "${NS}"/sem/*)
         rest="${ref#"${NS}"/sem/}"
         name="${rest%%/*}"
-        rest="${rest#*/}"
         if [[ -z "${SEM_NAMES[${name}]+x}" ]]; then
           SEM_NAMES["${name}"]=1
           sems+=("${name}")
         fi
+        if [[ "${rest}" != */* ]]; then
+          # A bare sem/<name> entry is none of the semaphore's own entries: validate_relations reads metadata and
+          # generation only from sem/<name>/meta and sem/<name>/gen (#213). validate_snapshot's ${rest#*/} split,
+          # which returns the whole rest here, still decodes a bare sem/meta as a meta record and skips a bare
+          # sem/gen, so doctor checks that record and accepts that entry.
+          case "${rest}" in
+            meta) SEM_BARE_META["${name}"]="${oid}" ;;
+            gen) ;;
+            *) finding unknown-ref "${ref}" 'a semaphore ref that is not meta, gen or a slot' ;;
+          esac
+          continue
+        fi
+        rest="${rest#*/}"
         case "${rest}" in
           meta) SEM_META["${name}"]="${oid}" ;;
           gen) SEM_GEN["${name}"]="${oid}" ;;
@@ -3904,18 +3927,15 @@ cmd_doctor() {
   # Semaphores: meta and gen exist, records decode, live slots fit the capacity.
   local cap live sjob soid slot_oids slot_jobs exp count
   for name in "${sems[@]}"; do
+    cap=''
     if [[ -z "${SEM_META[${name}]+x}" ]]; then
       finding sem-meta "${name}" 'no meta ref: the semaphore has no capacity'
-      cap=''
-    else
-      if ! validate_record "${SEM_META[${name}]}" meta; then
-        finding sem-record "${name}" "meta record ${SEM_META[${name}]}: ${RECORD_ERROR}"
-        cap=''
-      else
-        field_v cap "${SEM_META[${name}]}" capacity
-        field_v rest "${SEM_META[${name}]}" semaphore
-        [[ "${rest}" == "${name}" ]] || finding sem-record "${name}" "meta record names semaphore '${rest}'"
-      fi
+    elif doctor_meta_record "${name}" "${SEM_META[${name}]}"; then
+      field_v cap "${SEM_META[${name}]}" capacity
+    fi
+    # A bare sem/meta's record is checked, never read as the capacity.
+    if [[ -n "${SEM_BARE_META[${name}]+x}" ]]; then
+      doctor_meta_record "${name}" "${SEM_BARE_META[${name}]}" || :
     fi
     [[ -n "${SEM_GEN[${name}]+x}" ]] || finding sem-gen "${name}" 'no gen ref: acquire and release cannot compare-and-swap'
     live=0

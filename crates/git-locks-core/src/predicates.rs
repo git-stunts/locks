@@ -35,9 +35,8 @@
 //! A semaphore's metadata, generation and slots are read only from the exact
 //! entries `sem/<name>/meta`, `sem/<name>/gen` and `sem/<name>/slots/<job>`,
 //! as `validate_relations` reads them; a bare `sem/<name>` entry names the
-//! semaphore and supplies nothing. The Bash `doctor` reads a bare `sem/meta`
-//! or `sem/gen` as that semaphore's metadata or generation, so on such a
-//! root its codes differ from [`diagnose_relations`] (git-stunts/locks#213).
+//! semaphore and supplies nothing, as the Bash `doctor` also reads them
+//! (git-stunts/locks#213).
 
 #![forbid(
     clippy::arithmetic_side_effects,

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Doctor must distinguish an unreadable record from a proven index defect."""
+"""Doctor must distinguish an unreadable record from a proven index defect, and report a finding exactly when the
+writers refuse a root with a bare sem/meta or sem/gen entry (#213)."""
 from pathlib import Path
 import subprocess
 
