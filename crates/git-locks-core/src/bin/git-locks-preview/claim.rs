@@ -248,7 +248,7 @@ fn optional(key: &str, value: Option<&str>) -> String {
 }
 
 /// The `claimed` line `plan_claim` builds.
-fn claimed_line(grant: &Grant) -> String {
+pub(crate) fn claimed_line(grant: &Grant) -> String {
     let paths: Vec<String> = grant.paths.iter().map(|path| json_string(path)).collect();
     format!(
         "{{\"event\":\"claimed\",\"job\":{},\"holder\":{}{},\"claimed\":{},\"expires\":{}{},\"paths\":[{}],\"record\":{},\"acquisition\":{}}}",
@@ -266,7 +266,7 @@ fn claimed_line(grant: &Grant) -> String {
 
 /// One refusal line, as `refusal`, `parent_refusal` and `duplicate_refusal`
 /// (`lib/070-refusals.sh`) print it.
-fn refusal_line(refusal: &Refusal) -> String {
+pub(crate) fn refusal_line(refusal: &Refusal) -> String {
     match refusal {
         Refusal::Held {
             path,

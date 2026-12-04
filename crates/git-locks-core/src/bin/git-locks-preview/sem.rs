@@ -363,7 +363,7 @@ fn publication(planned: SemPlanned) -> Pass<Decision> {
 }
 
 /// A refusal line of `sem_missing` or `sem_refusal` on stderr, exit 1.
-fn refused(refusal: &SemRefusal) -> Decision {
+pub(crate) fn refused(refusal: &SemRefusal) -> Decision {
     let line = match refusal {
         SemRefusal::Missing { semaphore } => format!(
             "{{\"event\":\"missing\",\"semaphore\":{}}}",
@@ -402,7 +402,7 @@ fn count_field(count: u64) -> String {
 }
 
 /// The `acquired` line `plan_sem_acquire` builds.
-fn acquired_line(grant: &SlotGrant) -> String {
+pub(crate) fn acquired_line(grant: &SlotGrant) -> String {
     format!(
         "{{\"event\":\"acquired\",\"semaphore\":{},\"job\":{},\"holder\":{},\"claimed\":{},\"expires\":{},\"live\":{},\"capacity\":{},\"record\":{},\"acquisition\":{}{}}}",
         json_string(&grant.semaphore),
