@@ -3,15 +3,19 @@
 //! This crate reads the entries and blob bytes of one `refs/locks/state` root
 //! through Git CLI plumbing run under the store's isolation policy, decodes
 //! them into typed records that keep their stored bytes, and models a
-//! transition plan against that root. It does not check relations between
-//! records, write objects, select a store, or publish a root. Nothing in
-//! `bin/git-locks` calls it.
+//! transition plan against that root. Its Git CLI [`Backend`] writes record
+//! blobs and publishes a successor root only while the ref still holds the
+//! expected one, with jittered [`Backoff`] for retries. It does not check
+//! relations between records, select a store, or convert plans into edits.
+//! Nothing in `bin/git-locks` calls it.
 
 mod batch;
 mod decode;
 mod git;
 mod plan;
+mod publish;
 mod read;
+mod retry;
 
 pub use decode::{
     Acquisition, LOCK_SCHEMA, LockRecord, RawRecord, Record, RecordClass, RecordError,
@@ -19,6 +23,8 @@ pub use decode::{
     StateEntry, WEIGHTED_SLOT_SCHEMA, decode,
 };
 pub use plan::{After, Plan, PlanConflict, Transition};
+pub use publish::{Backend, Edit, GitCli, Publication, WriteError};
+pub use retry::{Backoff, Clock, Random, RetryPolicy, SplitMix64, SystemClock};
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;

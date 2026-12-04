@@ -108,7 +108,7 @@ fn root(git: &Runner) -> Result<Option<String>, ReadError> {
 
 /// The entry name rule of the Bash `snapshot`: `^[A-Za-z0-9][A-Za-z0-9._/-]*$`
 /// with no `.` or `..` component and no empty component.
-fn valid_name(name: &[u8]) -> bool {
+pub fn valid_name(name: &[u8]) -> bool {
     let Some(first) = name.first() else {
         return false;
     };
