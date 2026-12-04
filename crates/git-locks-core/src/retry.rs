@@ -104,9 +104,11 @@ impl RetryPolicy {
 /// Before retry `n` (counting from zero) the pause is drawn uniformly from
 /// `[max(min, c / 2), c]` where `c = min(max, min * 2^(n + 1))`: the window
 /// doubles from `[min, 2 * min]` until it reaches `[max / 2, max]`. Whenever
-/// `max` exceeds `min` it keeps a jitter range, so losers of one contention do
-/// not retry in lockstep; with `max <= min` every pause is exactly `min`. A pause never ends after the policy's total bound, nor at or
-/// after the caller's deadline; the loop stops instead.
+/// `min` is nonzero and `max` exceeds it, the window keeps a jitter range, so
+/// losers of one contention do not retry in lockstep. With `max <= min` every
+/// pause is exactly `min`, and with a zero `min` every pause is zero. A pause
+/// never ends after the policy's total bound, nor at or after the caller's
+/// deadline; the loop stops instead.
 #[derive(Clone, Debug)]
 pub struct Backoff<R> {
     policy: RetryPolicy,
@@ -299,6 +301,21 @@ mod tests {
             room.next_delay(start, Some(at + Duration::from_nanos(1))),
             Some(Duration::from_millis(20))
         );
+    }
+
+    #[test]
+    fn a_zero_minimum_pauses_for_zero_on_every_retry() {
+        let start = Instant::now();
+        let zero = RetryPolicy {
+            min: Duration::ZERO,
+            ..POLICY
+        };
+        let mut backoff = Backoff::new(zero, SplitMix64::new(9), start);
+        for retry in 0..7 {
+            assert_eq!(backoff.window(retry), (Duration::ZERO, Duration::ZERO));
+            assert_eq!(backoff.next_delay(start, None), Some(Duration::ZERO));
+        }
+        assert_eq!(backoff.next_delay(start, None), None);
     }
 
     #[test]
