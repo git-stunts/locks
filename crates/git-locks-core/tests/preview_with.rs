@@ -774,6 +774,17 @@ impl Fixture {
         fs::rename(&staged, clock).expect("move the clock");
     }
 
+    /// Move the test clock from `now` past the two-second grace the wrapper
+    /// started when it sent TERM. Under the test clock the grace runs on the
+    /// file, and the wrapper ends it early only once the command's group is
+    /// empty: where PID 1 reaps no orphans (a CI job container), the
+    /// command's killed `sleep` stays a zombie in the group, so without this
+    /// the wrapper waits for a grace that never elapses. Either way it then
+    /// returns; a wrapper that has already returned ignores the move.
+    fn end_grace(&self, now: u64) {
+        self.set_clock(now + 2);
+    }
+
     /// `git ARGS` in the store.
     fn store_git(&self, args: &[&str]) -> String {
         let output = Command::new("git")
@@ -957,6 +968,7 @@ fn a_replacement_stops_the_command_at_the_next_cycle_as_superseded() {
     // command gets TERM without the clock moving again.
     fixture.set_clock(START + 1);
     assert_eq!(term.line(), "term");
+    fixture.end_grace(START + 1);
     let output = running.output();
     assert_eq!(output.status.code(), Some(125), "{output:?}");
     let lost = lines_with(&output, r#"{"event":"lost""#);
@@ -1096,6 +1108,7 @@ fn a_stalled_git_read_in_a_renewal_ends_at_its_budget_and_stops_the_command() {
     assert_eq!(stalled.line(), "stalled");
     fixture.set_clock(START + 21);
     assert_eq!(term.line(), "term");
+    fixture.end_grace(START + 21);
     let output = running.output();
     assert_eq!(output.status.code(), Some(125), "{output:?}");
     let lines = stderr_lines(&output);
