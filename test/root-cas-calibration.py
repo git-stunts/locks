@@ -14,8 +14,8 @@ output = Path('/work/artifacts') / f'root-cas-calibration-{time.time_ns()}'
 with tempfile.TemporaryDirectory(prefix='locks-mutant-') as tmp:
     mutant = Path(tmp) / 'git-locks'
     source = (ROOT / 'bin/git-locks').read_text()
-    original = '''printf 'update %s %s %s\\n' "${STATE_REF}" "${next}" "${STATE_OID}"'''
-    replacement = '''printf 'update %s %s\\n' "${STATE_REF}" "${next}"'''
+    original = '''printf -v "$1" 'start\\nupdate %s %s %s\\nprepare\\ncommit\\n' "${STATE_REF}" "$2" "${STATE_OID}"'''
+    replacement = '''printf -v "$1" 'start\\nupdate %s %s\\nprepare\\ncommit\\n' "${STATE_REF}" "$2"'''
     assert source.count(original) == 1, 'mutation target must be unambiguous'
     mutant.write_text(source.replace(original, replacement))
     mutant.chmod(0o755)
