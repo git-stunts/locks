@@ -24,6 +24,8 @@ All notable changes to this project are recorded here. The format follows Keep a
 
 - Correct the upgrade notes: clients older than 0.3.0 do not refuse a migrated store; they ignore the root and grant conflicting claims.
 
+- Correct the 0.9.0 note that older clients refuse the weighted slot record: clients 0.3.0 through 0.8.x refuse it, but 0.1.x and 0.2.x ignore the state root entirely and grant conflicting claims. Never run them against a current store.
+
 ## [0.9.0] - 2026-12-03
 
 ### Added
