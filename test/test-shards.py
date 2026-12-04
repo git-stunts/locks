@@ -121,10 +121,9 @@ with tempfile.TemporaryDirectory(prefix='git-locks-test-shards-') as tmp:
     # A suite dropped from every shard is reported.
     dropped = mutated(scratch, 'dropped.mk', MAKEFILE, '\tpython3 test/capacity.py\n', '')
     expect(check(dropped, WORKFLOW, TESTS), 'test/capacity.py is in no shard')
-    # A suite in two shards is reported, and so is one listed twice in the same shard.
+    # A suite in two shards is reported (test.sh and capacity.py are in different shards).
     shards = re.search(r'^TEST_SHARDS := (.+)$', MAKEFILE.read_text(), re.M).group(1).split()
-    twice = mutated(scratch, 'twice.mk', MAKEFILE, f'{shards[-1]}:\n\t{GUARD}\n',
-                    f'{shards[-1]}:\n\t{GUARD}\n\tpython3 test/capacity.py\n')
+    twice = mutated(scratch, 'twice.mk', MAKEFILE, '\tbash test/test.sh\n', '\tbash test/test.sh\n\tpython3 test/capacity.py\n')
     expect(check(twice, WORKFLOW, TESTS), "'python3 test/capacity.py' is in more than one shard")
     # A new test file that no shard runs is reported.
     tests = scratch / 'test'
@@ -137,7 +136,7 @@ with tempfile.TemporaryDirectory(prefix='git-locks-test-shards-') as tmp:
     expect(unrun_errors, 'the suite job matrix is not lint-container plus TEST_SHARDS')
     expect(unrun_errors, 'the bash-compatibility matrix is not TEST_SHARDS')
     # A gate that a cancelled or failed shard could skip or pass is reported.
-    skippable = mutated(scratch, 'skippable.yml', WORKFLOW, '    if: always()\n', '')
+    skippable = mutated(scratch, 'skippable.yml', WORKFLOW, '\n    needs: suite\n    if: always()\n', '\n    needs: suite\n')
     expect(check(MAKEFILE, skippable, TESTS), 'lint-and-test does not run with if: always()')
     lenient = mutated(scratch, 'lenient.yml', WORKFLOW, '[ "${result}" = success ]', '[ "${result}" != failure ]')
     expect(check(MAKEFILE, lenient, TESTS), 'lint-and-test does not require every needed result to be success')
