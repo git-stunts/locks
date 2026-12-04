@@ -410,7 +410,7 @@ impl fmt::Display for RecordError {
 }
 
 /// The role an entry name gives its record, with the names the record must repeat.
-enum Role<'a> {
+pub(crate) enum Role<'a> {
     Lock { job: Option<&'a [u8]> },
     Meta { semaphore: &'a [u8] },
     Slot { semaphore: &'a [u8], job: &'a [u8] },
@@ -418,7 +418,7 @@ enum Role<'a> {
 }
 
 /// The role of an entry, as the `case` statements of `validate_snapshot` assign it.
-fn role(name: &[u8]) -> Result<Role<'_>, RecordProblem> {
+pub(crate) fn role(name: &[u8]) -> Result<Role<'_>, RecordProblem> {
     if let Some(job) = name.strip_prefix(b"jobs/") {
         return Ok(Role::Lock { job: Some(job) });
     }
@@ -629,6 +629,14 @@ fn lock(raw: RawRecord) -> Result<LockRecord, RecordProblem> {
         paths,
         raw,
     })
+}
+
+/// The stored bytes `bytes`, named by `oid`, kept undecoded.
+pub(crate) fn raw_record(oid: &str, bytes: &[u8]) -> RawRecord {
+    RawRecord {
+        oid: oid.to_owned(),
+        bytes: bytes.to_vec(),
+    }
 }
 
 /// Decode `bytes`, named by `oid`, as a lock record: how a planner checks a
