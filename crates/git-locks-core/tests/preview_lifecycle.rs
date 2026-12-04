@@ -123,6 +123,13 @@ impl Fixture {
 
     /// `program ARGS` in the subject at lease clock `now`.
     fn run(&self, program: Program, args: &[&str], now: u64) -> Output {
+        self.command(program, args, now)
+            .output()
+            .expect("run a CLI")
+    }
+
+    /// The command [`Self::run`] runs, with its output piped.
+    fn command(&self, program: Program, args: &[&str], now: u64) -> Command {
         let mut command = match program {
             Program::Preview => Command::new(PREVIEW),
             Program::Reference => {
@@ -140,8 +147,9 @@ impl Fixture {
             .args(args)
             .current_dir(self.subject())
             .stdin(Stdio::null())
-            .output()
-            .expect("run a CLI")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        command
     }
 
     /// `program ARGS` must succeed; its stdout.
@@ -900,5 +908,59 @@ fn concurrent_renewals_and_releases_never_revive_a_release() {
         assert_eq!(released, 1, "round {round}: {outputs:?}");
         assert!(fixture.entries().is_empty(), "round {round}");
         fixture.assert_healthy("after the race");
+    }
+}
+
+/// A sweep whose expired reservation is replaced between its read and its
+/// publication sweeps nothing, exits 0, and reports the job it skipped on
+/// stderr, as the reference does. The sweep pauses at its read gate, whose
+/// `.ready` FIFO announces the pause; removing the FIFO lets the retry pass
+/// the gate again without a reader.
+#[test]
+fn a_sweep_reports_a_reservation_replaced_underneath() {
+    for program in [Program::Reference, Program::Preview] {
+        let fixture = Fixture::new();
+        fixture.reference(
+            &[
+                "claim", "--job", "renew", "--holder", "h", "--ttl", "10", "r.md",
+            ],
+            NOW,
+        );
+        let gate = fixture.root.join("gate");
+        let ready = fixture.root.join("gate.ready");
+        let made = Command::new("mkfifo")
+            .arg(&ready)
+            .status()
+            .expect("run mkfifo");
+        assert!(made.success(), "mkfifo");
+        let sweep = fixture
+            .command(program, &["sweep"], NOW + 100)
+            .env("GIT_LOCKS_PAUSE_AFTER_READ", &gate)
+            .spawn()
+            .expect("spawn the sweep");
+        let announced = fs::read_to_string(&ready).expect("read the gate announcement");
+        assert_eq!(announced, "ready\n", "{program:?}");
+        fs::remove_file(&ready).expect("remove the FIFO");
+        fixture.reference(
+            &[
+                "claim", "--job", "renew", "--holder", "h", "--ttl", "500", "r.md",
+            ],
+            NOW + 100,
+        );
+        fs::write(&gate, b"").expect("open the gate");
+        let output = sweep.wait_with_output().expect("wait for the sweep");
+        assert_eq!(output.status.code(), Some(0), "{program:?}: {output:?}");
+        assert!(output.stdout.is_empty(), "{program:?}: {output:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            "{\"event\":\"skipped\",\"job\":\"renew\",\"reason\":\"changed underneath\"}\n",
+            "{program:?}"
+        );
+        assert!(
+            fixture
+                .show("renew", NOW + 100)
+                .contains(&format!("\"expires\":{},", NOW + 600)),
+            "{program:?}: the replacement survives"
+        );
     }
 }

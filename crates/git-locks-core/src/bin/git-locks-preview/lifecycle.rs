@@ -10,15 +10,18 @@
 //! or an `expired` or `superseded` refusal on stderr with exit 1. `release`
 //! prints a `released` line per released job, then `nothing` lines, exit 0.
 //! `sweep` removes every expired job with its descendants in one root update
-//! and prints one `swept` line per expired family, exit 0.
+//! and prints one `swept` line per expired family, exit 0; a job that was
+//! expired at its first read and is gone or replaced in the root it finally
+//! plans against is reported `skipped` on stderr, as `cmd_sweep` reports a
+//! lock changed underneath.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use git_locks_core::{
     CommitError, Committed, ExtendDecision, ExtendRequest, Gate, GitCli, LifecycleError, Pass,
-    Plan, Planner, Random, ReleaseDecision, ReleaseRequest, RetryPolicy, SplitMix64, State, Store,
-    SystemClock, commit, plan_extend, plan_release, plan_sweep,
+    Plan, Planner, Random, Record, ReleaseDecision, ReleaseRequest, RetryPolicy, SplitMix64, State,
+    Store, SystemClock, commit, is_live, plan_extend, plan_release, plan_sweep,
 };
 
 use crate::claim::test_gate;
@@ -45,6 +48,7 @@ pub(crate) fn run(command: Lifecycle<'_>, environment: &Environment, store: Path
     let mut writer = Writer {
         command,
         environment,
+        listed: None,
     };
     let seed = SplitMix64::from_entropy().next_u64();
     let outcome = commit(
@@ -77,16 +81,23 @@ pub(crate) fn run(command: Lifecycle<'_>, environment: &Environment, store: Path
 struct Writer<'r> {
     command: Lifecycle<'r>,
     environment: &'r Environment,
+    /// `sweep`: the expired jobs of the first attempt's root with their
+    /// record IDs, which `cmd_sweep` lists once; one gone or replaced by
+    /// the root a later attempt plans against is reported `skipped`.
+    listed: Option<Vec<(String, String)>>,
 }
 
 impl Writer<'_> {
     fn decide(
-        &self,
+        &mut self,
         state: &State,
         now: u64,
         hash: &dyn Fn(&[u8]) -> String,
     ) -> Result<Pass<Decision>, LifecycleError> {
-        match &self.command {
+        let Self {
+            command, listed, ..
+        } = self;
+        match command {
             Lifecycle::Extend {
                 job,
                 ttl,
@@ -128,23 +139,49 @@ impl Writer<'_> {
                     })
                     .collect();
                 let planned = plan_release(state, &requests, hash)?;
-                let lines = planned.decisions.iter().map(release_line).collect();
+                let lines = planned
+                    .decisions
+                    .iter()
+                    .map(|decision| (Stream::Stdout, release_line(decision)))
+                    .collect();
                 Ok(outcome(planned.plan, lines))
             }
             Lifecycle::Sweep => {
                 let planned = plan_sweep(state, now, hash)?;
-                let lines = planned
+                let listed = listed.get_or_insert_with(|| expired_jobs(state, now));
+                let mut lines: Vec<(&str, Stream, String)> = planned
                     .swept
                     .iter()
                     .map(|swept| {
-                        format!(
-                            "{{\"event\":\"swept\",\"job\":{},\"holder\":{},\"expires\":{}{}}}",
-                            json_string(&swept.job),
-                            json_string(&swept.holder),
-                            swept.expires,
-                            cascaded(&swept.cascaded)
+                        (
+                            swept.job.as_str(),
+                            Stream::Stdout,
+                            format!(
+                                "{{\"event\":\"swept\",\"job\":{},\"holder\":{},\"expires\":{}{}}}",
+                                json_string(&swept.job),
+                                json_string(&swept.holder),
+                                swept.expires,
+                                cascaded(&swept.cascaded)
+                            ),
                         )
                     })
+                    .collect();
+                for (job, record) in listed.iter() {
+                    if job_record(state, job) != Some(record.as_str()) {
+                        lines.push((
+                            job,
+                            Stream::Stderr,
+                            format!(
+                                "{{\"event\":\"skipped\",\"job\":{},\"reason\":\"changed underneath\"}}",
+                                json_string(job)
+                            ),
+                        ));
+                    }
+                }
+                lines.sort_by(|left, right| left.0.cmp(right.0));
+                let lines = lines
+                    .into_iter()
+                    .map(|(_, stream, line)| (stream, line))
                     .collect();
                 Ok(outcome(planned.plan, lines))
             }
@@ -192,16 +229,10 @@ fn refusal(line: String) -> Decision {
     }
 }
 
-/// Stdout lines, exit 0: printed at once when nothing changes, as the Bash
+/// `lines`, exit 0: printed at once when nothing changes, as the Bash
 /// commands do without a transaction, or once `plan` is published.
-fn outcome(plan: Plan, lines: Vec<String>) -> Pass<Decision> {
-    let value = Decision {
-        lines: lines
-            .into_iter()
-            .map(|line| (Stream::Stdout, line))
-            .collect(),
-        exit: 0,
-    };
+fn outcome(plan: Plan, lines: Vec<(Stream, String)>) -> Pass<Decision> {
+    let value = Decision { lines, exit: 0 };
     if plan.transitions().next().is_none() {
         Pass::Refused(value)
     } else {
@@ -211,6 +242,33 @@ fn outcome(plan: Plan, lines: Vec<String>) -> Pass<Decision> {
             value,
         }
     }
+}
+
+/// Every job of `state` that is not live at `now`, with its record's object
+/// ID, in entry order (byte order of job): the list `cmd_sweep` reads once.
+fn expired_jobs(state: &State, now: u64) -> Vec<(String, String)> {
+    state
+        .entries
+        .iter()
+        .filter(|entry| entry.name.starts_with(b"jobs/"))
+        .filter_map(|entry| match &entry.record {
+            Record::Lock(lock) if !is_live(lock.expires(), now) => {
+                Some((lock.job().to_owned(), lock.raw().oid().to_owned()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The object ID of `job`'s record in `state`, if it has one.
+fn job_record<'s>(state: &'s State, job: &str) -> Option<&'s str> {
+    state.entries.iter().find_map(|entry| {
+        let name = entry.name.strip_prefix(b"jobs/")?;
+        match &entry.record {
+            Record::Lock(lock) if name == job.as_bytes() => Some(lock.raw().oid()),
+            _ => None,
+        }
+    })
 }
 
 /// `,"cascaded":[...]` when `jobs` is not empty, as `json_jobs` prints it.
