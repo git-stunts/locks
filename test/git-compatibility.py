@@ -263,8 +263,21 @@ def store_of(env, cwd):
     return Path(json.loads(result.stdout)['store'])
 
 
+class CliMismatch(AssertionError):
+    """A git-locks invocation whose exit status or stderr differed from the scenario's expectation."""
+
+    def __init__(self, label, result):
+        super().__init__((label, result.args, result.returncode, result.stderr))
+        self.result = result
+
+
+# Below the floor, the store read itself must be what fails: git-locks reports the rejected option.
+FLOOR_REFUSAL = "cannot inspect state root: error: unknown option `no-recurse'"
+
+
 def expect(result, code, label, needle=''):
-    assert result.returncode == code and needle in result.stderr, (label, result.args, result.returncode, result.stderr)
+    if result.returncode != code or needle not in result.stderr:
+        raise CliMismatch(label, result)
 
 
 def files_backend(base):
@@ -341,7 +354,8 @@ def main():
                 function(Path(scratch))
                 scenarios[name] = {'ok': True}
             except Exception as error:  # any failure is this scenario's outcome; keep the others and the receipt
-                scenarios[name] = {'ok': False, 'detail': f'{type(error).__name__}: {error}'[:800]}
+                floor = isinstance(error, CliMismatch) and error.result.returncode == 2 and FLOOR_REFUSAL in error.result.stderr
+                scenarios[name] = {'ok': False, 'floor_refusal': floor, 'detail': f'{type(error).__name__}: {error}'[:800]}
     receipt = {'git': version, 'families': {name: {'accepted': probe.accepted, 'checks': probe.checks}
                                             for name, probe in probes.items()},
                'scenarios': scenarios}
@@ -359,6 +373,9 @@ def main():
     if expected_rejections:
         failing = [name for name, outcome in scenarios.items() if not outcome['ok']]
         assert failing == list(SCENARIOS), f'{version}: scenarios {sorted(set(SCENARIOS) - set(failing))} passed below the floor'
+        # A fixture or validation error is not evidence of the floor: each scenario must fail on the store read.
+        other = {name: outcome['detail'] for name, outcome in scenarios.items() if not outcome['floor_refusal']}
+        assert not other, f'{version}: scenarios failed for a reason other than the floor refusal: {other}'
         print(f'{version}: below the floor; rejects {", ".join(sorted(rejected))}', flush=True)
     else:
         assert all(outcome['ok'] for outcome in scenarios.values()), f'{version}: scenario failure {scenarios}'
