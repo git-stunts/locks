@@ -6,6 +6,7 @@ import subprocess
 ROOT = Path(__file__).resolve().parents[1]
 subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
 
+import importlib.util
 import json
 import os
 import resource
@@ -19,6 +20,9 @@ LOG_LIMIT = 16 * 1024**2
 MOUNTS = ('/work', '/tmp', '/home/node', '/evidence', '/dev/shm')
 peaks = {mount: 0 for mount in MOUNTS}
 minimum_vm_free = None
+quota_capacity = None
+quota_run = None
+admission = None
 interrupted = False
 input_sizes = {}
 peak_generated_log_bytes = 0
@@ -53,8 +57,24 @@ def measure():
     backing = os.statvfs('/')
     free = backing.f_bavail * backing.f_frsize
     minimum_vm_free = free if minimum_vm_free is None else min(minimum_vm_free, free)
-    if free < MIN_FREE:
-        raise RuntimeError('Docker VM backing filesystem has less than 50 GiB free')
+    if quota_capacity is None:
+        if free < MIN_FREE:
+            raise RuntimeError('Docker VM backing filesystem has less than 50 GiB free')
+    else:
+        if admission is None:
+            raise RuntimeError('quota exception requires protected host admission proof')
+        try:
+            admission.read(quota_run, quota_capacity)
+        except Exception as error:
+            raise RuntimeError('protected host admission failed: ' + str(error)) from None
+        # Host admission verified the loop backing, physical disk, guardian,
+        # daemon and worker identities. It rechecks these while this runs.
+        # This inner check verifies the actual root capacity and free reserve.
+        if (type(quota_capacity) is not int or not 0 < quota_capacity <= 19 * 1024**3
+                or backing.f_frsize <= 0 or backing.f_blocks * backing.f_frsize != quota_capacity):
+            raise RuntimeError('root filesystem differs from the admitted bootstrap quota')
+        if free < 64 * 1024**2:
+            raise RuntimeError('bootstrap root filesystem reserve exhausted')
     for mount in MOUNTS:
         fs = os.statvfs(mount)
         used = (fs.f_blocks - fs.f_bfree) * fs.f_frsize
@@ -90,7 +110,16 @@ def stop_workload(existing):
             try:
                 state = Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[0]
                 if state != 'Z':
-                    os.kill(pid, signal.SIGKILL)
+                    try:
+                        os.kill(pid, signal.SIGKILL)
+                    except PermissionError:
+                        # The host may still be completing its bounded root
+                        # receipt publisher. We cannot signal it; keep it in
+                        # the active set until it exits or the deadline fails.
+                        uids = [line.split()[1:] for line in Path(f'/proc/{pid}/status').read_text().splitlines()
+                                if line.startswith('Uid:')]
+                        if os.geteuid() != 1000 or uids != [['0'] * 4]:
+                            raise
                     active.append(pid)
             except ProcessLookupError:
                 pass
@@ -103,7 +132,14 @@ def stop_workload(existing):
         time.sleep(.01)
 
 
-def main(command=None, evidence=Path('/evidence')):
+def main(command=None, evidence=Path('/evidence'), admitted_capacity=None, admitted_run=None):
+    global quota_capacity, quota_run, admission
+    quota_capacity, quota_run = admitted_capacity, admitted_run
+    admission = None
+    if quota_capacity is not None:
+        spec = importlib.util.spec_from_file_location('protected_admission', ROOT / 'scripts/docker-admission.py')
+        admission = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(admission)
     for path in ROOT.rglob('*'):
         if path.is_file():
             stat = path.stat()
@@ -145,16 +181,33 @@ def main(command=None, evidence=Path('/evidence')):
         print(f'Docker resource guard: {error}', file=sys.stderr, flush=True)
         return 2
     finally:
-        selector.close()
-        stop_workload(existing)
-        process.wait(timeout=5)
-        # Quota reserve above leaves room for this receipt even on a refused run.
-        (evidence / 'resources.json').write_text(json.dumps({
-            'peak_tmpfs_bytes': peaks, 'minimum_vm_free_bytes': minimum_vm_free,
-            'stdout_bytes': written, 'guard_error': error,
-            'peak_generated_nonobject_bytes': peak_generated_log_bytes, 'runtime_log_budget_bytes': log_budget,
-        }, indent=2) + '\n')
+        cleanup_error = None
+        try:
+            selector.close()
+            stop_workload(existing)
+            process.wait(timeout=5)
+        except Exception as exc:
+            cleanup_error = str(exc)
+            raise  # The host must still stop the whole container.
+        finally:
+            # Keep measurements even when cleanup fails, without certifying
+            # that all descendants stopped. Preserve both failure causes.
+            (evidence / 'resources.json').write_text(json.dumps({
+                'peak_tmpfs_bytes': peaks, 'minimum_vm_free_bytes': minimum_vm_free,
+                'stdout_bytes': written, 'guard_error': error, 'cleanup_error': cleanup_error,
+                'bootstrap_quota_bytes': quota_capacity,
+                'peak_generated_nonobject_bytes': peak_generated_log_bytes, 'runtime_log_budget_bytes': log_budget,
+            }, indent=2) + '\n')
 
 
 if __name__ == '__main__':
-    sys.exit(main())
+    arguments = sys.argv[1:]
+    admitted = None
+    admitted_run = None
+    if arguments[:1] == ['--verified-bootstrap-quota']:
+        if len(arguments) < 5 or arguments[3] != '--':
+            raise RuntimeError('invalid internal bootstrap admission arguments')
+        admitted = int(arguments[1])
+        admitted_run = arguments[2]
+        arguments = arguments[4:]
+    sys.exit(main(arguments, admitted_capacity=admitted, admitted_run=admitted_run))

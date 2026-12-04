@@ -73,3 +73,56 @@ Path(sys.argv[1]).write_text(f'{os.getpid()} {child.pid}')
     state = Path(f'/proc/{child}/stat')
     assert not state.exists() or state.read_text().rsplit(')', 1)[1].split()[0] == 'Z'
 print('Docker resource cleanup: unexpected monitor failure stopped an orphan in another session')
+
+# Synthetic root-helper waits remain bounded, and unrelated signal refusals
+# are not silently accepted. The separate live probe exercises real root UIDs.
+from unittest.mock import patch
+stop = runner['stop_workload']
+state = stop.__globals__
+for uid in ('0', '1001'):
+    def contents(path):
+        return '99 (helper) S 1 0' if path.name == 'stat' else 'Uid:\t' + '\t'.join([uid]*4)
+    with patch.dict(state, process_ids=lambda: {99}), \
+         patch.object(state['Path'], 'read_text', contents), \
+         patch.object(state['os'], 'kill', side_effect=PermissionError('cannot signal helper')), \
+         patch.object(state['time'], 'monotonic', side_effect=[0, 6]):
+        try:
+            stop(set())
+        except PermissionError:
+            assert uid == '1001'
+        except RuntimeError as error:
+            assert uid == '0' and 'container teardown required' in str(error)
+        else:
+            raise AssertionError('cleanup falsely reported an active helper stopped')
+print('Docker resource cleanup: root helper timeout and unrelated signal refusal fail closed')
+
+# A cleanup failure must keep measured evidence and identify the unconfirmed
+# teardown. Stop the real child before injecting failure so the fixture itself
+# never leaks a process. Production still requires outer container teardown.
+for guard_failure in (False, True):
+    with tempfile.TemporaryDirectory(prefix='locks-cleanup-receipt-') as tmp:
+        evidence = Path(tmp)
+        measurements = 0
+        def measured():
+            global measurements
+            real_measure()
+            measurements += 1
+            if guard_failure and measurements > 1:
+                raise ValueError('injected monitor failure before cleanup')
+        def failed_cleanup(existing):
+            stop(existing)
+            raise RuntimeError('injected cleanup failure; container teardown required')
+        with patch.dict(globals_, measure=measured, stop_workload=failed_cleanup):
+            try:
+                main(['python3', '-c', 'pass'], evidence)
+            except RuntimeError as error:
+                assert str(error) == 'injected cleanup failure; container teardown required'
+            else:
+                raise AssertionError('cleanup failure was reported as success')
+        assert (evidence / 'resources.json').is_file(), 'cleanup failure discarded resource evidence'
+        receipt = json.loads((evidence / 'resources.json').read_text())
+        assert receipt['cleanup_error'] == 'injected cleanup failure; container teardown required', receipt
+        expected = 'injected monitor failure before cleanup' if guard_failure else None
+        assert receipt['guard_error'] == expected, receipt
+        assert receipt['minimum_vm_free_bytes'] > 0, receipt
+print('Docker resource cleanup: failed teardown retains measurements and both failure causes')

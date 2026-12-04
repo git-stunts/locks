@@ -3,15 +3,20 @@
 
 import fcntl
 import hashlib
+import importlib.util
 import io
 import json
 import os
 from pathlib import Path
 import shutil
+import select
+import signal
 import subprocess
 import sys
 import tarfile
 import tempfile
+import time
+import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
 IMAGE = "git-locks-tests:local"
@@ -20,6 +25,7 @@ OWNER = "git-stunts.locks.tests"
 PROFILE = "5"
 SOURCE_LIMIT = 64 * 1024 * 1024
 ARTIFACT_LIMIT = 80 * 1024 * 1024
+EXPORT_TIMEOUT = 30
 
 
 def run(*args, **kwargs):
@@ -74,9 +80,27 @@ def retained_usage(receipts):
 def export_artifacts(receipts):
     """Retain explicitly named evidence, never overwrite an earlier receipt."""
     used = retained_usage(receipts)
-    process = subprocess.Popen(["docker", "exec", WORKER, "tar", "cf", "-", "-C", "/evidence", "artifacts"], stdout=subprocess.PIPE)
+    command = ["docker", "exec", WORKER, "tar", "cf", "-", "-C", "/evidence", "artifacts"]
+    deadline = time.monotonic() + EXPORT_TIMEOUT
+    process = subprocess.Popen(command, stdout=subprocess.PIPE, bufsize=0, start_new_session=True)
+
+    def remaining():
+        seconds = deadline - time.monotonic()
+        if seconds <= 0:
+            raise subprocess.TimeoutExpired(command, EXPORT_TIMEOUT)
+        if shutil.disk_usage(receipts).free < 50 * 1024**3:
+            raise RuntimeError("host backing free space below 50 GiB during artifact export")
+        return seconds
+
+    class Stream:
+        def read(self, size):
+            while True:
+                ready, _, _ = select.select([process.stdout], [], [], min(.25, remaining()))
+                if ready:
+                    return os.read(process.stdout.fileno(), min(size, 65536))
+
     try:
-        with tarfile.open(fileobj=process.stdout, mode="r|") as tar:
+        with tarfile.open(fileobj=Stream(), mode="r|") as tar:
             for member in tar:
                 relative = Path(member.name)
                 if relative.is_absolute() or '..' in relative.parts or relative.parts[0] != 'artifacts':
@@ -96,12 +120,69 @@ def export_artifacts(receipts):
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 with destination.open('xb') as output:
                     shutil.copyfileobj(tar.extractfile(member), output)
-        if process.wait():
+        while True:
+            try:
+                status = process.wait(timeout=min(.25, remaining()))
+                break
+            except subprocess.TimeoutExpired:
+                remaining()
+        if status:
             raise RuntimeError("could not export container evidence")
     finally:
-        if process.poll() is None:
-            process.terminate()
-        process.wait()
+        # Kill only this export client's group, including children that retain
+        # its pipe. main() separately stops remote processes via container stop.
+        try:
+            os.killpg(process.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        try:
+            process.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            pass
+        finally:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            process.wait(timeout=2)
+            process.stdout.close()
+
+
+def load_bootstrap():
+    spec = importlib.util.spec_from_file_location('git_locks_bootstrap', ROOT / 'scripts/docker-ci.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class BootstrapBoundary:
+    """A small filesystem is admitted only with live host-side kernel proof."""
+    def __init__(self, info, worker_pid):
+        self.provider = load_bootstrap()
+        self.info, self.worker_pid = info, worker_pid
+        self.initial = self.snapshot()
+
+    def snapshot(self):
+        try:
+            return self.provider.quota_admission(self.info, self.worker_pid)
+        except Exception as error:
+            raise RuntimeError('bootstrap quota admission failed: ' + str(error)) from None
+
+    def check(self):
+        current = self.snapshot()
+        # Free bytes can change. Quota and process identities must not.
+        for key, value in self.initial.items():
+            if key != 'backing_free_bytes' and current.get(key) != value:
+                raise RuntimeError('bootstrap quota or process identity changed: ' + key)
+        return current
+
+
+def publish_admission(boundary, run_id, program):
+    boundary.check()
+    # Execute the supervisor's trusted copy, never a worker-writable script or
+    # module. Isolated Python ignores the worker's cwd and PYTHONPATH.
+    run('docker', 'exec', '--user', '0:0', WORKER, '/usr/bin/python3', '-I', '-c',
+        program, 'publish', run_id, str(boundary.initial['capacity_bytes']), timeout=5)
 
 
 def main():
@@ -126,8 +207,8 @@ def main():
         fingerprint = hashlib.sha256(recipe.read_bytes()).hexdigest()
         image = inspect("image", IMAGE)
         if not image or (image["Config"].get("Labels") or {}).get(OWNER) != fingerprint:
-            run("docker", "build", "--label", f"{OWNER}={fingerprint}", "--tag", IMAGE, str(recipe.parent))
-            image = inspect("image", IMAGE)
+            raise RuntimeError("toolchain image is missing or stale; refusing unguarded Docker bootstrap. "
+                               "Provision a matching image with resource-enforced setup before retrying")
         worker = inspect("container", WORKER)
         if worker:
             if (worker["Config"].get("Labels") or {}).get(OWNER) != "1":
@@ -138,7 +219,7 @@ def main():
                 run("docker", "rm", WORKER)
                 worker = None
         if worker is None:
-            run("docker", "create", "--name", WORKER, "--label", f"{OWNER}=1", "--label", f"{OWNER}.profile={PROFILE}",
+            run("docker", "create", "--pull", "never", "--name", WORKER, "--label", f"{OWNER}=1", "--label", f"{OWNER}.profile={PROFILE}",
                 "--init", "--network", "none", "--read-only", "--ipc", "private", "--shm-size", "16m", "--cpus", "2", "--memory", "2g",
                 "--memory-swap", "2g", "--pids-limit", "256", "--cap-drop", "ALL",
                 "--security-opt", "no-new-privileges", "--user", "1000:1000",
@@ -150,7 +231,7 @@ def main():
                 "--log-opt", "max-size=1m", "--log-opt", "max-file=1",
                 "--env", "GIT_AUTHOR_NAME=git-locks tests", "--env", "GIT_AUTHOR_EMAIL=tests@example.invalid",
                 "--env", "GIT_COMMITTER_NAME=git-locks tests", "--env", "GIT_COMMITTER_EMAIL=tests@example.invalid",
-                "--env", "GIT_LOCKS_TEST_REQUIRE_UTF8=1", IMAGE, stdout=subprocess.DEVNULL)
+                "--env", "GIT_LOCKS_TEST_REQUIRE_UTF8=1", image["Id"], stdout=subprocess.DEVNULL)
         worker = inspect("container", WORKER)
         config = worker["HostConfig"]
         if (worker["Mounts"] or config["Binds"] or config["NetworkMode"] != "none"
@@ -168,50 +249,153 @@ def main():
             "mounts": worker["Mounts"], "command": sys.argv[1:] or ["make", "test-container"],
         }, indent=2) + "\n")
         run("docker", "start", WORKER, stdout=subprocess.DEVNULL)
+        worker_stopped = False
         try:
             vm_df = subprocess.check_output(["docker", "exec", WORKER, "df", "-Pk", "/"], text=True)
             vm_free = int(vm_df.splitlines()[-1].split()[3]) * 1024
+            boundary = None
+            inner_options = []
+            run_id = None
+            admission_program = None
             if vm_free < 50 * 1024**3:
-                raise RuntimeError("less than 50 GiB Docker VM free space; refusing test work")
+                info = json.loads(subprocess.check_output(
+                    ["docker", "info", "--format", "{{json .}}"], text=True, timeout=5))
+                running = inspect("container", WORKER)
+                boundary = BootstrapBoundary(info, running["State"]["Pid"])
+                run_id = uuid.uuid4().hex
+                admission_program = Path(__file__).with_name("docker-admission.py").read_text()
+                inner_options = ["--verified-bootstrap-quota", str(boundary.initial["capacity_bytes"]), run_id, "--"]
+                (receipts / "quota-admission.json").write_text(json.dumps(boundary.initial, indent=2) + "\n")
             run("docker", "exec", "-i", WORKER, "tar", "xf", "-", "-C", "/work", input=payload)
             run("docker", "exec", "-w", "/work/source", WORKER,
                 "bash", "scripts/docker-entry.sh")
             run("docker", "exec", WORKER, "mkdir", "/evidence/artifacts")
             run("docker", "exec", WORKER, "ln", "-s", "/evidence/artifacts", "/work/artifacts")
+            if boundary is not None:
+                try:
+                    publish_admission(boundary, run_id, admission_program)
+                except Exception as error:
+                    (receipts / "result.json").write_text(json.dumps({
+                        "exit_code": 2, "host_guard": True, "host_guard_detail": str(error),
+                        "state": "admission-publication-failed"}) + "\n")
+                    return 2
             command = sys.argv[1:] or ["make", "test-container"]
             # The inner runner monitors the VM and quota filesystems. The host
             # separately checks its own filesystem; no host path is mounted.
             process = subprocess.Popen(["docker", "exec", "-e", f"TEST_LOG_BUDGET_BYTES={128 * 1024**2 - retained - 18 * 1024**2}", "-w", "/work/source", WORKER,
-                                        "python3", "scripts/docker-exec.py", *command])
+                                        "python3", "scripts/docker-exec.py", *inner_options, *command])
             host_guard = False
+            host_guard_detail = None
             while process.poll() is None:
-                if shutil.disk_usage(ROOT).free < 50 * 1024**3:
+                try:
+                    if shutil.disk_usage(ROOT).free < 50 * 1024**3:
+                        raise RuntimeError("host free space below 50 GiB")
+                    if boundary is not None:
+                        publish_admission(boundary, run_id, admission_program)
+                except Exception as error:
                     host_guard = True
-                    pid = subprocess.check_output(["docker", "exec", WORKER, "cat", "/evidence/runner.pid"], text=True).strip()
-                    if not pid.isdecimal() or int(pid) < 2:
-                        raise RuntimeError("invalid owned workload PID")
-                    run("docker", "exec", WORKER, "kill", "-TERM", pid)
-                    process.wait(timeout=20)
+                    host_guard_detail = str(error)
+                    try:
+                        pid = subprocess.check_output(["docker", "exec", WORKER, "cat", "/evidence/runner.pid"],
+                                                      text=True, timeout=5).strip()
+                        if not pid.isdecimal() or int(pid) < 2:
+                            raise RuntimeError("invalid owned workload PID")
+                        run("docker", "exec", WORKER, "kill", "-TERM", pid, timeout=5)
+                        process.wait(timeout=20)
+                    except Exception as cancellation_error:
+                        # Killing the local Docker client does not stop its remote
+                        # workload. Stop the owned container before reaping it.
+                        failure = {"exit_code": 2, "host_guard": True,
+                                   "host_guard_detail": host_guard_detail,
+                                   "cancellation_error": str(cancellation_error),
+                                   "worker_stop": "requested",
+                                   "evidence_unavailable": "Emergency worker stop discards tmpfs evidence before export"}
+                        result_path = receipts / "result.json"
+                        result_path.write_text(json.dumps(failure) + "\n")
+                        try:
+                            run("docker", "stop", "--time", "5", WORKER,
+                                stdout=subprocess.DEVNULL, timeout=15)
+                        except Exception as stop_error:
+                            failure.update(worker_stop="failed", stop_error=str(stop_error))
+                            result_path.write_text(json.dumps(failure) + "\n")
+                            raise RuntimeError("emergency worker stop failed: " + str(stop_error)) from None
+                        worker_stopped = True
+                        failure["worker_stop"] = "confirmed"
+                        result_path.write_text(json.dumps(failure) + "\n")
+                        try:
+                            process.wait(timeout=5)
+                        except subprocess.TimeoutExpired:
+                            process.kill()
+                            process.wait(timeout=5)
+                        return 2
                     break
                 try:
                     process.wait(timeout=1)
                 except subprocess.TimeoutExpired:
                     pass
+            if boundary is not None and not host_guard:
+                try:
+                    boundary.check()
+                except Exception as error:
+                    host_guard = True
+                    host_guard_detail = str(error)
             result_code = 2 if host_guard else process.returncode
-            with (receipts / "latest.log").open("wb") as log:
-                run("docker", "exec", WORKER, "cat", "/evidence/test.log", stdout=log)
-            (receipts / "result.json").write_text(json.dumps({"exit_code": result_code, "host_guard": host_guard}) + "\n")
-            with (receipts / "resources.json").open("wb") as receipt:
-                run("docker", "exec", WORKER, "cat", "/evidence/resources.json", stdout=receipt)
-            export_artifacts(receipts)
-            return result_code
+            result = {"exit_code": None, "pending_exit_code": result_code, "worker_stop": "pending",
+                      "workload_exit_code": process.returncode,
+                      "host_guard": host_guard, "host_guard_detail": host_guard_detail,
+                      "evidence_errors": {}}
+            result_path = receipts / "result.json"
+            result_path.write_text(json.dumps(result) + "\n")
+            for local, remote in (("latest.log", "test.log"), ("resources.json", "resources.json")):
+                target = receipts / local
+                try:
+                    with target.open("wb") as output:
+                        run("docker", "exec", WORKER, "cat", "/evidence/" + remote,
+                            stdout=output, timeout=15)
+                except Exception as error:
+                    result["evidence_errors"][local] = str(error)
+                    # A failed transfer must not leave an apparently complete
+                    # receipt or reuse a previous run's evidence.
+                    try:
+                        target.unlink(missing_ok=True)
+                    except OSError as cleanup_error:
+                        result["evidence_errors"][local] += "; partial file removal failed: " + str(cleanup_error)
+            try:
+                export_artifacts(receipts)
+            except Exception as error:
+                result["evidence_errors"]["artifacts"] = str(error)
+            if result["evidence_errors"]:
+                result["pending_exit_code"] = 2
+            result_path.write_text(json.dumps(result) + "\n")
+            return result["pending_exit_code"]
         finally:
-            run("docker", "stop", "--time", "5", WORKER, stdout=subprocess.DEVNULL)
+            if not worker_stopped:
+                result_path = receipts / "result.json"
+                receipt_error = None
+                try:
+                    final_result = json.loads(result_path.read_text())
+                    if not isinstance(final_result, dict):
+                        raise ValueError("runner result is not an object")
+                except (OSError, ValueError) as error:
+                    receipt_error = str(error)
+                    final_result = {"exit_code": 2, "result_error": receipt_error}
+                planned_exit = final_result.pop("pending_exit_code", final_result.get("exit_code"))
+                try:
+                    run("docker", "stop", "--time", "5", WORKER, stdout=subprocess.DEVNULL, timeout=15)
+                except Exception as error:
+                    final_result.update(exit_code=2, worker_stop="failed", stop_error=str(error))
+                    raise
+                else:
+                    final_result.update(exit_code=planned_exit, worker_stop="confirmed")
+                finally:
+                    result_path.write_text(json.dumps(final_result) + "\n")
+                if receipt_error is not None:
+                    raise RuntimeError("could not read runner result before container stop: " + receipt_error)
 
 
 if __name__ == "__main__":
     try:
         sys.exit(main())
-    except (RuntimeError, subprocess.CalledProcessError) as error:
+    except (RuntimeError, subprocess.SubprocessError) as error:
         print(f"Docker test runner: {error}", file=sys.stderr)
         sys.exit(2)

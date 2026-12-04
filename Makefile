@@ -22,7 +22,18 @@ test test-docker:
 test-container:
 	node scripts/require-docker.mjs
 	python3 test/docker-boundary.py
+	python3 test/docker-bootstrap.py
+	python3 test/docker-bootstrap-lifetime.py
+	python3 test/docker-bootstrap-cleanup.py
+	python3 test/docker-bootstrap-accounting.py
+	python3 test/docker-admission.py
+	python3 test/docker-inner-admission.py
+	python3 test/docker-quota.py
+	python3 test/docker-bootstrap-health.py
+	python3 test/docker-bootstrap-admission.py
+	python3 test/docker-quota-runners.py
 	python3 test/docker-resources.py
+	python3 test/docker-export.py
 	python3 test/state-coherence.py
 	python3 test/root-refs.py
 	python3 test/test-hooks.py
