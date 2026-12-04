@@ -30,10 +30,18 @@ VALIDATOR = jsonschema.Draft202012Validator(json.loads((ROOT / 'schema/git-locks
 T = 1000  # a fixed epoch: nothing here depends on the host's clock
 failures = []
 checks = 0
+started = []  # every CLI process of the current case, so a failed case cannot leave one paused
+# A runner that started this file with SIGINT ignored would pass that to the CLI, which cannot
+# then trap it; a handled disposition resets to the default in each child.
+signal.signal(signal.SIGINT, signal.default_int_handler)
 
 
 def lines(text):
-    rows = [json.loads(line) for line in text.splitlines()]
+    """Parse and validate JSON Lines; a line that does not parse fails with the whole text."""
+    try:
+        rows = [json.loads(line) for line in text.splitlines()]
+    except json.JSONDecodeError as error:
+        raise AssertionError(f'not JSON Lines ({error}): {text!r}') from None
     for row in rows:
         VALIDATOR.validate(row)
     return rows
@@ -52,6 +60,7 @@ class Run:
     def __init__(self, env, *args):
         self.process = subprocess.Popen([CLI, *args], env=env, text=True, stdin=subprocess.DEVNULL,
                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+        started.append(self.process)
         self.events = queue.Queue()
         self.result = None
         threading.Thread(target=self._drain, daemon=True).start()
@@ -86,7 +95,10 @@ def fixture(base):
     clock = base / 'clock'
     set_clock(clock, T)
     os.mkfifo(base / 'clock.ready')
-    env = dict(BASE, GIT_LOCKS_STORE=str(base / 'store.git'), GIT_LOCKS_TEST_HOOKS='1', GIT_LOCKS_CLOCK=str(clock))
+    scratch = base / 'tmp'  # a signalled CLI can leave its temporary files here, never in the caller's TMPDIR
+    scratch.mkdir()
+    env = dict(BASE, GIT_LOCKS_STORE=str(base / 'store.git'), GIT_LOCKS_TEST_HOOKS='1', GIT_LOCKS_CLOCK=str(clock),
+               TMPDIR=str(scratch))
     return env, clock
 
 
@@ -115,6 +127,15 @@ def case(label, body):
     except Exception as error:
         failures.append(label)
         print('FAIL', label, repr(error), flush=True)
+    finally:
+        for process in started:  # a failed case may leave a CLI paused at a gate or on the clock
+            if process.poll() is None:
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                process.wait()
+        started.clear()
 
 
 def lease_time(base):
@@ -378,7 +399,7 @@ case('an unreadable clock file exits 2 naming GIT_LOCKS_CLOCK', unreadable)
 def non_decimal(base):
     env, clock = fixture(base)
     for text in ('', '\n', 'soon\n', '-1\n', '+5\n', '1.5\n', ' 5\n', '12\n13\n', '9223372036854775808\n',
-                 '1234\x00garbage\n', '5\x00'):
+                 '1234\x00garbage\n', '5\x00', '1000\n\n'):
         clock.write_text(text)
         refused(base, env, 'GIT_LOCKS_CLOCK')
 

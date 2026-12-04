@@ -32,15 +32,27 @@ store. Never enable these controls on a shared production store.
 | `GIT_LOCKS_PAUSE_BEFORE_COMMIT` | Uses the same gate before each publication attempt |
 | `GIT_LOCKS_TRACE` | Appends snapshot and record-parse events to a file |
 
+Without the literal opt-in value `1`, any supplied control, including an empty
+value, returns a structured `usage` error and exit 2. This check runs before store
+discovery, initialization, trace or gate writes, and wrapped-command launch.
+Static help, version, and schema output remain available.
+
+This opt-in prevents accidental use of inherited test settings. It does not
+authenticate callers: a caller that controls the environment can also enable
+test mode. The opt-in check does not remove test settings from a wrapped
+command's environment.
+`test/test-hooks.py` checks refusal before side effects, live reservation
+preservation, explicit clock and gate operation, and normal wrapper cleanup.
+
 ### Tests do not use wall clocks
 
 The rule for tests is: never sleep, poll against a deadline, or assert on elapsed real time; move time with `GIT_LOCKS_CLOCK` and wait for events (a readiness line, a clock announcement, or process exit). `test/test-clock.py` follows it. Older test files still use wall-clock waits; git-stunts/locks#179, git-stunts/locks#180 and git-stunts/locks#181 convert them, and git-stunts/locks#182 adds the guard that keeps wall clocks out of `test/`.
 
-With `GIT_LOCKS_CLOCK=<file>`, every time read uses the file's value, and every wait for time to pass (the `with --wait` and `sem acquire --wait` retry interval and deadline) waits for the file to reach the next instant instead of for real seconds. Before each such wait the CLI writes that instant, one decimal line, to `<file>.ready` if the test created it as a FIFO; the write blocks until the test reads it. The test then rewrites the clock file; replace it by rename so the CLI never reads a partial write. Moving the clock past several intervals at once allows one retry, not one per interval. A clock moved backwards during a wait is a `clock` error (`test clock moved backwards while waiting`), exit 2, raised before the next attempt, so nothing is admitted at the earlier time. The file must be a readable regular file holding one decimal epoch, optionally followed by one newline, and no NUL byte; otherwise the command exits 2 before store discovery (or with a `clock` error if the file changes during a wait). Setting both `GIT_LOCKS_CLOCK` and `GIT_LOCKS_NOW` is a `usage` error.
+With `GIT_LOCKS_CLOCK=<file>`, every time read uses the file's value, and every wait for time to pass (the `with --wait` and `sem acquire --wait` retry interval and deadline) waits for the file to reach the next instant instead of for real seconds. Before each such wait the CLI writes that instant, one decimal line, to `<file>.ready` if the test created it as a FIFO; the write blocks until the test reads it. The test then rewrites the clock file; replace it by rename so the CLI never reads a partial write. Moving the clock past several intervals at once allows one retry, not one per interval. A clock moved backwards during a wait is a `clock` error (`test clock moved backwards while waiting`), exit 2, raised before the next attempt, so nothing is admitted at the earlier time. The file must be a readable regular file holding one decimal epoch, optionally followed by one newline, and no NUL byte; otherwise the command exits 2 before store discovery (or with a `clock` error if the file changes during a wait). Both refusals exit 2 but differ in reason: a bad clock file found at startup is a `usage` error, and one found while waiting is a `clock` error. Setting both `GIT_LOCKS_CLOCK` and `GIT_LOCKS_NOW` is a `usage` error. Give each concurrent waiter its own clock file and FIFO: announcements from several waiters on one `<file>.ready` arrive merged in a single read.
 
-A pause gate writes `ready` and a newline to `<value>.ready` on every pass when the test created that path as a FIFO; the write blocks until the test reads it, so a test blocks on the read instead of polling for a file. The gate writes its line on every pass, before it checks for its release, so creating the gate file does not stop later passes from blocking: read once for every pass the command makes. A `with` makes more passes than its admission: under `GIT_LOCKS_PAUSE_AFTER_READ` its verification and cleanup read the store again, and under `GIT_LOCKS_PAUSE_BEFORE_COMMIT` its cleanup publishes again. Read from a thread that also watches for the process's exit, as `Run.ready` in `test/test-clock.py` does, so an unexpected exit fails the case instead of blocking it. A gate the test never reads keeps the command paused, and after the readiness line a FIFO gate waits for its release with no real-time cap; the CI job limit, not a test deadline, ends such a run. Without a FIFO, the gate creates a regular marker file as before and gives up waiting for its release after 30 seconds.
+A pause gate writes `ready` and a newline to `<value>.ready` on every pass when the test created that path as a FIFO; the write blocks until the test reads it, so a test blocks on the read instead of polling for a file. The gate writes its line on every pass, before it checks for its release, so creating the gate file does not stop later passes from blocking: read once for every pass the command makes. A `with` makes more passes than its admission: under `GIT_LOCKS_PAUSE_AFTER_READ` its verification and cleanup read the store again, and under `GIT_LOCKS_PAUSE_BEFORE_COMMIT` its cleanup publishes again. Read from a thread that also watches for the process's exit, as `Run.ready` in `test/test-clock.py` does, so an unexpected exit fails the case instead of blocking it. A gate the test never reads keeps the command paused, and after the readiness line a FIFO gate waits for its release with no real-time cap; the runner's 1800-second workload limit (`scripts/docker-exec.py`, which applies to `make test` and to CI), not a test deadline, ends such a run. Without a FIFO, the gate creates a regular marker file as before and gives up waiting for its release after 30 seconds.
 
-With `GIT_LOCKS_CLOCK` set, a waiter that has announced its instant re-reads the clock file every 10 ms; the test, not that interval, decides when time passes. Once the test has read the announcement, an INT or TERM to a `with` ends the wait with exit 130 or 143 and nothing published. A waiter still blocked writing its announcement to a FIFO the test has not read handles the signal only after that read. `sem acquire --wait` installs no signal handler: INT or TERM ends it by the signal's default action (a shell reports 130 or 143), and because it holds nothing between attempts, nothing is published; its temporary error file can remain in `TMPDIR`.
+With `GIT_LOCKS_CLOCK` set, a waiter that has announced its instant re-reads the clock file every 10 ms; the test, not that interval, decides when time passes. Once the test has read the announcement, an INT or TERM to a `with` ends the wait with exit 130 or 143 and nothing published. A `with` still blocked writing its announcement to a FIFO the test has not read handles the signal only after that read. `sem acquire --wait` installs no signal handler: INT or TERM ends it by the signal's default action (a shell reports 130 or 143), and because it holds nothing between attempts, nothing is published; its temporary error file can remain in `TMPDIR`.
 
 ### Real-time pauses that remain in the product
 
@@ -57,18 +69,6 @@ Each of these pauses measures no time a test observes: it is bounded by an attem
 | One second between `--wait` attempts without `GIT_LOCKS_CLOCK` | `clock_pause` | The `--wait` deadline | Production behavior, unchanged |
 
 `test/test-clock.py` covers the clock, the FIFO gates and their missing cap (with a counting `sleep` on `PATH`, not a wall clock), signals during a clock wait, and the refusals.
-
-Without the literal opt-in value `1`, any supplied control, including an empty
-value, returns a structured `usage` error and exit 2. This check runs before store
-discovery, initialization, trace or gate writes, and wrapped-command launch.
-Static help, version, and schema output remain available.
-
-This opt-in prevents accidental use of inherited test settings. It does not
-authenticate callers: a caller that controls the environment can also enable
-test mode. The opt-in check does not remove test settings from a wrapped
-command's environment.
-`test/test-hooks.py` checks refusal before side effects, live reservation
-preservation, explicit clock and gate operation, and normal wrapper cleanup.
 
 ## Worker isolation and limits
 
