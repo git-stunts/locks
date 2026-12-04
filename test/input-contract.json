@@ -148,6 +148,7 @@
     {"id": "F-doctor-unknown-option", "args": ["doctor", "--bogus"], "contract": {"kind": "usage-error", "names": "--bogus"}, "bash": {"differences": ["D1", "D2"], "kind": "usage-object", "store": "created"}},
 
     {"id": "F-migrate", "args": ["migrate", "--offline"], "contract": {"kind": "ok", "fields": [{"event": "migrated"}]}},
+    {"id": "F-recover", "setup": [["claim", "--job", "a", "--holder", "h", "a.md"]], "args": ["recover", "--offline", "--backup", "../backup"], "contract": {"kind": "ok", "fields": [{"event": "recovery", "status": "clean"}]}},
     {"id": "F-migrate-no-offline", "args": ["migrate"], "contract": {"kind": "usage-error", "names": "--offline"}, "bash": {"differences": ["D2"], "store": "created"}},
     {"id": "F-migrate-unknown-option", "args": ["migrate", "--bogus"], "contract": {"kind": "usage-error", "names": "--bogus"}, "bash": {"differences": ["D3", "D2"], "names": "--offline", "store": "created"}},
 

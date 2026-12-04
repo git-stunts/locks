@@ -17,7 +17,7 @@ cmd_migrate() {
   if ! diagnostic="$(cmd_doctor "$@")"; then
     # Clients 0.3.0 to 0.7.x reject a root, so the old-client route applies only to a legacy per-ref store.
     [[ -n "${STATE_OID}" ]] || store_error "legacy state is unhealthy; repair with the old client before migration: ${diagnostic}"
-    store_error "state is unhealthy; run git locks doctor, then repair or restore the store (offline repair: git-stunts/locks#142): ${diagnostic}"
+    store_error "state is unhealthy; run git locks doctor, then git locks recover --offline --backup <dir>, or restore the store: ${diagnostic}"
   fi
   validate_snapshot
   if [[ -n "${STATE_OID}" ]]; then
