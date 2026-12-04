@@ -73,8 +73,10 @@ reservations and leaves the command unstarted.
 
 Weighted slots use the `git-locks-slot/2` record format. Upgrade every
 client that accesses a shared store before using weighted slots. A client
-that reads only the old one-slot format rejects a weighted record instead
-of counting it as one slot.
+that reads only the old one-slot format, such as 0.8.0, rejects a weighted
+record instead of counting it as one slot. While the record remains, that
+client exits 2 with a `store-read` error for every command on the store.
+[Decision record](docs/decisions/weighted-semaphore-admission.md)
 
 **TTL is the reservation lifetime, in seconds.** `with` does not renew automatically or stop the command at expiry.
 Keep work that holds semaphore slots within its TTL. Path reservations can use

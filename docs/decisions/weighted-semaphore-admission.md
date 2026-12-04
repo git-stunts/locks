@@ -1,0 +1,100 @@
+---
+schema: "git-locks-decision/1"
+id: "weighted-semaphore-admission"
+status: "proposed"
+issue: "https://github.com/git-stunts/locks/issues/131"
+created: "2026-12-03"
+decided: "2026-12-03"
+decider: "James Ross"
+baseline_commit: "15d5aa9ef072fc8986902d9f9931fc8fd3e6da53"
+---
+
+# Weighted multi-semaphore admission
+
+## Decision
+
+One `git locks with` admission may claim several distinct semaphores, more than one slot of a semaphore, and path holds, all in one publication of `refs/locks/state`. The capability exists first in the Bash reference. It shipped in Git Locks 0.9.0.
+
+James Ross made the decision on 2026-12-03 by merging [PR #126](https://github.com/git-stunts/locks/pull/126) into `main` at 20:31:16 UTC (merge commit `15d5aa9`) and releasing it as [0.9.0](../../CHANGELOG.md). Of the three options in [issue #131](https://github.com/git-stunts/locks/issues/131), this is the first: adopt in the Bash reference now.
+
+This record writes down a decision already in effect. Its status stays `proposed` until the owner confirms that it describes the decision correctly. It does not reopen the choice.
+
+## What changed since the issue was written
+
+Issue #131 was filed while PR #126 was a draft at head `f6b41c4`. That draft proposed the capability for the Rust preview and changed the Bash CLI to demonstrate it. Three more commits followed (`90d7f2f`, `91cfbc7`, `c9e4f50`), and the PR merged at head `c9e4f50`. The draft head `f6b41c4` is an ancestor of `main`.
+
+The design note [`docs/multi-semaphore-admission-proposal.md`](../multi-semaphore-admission-proposal.md) is on `main`, not only on the PR branch. Its status line now reads "Implemented in the Git Locks 0.9.0 release candidate."
+
+The issue's safe intermediate state described the 0.8.0 wrapper, where a repeated `--sem` overwrote the previous one. That state no longer exists on `main`.
+
+## Required behavior
+
+| Input or state | Result on `main` |
+| --- | --- |
+| `--sem NAME` | One slot. Stored as a `git-locks-slot/1` record with no `count` field. |
+| `--sem 'NAME*COUNT'`, COUNT from 2 through 4,294,967,295 | COUNT slots. Stored as one `git-locks-slot/2` record per job and semaphore, with a `count` field. |
+| `--sem 'NAME*1'` | Same as `--sem NAME`: a `git-locks-slot/1` record. |
+| `--sem` repeated with distinct names | Accumulates. Every named semaphore, every slot count and every path is admitted in one root publication, or none is. |
+| `--sem` repeated with the same name, with or without a count | Usage error, exit 2, before store discovery. The store is not created or changed. |
+| COUNT zero, above 4,294,967,295, or not a decimal | Usage error, exit 2, before store discovery. |
+| Any semaphore missing or at capacity, or any path held | Refusal, exit 1. No reservation from this invocation is published and the command does not start. |
+| Cleanup after the command exits | Releases every member of the acquisition in one publication, guarded by the acquisition identity. |
+| `git locks sem acquire` on a job's live weighted slot | Refreshes it and keeps its count and acquisition. `sem acquire` has no count option. |
+| `git locks sem acquire` after that slot expired | Writes a new one-slot `git-locks-slot/1` record with a new acquisition. |
+| `git-locks-slot/1` record that has a `count` field | Invalid. Ordinary reads exit 2 with `store-read`; `doctor` reports it. |
+| `git-locks-slot/2` record with `count` below 2 or above 4,294,967,295 | Invalid, as above. |
+
+## Record format: `git-locks-slot/2`
+
+`git-locks-slot/2` exists. It has the `git-locks-slot/1` fields plus `count`, a decimal from 2 through 4,294,967,295. A semaphore's live count is the sum of the counts of its live slots, where a `git-locks-slot/1` record counts as one.
+
+Only the Bash reference writes it, from 0.9.0 on. It writes `git-locks-slot/2` only when the count is 2 or more, so stores used only with single slots keep the 0.8.0 record format. No Rust code that reads or writes the store exists in this repository yet.
+
+## Readers that support only `git-locks-slot/1`
+
+Git Locks 0.8.0 is the only released client that reads the `refs/locks/state` format and supports only `git-locks-slot/1`. Releases before 0.8.0 use the earlier ref layout and must not share a 0.8.0 or later store at all; 0.8.0 introduced offline migration for that reason.
+
+A 0.8.0 client refuses the whole store, not only the affected semaphore, while the current root holds any `git-locks-slot/2` record. Every snapshot validates every record, so `check`, `claim`, `sem show` and `sem acquire` on any semaphore or path exit 2 with a `store-read` error naming the weighted record. `doctor` exits 1 with a `sem-record` finding. A 0.8.0 client never counts a weighted record as one slot, so it cannot over-admit. An expired weighted record still blocks it until the record leaves the root. Once the weighted reservation is released, the record leaves the root and the 0.8.0 client reads the store again.
+
+The 0.8.0 behavior was observed on 2026-12-03, not just read from the code. The check created a store with the 0.9.0 CLI built from this commit, admitted `with --sem 'pool*2'`, and ran the CLI from tag `v0.8.0` inside the wrapped command. It then ran `with` with `--sem pool --sem pool`, with `pool*0`, and with `pool*1`. The results matched the two tables above. No test in the suite runs a 0.8.0 binary, because the Docker test worker copies source without release history. Cross-implementation fixtures belong to [#149](https://github.com/git-stunts/locks/issues/149).
+
+## Upgrade order for clients sharing a store
+
+1. Upgrade every client that reads or writes the shared store to 0.9.0 or later. That includes scripts and integrations that call `git locks`.
+2. Then start using `--sem 'NAME*COUNT'` with a count of 2 or more.
+
+Plain `--sem NAME` and repeated `--sem` with distinct names write only `git-locks-slot/1` records. Those are safe to use while 0.8.0 clients still share the store. A future Rust reader of a shared store must accept `git-locks-slot/2` before any client writes a weighted slot to that store.
+
+## Reversibility
+
+Removing the capability later would need two things. First, no `git-locks-slot/2` record may remain in any shared store's current root. Releasing the weighted reservation removes its record; the 0.8.0 client then reads the store again. Second, a deprecation of the syntax `NAME*COUNT`, which is now public input. Records still visible in the history of `refs/locks/state` do not affect readers, which read only the current root.
+
+## Options considered
+
+| Option | Consequence | Disposition |
+| --- | --- | --- |
+| Adopt in the Bash reference now | PR #126 merges. `git-locks-slot/2` joins the contract that #74 freezes. The Rust planners, semaphore port and admission API implement it. Weighted records make 0.8.0 clients refuse the store. | Chosen; merged and released in 0.9.0. |
+| Adopt in the Rust preview only | PR #126 becomes a design note. The Bash reference keeps one slot per invocation. Parity in #153 excludes the capability. | Not chosen. |
+| Defer | PR #126 closes. One slot per invocation remains. A repeated `--sem` becomes a usage error or stays a documented overwrite. Taskalisk acquires meters by other means. | Not chosen. |
+
+The roadmap retains small Bash reference fixes but no new Bash feature work. This decision is an exception to that rule. A record format change touches the Bash reference, the frozen contract and the Rust port at once. Landing it in the reference before the freeze gives the contract and the Rust port one target. The motivating requirement is Taskalisk's dispatch batch, which needs one admission for an exclusive hold set and a count per meter ([flyingrobots/taskalisk#187](https://github.com/flyingrobots/taskalisk/issues/187)).
+
+## Consequences for other work
+
+- [#74](https://github.com/git-stunts/locks/issues/74), output contract freeze: the `count` field on `sem show` slots and on `acquired` events belongs in the frozen output, which is already in [`schema/git-locks.schema.json`](../../schema/git-locks.schema.json). So does the `git-locks-slot/2` stored format. [`docs/state-protocol.md`](../state-protocol.md) describes the slot tree but not the record fields; the freeze should state both slot formats.
+- [#169](https://github.com/git-stunts/locks/issues/169), input contract freeze: freeze `--sem <name[*count]>` as repeatable for distinct names. A duplicate name is a usage error, and the count runs from 1 through 4,294,967,295.
+- [#132](https://github.com/git-stunts/locks/issues/132) and [#149](https://github.com/git-stunts/locks/issues/149), Rust semaphore planning and capacity: decode both slot formats, sum counts, and reject the invalid forms in the first table.
+- [#14](https://github.com/git-stunts/locks/issues/14), Rust admission: admit paths and weighted slots for several semaphores in one publication with the same refusal and cleanup rules. The design note names [GL-045](../tasks/GL-045.md) for supervision.
+- [#153](https://github.com/git-stunts/locks/issues/153), parity: the capability is in scope, not a deliberate Rust-only difference.
+
+## Evidence
+
+The source baseline is the commit in the front matter.
+
+- [`lib/000-prelude.sh`](../../lib/000-prelude.sh) defines `SLOT_SCHEMA`, `WEIGHTED_SLOT_SCHEMA` and `SLOT_COUNT_MAX`.
+- [`add_wrapper_semaphore`](../../lib/160-with.sh) parses each `--sem`, checks the count, and refuses a duplicate name. [`with_acquire_once`](../../lib/160-with.sh) plans every path and semaphore and publishes them in one `transact`.
+- [`plan_sem_acquire`](../../lib/170-semaphores.sh) writes `git-locks-slot/2` only for a count above one and keeps a live slot's count on refresh.
+- [`validate_record`](../../lib/055-record-validation.sh) accepts both formats and rejects a `count` on a version-one record. [State invariants](../../lib/057-state-invariants.sh) and [doctor](../../lib/175-doctor.sh) sum counts.
+- [`test/test.sh`](../../test/test.sh) covers one-publication admission and cleanup, a missing first semaphore, late capacity refusal, weighted refresh with guarded release, a malformed version-one record, and duplicate names before store creation. [`test/wrapper-lifecycle.py`](../../test/wrapper-lifecycle.py) covers weighted publication boundaries and cleanup.
+- At tag `v0.8.0`, `lib/160-with.sh` stored `--sem` in a single variable, so a repeated `--sem` replaced the earlier one, and `lib/055-record-validation.sh` accepted only `git-locks-slot/1`.
+- [README](../../README.md#quick-start), [usage](../usage.md) and the [0.9.0 changelog entry](../../CHANGELOG.md) document the syntax and the upgrade requirement.

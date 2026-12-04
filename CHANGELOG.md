@@ -4,6 +4,10 @@ All notable changes to this project are recorded here. The format follows Keep a
 
 ## [Unreleased]
 
+### Documentation
+
+- Record the weighted multi-semaphore admission decision (#131) in `docs/decisions/weighted-semaphore-admission.md`: the capability is adopted in the Bash reference by #126 and shipped in 0.9.0. The record covers the `git-locks-slot/2` format, how a 0.8.0 client behaves on a store with weighted records, the client upgrade order, and repeated `--sem`. The README now says that a 0.8.0 client refuses every command on such a store, not only the weighted record.
+
 ## [0.9.0] - 2026-12-03
 
 ### Added
