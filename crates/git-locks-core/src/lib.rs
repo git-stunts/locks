@@ -190,6 +190,9 @@ impl std::error::Error for ReadError {}
 pub struct Store {
     git_dir: PathBuf,
     environment: Vec<(OsString, OsString)>,
+    /// Whether store selection already showed that Git recognizes `git_dir`
+    /// as a repository ([`Store::selected`]).
+    selected: bool,
 }
 
 impl Store {
@@ -210,6 +213,23 @@ impl Store {
         Self {
             git_dir: git_dir.into(),
             environment: environment.into_iter().collect(),
+            selected: false,
+        }
+    }
+
+    /// The same store, after [`select_store`] validated it: its
+    /// `rev-parse --is-bare-repository` already showed that Git recognizes
+    /// the path as a repository. A read then starts at the state refs and
+    /// skips its own `rev-parse --git-dir`, as the Bash `snapshot` does after
+    /// `validate_store`, so one command spends no more Git processes than the
+    /// reference (the budgets in `test/test.sh`). A path that stops being a
+    /// repository after selection is still `store-read`: Git then cannot
+    /// enumerate the state refs.
+    #[must_use]
+    pub fn selected(self) -> Self {
+        Self {
+            selected: true,
+            ..self
         }
     }
 
@@ -222,7 +242,10 @@ impl Store {
     /// Returns a [`ReadError`] when the authority, the root's shape, an object
     /// or Git itself prevents a complete read.
     pub fn read_state(&self) -> Result<Snapshot, ReadError> {
-        read::read_state(&git::Runner::new(&self.git_dir, &self.environment))
+        read::read_state(
+            &git::Runner::new(&self.git_dir, &self.environment),
+            self.selected,
+        )
     }
 
     /// Read the store as offline migration does (`SNAP_LEGACY_ALLOWED` in
@@ -237,7 +260,10 @@ impl Store {
     /// Returns a [`ReadError`] as [`Self::read_state`] does, and
     /// [`ReadError::Authority`] when a root and legacy refs coexist.
     pub fn read_legacy_state(&self) -> Result<Snapshot, ReadError> {
-        read::read_legacy_state(&git::Runner::new(&self.git_dir, &self.environment))
+        read::read_legacy_state(
+            &git::Runner::new(&self.git_dir, &self.environment),
+            self.selected,
+        )
     }
 
     /// A `git` command against the store under its isolation policy, with

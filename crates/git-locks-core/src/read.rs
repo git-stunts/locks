@@ -25,16 +25,23 @@ fn run(git: &Runner, args: &[&str]) -> Result<Output, ReadError> {
 
 /// The root's object ID, or `None` when the store has no root, and every
 /// legacy per-entry ref (entry name and object ID) when `legacy` allows them,
-/// as `snapshot` reads them under `SNAP_LEGACY_ALLOWED`.
-fn root(git: &Runner, legacy: bool) -> Result<(Option<String>, Vec<Entry>), ReadError> {
+/// as `snapshot` reads them under `SNAP_LEGACY_ALLOWED`. `selected` says store
+/// selection already recognized the path as a repository.
+fn root(
+    git: &Runner,
+    selected: bool,
+    legacy: bool,
+) -> Result<(Option<String>, Vec<Entry>), ReadError> {
     // Only a path Git recognizes as a repository has state authority to judge:
     // a missing path, a plain file or a non-repository directory is operational.
-    let recognized = run(git, &["rev-parse", "--git-dir"])?;
-    if !recognized.status.success() {
-        return Err(ReadError::Operational(format!(
-            "the store is not a Git repository: {}",
-            text(&recognized.stderr)
-        )));
+    if !selected {
+        let recognized = run(git, &["rev-parse", "--git-dir"])?;
+        if !recognized.status.success() {
+            return Err(ReadError::Operational(format!(
+                "the store is not a Git repository: {}",
+                text(&recognized.stderr)
+            )));
+        }
     }
     let listing = run(
         git,
@@ -193,8 +200,8 @@ fn entries(listing: &[u8]) -> Result<Vec<Entry>, ReadError> {
     Ok(entries)
 }
 
-pub fn read_state(git: &Runner) -> Result<Snapshot, ReadError> {
-    match root(git, false)? {
+pub fn read_state(git: &Runner, selected: bool) -> Result<Snapshot, ReadError> {
+    match root(git, selected, false)? {
         (Some(root), _) => tree(git, root),
         (None, _) => Ok(Snapshot::default()),
     }
@@ -239,8 +246,8 @@ fn tree(git: &Runner, root: String) -> Result<Snapshot, ReadError> {
 /// it, or, with no root, every legacy per-entry ref under `refs/locks/` as an
 /// entry named by the ref without that prefix, with no root. A root beside
 /// legacy refs is refused. Legacy ref names are kept as Git listed them.
-pub fn read_legacy_state(git: &Runner) -> Result<Snapshot, ReadError> {
-    let (root, entries) = root(git, true)?;
+pub fn read_legacy_state(git: &Runner, selected: bool) -> Result<Snapshot, ReadError> {
+    let (root, entries) = root(git, selected, true)?;
     if let Some(root) = root {
         return tree(git, root);
     }

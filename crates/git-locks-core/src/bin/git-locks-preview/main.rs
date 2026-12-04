@@ -164,9 +164,6 @@ fn store_command(
             environment,
             selected(environment)?.path,
         )),
-        // Refused before store selection, which may create a store, and
-        // before admission and any launch (git-stunts/locks#265).
-        Request::With(_) if unix::foreground_terminal() => Ok(with::terminal_refusal()),
         Request::With(request) => Ok(with::run(request, environment, selected(environment)?.path)),
         _ => {
             environment::store_home(environment)?;

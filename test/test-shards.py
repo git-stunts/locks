@@ -1,11 +1,16 @@
 #!/usr/bin/env python3
-"""Every suite of make test-container runs in exactly one CI shard, and lint-and-test fails unless all pass."""
+"""Every suite of make test-container runs in exactly one CI shard, and lint-and-test fails unless all pass.
+
+The complete tier is make test-container (every shard). The fast tier (make check-fast) is FAST_TIER,
+a subset of the complete tier's suites that no CI job and no git hook runs; the hooks run on the host
+without Docker. Test entry points carry an executable bit exactly when they start with a shebang."""
 from pathlib import Path
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
 
+import importlib.util
 import re
 import shutil
 import tempfile
@@ -71,8 +76,80 @@ def floor_targets(job_text):
     return [target for release, target in entries if release == FLOOR]
 
 
-def check(makefile, workflow, tests):
-    """Return every coverage and gate error for one Makefile, workflow and test directory."""
+# A hook line that would start Docker or the fast tier: a docker command, the fast-tier targets, or any make target
+# (make lint and make test run in the Docker worker).
+DOCKER_LINE = re.compile(r'docker|check-fast|push-verified|(?:^|[;&|(!]\s*|\b(?:if|then|else|do|exec|env|command|time)\s+)make\b')
+# The one kind of hook line that may name the fast tier: an echo of a single-quoted string and nothing else.
+ECHO_LINE = re.compile(r"^echo '[^']*'$")
+
+
+def hook_errors(hooks):
+    """Return an error for each git hook line that would run Docker, and if pre-push does not name make check-fast."""
+    errors = []
+    for hook in sorted(path for path in hooks.iterdir() if path.is_file()):
+        for line in hook.read_text().splitlines():
+            command = line.strip()
+            if command.startswith('#') or ECHO_LINE.match(command):
+                continue
+            if DOCKER_LINE.search(command):
+                errors.append(f'scripts/hooks/{hook.name} runs Docker or the fast tier, not host checks: {command!r}')
+    pre_push = hooks / 'pre-push'
+    lines = [line for line in pre_push.read_text().splitlines() if line.strip()] if pre_push.is_file() else []
+    if not lines or not re.fullmatch(r"echo '[^']*make check-fast[^']*'", lines[-1]):
+        errors.append('the pre-push hook does not end by naming make check-fast as the next step')
+    return errors
+
+
+def fast_tier(makefile, workflow, hooks, complete):
+    """Return every error in the fast tier: its suites, its targets, and its absence from CI and the git hooks."""
+    errors = []
+    declared = re.search(r'^FAST_TIER := (.+)$', makefile.read_text(), re.M)
+    if not declared:
+        return ['Makefile declares no FAST_TIER']
+    suites = declared.group(1).split()
+    for name in sorted({name for name in suites if suites.count(name) > 1}):
+        errors.append(f'{name} is in the fast tier more than once')
+    for name in suites:
+        if name not in complete:
+            errors.append(f'{name} is in the fast tier but not in the complete tier (test-container)')
+    if recipe(makefile, 'check-fast') != ['python3 scripts/check-fast.py']:
+        errors.append('check-fast does not run scripts/check-fast.py')
+    if recipe(makefile, 'push-verified')[:1] != ['python3 scripts/check-fast.py --require-commit']:
+        errors.append('push-verified does not run the fast tier for a clean commit before it pushes')
+    runner = CHECK_FAST.read_text()
+    if ("COMMAND = ['make', 'check-fast-container']\n" not in runner
+            or "[sys.executable, 'scripts/docker-run.py', *COMMAND]" not in runner):
+        errors.append('scripts/check-fast.py does not run check-fast-container through the guarded Docker runner')
+    if recipe(makefile, 'check-fast-container') != ['python3 scripts/test-tier.py ' + ' '.join(suites)]:
+        errors.append('check-fast-container does not run exactly FAST_TIER through scripts/test-tier.py')
+    errors.extend(hook_errors(hooks))
+    # Only the complete tier gates a merge: no CI job, required or not, runs the fast tier.
+    for needle in ('check-fast', 'FAST_TIER', 'test-tier.py'):
+        if needle in workflow.read_text():
+            errors.append(f'the workflow mentions {needle}: the fast tier must not be wired to CI')
+    return errors
+
+
+def modes(root):
+    """Return an error for each test or script entry point whose executable bit disagrees with its shebang."""
+    errors = []
+    for directory in ('test', 'scripts'):
+        for entry in sorted((root / directory).rglob('*')):
+            relative = entry.relative_to(root)
+            if relative.parts[:2] == ('scripts', 'vendor') or entry.suffix not in ('.py', '.sh') or not entry.is_file():
+                continue
+            with entry.open('rb') as stream:
+                shebang = stream.read(2) == b'#!'
+            executable = bool(entry.stat().st_mode & 0o111)
+            if shebang and not executable:
+                errors.append(f'{relative} starts with #! but is not executable')
+            elif executable and not shebang:
+                errors.append(f'{relative} is executable but does not start with #!')
+    return errors
+
+
+def check(makefile, workflow, tests, hooks=None):
+    """Return every coverage and gate error for one Makefile, workflow, test directory and hook directory."""
     errors = []
     declared = re.search(r'^TEST_SHARDS := (.+)$', makefile.read_text(), re.M)
     if not declared:
@@ -106,6 +183,7 @@ def check(makefile, workflow, tests):
             continue
         if name not in commands:
             errors.append(f'{name} is in no shard')
+    errors.extend(fast_tier(makefile, workflow, hooks or HOOKS, set(runs)))
     if 'python3 test/test-shards.py' not in recipe(makefile, 'lint-container'):
         errors.append('lint-container does not run test/test-shards.py')
 
@@ -163,8 +241,10 @@ def mutated(scratch, name, source, old, new, count=1):
 MAKEFILE = ROOT / 'Makefile'
 WORKFLOW = ROOT / '.github/workflows/ci.yml'
 TESTS = ROOT / 'test'
+HOOKS = ROOT / 'scripts/hooks'
+CHECK_FAST = ROOT / 'scripts/check-fast.py'
 
-errors = check(MAKEFILE, WORKFLOW, TESTS)
+errors = check(MAKEFILE, WORKFLOW, TESTS) + modes(ROOT)
 assert errors == [], '\n'.join(errors)
 
 with tempfile.TemporaryDirectory(prefix='git-locks-test-shards-') as tmp:
@@ -220,4 +300,70 @@ with tempfile.TemporaryDirectory(prefix='git-locks-test-shards-') as tmp:
     shared = mutated(scratch, 'shared.yml', WORKFLOW, "-${{ matrix.target || 'inventory' }}-receipts", '-receipts')
     expect(check(MAKEFILE, shared, TESTS), 'the git-compatibility job does not upload receipts under one artifact name per entry')
 
+    # A fast-tier suite that the complete tier does not run is reported, so the fast tier never covers more.
+    fast = re.search(r'^FAST_TIER := (.+)$', MAKEFILE.read_text(), re.M).group(1).split()
+    extra = mutated(scratch, 'extra.mk', MAKEFILE, 'FAST_TIER := ', 'FAST_TIER := test/unicode-missing-locale.sh ')
+    expect(check(extra, WORKFLOW, TESTS), 'test/unicode-missing-locale.sh is in the fast tier but not in the complete tier')
+    doubled = mutated(scratch, 'doubled.mk', MAKEFILE, 'FAST_TIER := ', f'FAST_TIER := {fast[0]} ')
+    expect(check(doubled, WORKFLOW, TESTS), f'{fast[0]} is in the fast tier more than once')
+    # A complete-tier suite dropped from every shard is reported even when the fast tier still runs it.
+    unshard = mutated(scratch, 'unshard.mk', MAKEFILE, f'\tpython3 {fast[0]}\n', '')
+    expect(check(unshard, WORKFLOW, TESTS), f'{fast[0]} is in no shard')
+    # A fast tier wired to CI is reported.
+    wired = mutated(scratch, 'wired.yml', WORKFLOW, '[lint-container, ', '[lint-container, check-fast, ')
+    expect(check(MAKEFILE, wired, TESTS), 'the workflow mentions check-fast')
+    # A hook that runs Docker, the fast tier or a make target is reported, and so is a pre-push hook without its
+    # next-step line; naming make check-fast in that echo line is not running it.
+    roadmap = 'python3 scripts/roadmap.py --check\n'
+    for added in ('make check-fast\n', 'python3 scripts/docker-run.py make test-container\n', 'make lint\n',
+                  'true && make test\n', 'docker ps\n', 'if make test; then :; fi\n', "echo 'x'; make test\n"):
+        hooks = scratch / f'hooks-{len(added)}-{added.split()[0].strip(";")}'
+        shutil.copytree(HOOKS, hooks)
+        mutated(hooks, 'pre-push', HOOKS / 'pre-push', roadmap, roadmap + added)
+        expect(check(MAKEFILE, WORKFLOW, TESTS, hooks), f'scripts/hooks/pre-push runs Docker or the fast tier, not host checks: {added.strip()!r}')
+    silent = scratch / 'hooks-silent'
+    shutil.copytree(HOOKS, silent)
+    mutated(silent, 'pre-push', HOOKS / 'pre-push', "\necho 'pre-push: host checks passed;", "\n: 'pre-push: host checks passed;")
+    expect(check(MAKEFILE, WORKFLOW, TESTS, silent), 'the pre-push hook does not end by naming make check-fast')
+    # The next-step line must be the last one, not merely present.
+    early = scratch / 'hooks-early'
+    shutil.copytree(HOOKS, early)
+    mutated(early, 'pre-push', HOOKS / 'pre-push', roadmap, '')
+    (early / 'pre-push').write_text((early / 'pre-push').read_text() + roadmap)
+    expect(check(MAKEFILE, WORKFLOW, TESTS, early), 'the pre-push hook does not end by naming make check-fast')
+    # A fast-tier receipt proves only the clean commit it names, with the same suites, after a pass.
+    spec = importlib.util.spec_from_file_location('check_fast', CHECK_FAST)
+    check_fast = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(check_fast)
+    receipt = {'commit': 'a' * 40, 'suites': fast, 'exit_code': 0,
+               'summary': f'test-tier: {len(fast)} suites in 48.7 s, 0 failed, 15 skipped'}
+    assert check_fast.reusable(receipt, 'a' * 40, True, fast)
+    assert not check_fast.reusable(receipt, 'b' * 40, True, fast), 'another commit'
+    assert not check_fast.reusable(receipt, 'a' * 40, False, fast), 'a dirty checkout'
+    assert not check_fast.reusable(receipt, 'a' * 40, True, fast[1:]), 'other suites'
+    assert not check_fast.reusable({**receipt, 'exit_code': 1}, 'a' * 40, True, fast), 'a failed run'
+    assert not check_fast.reusable(None, 'a' * 40, True, fast), 'an unreadable receipt'
+    assert not check_fast.reusable({k: v for k, v in receipt.items() if k != 'summary'}, 'a' * 40, True, fast), 'no total line'
+    assert not check_fast.reusable({**receipt, 'summary': 'test-tier: 28 suites in 48.7 s, 1 failed, 15 skipped'},
+                                   'a' * 40, True, fast), 'a failed total line'
+    assert check_fast.fast_tier(MAKEFILE) == fast
+    # A checkout that changed during the run gets no receipt, and push-verified (--require-commit) then fails.
+    assert check_fast.settle(True, 'a' * 40, True, 'a' * 40, True) == (True, 0)
+    assert check_fast.settle(False, 'a' * 40, True, 'a' * 40, True) == (True, 0)
+    assert check_fast.settle(True, 'a' * 40, True, 'b' * 40, True) == (False, 1), 'a new commit during the run'
+    assert check_fast.settle(True, 'a' * 40, True, 'a' * 40, False) == (False, 1), 'an edit during the run'
+    assert check_fast.settle(False, 'a' * 40, True, 'b' * 40, True) == (False, 0), 'a plain run is still a pass'
+    assert check_fast.settle(False, 'a' * 40, False, 'a' * 40, False) == (False, 0), 'a dirty checkout gets no receipt'
+    # An entry point whose executable bit disagrees with its shebang is reported, both ways.
+    (scratch / 'test').mkdir(exist_ok=True)
+    (scratch / 'scripts').mkdir()
+    (scratch / 'test' / 'bare.sh').write_text('#!/usr/bin/env bash\n')
+    (scratch / 'test' / 'bare.sh').chmod(0o644)
+    (scratch / 'scripts' / 'module.py').write_text('"""A module."""\n')
+    (scratch / 'scripts' / 'module.py').chmod(0o755)
+    mode_errors = modes(scratch)
+    expect(mode_errors, 'test/bare.sh starts with #! but is not executable')
+    expect(mode_errors, 'scripts/module.py is executable but does not start with #!')
+
+print(f'Fast tier: {len(fast)} suites, all in the complete tier and none in CI or a git hook; entry-point modes match their shebangs')
 print(f'Test shards: {len(shards)} shards cover every suite exactly once; lint-and-test requires all of them')
