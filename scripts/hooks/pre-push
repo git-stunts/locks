@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Fast host checks before a push. The complete Docker lint and test suite runs in CI as the
-# required lint-and-test check; it does not run here.
+# Fast host checks before a push, without Docker: the host lint and the roadmap check. The fast
+# Docker tier (make check-fast) runs separately, and its passing receipt is required before a
+# code-changing pull request is marked ready; the complete tier runs in CI as the required
+# lint-and-test check, the merge gate.
 set -euo pipefail
 hooks="$(cd "${BASH_SOURCE[0]%/*}" && pwd)"
 # Git exports its own environment to hooks; the checks below must see the working tree as a user would.
@@ -9,3 +11,4 @@ top="$(git rev-parse --show-toplevel)"
 cd "${top}"
 bash "${hooks}/lint-host.sh"
 python3 scripts/roadmap.py --check
+echo 'pre-push: host checks passed; next, run make check-fast before marking a pull request ready'
