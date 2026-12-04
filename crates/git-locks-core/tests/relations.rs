@@ -553,7 +553,7 @@ const OPERATORS: [&str; 7] = ["<=", ">=", "==", "!=", "<", ">", "-"];
 
 /// Comparison, ordering and subtraction methods whose receiver or arguments the
 /// expiry detector inspects.
-const METHODS: [&str; 16] = [
+const METHODS: [&str; 17] = [
     "gt",
     "lt",
     "ge",
@@ -569,6 +569,7 @@ const METHODS: [&str; 16] = [
     "saturating_sub",
     "wrapping_sub",
     "overflowing_sub",
+    "sub",
     "abs_diff",
 ];
 
@@ -695,7 +696,8 @@ fn left_operand(chars: &[char], end: usize) -> usize {
 }
 
 /// The operand that starts at `start`: up to an unmatched closing bracket, a
-/// comma, `&&`, `||`, `=>` or an assignment.
+/// comma, `&&`, `||`, `=>` or an assignment; the `=` of a `-=` under inspection
+/// is part of the operator, not an assignment.
 fn right_operand(chars: &[char], start: usize) -> usize {
     let mut depth = 0_usize;
     let mut i = start;
@@ -709,7 +711,7 @@ fn right_operand(chars: &[char], start: usize) -> usize {
             ')' | ']' => depth -= 1,
             '&' | '|' if depth == 0 && after == Some(c) => return i,
             '=' if depth == 0
-                && !matches!(before, Some('<' | '>' | '=' | '!'))
+                && !matches!(before, Some('<' | '>' | '=' | '!' | '-'))
                 && after != Some('=') =>
             {
                 return i;
@@ -719,6 +721,28 @@ fn right_operand(chars: &[char], start: usize) -> usize {
         i += 1;
     }
     chars.len()
+}
+
+/// The index of the `(` that opens a call whose name ends just before `at`:
+/// directly, or after a turbofish such as `::<u64>`. `None` when no call
+/// follows, as when the name is an identifier's prefix or a path segment.
+fn call_open(chars: &[char], at: usize) -> Option<usize> {
+    match chars.get(at) {
+        Some('(') => Some(at),
+        Some(':') if chars.get(at + 1) == Some(&':') && chars.get(at + 2) == Some(&'<') => {
+            let mut depth = 0_usize;
+            for (i, c) in chars.iter().enumerate().skip(at + 2) {
+                match c {
+                    '<' => depth += 1,
+                    '>' if depth == 1 => return (chars.get(i + 1) == Some(&'(')).then_some(i + 1),
+                    '>' => depth -= 1,
+                    _ => {}
+                }
+            }
+            None
+        }
+        _ => None,
+    }
 }
 
 /// The index of the `)` that closes the `(` at `open`, or the end of `chars`.
@@ -777,17 +801,19 @@ fn expires_comparisons(text: &str) -> Vec<String> {
                 i += op.len();
                 continue;
             }
-            let method = METHODS.into_iter().find(|name| {
-                let len = name.len();
-                !is_ident(chars.get(i.wrapping_sub(1)))
+            let method = METHODS.into_iter().find_map(|name| {
+                let matched = !is_ident(chars.get(i.wrapping_sub(1)))
                     && name
                         .chars()
                         .enumerate()
-                        .all(|(k, c)| chars.get(i + k) == Some(&c))
-                    && chars.get(i + len) == Some(&'(')
+                        .all(|(k, c)| chars.get(i + k) == Some(&c));
+                if matched {
+                    call_open(&chars, i + name.len())
+                } else {
+                    None
+                }
             });
-            if let Some(name) = method {
-                let open = i + name.len();
+            if let Some(open) = method {
                 let from = left_operand(&chars, i);
                 let close = matching_close(&chars, open);
                 if names_expiry(&chars[from..i]) || names_expiry(&chars[open + 1..close]) {
@@ -841,6 +867,12 @@ fn the_expiry_detector_finds_comparisons_of_an_expiry_and_nothing_else() {
         "expires.wrapping_sub(now);",
         "expires.overflowing_sub(now);",
         "expires.abs_diff(now);",
+        "remaining -= expires;",
+        "expires -= now;",
+        "expires.sub(now);",
+        "Sub::sub(now, expires);",
+        "expires.max::<u64>(now);",
+        "u64::min::<>(now, expires);",
         "u64::max(now, expires);",
         "std::cmp::min(now, lock.expires());",
         "now.clamp(now, expires);",
@@ -861,6 +893,8 @@ fn the_expiry_detector_finds_comparisons_of_an_expiry_and_nothing_else() {
         r#"let text = "expires > now";"#,
         "let expires_at = deadline > now;",
         "let late = parent_expires > now;",
+        "let s = subtotal(expires);",
+        "let m = maximum(lock.expires());",
         "let v: Option<u64> = lock.expires();",
         "let v: Vec<u64> = vec![expires];",
         "/* a /* b */ expires > now */",

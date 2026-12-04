@@ -27,9 +27,9 @@
 //! both entries missing reports `z.md` first, as Bash does. The Bash reference
 //! visits records within its first phase in its associative array's hash
 //! order, so on a root with several violations the two may report different
-//! ones first. Both refuse the root. Diagnosis
-//! findings come in this evaluation order, not in the Bash `doctor`'s order
-//! (path index, overlaps, families, semaphores).
+//! ones first. Both refuse the root. Diagnosis findings come in this
+//! evaluation order, not in the Bash `doctor`'s order (path index, overlaps,
+//! families, semaphores).
 //!
 //! A semaphore's metadata, generation and slots are read only from the exact
 //! entries `sem/<name>/meta`, `sem/<name>/gen` and `sem/<name>/slots/<job>`,
