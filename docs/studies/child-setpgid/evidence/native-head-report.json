@@ -6078,7 +6078,7 @@
               "tpgid": 80405,
               "sess": "0",
               "stat": "Ss",
-              "args": "bash --norc --noprofile -c set -m; <head-build>/git-locks with --job w --holder alice x.md -- python3 /private/var/fo",
+              "args": "bash --norc --noprofile -c set -m; <head-build>/git-locks with --job w --holder alice x.md -- python3 <run>",
               "role": "ancestor"
             }
           ]
@@ -6179,7 +6179,7 @@
               "tpgid": 81326,
               "sess": "0",
               "stat": "Ss",
-              "args": "bash --norc --noprofile -c set -m; <head-build>/git-locks with --job w --holder alice x.md -- python3 /private/var/fo",
+              "args": "bash --norc --noprofile -c set -m; <head-build>/git-locks with --job w --holder alice x.md -- python3 <run>",
               "role": "ancestor"
             }
           ]
@@ -6279,7 +6279,7 @@
               "tpgid": 81856,
               "sess": "0",
               "stat": "Ss",
-              "args": "bash --norc --noprofile -c set -m; <head-build>/git-locks with --job w --holder alice x.md -- python3 /private/var/fo",
+              "args": "bash --norc --noprofile -c set -m; <head-build>/git-locks with --job w --holder alice x.md -- python3 <run>",
               "role": "ancestor"
             }
           ]
@@ -6379,7 +6379,7 @@
               "tpgid": 82463,
               "sess": "0",
               "stat": "Ss",
-              "args": "bash --norc --noprofile -c set -m; <head-build>/git-locks with --job w --holder alice x.md -- python3 /private/var/fo",
+              "args": "bash --norc --noprofile -c set -m; <head-build>/git-locks with --job w --holder alice x.md -- python3 <run>",
               "role": "ancestor"
             }
           ]
@@ -6479,7 +6479,7 @@
               "tpgid": 83387,
               "sess": "0",
               "stat": "Ss",
-              "args": "bash --norc --noprofile -c set -m; <head-build>/git-locks with --job w --holder alice x.md -- python3 /private/var/fo",
+              "args": "bash --norc --noprofile -c set -m; <head-build>/git-locks with --job w --holder alice x.md -- python3 <run>",
               "role": "ancestor"
             }
           ]

@@ -5461,7 +5461,7 @@
               "tpgid": 61409,
               "sess": "0",
               "stat": "Ss",
-              "args": "bash --norc --noprofile -c set -m; <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 /private",
+              "args": "bash --norc --noprofile -c set -m; <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 <run>",
               "role": "ancestor"
             }
           ]
@@ -5562,7 +5562,7 @@
               "tpgid": 62158,
               "sess": "0",
               "stat": "Ss",
-              "args": "bash --norc --noprofile -c set -m; <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 /private",
+              "args": "bash --norc --noprofile -c set -m; <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 <run>",
               "role": "ancestor"
             }
           ]
@@ -5662,7 +5662,7 @@
               "tpgid": 62593,
               "sess": "0",
               "stat": "Ss",
-              "args": "bash --norc --noprofile -c set -m; <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 /private",
+              "args": "bash --norc --noprofile -c set -m; <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 <run>",
               "role": "ancestor"
             }
           ]
@@ -5762,7 +5762,7 @@
               "tpgid": 63520,
               "sess": "0",
               "stat": "Ss",
-              "args": "bash --norc --noprofile -c set -m; <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 /private",
+              "args": "bash --norc --noprofile -c set -m; <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 <run>",
               "role": "ancestor"
             }
           ]
@@ -5862,7 +5862,7 @@
               "tpgid": 63745,
               "sess": "0",
               "stat": "Ss",
-              "args": "bash --norc --noprofile -c set -m; <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 /private",
+              "args": "bash --norc --noprofile -c set -m; <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 <run>",
               "role": "ancestor"
             }
           ]
