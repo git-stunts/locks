@@ -253,7 +253,9 @@
     ],
     "store.jsonl": [
       {
-        "store": "/tmp/git-locks-demo-tests-jztkgy_n/golden path with spaces/store.git"
+        "store": "/tmp/git-locks-demo-tests-jztkgy_n/golden path with spaces/store.git",
+        "source": "env",
+        "self": false
       }
     ],
     "superseded-worker.jsonl": [
