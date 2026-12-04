@@ -4,7 +4,8 @@
     "D1": ["kind"],
     "D2": ["store"],
     "D3": ["names"],
-    "D4": ["kind", "stdout_lines"]
+    "D4": ["kind", "stdout_lines"],
+    "D5": ["kind"]
   },
   "fixtures": [
     {"id": "F-no-command", "args": [], "contract": {"kind": "usage-object"}},
@@ -18,6 +19,9 @@
     {"id": "F-claim-help-after-options", "args": ["claim", "--job", "j", "--help"], "contract": {"kind": "help", "names": "usage: git locks claim --job <id>"}},
     {"id": "F-sem-help", "args": ["sem", "--help"], "contract": {"kind": "help", "names": "usage: git locks sem create <name>"}},
     {"id": "F-with-help-after-dashdash", "args": ["with", "--job", "w", "--holder", "h", "p", "--", "sh", "-c", "exit 0", "--help"], "contract": {"kind": "ok", "fields": [{"event": "claimed", "job": "w"}, {"event": "released", "job": "w"}]}},
+    {"id": "F-help-help", "args": ["help", "--help"], "contract": {"kind": "help", "names": "git locks claim --job"}},
+    {"id": "F-version-help", "args": ["version", "--help"], "contract": {"kind": "help", "names": "usage: git locks version"}, "bash": {"differences": ["D5"], "kind": "usage-object"}},
+    {"id": "F-schema-help", "args": ["schema", "-h"], "contract": {"kind": "help", "names": "usage: git locks schema"}, "bash": {"differences": ["D5"], "kind": "usage-object"}},
     {"id": "F-version", "args": ["version"], "contract": {"kind": "ok", "stdout_lines": 1, "fields": [{"name": "git-locks"}]}},
     {"id": "F-version-alias", "args": ["--version"], "contract": {"kind": "ok", "stdout_lines": 1, "fields": [{"name": "git-locks"}]}},
     {"id": "F-version-operand", "args": ["version", "extra"], "contract": {"kind": "usage-error", "names": "extra"}, "bash": {"differences": ["D1"], "kind": "usage-object"}},
@@ -26,6 +30,7 @@
 
     {"id": "F-claim", "args": ["claim", "--job", "j", "--holder", "h", "--ttl", "60", "--note", "n", "src/", "a.txt"], "contract": {"kind": "ok", "fields": [{"event": "claimed", "job": "j", "note": "n", "expires": 1000060, "paths": ["src/", "a.txt"]}]}},
     {"id": "F-claim-parent", "setup": [["claim", "--job", "p", "--holder", "h", "a"]], "args": ["claim", "--job", "c", "--holder", "h", "--parent", "p", "b"], "contract": {"kind": "ok", "fields": [{"event": "claimed", "job": "c", "parent": "p"}]}},
+    {"id": "F-claim-repeated-option", "args": ["claim", "--job", "a", "--job", "b", "--holder", "h", "p"], "contract": {"kind": "ok", "fields": [{"event": "claimed", "job": "b"}]}},
     {"id": "F-claim-dashdash-path", "args": ["claim", "--job", "j", "--holder", "h", "--", "-p"], "contract": {"kind": "ok", "fields": [{"event": "claimed", "paths": ["-p"]}]}},
     {"id": "F-claim-missing-value", "args": ["claim", "--job"], "contract": {"kind": "usage-error", "names": "--job"}, "bash": {"differences": ["D1", "D2"], "kind": "usage-object", "store": "created"}},
     {"id": "F-claim-unknown-option", "args": ["claim", "--job", "j", "--holder", "h", "--bogus", "p"], "contract": {"kind": "usage-error", "names": "--bogus"}, "bash": {"differences": ["D1", "D2"], "kind": "usage-object", "store": "created"}},
@@ -48,6 +53,7 @@
     {"id": "F-job-slash", "args": ["claim", "--job", "a/b", "--holder", "h", "p"], "contract": {"kind": "usage-error", "names": "a/b"}, "bash": {"differences": ["D2"], "store": "created"}},
     {"id": "F-job-non-ascii", "args": ["claim", "--job", "é", "--holder", "h", "p"], "contract": {"kind": "usage-error", "names": "é"}, "bash": {"differences": ["D2"], "store": "created"}},
     {"id": "F-job-empty", "args": ["claim", "--job", "", "--holder", "h", "p"], "contract": {"kind": "usage-error", "names": "--job"}, "bash": {"differences": ["D1", "D2"], "kind": "usage-object", "store": "created"}},
+    {"id": "F-job-and-semaphore-same-name", "setup": [["claim", "--job", "x", "--holder", "h", "p"]], "args": ["sem", "create", "x", "--capacity", "1"], "contract": {"kind": "ok", "fields": [{"event": "created", "semaphore": "x"}]}},
     {"id": "F-parent-dotdot", "setup": [["claim", "--job", "a..b", "--holder", "h", "p"]], "args": ["claim", "--job", "c", "--holder", "h", "--parent", "a..b", "q"], "contract": {"kind": "ok", "fields": [{"event": "claimed", "job": "c", "parent": "a..b"}]}},
     {"id": "F-parent-slash", "args": ["claim", "--job", "c", "--holder", "h", "--parent", "a/b", "q"], "contract": {"kind": "usage-error", "names": "a/b"}, "bash": {"differences": ["D2"], "store": "created"}},
 

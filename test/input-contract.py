@@ -290,7 +290,11 @@ def help_line(*args):
 
 
 full_usage = help_line('help')
-synopses = [help_line(command, '--help').removeprefix('usage: ') for command in COMMANDS]
+# The full usage opens with every synopsis from sub_usage_text, one per line (scripts/generate-help.py).
+synopses = [line.strip().removeprefix('usage: ') for line in full_usage.split('\n\n', 1)[0].splitlines()]
+check('full usage lists one synopsis per command', len(synopses) == len(COMMANDS))
+for command in COMMANDS[:-3]:  # version, schema and help have no command help in the Bash reference (D5)
+    check(f'{command} --help prints its synopsis', help_line(command, '--help').removeprefix('usage: ') in synopses)
 fixtures = CATALOGUE['fixtures']
 register = CATALOGUE['register']
 by_id = {f['id']: f for f in fixtures}
