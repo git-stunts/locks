@@ -25,7 +25,8 @@ pub enum After {
 /// The final transition of one entry.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Transition {
-    /// The object ID the entry must hold in the observed root, or `None` for absent.
+    /// The object ID the entry is expected to hold in the observed root, or `None`
+    /// for absent. The plan records it; publication enforces it.
     pub before: Option<String>,
     /// What the entry holds afterward.
     pub after: After,

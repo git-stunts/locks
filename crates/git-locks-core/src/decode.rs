@@ -47,7 +47,7 @@ impl RawRecord {
 
 /// An acquisition identifier: opaque, nonempty, one UTF-8 line. Two identifiers
 /// are equal only when their bytes are equal; nothing normalizes case, spacing
-/// or Unicode form ([acquisition identifiers](../../../docs/decisions/acquisition-identifiers.md)).
+/// or Unicode form (`docs/decisions/acquisition-identifiers.md`).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Acquisition(String);
 

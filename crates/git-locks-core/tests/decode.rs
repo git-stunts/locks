@@ -546,9 +546,9 @@ fn an_entry_whose_blob_is_missing_is_corrupt() {
 #[test]
 fn every_bash_rejection_is_refused_with_a_typed_error_and_the_bash_message() {
     for (index, (entry, record, bash, class)) in REJECTIONS.iter().enumerate() {
-        let oid = blob_oid("sha1", record.as_bytes());
-        let label = format!("case {index}: {entry} {record:?}");
-        match decode_one(entry, record.as_bytes()) {
+        let oid = blob_oid("sha1", record);
+        let label = format!("case {index}: {entry} {}", String::from_utf8_lossy(record));
+        match decode_one(entry, record) {
             Err(ReadError::Record(error)) => {
                 assert_eq!(error.entry, entry.as_bytes(), "{label}");
                 assert_eq!(error.oid, oid, "{label}");

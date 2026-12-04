@@ -405,7 +405,8 @@ fn bash_and_the_decoder_refuse_every_rejection_with_the_same_detail() {
     for format in FORMATS {
         for (entry, record, bash, _) in REJECTIONS {
             let fixture = Fixture::new(format);
-            let oid = fixture.single_entry(entry.as_bytes(), record.as_bytes());
+            let oid = fixture.single_entry(entry.as_bytes(), record);
+            let shown = String::from_utf8_lossy(record);
             let detail = format!("refs/locks/{entry}: {}", bash.replace("OID", &oid));
             let output = fixture.locks_output(&["list"]);
             assert_eq!(
@@ -418,16 +419,16 @@ fn bash_and_the_decoder_refuse_every_rejection_with_the_same_detail() {
                     format!(r#"{{"event":"error","reason":"store-read","detail":"{detail}"}}"#)
                         .as_str()
                 ),
-                "{format} {entry} {record:?}: the Bash reference"
+                "{format} {entry} {shown}: the Bash reference"
             );
             let snapshot = fixture
                 .read()
                 .unwrap_or_else(|error| panic!("{format} {entry}: {error}"));
             match decode(&snapshot) {
                 Err(ReadError::Record(error)) => {
-                    assert_eq!(error.to_string(), detail, "{format} {entry} {record:?}");
+                    assert_eq!(error.to_string(), detail, "{format} {entry} {shown}");
                 }
-                other => panic!("{format} {entry} {record:?}: {other:?}"),
+                other => panic!("{format} {entry} {shown}: {other:?}"),
             }
         }
     }
