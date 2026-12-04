@@ -91,7 +91,7 @@ def verb_refuses(base, verb, flag):
     assert refs(env) == before, f'a refused sem {verb} changed a ref'
     refused(run(env, 'sem', verb, name, flag, value, *rest), flag)
     assert refs(env) == before, f'a refused sem {verb} changed a ref'
-    # The refusal comes from option parsing, before the store is read: an absent
+    # The refusal comes from option parsing, before the semaphore is read: an absent
     # semaphore would otherwise be exit 1 "missing" (create would succeed).
     refused(run(env, 'sem', verb, 'absent', *rest, flag, value), flag)
     assert refs(env) == before, f'a refused sem {verb} changed a ref'

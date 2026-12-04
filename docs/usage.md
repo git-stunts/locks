@@ -188,7 +188,7 @@ The tables summarize syntax; the sections above explain lifetime and identity co
 | `sem show <name>`, `sem list` | Report capacity and live slots. |
 | `sem delete <name>` | Delete a semaphore with no live slots. |
 
-Each `sem` verb accepts only the options its row lists. Any other option, such as `--ttl` on `sem create` or `--holder` on `sem release`, is a usage error: exit 2 and one error line naming the option, before the semaphore is read or written.
+Each `sem` verb accepts only the options its row lists. Any other of the `sem` options (`--job`, `--holder`, `--ttl`, `--wait`, `--capacity`, `--record`, `--acquisition`), such as `--ttl` on `sem create` or `--holder` on `sem release`, is a usage error: exit 2 and one error line naming the option, before the semaphore is read or any reservation is written. An unrecognized option prints the `sem` usage object and exits 2.
 
 ## Output and errors
 
