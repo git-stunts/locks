@@ -9,10 +9,21 @@ clock_file_v() { # VAR: the test clock file's epoch; 1 with CLOCK_PROBLEM set wh
     return 1
   fi
   # One read of the whole file: tests replace it by rename, so a read never sees a partial write.
-  { IFS= read -r -d '' _cf_text <"${GIT_LOCKS_CLOCK}" || :; } 2>/dev/null
-  decimal_uint "$1" "${_cf_text%$'\n'}" && return 0
+  # read stops at a NUL and then succeeds; a NUL-free file ends at EOF, which read reports as 1.
+  if ! { IFS= read -r -d '' _cf_text <"${GIT_LOCKS_CLOCK}"; } 2>/dev/null \
+    && decimal_uint "$1" "${_cf_text%$'\n'}"; then
+    return 0
+  fi
   CLOCK_PROBLEM='GIT_LOCKS_CLOCK must hold one decimal epoch from 0 through 9223372036854775807'
   return 1
+}
+
+clock_backwards() { # the wait clock moved backwards between samples: a clock error naming that clock
+  if test_clock_enabled; then
+    clock_error 'test clock moved backwards while waiting'
+  else
+    clock_error 'system clock moved backwards while waiting'
+  fi
 }
 
 system_now_v() { # VAR: one validated sample of the wait clock (the system clock, or the test clock file); errors return to the caller for cleanup
@@ -39,14 +50,18 @@ clock_pause() { # seconds: let that many seconds pass on the wait clock; 2 on a 
   }
   # Test clock: announce the instant we wait for on <clock>.ready when the test made it a FIFO
   # (the write blocks until the test reads it), then re-read the file until it reaches that
-  # instant. A clock moved backwards ends the pause; the caller compares samples and refuses it.
+  # instant. A clock moved backwards is a clock error here, before the caller attempts again.
   local _cp_start _cp_now _cp_target
   system_now_v _cp_start || return 2
   time_sum_v _cp_target "${_cp_start}" "$1" || _cp_target="${INTEGER_MAX}"
   [[ ! -p "${GIT_LOCKS_CLOCK}.ready" ]] || printf '%s\n' "${_cp_target}" >"${GIT_LOCKS_CLOCK}.ready"
   while ((${W_SIGNAL:-0} == 0)); do # a wrapper's INT or TERM ends the pause as it ends sleep
     system_now_v _cp_now || return 2
-    ((_cp_now >= _cp_start && _cp_now < _cp_target)) || return 0
+    if ((_cp_now < _cp_start)); then
+      clock_backwards
+      return 2
+    fi
+    ((_cp_now < _cp_target)) || return 0
     sleep 0.01 # a product-side poll of the file: the test, not this interval, decides when time passes
   done
   return 0

@@ -6,7 +6,7 @@ time. Each case synchronizes on events only: a readiness line the CLI writes to
 a FIFO (the gate's `<file>.ready`, or `<clock>.ready` when the CLI waits for the
 clock), the clock file the test rewrites, and process exit. A regression that
 stops the CLI from announcing makes the case fail when the process exits first;
-one that leaves it blocked is ended by the suite's watchdog, not by a deadline
+one that leaves it blocked is ended by the test runner's job limit, not by a deadline
 in the case.
 """
 from pathlib import Path
@@ -100,6 +100,11 @@ def snapshots(trace):
     return sum(1 for line in trace.read_text().splitlines() if line.startswith('snapshot '))
 
 
+def state(env):
+    return subprocess.run(['git', '--git-dir=' + env['GIT_LOCKS_STORE'], 'rev-parse', 'refs/locks/state'],
+                          text=True, capture_output=True, check=True).stdout
+
+
 def case(label, body):
     global checks
     try:
@@ -168,19 +173,32 @@ def retry_interval(base):
 case('each clock second of a with --wait allows exactly one retry', retry_interval)
 
 
-def backwards(base):
+def backwards(base, command):
     env, clock = fixture(base)
-    hold(env)
-    waiter = Run(env, 'with', '--job', 'waiter', '--holder', 'bob', '--wait', '10', 'x.md', '--', 'true')
+    if command == 'with':
+        hold(env)
+        args = ('with', '--job', 'waiter', '--holder', 'bob', '--wait', '10', 'x.md', '--', 'true')
+        free = ('release', '--job', 'holder')
+    else:
+        assert run(env, 'sem', 'create', 's', '--capacity', '1').returncode == 0
+        assert run(env, 'sem', 'acquire', 's', '--job', 'holder', '--holder', 'alice', '--ttl', '1000').returncode == 0
+        args = ('sem', 'acquire', 's', '--job', 'waiter', '--holder', 'bob', '--wait', '10')
+        free = ('sem', 'release', 's', '--job', 'holder')
+    waiter = Run(env, *args)
     assert waiter.ready(base / 'clock.ready') == f'{T + 1}\n'
+    assert run(env, *free).returncode == 0  # the next attempt would be admitted: the step back must stop it first
+    before = state(env)
     set_clock(clock, T - 1)
     result = waiter.finish()
-    assert result.returncode == 2, result
+    assert result.returncode == 2 and not result.stdout, result
     row = lines(result.stderr)[-1]
-    assert row['reason'] == 'clock' and 'backwards' in row['detail'], row
+    assert row['reason'] == 'clock' and row['detail'] == 'test clock moved backwards while waiting', row
+    assert state(env) == before, 'the waiter published after the clock moved backwards'
 
 
-case('a clock moved backwards during a wait is refused', backwards)
+for command in ('with', 'sem'):
+    case(f'a test clock moved backwards during a {command} wait is a clock error before the next attempt',
+         lambda base, c=command: backwards(base, c))
 
 
 def unreadable_during_wait(base):
@@ -196,11 +214,6 @@ def unreadable_during_wait(base):
 
 
 case('a clock file that stops holding an epoch during a wait exits 2', unreadable_during_wait)
-
-
-def state(env):
-    return subprocess.run(['git', '--git-dir=' + env['GIT_LOCKS_STORE'], 'rev-parse', 'refs/locks/state'],
-                          text=True, capture_output=True, check=True).stdout
 
 
 def signalled(base, number, status):
@@ -222,6 +235,22 @@ case('INT ends a with waiting on the test clock with 130 and nothing published',
      lambda base: signalled(base, signal.SIGINT, 130))
 case('TERM ends a with waiting on the test clock with 143 and nothing published',
      lambda base: signalled(base, signal.SIGTERM, 143))
+
+
+def sem_terminated(base):
+    env, _ = fixture(base)
+    assert run(env, 'sem', 'create', 's', '--capacity', '1').returncode == 0
+    assert run(env, 'sem', 'acquire', 's', '--job', 'holder', '--holder', 'alice', '--ttl', '1000').returncode == 0
+    before = state(env)
+    waiter = Run(env, 'sem', 'acquire', 's', '--job', 'waiter', '--holder', 'bob', '--wait', '10')
+    assert waiter.ready(base / 'clock.ready') == f'{T + 1}\n'
+    os.kill(waiter.process.pid, signal.SIGTERM)  # sem acquire installs no handler: the default action ends it
+    result = waiter.finish()
+    assert result.returncode == -signal.SIGTERM and not result.stdout, result
+    assert state(env) == before, 'the terminated waiter published'
+
+
+case('TERM ends a sem acquire --wait waiting on the test clock with nothing published', sem_terminated)
 
 
 def semaphore_wait(base):
@@ -262,6 +291,54 @@ for hook in ('GIT_LOCKS_PAUSE_BEFORE_COMMIT', 'GIT_LOCKS_PAUSE_AFTER_READ'):
          lambda base, h=hook: fifo_gate(base, h))
 
 
+# Stands in for sleep(1) on the CLI's PATH: each pause passes at once and is counted, and the
+# 1000th is announced on a FIFO. The gate's real-time cap is a count of pauses, so this shows it
+# without any wall clock.
+FAKE_SLEEP = '''#!/usr/bin/env bash
+count=0
+[[ ! -s "${FAKE_SLEEP_COUNT}" ]] || read -r count <"${FAKE_SLEEP_COUNT}"
+count=$((count + 1))
+printf '%s\\n' "${count}" >"${FAKE_SLEEP_COUNT}"
+((count != 1000)) || printf 'spun\\n' >"${FAKE_SLEEP_SPUN}"
+'''
+
+
+def instant_pauses(base, env):
+    shim = base / 'shim'
+    shim.mkdir()
+    (shim / 'sleep').write_text(FAKE_SLEEP)
+    (shim / 'sleep').chmod(0o755)
+    return dict(env, PATH=f'{shim}{os.pathsep}{env["PATH"]}', FAKE_SLEEP_COUNT=str(base / 'pauses'),
+                FAKE_SLEEP_SPUN=str(base / 'spun'))
+
+
+def gate_cap(base, fifo):
+    env, _ = fixture(base)
+    hold(env, 'other', 'other.md')
+    gate = base / 'gate'
+    os.mkfifo(base / 'spun')
+    if fifo:
+        os.mkfifo(base / 'gate.ready')
+    paused = Run(dict(instant_pauses(base, env), GIT_LOCKS_PAUSE_BEFORE_COMMIT=str(gate)),
+                 'claim', '--job', 'gated', '--holder', 'bob', 'gated.md')
+    if not fifo:  # the marker-file gate gives up after 600 pauses and publishes without its release
+        result = paused.finish()
+        assert result.returncode == 0, result
+        assert (base / 'pauses').read_text() == '600\n', (base / 'pauses').read_text()
+        return
+    assert paused.ready(base / 'gate.ready') == 'ready\n'
+    assert paused.ready(base / 'spun') == 'spun\n', 'the FIFO gate gave up waiting for its release'
+    assert run(env, 'check', 'gated.md').returncode == 0, 'the paused claim published before its gate opened'
+    gate.touch()
+    result = paused.finish()
+    assert result.returncode == 0, result
+    assert run(env, 'check', 'gated.md').returncode == 1
+
+
+case('a FIFO gate waits for its release past any real-time cap', lambda base: gate_cap(base, True))
+case('a marker-file gate still gives up after 600 pauses', lambda base: gate_cap(base, False))
+
+
 def refused(base, env, *needles):
     result = run(env, 'list')
     assert result.returncode == 2 and not result.stdout, result
@@ -300,7 +377,8 @@ case('an unreadable clock file exits 2 naming GIT_LOCKS_CLOCK', unreadable)
 
 def non_decimal(base):
     env, clock = fixture(base)
-    for text in ('', '\n', 'soon\n', '-1\n', '+5\n', '1.5\n', ' 5\n', '12\n13\n', '9223372036854775808\n'):
+    for text in ('', '\n', 'soon\n', '-1\n', '+5\n', '1.5\n', ' 5\n', '12\n13\n', '9223372036854775808\n',
+                 '1234\x00garbage\n', '5\x00'):
         clock.write_text(text)
         refused(base, env, 'GIT_LOCKS_CLOCK')
 

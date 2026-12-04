@@ -22,7 +22,7 @@ sem_acquire_with_wait() { # wait-seconds errfile -> 0 acquired (ACQUIRED_LINE se
     fi
     system_now_v clock || return 2
     if ((clock < previous)); then
-      clock_error 'system clock moved backwards while waiting'
+      clock_backwards
       return 2
     fi
     previous="${clock}"
@@ -366,7 +366,7 @@ with_wait() { # wait-seconds errfile -> complete admission or refusal, never a p
     fi
     system_now_v clock || return 2
     if ((clock < previous)); then
-      clock_error 'system clock moved backwards while waiting'
+      clock_backwards
       return 2
     fi
     previous="${clock}"
