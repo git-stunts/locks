@@ -67,7 +67,7 @@ class Store:
 
     def __init__(self, base, fmt='sha1', self_mode=False):
         self.base = base
-        self.cwd = None
+        self.cwd = base  # never the ambient directory: a dedicated store runs from a directory outside any repository
         if self_mode:
             project = base / 'project'
             subprocess.run([REAL_GIT, 'init', '-q', f'--object-format={fmt}', str(project)], check=True, env=ENV)
@@ -161,13 +161,19 @@ def start(fixture, args, env):
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
 
 
+def stop(process):
+    """A step failed while the process may wait at a gate or FIFO: kill its group before collecting it."""
+    if process.poll() is None:
+        os.killpg(process.pid, signal.SIGKILL)
+    process.communicate()
+
+
 def finish(process):
     try:
         stdout, stderr = process.communicate()
-    finally:
-        if process.poll() is None:  # a failed step never leaves the process behind
-            os.killpg(process.pid, signal.SIGKILL)
-            process.communicate()
+    except BaseException:
+        stop(process)
+        raise
     for line in (stdout + stderr).splitlines():
         VALIDATOR.validate(json.loads(line))
     return subprocess.CompletedProcess(process.args, process.returncode, stdout, stderr)
@@ -186,8 +192,10 @@ def lost_race(fixture, n):
         fixture.ok('claim', '--job', f'd{n}', '--holder', 'dave', 'race/d.md')
         gate.write_text('')
         until_ready(process, ready)  # the second pass: its first candidate lost, it replanned
-    finally:
-        result = finish(process)
+    except BaseException:
+        stop(process)
+        raise
+    result = finish(process)
     assert result.returncode == 0, result
     fixture.ok('release', '--job', f'c{n}', '--job', f'd{n}')
 
@@ -360,6 +368,33 @@ def _():
         assert git(fixture.store, 'cat-file', '-t', dangling) == 'commit'
 
 
+@case('a project repository selected from outside it is refused, keeping its refs and dangling objects')
+def _():
+    with tempfile.TemporaryDirectory(prefix='locks-maintenance-') as tmp:
+        # A bare project used as the store from an unrelated directory: no self-mode name points at it.
+        fixture = Store(Path(tmp))
+        author = ['-c', 'user.name=t', '-c', 'user.email=t@t']
+        tree = git(fixture.store, 'write-tree')
+        kept = git(fixture.store, *author, 'commit-tree', tree, '-m', 'project')
+        git(fixture.store, 'update-ref', 'refs/heads/main', kept)
+        dangling = git(fixture.store, *author, 'commit-tree', tree, '-m', 'dangling')
+        churn(fixture, 1, races=False)
+        before = tree_state(fixture.store)
+        assert 'refs/heads/main' in one_error(fixture.gc(), 'usage')['detail']
+        assert tree_state(fixture.store) == before
+        assert git(fixture.store, 'cat-file', '-t', dangling) == 'commit'
+
+
+@case('store --objects on a store missing a reachable object prints one store-read line')
+def _():
+    with tempfile.TemporaryDirectory(prefix='locks-maintenance-') as tmp:
+        fixture = Store(Path(tmp))
+        fixture.ok('claim', '--job', 'a', '--holder', 'alice', 'a.md')
+        record = fixture.entries()['jobs/a']
+        (fixture.store / 'objects' / record[:2] / record[2:]).unlink()
+        assert 'git rev-list' in one_error(fixture.run('store', '--objects'), 'store-read')['detail']
+
+
 @case('a stale lock file is refused before any write')
 def _():
     with tempfile.TemporaryDirectory(prefix='locks-maintenance-') as tmp:
@@ -434,8 +469,10 @@ def _():
         try:
             until_ready(process, ready)
             os.kill(process.pid, signal.SIGTERM)
-        finally:
-            result = finish(process)
+        except BaseException:
+            stop(process)
+            raise
+        result = finish(process)
         assert 'cancelled' in one_error(result, 'store-write')['detail']
         doctor_reads(fixture)
         assert fixture.ok('list').stdout == listed
@@ -455,8 +492,10 @@ def _():
             fixture.ok('claim', '--job', 'late', '--holder', 'lee', 'late.md')
             moved = git(fixture.store, 'rev-parse', 'refs/locks/state')
             gate.write_text('')
-        finally:
-            result = finish(process)
+        except BaseException:
+            stop(process)
+            raise
+        result = finish(process)
         assert 'root moved' in one_error(result, 'store-write')['detail']
         assert git(fixture.store, 'rev-parse', 'refs/locks/state') == moved
         assert rows(fixture.ok('store', '--objects').stdout)[0]['objects']['unreachable'] >= unreachable

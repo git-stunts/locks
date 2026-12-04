@@ -4528,8 +4528,16 @@ gc_args() { # the arguments of gc; runs before the store is resolved, so nothing
 }
 
 count_lines_v() { # VAR COMMAND...: the number of lines COMMAND prints; store-read when it fails
-  local _cl_n
-  _cl_n="$("${@:2}" | wc -l)" || store_error "${2} ${3} failed while counting objects"
+  local _cl_n _cl_scratch _cl_err=''
+  _cl_scratch="$(mktemp "${TMPDIR:-/tmp}/git-locks-count.XXXXXX")" || store_error 'cannot create a temporary file'
+  # Git's own diagnostic goes into the one error line, never onto stderr beside it.
+  if ! _cl_n="$("${@:2}" 2>"${_cl_scratch}" | wc -l)"; then
+    IFS= read -r -d '' _cl_err <"${_cl_scratch}"
+    rm -f -- "${_cl_scratch}"
+    while [[ "${_cl_err}" == *$'\n' ]]; do _cl_err="${_cl_err%$'\n'}"; done
+    store_error "git ${3} failed while counting objects: ${_cl_err}"
+  fi
+  rm -f -- "${_cl_scratch}"
   _cl_n="${_cl_n//[[:space:]]/}"
   decimal_uint "$1" "${_cl_n}" || store_error "cannot count objects: '${_cl_n}'"
 }
@@ -4611,6 +4619,13 @@ cmd_gc() {
   if ((RV_SELF)); then # self, or any other name of the subject's own Git directory
     fail "gc refuses self mode: the store is the project's own Git directory, whose other refs and objects it must not prune; maintain a dedicated store" 2
   fi
+  # A store the tool creates holds no other ref. Another ref means another repository's history (for example a
+  # project's bare repository selected from outside it, which RV_SELF cannot see), whose objects gc must not prune.
+  local refs other
+  refs="$(g for-each-ref --format='%(refname)' 2>&1)" || store_error "for-each-ref failed: ${refs}"
+  while IFS= read -r other; do
+    [[ -z "${other}" || "${other}" == "${NS}"/* ]] || fail "gc maintains only a dedicated lock store, and this store holds ${other}, outside ${NS}/: its other refs and objects are not the tool's to prune" 2
+  done <<<"${refs}"
   # A lock file is a writer that is running or was killed; recover, not maintenance, decides about it.
   recover_lock_scan locks
   if [[ -n "${locks}" ]]; then
