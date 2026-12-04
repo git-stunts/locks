@@ -679,6 +679,10 @@ def interactive_job(base, mode):
     Either implementation: the command owns the terminal while it runs in the foreground, the caller's shell owns
     it at every prompt, `fg` hands it back to the command, which reads it, and the wrapper exits with the command's
     status and releases its reservation. Every wait is a marker read from the terminal or process exit.
+
+    A job-control shell takes the terminal back itself whenever its job stops or ends, so the prompt checks here show
+    the caller's view, not that the wrapper restored anything; `tests/preview_with.rs` checks the wrapper's own
+    restores under a caller without job control.
     """
     env = setup(base)
     env.update(PS1='@@P@@ ', HISTFILE=os.devnull, TERM='dumb')

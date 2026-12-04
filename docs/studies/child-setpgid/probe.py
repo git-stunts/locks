@@ -16,6 +16,7 @@ from pathlib import Path
 import platform
 import pty
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -81,6 +82,24 @@ def lineage(base, top):
             break
         pid = row['ppid']
     return rows
+
+
+def descendants(top):
+    """Every process below `top`, as `ps` rows; for moments when the command has not run, so it wrote no identity."""
+    result = subprocess.run(['ps', '-A', '-o', 'pid=,ppid=,pgid=,tpgid=,sess=,stat=,args='],
+                            capture_output=True, text=True, check=False)
+    rows = []
+    for line in result.stdout.splitlines():
+        fields = line.split(None, 6)
+        if len(fields) >= 6:
+            rows.append({'pid': int(fields[0]), 'ppid': int(fields[1]), 'pgid': int(fields[2]), 'tpgid': int(fields[3]),
+                         'sess': fields[4], 'stat': fields[5], 'args': fields[6].strip() if len(fields) > 6 else ''})
+    found, parents = [], [top]
+    while parents:
+        children = [row for row in rows if row['ppid'] in parents]
+        found += children
+        parents = [row['pid'] for row in children]
+    return found
 
 
 def role(rows, name):
@@ -185,6 +204,53 @@ class Run:
         return report
 
 
+OWNER = 'python3 -c ' + shlex.quote('import os; print("OWNER" + "-" + ("FG" if os.tcgetpgrp(0) == os.getpgrp() else "BG"))')
+
+
+def failed_launch(run, report, term, shell, fd, line):
+    """The launch hands the terminal to a child whose exec then fails (git-stunts/locks#266).
+
+    The wrapper runs inside `bash -c`, a caller without job control, so nothing but the wrapper can give the terminal
+    back: a job-control shell would take it back itself when its job ends. The same `bash -c` then reports whether its
+    group owns the terminal. Under the preview layout, the test hooks' launch gate holds the launching child after the
+    handoff, so a snapshot shows that child leading the foreground group before its exec fails.
+    """
+    line = line.split(' -- ', 1)[0] + f' -- {run.base}/no-such-command'
+    gated = LAYOUT['roles'] == ('command', 'wrapper')
+    if gated:
+        gate = run.base / 'launch'
+        os.mkfifo(gate)
+        os.mkfifo(run.base / 'launch.ready')
+        writer = os.open(gate, os.O_RDWR)  # never blocks; the wrapper's open of the gate for reading then succeeds
+        GATES.append(writer)
+        line = f'GIT_LOCKS_TEST_HOOKS=1 GIT_LOCKS_PAUSE_IN_LAUNCH={gate} {line}'
+    term.send('bash --norc --noprofile -c ' + shlex.quote(f'{line}; echo RC-$?; {OWNER}') + '\n')
+    if gated:
+        ready = os.open(run.base / 'launch.ready', os.O_RDONLY)  # waits for the wrapper's open for writing
+        GATES.append(ready)
+        announced = b''
+        while not announced.endswith(b'\n'):
+            chunk = os.read(ready, 64)
+            if not chunk:
+                raise AssertionError('the launch gate never closed')
+            announced += chunk
+        rows = descendants(shell)
+        holder = foreground(fd)
+        leader = next((row for row in rows if row['pid'] == holder), None)
+        parent = next((row for row in rows if leader and row['pid'] == leader['ppid']), None)
+        report['snapshots'].append({'moment': 'launch gate closed', 'terminal_foreground': holder, 'shell': shell,
+                                    'processes': rows})
+        report['launching_child_held_terminal'] = bool(
+            leader and parent and leader['pgid'] == holder and parent['pgid'] != holder and ' with ' in parent['args'])
+        os.write(writer, b'g')
+    report['exit_status'] = int(term.expect(rb'RC-(\d+)').group(1))
+    report['caller_owns_terminal_after'] = term.expect(rb'OWNER-(FG|BG)').group(1) == b'FG'
+    term.expect(PROMPT)
+    term.send('echo OWN-$((6*7))\n')
+    term.expect(rb'OWN-42')
+    report['shell_owns_terminal_after'] = foreground(fd) == shell
+
+
 def interactive(run, condition):
     """An interactive job-control Bash on its own pty."""
     pid, fd = pty.fork()
@@ -211,16 +277,7 @@ def interactive(run, condition):
         if condition == 'background then fg':
             line += ' &'
         if condition == 'failed launch':
-            # The launch hands the terminal to a child whose exec then fails (git-stunts/locks#266).
-            line = line.split(' -- ', 1)[0] + f' -- {run.base}/no-such-command'
-            term.send(line + '\n')
-            term.expect(PROMPT)
-            term.send('echo RC-$?\n')
-            report['exit_status'] = int(term.expect(rb'RC-(\d+)').group(1))
-            term.expect(PROMPT)
-            term.send('echo OWN-$((6*7))\n')
-            term.expect(rb'OWN-42')
-            report['shell_owns_terminal_after'] = foreground(fd) == pid
+            failed_launch(run, report, term, pid, fd, line)
             term.send('exit\n')
             term.drain()
             os.waitpid(pid, 0)
@@ -342,7 +399,8 @@ CONDITIONS = {
     'job-control script exporting SHELLOPTS': job_control_script,
 }
 SUMMARY = ('exit_status', 'command_status', 'warning_lines', 'descendant_survived', 'reservation_released',
-           'signals_seen_by_command', 'shell_owns_terminal_after', 'command_read_terminal', 'error')
+           'signals_seen_by_command', 'shell_owns_terminal_after', 'command_read_terminal', 'launching_child_held_terminal',
+           'caller_owns_terminal_after', 'error')
 
 
 def scrub(value, replacements):
