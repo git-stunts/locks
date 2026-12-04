@@ -28,7 +28,7 @@ recover_args() { # the arguments of recover; runs before the store is resolved, 
     case "$1" in
       --offline) RECOVER_OFFLINE=1 ;;
       --backup)
-        (($# > 1)) && [[ -n "$2" ]] || fail 'recover: --backup needs a directory' 2
+        if (($# < 2)) || [[ -z "$2" ]]; then fail 'recover: --backup needs a directory' 2; fi
         ((seen_backup == 0)) || fail 'recover: --backup given twice' 2
         seen_backup=1
         RECOVER_BACKUP="$2"
