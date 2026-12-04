@@ -14,8 +14,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use git_locks_core::{
-    Backend, Backoff, Clock, Edit, GitCli, Publication, Random, RetryPolicy, STATE_REF, SplitMix64,
-    Store,
+    Backend, Backoff, Clock, Edit, GIT_BUDGET, GitCli, Publication, Random, RetryPolicy, STATE_REF,
+    SplitMix64, Store, WriteError,
 };
 
 const FORMATS: [&str; 2] = ["sha1", "sha256"];
@@ -321,17 +321,23 @@ struct Stub {
 
 impl Stub {
     fn new(base: &Path, stall: bool) -> Self {
+        Self::stalling_in(base, stall.then_some("update-ref"))
+    }
+
+    /// A stub that blocks forever in the subcommand `stall`, if any, after
+    /// recording its process ID.
+    fn stalling_in(base: &Path, stall: Option<&str>) -> Self {
         let dir = base.join("stub");
         fs::create_dir(&dir).expect("stub dir");
         let log = base.join("git.log");
         let marker = base.join("stalled");
         let fifo = base.join("never");
         let real = real_git();
-        let stall_lines = if stall {
+        let stall_lines = if let Some(sub) = stall {
             let made = Command::new("mkfifo").arg(&fifo).status().expect("mkfifo");
             assert!(made.success(), "mkfifo");
             format!(
-                "  echo $$ > '{marker}.tmp' && mv '{marker}.tmp' '{marker}'\n  read never < '{fifo}'\n",
+                "if [ \"$sub\" = '{sub}' ]; then\n  echo $$ > '{marker}.tmp' && mv '{marker}.tmp' '{marker}'\n  read never < '{fifo}'\nfi\n",
                 marker = marker.display(),
                 fifo = fifo.display()
             )
@@ -350,7 +356,9 @@ if [ "$sub" = update-ref ]; then
   input=$(cat)
   printf '%s\n--\n' "$input" >> '{log}.stdin'
   env > '{log}.env'
-{stall_lines}  printf '%s\n' "$input" | '{real}' "$@"
+fi
+{stall_lines}if [ "$sub" = update-ref ]; then
+  printf '%s\n' "$input" | '{real}' "$@"
   exit $?
 fi
 exec '{real}' "$@"
@@ -960,6 +968,89 @@ fn a_stalled_update_ref_is_killed_at_the_deadline_and_is_uncertain() {
         assert!(!alive(pid.trim()), "{format}: the stalled git survived");
         assert_eq!(fixture.root(), Some(root), "{format}");
         assert!(fixture.private_indexes().is_empty(), "{format}");
+    }
+}
+
+/// The reference's words for a publication killed at its budget
+/// (`publish_within_budget`, `lib/060-the-transition-plan.sh`).
+const BUDGET_DETAIL: &str = "could not publish the state root: the Git call exceeded its 10-second budget and was terminated; whether it published is unknown";
+
+#[test]
+fn a_stalled_update_ref_is_killed_at_the_earlier_of_its_budget_and_the_deadline() {
+    let deadline_detail =
+        "git update-ref was killed at the deadline; the state root may have been published";
+    // (caller's deadline after the start, what ends the call, its words)
+    let cases: [(Option<u64>, u64, &str); 4] = [
+        (None, 10, BUDGET_DETAIL),
+        (Some(20), 10, BUDGET_DETAIL),
+        (Some(5), 5, deadline_detail),
+        // A tie is the caller's deadline.
+        (Some(10), 10, deadline_detail),
+    ];
+    for format in FORMATS {
+        for (deadline, ended, detail) in cases {
+            let fixture = Fixture::new(format);
+            let a = fixture.blob(b"a\n");
+            let root = published(
+                fixture.backend().publish(None, &[put("jobs/a", &a)], None),
+                format,
+            );
+            let stub = Stub::new(fixture.base(), true);
+            let mut clock = FakeClock::new();
+            clock.gate = Some(stub.marker.clone());
+            let clock = Arc::new(clock);
+            let start = clock.now();
+            let backend = fixture
+                .stubbed(&stub, clock.clone())
+                .with_budget(GIT_BUDGET);
+            let b = fixture.blob(b"b\n");
+            let publication = backend.publish(
+                Some(&root),
+                &[put("jobs/b", &b)],
+                deadline.map(|seconds| start + Duration::from_secs(seconds)),
+            );
+            assert_eq!(
+                publication,
+                Publication::Uncertain(detail.into()),
+                "{format} {deadline:?}"
+            );
+            assert_eq!(
+                clock.now(),
+                start + Duration::from_secs(ended),
+                "{format} {deadline:?}"
+            );
+            let pid = fs::read_to_string(&stub.marker).expect("stub pid");
+            assert!(!alive(pid.trim()), "{format}: the stalled git survived");
+            assert_eq!(fixture.root(), Some(root), "{format} {deadline:?}");
+            assert!(fixture.private_indexes().is_empty(), "{format}");
+        }
+    }
+}
+
+#[test]
+fn a_stalled_object_write_is_killed_at_its_budget_and_publishes_nothing() {
+    for format in FORMATS {
+        let fixture = Fixture::new(format);
+        let stub = Stub::stalling_in(fixture.base(), Some("hash-object"));
+        let mut clock = FakeClock::new();
+        clock.gate = Some(stub.marker.clone());
+        let clock = Arc::new(clock);
+        let start = clock.now();
+        let backend = fixture
+            .stubbed(&stub, clock.clone())
+            .with_budget(GIT_BUDGET);
+        assert_eq!(
+            backend.write_blob(b"record\n", None),
+            Err(WriteError(
+                "git hash-object: the Git call exceeded its 10-second budget and was terminated"
+                    .into()
+            )),
+            "{format}"
+        );
+        assert_eq!(clock.now(), start + GIT_BUDGET, "{format}");
+        let pid = fs::read_to_string(&stub.marker).expect("stub pid");
+        assert!(!alive(pid.trim()), "{format}: the stalled git survived");
+        assert_eq!(fixture.root(), None, "{format}");
     }
 }
 

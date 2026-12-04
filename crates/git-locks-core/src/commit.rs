@@ -155,6 +155,17 @@ pub trait Planner {
 
     /// Called at each [`Gate`]; does nothing unless the writer pauses there.
     fn gate(&mut self, _gate: Gate) {}
+
+    /// Called before each replan after a lost root comparison, once the
+    /// retry pause has ended; an error ends the commit with it. A waiting
+    /// admission's deadline stops replans here ([`crate::Deadlined`]).
+    ///
+    /// # Errors
+    ///
+    /// The writer's error when no further attempt may start.
+    fn replan(&mut self) -> Result<(), Self::Error> {
+        Ok(())
+    }
 }
 
 /// Hashes through the source, once per distinct input, keeping the first
@@ -237,7 +248,8 @@ fn edits(plan: &Plan) -> Vec<Edit> {
 
 /// Read, check, plan, write and publish until the plan is published, the
 /// writer refuses, or an error ends it. A moved root pauses on `clock` under
-/// `policy` with jitter from `random`, then starts again from the read.
+/// `policy` with jitter from `random`, asks [`Planner::replan`], then starts
+/// again from the read.
 ///
 /// # Errors
 ///
@@ -294,5 +306,6 @@ pub fn commit<P: Planner>(
             Some(delay) => clock.sleep(delay),
             None => return Err(CommitError::Transaction(detail)),
         }
+        planner.replan().map_err(CommitError::Plan)?;
     }
 }

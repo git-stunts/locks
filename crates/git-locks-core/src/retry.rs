@@ -1,11 +1,13 @@
 //! Time and retry pacing for publication.
 //!
 //! The Bash reference sleeps a flat 10 ms after a lost publication and 20 ms
-//! between busy-lock attempts, which keeps contending publishers in lockstep.
-//! [`Backoff`] replaces both with jittered exponential backoff under a bound on
-//! attempts, on total elapsed time and on an optional caller deadline. Every
-//! duration is measured on a [`Clock`], so tests drive it with a fake clock
-//! instead of real elapsed time.
+//! between busy-lock attempts. [`Backoff`] paces both under a bound on
+//! attempts, on total elapsed time and on an optional caller deadline: the
+//! replan loop with jittered exponential backoff ([`RetryPolicy::REPLAN`]),
+//! which keeps contending publishers out of lockstep, and the busy-lock retry
+//! with the reference's flat pauses ([`RetryPolicy::LOCK_BUSY`]), which the
+//! reservation-lifecycle decision fixes. Every duration is measured on a
+//! [`Clock`], so tests drive it with a fake clock instead of real elapsed time.
 
 use std::collections::hash_map::RandomState;
 use std::hash::BuildHasher;
@@ -87,14 +89,14 @@ pub struct RetryPolicy {
 }
 
 impl RetryPolicy {
-    /// The busy ref lock retry of one publication candidate: six attempts, as
-    /// in the Bash `transact`, with jittered pauses of 10 to 40 ms in place of
-    /// its flat 20 ms, and no pause ending more than one second after the first
-    /// attempt.
+    /// The busy ref lock retry of one publication candidate: six attempts
+    /// with five flat 20 ms pauses, as the Bash `transact` makes them and the
+    /// reservation-lifecycle decision (git-stunts/locks#138) requires, and no
+    /// pause ending more than one second after the first attempt.
     pub const LOCK_BUSY: Self = Self {
         attempts: 6,
-        min: Duration::from_millis(10),
-        max: Duration::from_millis(40),
+        min: Duration::from_millis(20),
+        max: Duration::from_millis(20),
         total: Duration::from_secs(1),
     };
 
@@ -254,6 +256,24 @@ mod tests {
         assert_eq!(replay, delays);
         let mut other = Backoff::new(POLICY, SplitMix64::new(8), start);
         assert_ne!(other.next_delay(start, None), Some(delays[0]));
+    }
+
+    /// A busy ref lock is retried six times in all with five flat 20 ms
+    /// pauses, as `transact` does and the reservation-lifecycle decision
+    /// (git-stunts/locks#138) requires.
+    #[test]
+    fn a_busy_lock_pauses_five_times_for_exactly_twenty_milliseconds() {
+        let start = Instant::now();
+        for seed in [0, 1, u64::MAX] {
+            let mut backoff = Backoff::new(RetryPolicy::LOCK_BUSY, SplitMix64::new(seed), start);
+            let mut now = start;
+            let mut delays = Vec::new();
+            while let Some(delay) = backoff.next_delay(now, None) {
+                now += delay;
+                delays.push(delay);
+            }
+            assert_eq!(delays, [Duration::from_millis(20); 5], "seed {seed}");
+        }
     }
 
     #[test]

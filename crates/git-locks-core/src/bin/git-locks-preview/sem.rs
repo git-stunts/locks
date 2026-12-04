@@ -10,19 +10,25 @@
 //! checks and publish nothing. A capacity, `exists`, `live` or `missing`
 //! refusal is one line on stderr, exit 1; a release with no slot, or whose
 //! guard does not match the slot, is a `nothing` line on stdout, exit 0.
-//! `sem acquire --wait` with a positive wait is refused before the store is
-//! selected (git-stunts/locks#14 owns waiting).
+//! `sem acquire` reads the root once before admission, as `main` does, then
+//! runs its passes through the crate's one acquire-and-wait loop
+//! ([`acquire_and_wait`], git-stunts/locks#14) under the `--wait` deadline,
+//! with the 10-second budget on every Git call the backend makes to publish.
+//! The snapshot read and the planner's hashing of new record bytes are not
+//! yet bounded, as in the reference.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use git_locks_core::{
-    CommitError, Committed, Gate, GitCli, Pass, Planner, Random, RetryPolicy, SemAcquire, SemClaim,
-    SemCreate, SemDecision, SemPlanError, SemPlanned, SemRefusal, SemRelease, SemView, SlotGrant,
-    SplitMix64, State, Store, SystemClock, commit, plan_sem_acquire, plan_sem_create,
+    ClockFault, CommitError, Committed, Deadlined, GIT_BUDGET, Gate, GitCli, Pass, PassEnd,
+    Planner, Random, RetryPolicy, SemAcquire, SemClaim, SemCreate, SemDecision, SemPlanError,
+    SemPlanned, SemRefusal, SemRelease, SemView, SlotGrant, SplitMix64, State, Stopped, Store,
+    SystemClock, Waited, acquire_and_wait, commit, plan_sem_acquire, plan_sem_create,
     plan_sem_delete, plan_sem_release, remaining, view_sem,
 };
 
-use crate::claim::{new_acquisition, test_gate};
+use crate::claim::{Traced, new_acquisition, test_gate};
 use crate::decision::{Decision, Reason, Stream};
 use crate::environment::{self, Environment};
 use crate::grammar::{INTEGER_MAX, past_range};
@@ -32,15 +38,19 @@ use crate::text::json_string;
 /// Run `request` against `store`.
 pub(crate) fn run(request: &Semaphore, environment: &Environment, store: PathBuf) -> Decision {
     let store = Store::with_environment(store, environment.variables().iter().cloned());
-    let backend = GitCli::new(&store);
+    let source = Traced::new(&store, environment);
     let mut writer = Writer {
         request,
         environment,
         random: SplitMix64::from_entropy(),
     };
+    if let Semaphore::Acquire { wait, .. } = request {
+        return acquire(&store, &source, &mut writer, *wait);
+    }
+    let backend = GitCli::new(&store);
     let seed = writer.random.next_u64();
     let outcome = commit(
-        &store,
+        &source,
         &backend,
         &SystemClock,
         RetryPolicy::REPLAN,
@@ -49,10 +59,17 @@ pub(crate) fn run(request: &Semaphore, environment: &Environment, store: PathBuf
     );
     match outcome {
         Ok(Committed::Published { value, .. } | Committed::Refused(value)) => value,
-        Err(CommitError::Read(error)) => Decision::error(Reason::StoreRead, &error.to_string()),
-        Err(CommitError::Write(detail)) => Decision::error(Reason::StoreWrite, &detail),
-        Err(CommitError::Plan(decision)) => decision,
-        Err(CommitError::Transaction(detail)) => Decision {
+        Err(error) => failure(error),
+    }
+}
+
+/// The decision a commit error prints.
+fn failure(error: CommitError<Decision>) -> Decision {
+    match error {
+        CommitError::Read(error) => Decision::error(Reason::StoreRead, &error.to_string()),
+        CommitError::Write(detail) => Decision::error(Reason::StoreWrite, &detail),
+        CommitError::Plan(decision) => decision,
+        CommitError::Transaction(detail) => Decision {
             lines: vec![(
                 Stream::Stderr,
                 format!(
@@ -62,6 +79,107 @@ pub(crate) fn run(request: &Semaphore, environment: &Environment, store: PathBuf
             )],
             exit: 1,
         },
+    }
+}
+
+/// `sem acquire [--wait N]`: one read before admission, as `main` takes
+/// one for every command but `with`, then the passes of the crate's one
+/// acquire-and-wait loop, `acquire_and_wait`, as the reference's
+/// `sem_acquire_with_wait` does. Every Git call the backend makes to
+/// publish has the 10-second budget; a slot committed by a publication
+/// killed at its budget stays until its TTL, as in the reference.
+fn acquire(store: &Store, source: &Traced<'_>, writer: &mut Writer<'_>, wait: u64) -> Decision {
+    let environment = writer.environment;
+    let monotonic = environment::monotonic(environment);
+    let backend = GitCli::new(store)
+        .with_clock(Arc::clone(&monotonic))
+        .with_budget(GIT_BUDGET);
+    let mut read = ReadOnce(writer);
+    let seed = read.0.random.next_u64();
+    if let Err(error) = commit(
+        source,
+        &backend,
+        &*monotonic,
+        RetryPolicy::REPLAN,
+        SplitMix64::new(seed),
+        &mut read,
+    ) {
+        return failure(error);
+    }
+    let mut clock = environment::wait_clock(environment);
+    let waited = acquire_and_wait(wait, &mut *clock, &*monotonic, |deadline| {
+        let seed = writer.random.next_u64();
+        let mut gated = Deadlined::new(&mut *writer, deadline);
+        let outcome = commit(
+            source,
+            &backend,
+            &*monotonic,
+            RetryPolicy::REPLAN,
+            SplitMix64::new(seed),
+            &mut gated,
+        );
+        match outcome {
+            Ok(Committed::Published { value, .. }) => PassEnd::Admitted(value),
+            Ok(Committed::Refused(value)) => PassEnd::Refused(value),
+            Err(CommitError::Transaction(detail)) => {
+                PassEnd::Refused(failure(CommitError::Transaction(detail)))
+            }
+            // Unreachable: only a pass after the first is stopped, and the
+            // wait loop then reports the refusal of the pass before it.
+            Err(CommitError::Plan(Stopped::Deadline)) => PassEnd::Failed(Decision::error(
+                Reason::Failed,
+                "the admission deadline stopped a replan",
+            )),
+            Err(CommitError::Plan(Stopped::Writer(decision))) => PassEnd::Failed(decision),
+            Err(CommitError::Read(error)) => PassEnd::Failed(failure(CommitError::Read(error))),
+            Err(CommitError::Write(detail)) => PassEnd::Failed(failure(CommitError::Write(detail))),
+        }
+    });
+    match waited {
+        Waited::Admitted(decision) | Waited::Refused(decision) | Waited::Failed(decision) => {
+            decision
+        }
+        Waited::Clock(ClockFault::Backwards) => {
+            let which = if environment.get("GIT_LOCKS_CLOCK").is_some() {
+                "test"
+            } else {
+                "system"
+            };
+            Decision::error(
+                Reason::Clock,
+                &format!("{which} clock moved backwards while waiting"),
+            )
+        }
+        Waited::Clock(ClockFault::Unreadable(detail)) => Decision::error(Reason::Clock, &detail),
+        Waited::Clock(ClockFault::Range(at)) => {
+            Decision::error(Reason::Usage, &past_range("--wait", "deadline", at))
+        }
+    }
+}
+
+/// The read `main` takes before a command starts: one root, its checks and
+/// the read gate, deciding nothing.
+struct ReadOnce<'w, 'r>(&'w mut Writer<'r>);
+
+impl Planner for ReadOnce<'_, '_> {
+    type Value = ();
+    type Error = Decision;
+
+    fn now(&mut self) -> Result<u64, Decision> {
+        self.0.now()
+    }
+
+    fn plan(
+        &mut self,
+        _state: &State,
+        _now: u64,
+        _hash: &dyn Fn(&[u8]) -> String,
+    ) -> Result<Pass<()>, Decision> {
+        Ok(Pass::Refused(()))
+    }
+
+    fn gate(&mut self, gate: Gate) {
+        self.0.gate(gate);
     }
 }
 
