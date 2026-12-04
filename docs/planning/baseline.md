@@ -51,7 +51,7 @@ Before publishing workflow changes, verify active publication authorization and 
 
 Phase: `before-action`. Blocked action: Run the privileged Linux bootstrap experiment.
 
-Provide an explicitly authorized disposable Linux environment with the required kernel features, resource limits, and at least 50 GiB free. Mocked calls do not satisfy this gate.
+Provide an explicitly authorized disposable GitHub-hosted Linux runner (the provider refuses any other host) with the required kernel features, resource limits, and at least 69.2 GiB free: the 19 GiB quota image, the 64 MiB control reserve and the 128 MiB log budget above the 50 GiB working floor. Running it there needs a workflow job, which falls under `workflow_permission`. Mocked calls do not satisfy this gate.
 
 ### repository_policy_approval
 

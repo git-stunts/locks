@@ -41,10 +41,17 @@ MEMORY_BYTES = 4 * 1024**3
 LOG_BYTES = 128 * 1024**2
 FREE_BYTES = 50 * 1024**3
 DEADLINE_SECONDS = 1800
+CONTROL_BYTES = 64 * 1024**2
+# The sparse quota image, control files and logs fill the same backing
+# filesystem the 50 GiB floor guards, so the run needs all of them up front.
+REQUIRED_FREE_BYTES = FREE_BYTES + BUILD_BYTES + CONTROL_BYTES + LOG_BYTES
+EXPORTED = ('bootstrap.json', 'bootstrap-daemon.log', 'bootstrap-command.log', 'bootstrap-launch.json')
 TOOLS = ('systemd-run', 'systemctl', 'docker', 'dockerd', 'mkfs.ext4', 'mount', 'umount')
 # Directories on the quota filesystem that the unprivileged command owns.
-# Cargo's dependency cache and target directory live here so a Rust build
-# (git-stunts/locks#134) is charged to the same build budget.
+# CARGO_HOME and CARGO_TARGET_DIR point here for host-side commands only;
+# they are not forwarded into image build steps or the test worker. Cargo
+# writes inside a build step land in image layers on the quota data root;
+# Cargo writes in the worker land in its bounded tmpfs mounts.
 USER_DIRECTORIES = ('client', 'tmp', 'home', 'cache', 'cargo', 'cargo-target')
 # The budgets the acceptance names; the receipt records them beside the peaks.
 LIMITS = {'build_bytes': 20 * 1024**3, 'runtime_bytes': 4 * 1024**3, 'log_bytes': LOG_BYTES,
@@ -178,8 +185,9 @@ def preflight():
         if not shutil.which(tool):
             raise MissingFeature('missing bootstrap tool: ' + tool)
     free = min(shutil.disk_usage(ROOT).free, shutil.disk_usage(CONTROL.parent).free)
-    if free < FREE_BYTES:
-        raise MissingFeature('less than 50 GiB backing free space; refusing before work')
+    if free < REQUIRED_FREE_BYTES:
+        raise MissingFeature('not enough backing free space: the run needs 69.2 GiB so the 19 GiB quota '
+                             'image, control reserve and logs fit above the 50 GiB floor; refusing before work')
     if CONTROL.exists() or (UNIT_DIRECTORY / SLICE).exists() or CGROUP.exists():
         raise MissingFeature('prior bootstrap resources exist; inspect their owner before reuse or cleanup')
     receipt = ROOT / '.test-results/bootstrap.json'
@@ -192,6 +200,9 @@ def preflight():
             raise MissingFeature('previous bootstrap cleanup failed (' + str(status) + '); '
                                  'recover its retained mounted data and archive the receipt first')
         raise MissingFeature('an earlier bootstrap receipt would be overwritten; archive it first')
+    for name in EXPORTED[1:]:
+        if os.path.lexists(ROOT / '.test-results' / name):
+            raise MissingFeature('earlier bootstrap evidence would be overwritten: ' + name + '; archive it first')
     return {'owner': owner, 'free_bytes': free}
 
 
@@ -515,7 +526,7 @@ class Provider:
                         control_bytes += max(path.stat().st_size, path.stat().st_blocks * 512)
                 except FileNotFoundError:
                     continue  # The entry was removed after directory discovery.
-        if control_bytes > 64 * 1024**2:
+        if control_bytes > CONTROL_BYTES:
             raise GuardStop('quota-breach', 'bootstrap control/output reserve exhausted')
         if self.slice_owned:
             try:
@@ -614,7 +625,7 @@ class Provider:
             'control': str(CONTROL), 'filesystem_image': str(CONTROL / 'storage.ext4'),
             'quota_mount': str(DATA), 'daemon_config': daemon_config(),
             'slice': str(CGROUP), 'memory_bytes': MEMORY_BYTES, 'cpus': 2,
-            'build_filesystem_bytes': BUILD_BYTES, 'control_bytes_limit': 64 * 1024**2,
+            'build_filesystem_bytes': BUILD_BYTES, 'control_bytes_limit': CONTROL_BYTES,
             'runtime_bytes_limit': 4 * 1024**3, 'logs_bytes_limit': LOG_BYTES,
             'timeout_seconds': DEADLINE_SECONDS, 'backing_free_bytes': self.minimum_free,
             'cancellation': 'independent pipe watchdog, then cgroup.kill for all owned descendants',
