@@ -316,7 +316,7 @@ fn cascaded(jobs: &[String]) -> String {
 }
 
 /// The `released` or `nothing` line `cmd_release` prints.
-fn release_line(decision: &ReleaseDecision) -> String {
+pub(crate) fn release_line(decision: &ReleaseDecision) -> String {
     match decision {
         ReleaseDecision::Released {
             job,

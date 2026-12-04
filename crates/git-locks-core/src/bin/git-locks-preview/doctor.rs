@@ -206,7 +206,8 @@ enum Access {
 
 /// Whether the caller has `kind` access to each of `paths`, decided with the
 /// effective user and group IDs as Bash's `-w` and `-x` tests decide it. The
-/// crate forbids unsafe code, so the shell's `test` answers, for every path
+/// crate allows unsafe code only in the `with` supervisor's Unix boundary
+/// (`unix.rs`), so the shell's `test` answers, for every path
 /// in one process; an empty list runs nothing.
 fn access(kind: Access, paths: &[&Path]) -> Result<Vec<bool>, Decision> {
     if paths.is_empty() {
