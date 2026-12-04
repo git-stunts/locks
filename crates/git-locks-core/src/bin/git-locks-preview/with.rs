@@ -18,8 +18,10 @@
 //! stdin, stdout and stderr. The exit statuses are those of
 //! `docs/wrapper-lifetime.md`.
 
+use std::ffi::OsStr;
 use std::io::{self, Write as _};
 use std::os::unix::ffi::OsStrExt as _;
+use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::Arc;
@@ -340,15 +342,20 @@ fn launch(
         say(&life.failed_line("launch"));
         return 125;
     };
-    let spawned = Group::spawn(Command::new(program).args(arguments)).or_else(|error| {
-        // As `execvp` and a shell do, a file the kernel cannot execute
-        // because it has no `#!` line runs as a `sh` script.
-        if error.raw_os_error() == Some(libc::ENOEXEC) {
-            Group::spawn(Command::new("/bin/sh").arg(program).args(arguments))
-        } else {
-            Err(error)
-        }
-    });
+    // A bare name is resolved through PATH here, as a shell resolves it, so
+    // the `sh` fallback and the 127/126 decision see the file PATH named.
+    let resolved = on_path(program);
+    let target = resolved.as_deref().unwrap_or_else(|| Path::new(program));
+    let spawned =
+        Group::spawn(Command::new(target).arg0(program).args(arguments)).or_else(|error| {
+            // As `execvp` and a shell do, a file the kernel cannot execute
+            // because it has no `#!` line runs as a `sh` script.
+            if error.raw_os_error() == Some(libc::ENOEXEC) {
+                Group::spawn(Command::new("/bin/sh").arg(target).args(arguments))
+            } else {
+                Err(error)
+            }
+        });
     let (child, group) = match spawned {
         Ok(spawned) => spawned,
         Err(error) => {
@@ -357,7 +364,8 @@ fn launch(
             // executable) as the command's status. A failure to create the
             // process at all is a launch failure.
             let shown = program.to_string_lossy();
-            let found = program.as_bytes().contains(&b'/') && Path::new(program).exists();
+            let found = resolved.is_some()
+                || (program.as_bytes().contains(&b'/') && Path::new(program).exists());
             let status = match error.raw_os_error() {
                 Some(libc::EAGAIN | libc::ENOMEM) | None => {
                     say(&format!("git-locks: {shown}: {error}"));
@@ -408,6 +416,29 @@ struct Launched<'c> {
     child: Child,
     group: Group,
     channel: &'c SignalChannel,
+}
+
+/// The first executable file named `program` in a `PATH` directory, as a
+/// shell's command search finds it (an empty entry is the working
+/// directory); `None` for a name with a `/`, which is used as given, or for
+/// a name no directory holds.
+fn on_path(program: &OsStr) -> Option<PathBuf> {
+    use std::os::unix::fs::PermissionsExt as _;
+    if program.is_empty() || program.as_bytes().contains(&b'/') {
+        return None;
+    }
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path).find_map(|directory| {
+        let directory = if directory.as_os_str().is_empty() {
+            PathBuf::from(".")
+        } else {
+            directory
+        };
+        let candidate = directory.join(program);
+        std::fs::metadata(&candidate)
+            .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
+            .then_some(candidate)
+    })
 }
 
 /// A shell's status for an exit status: the code, or 128 plus the signal.
