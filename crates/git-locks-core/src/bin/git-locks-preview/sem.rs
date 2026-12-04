@@ -35,9 +35,9 @@ use crate::grammar::{INTEGER_MAX, past_range};
 use crate::parse::Semaphore;
 use crate::text::json_string;
 
-/// Run `request` against `store`.
+/// Run `request` against `store`, which store selection has validated.
 pub(crate) fn run(request: &Semaphore, environment: &Environment, store: PathBuf) -> Decision {
-    let store = Store::with_environment(store, environment.variables().iter().cloned());
+    let store = Store::with_environment(store, environment.variables().iter().cloned()).selected();
     let source = Traced::new(&store, environment);
     let mut writer = Writer {
         request,

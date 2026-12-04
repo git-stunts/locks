@@ -45,9 +45,9 @@ pub(crate) enum Inspect<'r> {
     Ttl(&'r str),
 }
 
-/// Run `request` against `store`.
+/// Run `request` against `store`, which store selection has validated.
 pub(crate) fn run(request: Inspect<'_>, environment: &Environment, store: PathBuf) -> Decision {
-    let store = Store::with_environment(store, environment.variables().iter().cloned());
+    let store = Store::with_environment(store, environment.variables().iter().cloned()).selected();
     let source = Traced::new(&store, environment);
     let backend = GitCli::new(&store);
     let mut reader = Reader {
