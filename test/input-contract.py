@@ -4,7 +4,8 @@
 Each fixture in test/input-contract.json states the contract's outcome. Where the Bash reference departs,
 the fixture names the deliberate-difference rows that permit each departing key, and this test checks the
 merged outcome instead. A departure with no register row fails, and so does a register row that no longer
-describes a departure. Time comes only from GIT_LOCKS_NOW; nothing here sleeps, polls or measures time.
+describes a departure. The lease clock comes from GIT_LOCKS_NOW; no fixture waits (every --wait is 0 or refused
+before admission), and nothing here sleeps, polls or measures time.
 """
 from pathlib import Path
 import subprocess

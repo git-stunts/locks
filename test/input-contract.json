@@ -5,7 +5,8 @@
     "D2": ["store"],
     "D3": ["names"],
     "D4": ["kind", "stdout_lines"],
-    "D5": ["kind"]
+    "D5": ["kind"],
+    "D6": ["kind", "fields"]
   },
   "fixtures": [
     {"id": "F-no-command", "args": [], "contract": {"kind": "usage-object"}},
@@ -45,6 +46,10 @@
     {"id": "F-claim-ttl-overflow", "args": ["claim", "--job", "j", "--holder", "h", "--ttl", "9223372036854775808", "p"], "contract": {"kind": "usage-error", "names": "--ttl"}, "bash": {"differences": ["D2"], "store": "created"}},
     {"id": "F-claim-ttl-max-at-clock", "args": ["claim", "--job", "j", "--holder", "h", "--ttl", "9223372036853775807", "p"], "contract": {"kind": "ok", "fields": [{"event": "claimed", "expires": 9223372036854775807}]}},
     {"id": "F-claim-ttl-past-expiry-range", "args": ["claim", "--job", "j", "--holder", "h", "--ttl", "9223372036853775808", "p"], "contract": {"kind": "usage-error", "names": "--ttl"}, "bash": {"differences": ["D2"], "store": "created"}},
+    {"id": "F-claim-ttl-negative", "args": ["claim", "--job", "j", "--holder", "h", "--ttl", "-5", "p"], "contract": {"kind": "usage-error", "names": "--ttl"}, "bash": {"differences": ["D2"], "store": "created"}},
+    {"id": "F-claim-prefix-path", "args": ["claim", "--job", "j", "--holder", "h", "src/"], "contract": {"kind": "ok", "fields": [{"event": "claimed", "paths": ["src/"]}]}},
+    {"id": "F-claim-holder-dash", "args": ["claim", "--job", "j", "--holder", "-bot", "p"], "contract": {"kind": "ok", "fields": [{"event": "claimed", "holder": "-bot"}]}},
+    {"id": "F-claim-note-dash-h", "args": ["claim", "--job", "j", "--holder", "h", "--note", "-h", "p"], "contract": {"kind": "ok", "fields": [{"event": "claimed", "note": "-h"}]}, "bash": {"differences": ["D6"], "kind": "help", "fields": []}},
     {"id": "F-claim-ttl-leading-zero", "args": ["claim", "--job", "j", "--holder", "h", "--ttl", "010", "p"], "contract": {"kind": "ok", "fields": [{"event": "claimed", "expires": 1000010}]}},
 
     {"id": "F-job-dotdot", "setup": [["claim", "--job", "a..b", "--holder", "h", "p"]], "args": ["show", "--job", "a..b"], "contract": {"kind": "ok", "fields": [{"job": "a..b", "state": "live"}]}},
@@ -117,6 +122,10 @@
     {"id": "F-with-empty-command", "args": ["with", "--job", "j", "--holder", "h", "p", "--"], "contract": {"kind": "usage-error", "names": "<command>"}, "bash": {"differences": ["D1"], "kind": "usage-object"}},
     {"id": "F-with-no-resources", "args": ["with", "--job", "j", "--holder", "h", "--", "true"], "contract": {"kind": "usage-error", "names": "--sem"}, "bash": {"differences": ["D1"], "kind": "usage-object"}},
     {"id": "F-with-no-holder", "args": ["with", "--job", "j", "p", "--", "true"], "contract": {"kind": "usage-error", "names": "--holder"}, "bash": {"differences": ["D1"], "kind": "usage-object"}},
+    {"id": "F-with-path-dotdot", "args": ["with", "--job", "j", "--holder", "h", "../x", "--", "true"], "contract": {"kind": "usage-error", "names": ".."}, "bash": {"differences": ["D2"], "store": "created"}},
+    {"id": "F-with-path-absolute", "args": ["with", "--job", "j", "--holder", "h", "/x", "--", "true"], "contract": {"kind": "usage-error", "names": "/x"}, "bash": {"differences": ["D2"], "store": "created"}},
+    {"id": "F-with-wait-past-range", "args": ["with", "--job", "j", "--holder", "h", "--wait", "9223372036854775807", "p", "--", "true"], "contract": {"kind": "usage-error", "names": "--wait"}, "bash": {"differences": ["D2"], "store": "created"}},
+    {"id": "F-with-ttl-past-expiry-range", "args": ["with", "--job", "j", "--holder", "h", "--ttl", "9223372036853775808", "p", "--", "true"], "contract": {"kind": "usage-error", "names": "--ttl"}, "bash": {"differences": ["D2"], "store": "created"}},
     {"id": "F-with-wait-text", "args": ["with", "--job", "j", "--holder", "h", "--wait", "abc", "p", "--", "true"], "contract": {"kind": "usage-error", "names": "--wait"}},
 
     {"id": "F-sem-count-weighted", "setup": [["sem", "create", "pool", "--capacity", "2"]], "args": ["with", "--job", "w", "--holder", "h", "--sem", "pool*2", "--", "true"], "contract": {"kind": "ok", "fields": [{"event": "acquired", "semaphore": "pool", "count": 2}]}},
