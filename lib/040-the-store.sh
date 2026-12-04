@@ -3,6 +3,9 @@
 STORE=''
 STORE_INDEX='' # only state_tree may select the private index used by store Git
 
+# --existing-store pins Git operations to the inherited cwd.
+STORE_EXPECTED=''
+
 store_git() ( # isolate store plumbing; subject discovery and wrapped commands keep the caller's environment
   local name
   for name in "${!GIT_@}"; do
@@ -146,6 +149,22 @@ store_missing() {
   json_str _j1 "${STORE}"
   printf '{"event":"store-missing","store":%s}\n' "${_j1}" >&2
   exit 1
+}
+
+bind_existing_store() {
+  local expected="$1"
+  [[ "${expected}" == /* && "${expected}" != *$'\n'* ]] || fail '--existing-store requires an absolute path on one line' 2
+  valid_utf8 "${expected}" || fail '--existing-store requires a UTF-8 path' 2
+  STORE_EXPECTED="${expected}"
+  bound_store_current
+  [[ ! -e ./commondir && ! -L ./commondir ]] || store_error '--existing-store requires a standalone bare repository'
+  STORE=.
+  validate_store ''
+}
+
+bound_store_current() {
+  [[ -z "${STORE_EXPECTED}" || "${STORE_EXPECTED}" -ef . ]] \
+    || store_error 'the existing store directory changed or differs from the working directory'
 }
 
 validate_store() { # common Git dir, or empty outside a repository

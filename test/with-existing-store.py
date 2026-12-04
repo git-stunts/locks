@@ -24,11 +24,11 @@ def refs(store):
     return git(store, 'for-each-ref', '--format=%(refname) %(objectname)')
 
 
-def wrap(store, env, *command):
+def wrap(store, env, *command, cwd=None):
     return subprocess.run(
         [CLI, 'with', '--existing-store', store, '--job', 'bound', '--holder', 'fixture',
          '--sem', 'gpu*2', 'artifact', '--', *command],
-        cwd=store, env=env, text=True, capture_output=True,
+        cwd=cwd or store, env=env, text=True, capture_output=True,
     )
 
 
@@ -49,6 +49,17 @@ def successful_wrapper(base):
     assert result.stdout == 'wrapped\n', result
     events = [json.loads(line)['event'] for line in result.stderr.splitlines()]
     assert events == ['acquired', 'claimed', 'released', 'released'], result
+
+
+def refused_path_never_initializes_a_store(base):
+    store, env = setup(base)
+    missing = base / 'missing.git'
+    before = refs(store)
+    wrong_cwd = wrap(store, env, sys.executable, '-c', 'print("unexpected launch")', cwd=base)
+    wrong_path = wrap(missing, env, sys.executable, '-c', 'print("unexpected launch")', cwd=store)
+    assert wrong_cwd.returncode == 2 and not wrong_cwd.stdout, wrong_cwd
+    assert wrong_path.returncode == 2 and not wrong_path.stdout, wrong_path
+    assert not missing.exists() and refs(store) == before
 
 
 def changed_before_publication(base, replace):
@@ -113,6 +124,7 @@ subprocess.run([sys.argv[3], 'init', '--bare', '-q', str(store)], cwd=store.pare
 def main():
     for name, case in (
         ('healthy', successful_wrapper),
+        ('refused-initial-path', refused_path_never_initializes_a_store),
         ('moved', lambda base: changed_before_publication(base, False)),
         ('replaced', lambda base: changed_before_publication(base, True)),
         ('changed-during-command', changed_during_wrapped_command),

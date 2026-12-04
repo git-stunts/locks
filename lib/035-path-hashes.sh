@@ -2,6 +2,11 @@
 
 hash_paths() { # path... -> PATH_HASH for every path, in one git process: each path becomes a file, hash-object hashes them all
   local dir p i=0 files=() todo=() out h rc
+  if [[ -n "${STORE_EXPECTED}" ]]; then
+    # A Git -C would redirect the bound relative --git-dir to the scratch directory.
+    for p in "$@"; do cache_path_hash "${p}"; done
+    return 0
+  fi
   local -A queued=()
   for p in "$@"; do
     [[ -n "${PATH_HASH[${p}]+x}" ]] && continue
