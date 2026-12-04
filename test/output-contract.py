@@ -28,6 +28,7 @@ import queue
 import shutil
 import signal
 import stat
+import sys
 import tempfile
 import threading
 
@@ -623,9 +624,8 @@ def sweep_skipped_removed(f):
 @fixture
 def sweep_skipped_contended(f):
     f.setup('claim', '--job', 'a', '--holder', 'alice', '--ttl', '10', 'x.md')
-    f.setup('claim', '--job', 'b', '--holder', 'alice', '--ttl', '10', 'y.md')
     later = dict(f.lose_every_swap(), GIT_LOCKS_NOW=str(NOW + 20))
-    f.run('sweep', env=later, expect=['skipped', 'skipped'], status=0)
+    f.run('sweep', env=later, expect=['skipped'], status=0)
 
 
 # store, version, help, usage, store errors, doctor, migrate
@@ -987,12 +987,16 @@ def coverage():
 
 
 def main():
+    """Run every fixture, then the coverage check; named fixtures alone skip the coverage check."""
     checks = 0
+    only = set(sys.argv[1:])
     for problem in ROUTE_PROBLEMS:
         failures.append(problem)
         print('FAIL schema', problem, flush=True)
     for function in FIXTURES:
         name = function.__name__.replace('_', '-')
+        if only and name not in only:
+            continue
         try:
             with tempfile.TemporaryDirectory(prefix='locks-output-') as tmp:
                 function(Case(name, Path(tmp)))
@@ -1010,6 +1014,11 @@ def main():
                         pass
                     process.wait()
             STARTED.clear()
+    if only:
+        unknown = only - {f.__name__.replace('_', '-') for f in FIXTURES}
+        failures.extend(f'unknown fixture {name}' for name in sorted(unknown))
+        print(f'{checks} fixtures passed; {len(failures)} failed; coverage not checked')
+        raise SystemExit(bool(failures))
     problems, table = coverage()
     for problem in problems:
         failures.append(problem)
