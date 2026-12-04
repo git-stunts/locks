@@ -5,7 +5,9 @@ STORE_SOURCE=''  # the selector that chose STORE: env, config or default
 STORE_SELF=false # true when STORE is the same text as the subject's common Git directory
 STORE_INDEX=''   # only state_tree may select the private index used by store Git
 
-store_git() ( # isolate store plumbing; subject discovery and wrapped commands keep the caller's environment
+store_git() (store_git_exec "$@") # isolate store plumbing; subject discovery and wrapped commands keep the caller's environment
+
+store_git_exec() { # replaces the calling subshell with store Git, so the subshell's PID is Git's
   local name
   for name in "${!GIT_@}"; do
     case "${name}" in GIT_LOCKS_*) ;; *) unset "${name}" ;; esac
@@ -14,7 +16,7 @@ store_git() ( # isolate store plumbing; subject discovery and wrapped commands k
   export GIT_NO_REPLACE_OBJECTS=1 GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL='' GIT_TERMINAL_PROMPT=0
   [[ -z "${STORE_INDEX}" ]] || export GIT_INDEX_FILE="${STORE_INDEX}"
   exec git "$@"
-)
+}
 
 outside_repository() { # accept only Git's ordinary absence, never a failed repository discovery
   [[ -z "${GIT_DIR+x}${GIT_COMMON_DIR+x}${GIT_WORK_TREE+x}" ]] || return 1

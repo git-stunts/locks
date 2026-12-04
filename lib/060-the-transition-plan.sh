@@ -41,6 +41,66 @@ plan_set() { # ref before after -> 0, or 1 with PLAN_CONFLICT set
 }
 
 TRANSACT_ERR=''
+GIT_BUDGET=10      # seconds one budgeted publication may run before it is terminated
+PUBLISH_SCRATCH='' # with and sem acquire name a scratch file here; then each publication runs within GIT_BUDGET
+
+publication_input_v() { # VAR next: the update-ref --stdin transaction that moves the root from STATE_OID to next
+  if [[ -n "${STATE_OID}" ]]; then
+    printf -v "$1" 'start\nupdate %s %s %s\nprepare\ncommit\n' "${STATE_REF}" "$2" "${STATE_OID}"
+  else
+    printf -v "$1" 'start\ncreate %s %s\nprepare\ncommit\n' "${STATE_REF}" "$2"
+  fi
+}
+
+publish_within_budget() { # input -> update-ref's status and TRANSACT_ERR; past GIT_BUDGET, terminate it and exit 2
+  local pid start=0 now=0 polls=0 try rc detail
+  # Elapsed time is whole seconds of the test clock under test hooks; otherwise it is counted in
+  # 10 ms polls, a relative interval that a wall-clock step cannot shorten (each poll takes at least 10 ms).
+  # Read the start before Git launches, so a test that advances the clock once Git is running
+  # cannot move the baseline past the budget's start.
+  if test_clock_enabled; then
+    clock_file_v start || start=''
+  fi
+  # The subshell becomes Git, so the PID below is Git's. An asynchronous command ignores INT;
+  # restore it so a group INT ends this publication as it ends a foreground one.
+  (
+    trap - INT QUIT
+    store_git_exec -c core.hooksPath=/dev/null -c core.fsmonitor=false --git-dir="${STORE}" \
+      -c core.filesRefLockTimeout=0 -c core.packedRefsTimeout=0 update-ref --no-deref --stdin
+  ) < <(printf '%s' "$1") >"${PUBLISH_SCRATCH}" 2>&1 &
+  pid=$!
+  while kill -0 "${pid}" 2>/dev/null; do
+    if ! test_clock_enabled; then
+      now=$((polls / 100))
+    else
+      now=''
+      [[ -z "${start}" ]] || clock_file_v now || now=''
+    fi
+    if [[ -n "${now}" ]] && ((now - start < GIT_BUDGET)); then
+      sleep 0.01
+      polls=$((polls + 1))
+      continue
+    fi
+    # Past the budget, or the test clock became unreadable: end the call. TERM lets Git remove its own ref lock.
+    kill -TERM "${pid}" 2>/dev/null
+    for ((try = 0; try < 100; try++)); do
+      kill -0 "${pid}" 2>/dev/null || break
+      sleep 0.01
+    done
+    kill -KILL "${pid}" 2>/dev/null
+    wait "${pid}" 2>/dev/null
+    : >"${PUBLISH_SCRATCH}.uncertain" # the call may have committed: with cleans up by its acquisition identity
+    detail="the Git call exceeded its ${GIT_BUDGET}-second budget and was terminated"
+    [[ -n "${now}" ]] || detail="the Git call was terminated because the test clock could not time its ${GIT_BUDGET}-second budget: ${CLOCK_PROBLEM}"
+    store_write_error "could not publish the state root: ${detail}; whether it published is unknown"
+  done
+  wait "${pid}"
+  rc=$?
+  TRANSACT_ERR=''
+  IFS= read -r -d '' TRANSACT_ERR <"${PUBLISH_SCRATCH}"
+  while [[ "${TRANSACT_ERR}" == *$'\n' ]]; do TRANSACT_ERR="${TRANSACT_ERR%$'\n'}"; done
+  return "${rc}"
+}
 
 publication_conflict() { # only Git's old-value mismatch can request a new plan
   if [[ -n "${STATE_OID}" ]]; then
@@ -55,26 +115,22 @@ publication_lock_busy() { # a files-backend ref lock may belong to an active pub
 }
 
 transact() { # success, stale snapshot (return 1), or operational error (exit 2)
-  local next rc lock_try
+  local next rc lock_try input
   next="$(state_tree 2>&1)" || store_write_error "could not build the successor state tree: ${next}"
   valid_oid "${next}" || store_write_error 'invalid successor state object id'
   test_gate "${GIT_LOCKS_PAUSE_BEFORE_COMMIT:-}" # tests force an interleaving between planning and commit
+  publication_input_v input "${next}"
   # Git does not identify a .lock file's owner. Briefly retry the SAME candidate
   # to allow an active publisher to finish; never delete its lock or keep
   # rebuilding records while a possibly abandoned lock remains in place.
   for ((lock_try = 0; lock_try < 6; lock_try++)); do
-    TRANSACT_ERR="$(
-      {
-        printf 'start\n'
-        if [[ -n "${STATE_OID}" ]]; then
-          printf 'update %s %s %s\n' "${STATE_REF}" "${next}" "${STATE_OID}"
-        else
-          printf 'create %s %s\n' "${STATE_REF}" "${next}"
-        fi
-        printf 'prepare\ncommit\n'
-      } | g -c core.filesRefLockTimeout=0 -c core.packedRefsTimeout=0 update-ref --no-deref --stdin 2>&1
-    )"
-    rc=$?
+    if [[ -n "${PUBLISH_SCRATCH}" ]]; then
+      publish_within_budget "${input}"
+      rc=$?
+    else
+      TRANSACT_ERR="$(printf '%s' "${input}" | g -c core.filesRefLockTimeout=0 -c core.packedRefsTimeout=0 update-ref --no-deref --stdin 2>&1)"
+      rc=$?
+    fi
     SNAP_LOADED=0
     ((rc == 0)) && return 0
     publication_conflict && return 1

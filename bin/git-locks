@@ -602,7 +602,9 @@ STORE_SOURCE=''  # the selector that chose STORE: env, config or default
 STORE_SELF=false # true when STORE is the same text as the subject's common Git directory
 STORE_INDEX=''   # only state_tree may select the private index used by store Git
 
-store_git() ( # isolate store plumbing; subject discovery and wrapped commands keep the caller's environment
+store_git() (store_git_exec "$@") # isolate store plumbing; subject discovery and wrapped commands keep the caller's environment
+
+store_git_exec() { # replaces the calling subshell with store Git, so the subshell's PID is Git's
   local name
   for name in "${!GIT_@}"; do
     case "${name}" in GIT_LOCKS_*) ;; *) unset "${name}" ;; esac
@@ -611,7 +613,7 @@ store_git() ( # isolate store plumbing; subject discovery and wrapped commands k
   export GIT_NO_REPLACE_OBJECTS=1 GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL='' GIT_TERMINAL_PROMPT=0
   [[ -z "${STORE_INDEX}" ]] || export GIT_INDEX_FILE="${STORE_INDEX}"
   exec git "$@"
-)
+}
 
 outside_repository() { # accept only Git's ordinary absence, never a failed repository discovery
   [[ -z "${GIT_DIR+x}${GIT_COMMON_DIR+x}${GIT_WORK_TREE+x}" ]] || return 1
@@ -1402,6 +1404,66 @@ plan_set() { # ref before after -> 0, or 1 with PLAN_CONFLICT set
 }
 
 TRANSACT_ERR=''
+GIT_BUDGET=10      # seconds one budgeted publication may run before it is terminated
+PUBLISH_SCRATCH='' # with and sem acquire name a scratch file here; then each publication runs within GIT_BUDGET
+
+publication_input_v() { # VAR next: the update-ref --stdin transaction that moves the root from STATE_OID to next
+  if [[ -n "${STATE_OID}" ]]; then
+    printf -v "$1" 'start\nupdate %s %s %s\nprepare\ncommit\n' "${STATE_REF}" "$2" "${STATE_OID}"
+  else
+    printf -v "$1" 'start\ncreate %s %s\nprepare\ncommit\n' "${STATE_REF}" "$2"
+  fi
+}
+
+publish_within_budget() { # input -> update-ref's status and TRANSACT_ERR; past GIT_BUDGET, terminate it and exit 2
+  local pid start=0 now=0 polls=0 try rc detail
+  # Elapsed time is whole seconds of the test clock under test hooks; otherwise it is counted in
+  # 10 ms polls, a relative interval that a wall-clock step cannot shorten (each poll takes at least 10 ms).
+  # Read the start before Git launches, so a test that advances the clock once Git is running
+  # cannot move the baseline past the budget's start.
+  if test_clock_enabled; then
+    clock_file_v start || start=''
+  fi
+  # The subshell becomes Git, so the PID below is Git's. An asynchronous command ignores INT;
+  # restore it so a group INT ends this publication as it ends a foreground one.
+  (
+    trap - INT QUIT
+    store_git_exec -c core.hooksPath=/dev/null -c core.fsmonitor=false --git-dir="${STORE}" \
+      -c core.filesRefLockTimeout=0 -c core.packedRefsTimeout=0 update-ref --no-deref --stdin
+  ) < <(printf '%s' "$1") >"${PUBLISH_SCRATCH}" 2>&1 &
+  pid=$!
+  while kill -0 "${pid}" 2>/dev/null; do
+    if ! test_clock_enabled; then
+      now=$((polls / 100))
+    else
+      now=''
+      [[ -z "${start}" ]] || clock_file_v now || now=''
+    fi
+    if [[ -n "${now}" ]] && ((now - start < GIT_BUDGET)); then
+      sleep 0.01
+      polls=$((polls + 1))
+      continue
+    fi
+    # Past the budget, or the test clock became unreadable: end the call. TERM lets Git remove its own ref lock.
+    kill -TERM "${pid}" 2>/dev/null
+    for ((try = 0; try < 100; try++)); do
+      kill -0 "${pid}" 2>/dev/null || break
+      sleep 0.01
+    done
+    kill -KILL "${pid}" 2>/dev/null
+    wait "${pid}" 2>/dev/null
+    : >"${PUBLISH_SCRATCH}.uncertain" # the call may have committed: with cleans up by its acquisition identity
+    detail="the Git call exceeded its ${GIT_BUDGET}-second budget and was terminated"
+    [[ -n "${now}" ]] || detail="the Git call was terminated because the test clock could not time its ${GIT_BUDGET}-second budget: ${CLOCK_PROBLEM}"
+    store_write_error "could not publish the state root: ${detail}; whether it published is unknown"
+  done
+  wait "${pid}"
+  rc=$?
+  TRANSACT_ERR=''
+  IFS= read -r -d '' TRANSACT_ERR <"${PUBLISH_SCRATCH}"
+  while [[ "${TRANSACT_ERR}" == *$'\n' ]]; do TRANSACT_ERR="${TRANSACT_ERR%$'\n'}"; done
+  return "${rc}"
+}
 
 publication_conflict() { # only Git's old-value mismatch can request a new plan
   if [[ -n "${STATE_OID}" ]]; then
@@ -1416,26 +1478,22 @@ publication_lock_busy() { # a files-backend ref lock may belong to an active pub
 }
 
 transact() { # success, stale snapshot (return 1), or operational error (exit 2)
-  local next rc lock_try
+  local next rc lock_try input
   next="$(state_tree 2>&1)" || store_write_error "could not build the successor state tree: ${next}"
   valid_oid "${next}" || store_write_error 'invalid successor state object id'
   test_gate "${GIT_LOCKS_PAUSE_BEFORE_COMMIT:-}" # tests force an interleaving between planning and commit
+  publication_input_v input "${next}"
   # Git does not identify a .lock file's owner. Briefly retry the SAME candidate
   # to allow an active publisher to finish; never delete its lock or keep
   # rebuilding records while a possibly abandoned lock remains in place.
   for ((lock_try = 0; lock_try < 6; lock_try++)); do
-    TRANSACT_ERR="$(
-      {
-        printf 'start\n'
-        if [[ -n "${STATE_OID}" ]]; then
-          printf 'update %s %s %s\n' "${STATE_REF}" "${next}" "${STATE_OID}"
-        else
-          printf 'create %s %s\n' "${STATE_REF}" "${next}"
-        fi
-        printf 'prepare\ncommit\n'
-      } | g -c core.filesRefLockTimeout=0 -c core.packedRefsTimeout=0 update-ref --no-deref --stdin 2>&1
-    )"
-    rc=$?
+    if [[ -n "${PUBLISH_SCRATCH}" ]]; then
+      publish_within_budget "${input}"
+      rc=$?
+    else
+      TRANSACT_ERR="$(printf '%s' "${input}" | g -c core.filesRefLockTimeout=0 -c core.packedRefsTimeout=0 update-ref --no-deref --stdin 2>&1)"
+      rc=$?
+    fi
     SNAP_LOADED=0
     ((rc == 0)) && return 0
     publication_conflict && return 1
@@ -2484,21 +2542,55 @@ cmd_sweep() {
 }
 # ---------------------------------------------------------------- with
 
+PASS_DEADLINE='' # empty in the first admission pass; afterwards the deadline D that bounds each replan
+PASS_PREVIOUS='' # the last wait-clock sample before this pass, to catch a clock that moves backwards
+
+replan_allowed() { # before a replan in a pass: 0 replan, 3 the deadline has passed, 2 clock error
+  [[ -n "${PASS_DEADLINE}" ]] || return 0
+  local _ra_clock
+  system_now_v _ra_clock || return 2
+  if ((_ra_clock < PASS_PREVIOUS)); then
+    clock_backwards
+    return 2
+  fi
+  ((_ra_clock > PASS_DEADLINE)) && return 3
+  return 0
+}
+
+pause_then_sample() { # deadline previous-var: pause one second, then 0 when another pass may start, 1 when past the deadline, 2 on a clock error
+  local _ps_clock
+  clock_pause 1 || return 2
+  ((${W_SIGNAL:-0} == 0)) || return 0 # a wrapper's INT or TERM: the caller ends admission
+  system_now_v _ps_clock || return 2
+  if ((_ps_clock < ${!2})); then
+    clock_backwards
+    return 2
+  fi
+  printf -v "$2" '%s' "${_ps_clock}"
+  ((_ps_clock <= $1))
+}
+
 sem_acquire_with_wait() { # wait-seconds errfile -> 0 acquired (ACQUIRED_LINE set)
-  local wait="$1" errfile="$2" out rc clock deadline previous
+  local wait="$1" errfile="$2" out rc clock deadline previous last=''
   system_now_v clock || return 2 # the wait clock (real time, or GIT_LOCKS_CLOCK), independent of GIT_LOCKS_NOW
   time_sum_v deadline "${clock}" "${wait}" || {
     path_error "--wait exceeds the available deadline range ($((INTEGER_MAX - clock)) seconds at this clock)"
     return 2
   }
   previous="${clock}"
+  PASS_DEADLINE='' # the first pass always runs to its end
   while :; do
     SNAP_LOADED=0 # each attempt reads afresh; a subshell cannot invalidate for us
+    PASS_PREVIOUS="${previous}"
     out="$(sem_acquire_once "${W_SEM}" "${W_JOB}" "${W_HOLDER}" "${W_TTL}" 2>"${errfile}")"
     rc=$?
     if ((rc == 0)); then
       ACQUIRED_LINE="${out}"
       return 0
+    fi
+    if ((rc == 3)); then # the deadline passed before a replan: report the refusal last observed
+      printf '%s' "${last}" >&2
+      return 1
     fi
     if ((rc != 1)); then
       cat "${errfile}" >&2
@@ -2514,7 +2606,15 @@ sem_acquire_with_wait() { # wait-seconds errfile -> 0 acquired (ACQUIRED_LINE se
       cat "${errfile}" >&2
       return "${rc}"
     fi
-    clock_pause 1 || return 2
+    IFS= read -r -d '' last <"${errfile}"
+    pause_then_sample "${deadline}" previous
+    rc=$?
+    ((rc != 2)) || return 2
+    if ((rc == 1)); then
+      printf '%s' "${last}" >&2
+      return 1
+    fi
+    PASS_DEADLINE="${deadline}"
   done
 }
 
@@ -2607,7 +2707,7 @@ cmd_with() {
 
   resolve_store
 
-  local work result rc verify_rc status=0 input_fd error_fd supervisor_body report_lost=1
+  local work result rc verify_rc status=0 input_fd error_fd supervisor_body report_lost=1 uncertain=0
   work="$(mktemp -d "${TMPDIR:-/tmp}/git-locks-with.XXXXXXXX" 2>&1)" || store_write_error "cannot prepare wrapper scratch space: ${work}"
   W_ACQUISITION=''
   W_CHILD=''
@@ -2620,6 +2720,7 @@ cmd_with() {
   trap 'with_signal TERM 143' TERM
   trap 'with_suspend' TSTP
 
+  PUBLISH_SCRATCH="${work}/publish" # admission and cleanup publish within the Git budget
   with_wait "${wait}" "${work}/error"
   rc=$?
   if ((rc == 0)); then
@@ -2631,10 +2732,16 @@ cmd_with() {
     W_ADMITTED=1
     report_lost=0
     status="${W_SIGNAL}"
+  elif [[ -e "${PUBLISH_SCRATCH}.uncertain" ]]; then
+    # A publication terminated at its budget may have committed: never launch, clean up by identity, keep exit 2.
+    W_ADMITTED=1
+    report_lost=0
+    uncertain=1
+    status="${rc}"
   else
     status="${rc}"
   fi
-  if ((W_ADMITTED && W_SIGNAL == 0)); then
+  if ((W_ADMITTED && W_SIGNAL == 0 && uncertain == 0)); then
     result="$(with_verify 2>&1)"
     verify_rc=$?
     if ((verify_rc != 0)); then
@@ -2693,7 +2800,8 @@ cmd_with() {
     result="$(with_cleanup "${report_lost}" 2>&1)"
     rc=$?
     [[ -z "${result}" ]] || printf '%s\n' "${result}" >&2
-    if ((rc != 0)); then
+    # After an uncertain publication, 125 means nothing of this invocation was present to release.
+    if ((rc != 0)) && ! ((uncertain && rc == 125)); then
       ((rc == 125)) || with_failed cleanup
       status=125
     fi
@@ -2793,9 +2901,12 @@ with_active_refusal() { # [semaphore] -> this job is already owned by a live inv
   return 1
 }
 
-with_acquire_once() { # one root publication owns every requested resource
+with_acquire_once() { # one root publication owns every requested resource: 0 admitted, 1 refused, 3 past the wait deadline before a replan
   local attempt ref oid at name sem_lines=()
   for ((attempt = 0; attempt < RETRIES; attempt++)); do
+    if ((attempt > 0)); then
+      replan_allowed || return
+    fi
     snapshot
     claim_reset
     sem_lines=()
@@ -2836,14 +2947,16 @@ with_acquire_once() { # one root publication owns every requested resource
 }
 
 with_wait() { # wait-seconds errfile -> complete admission or refusal, never a partial slot
-  local clock deadline previous out rc
+  local clock deadline previous out rc last=''
   system_now_v clock || return 2
   time_sum_v deadline "${clock}" "$1" || {
     path_error "--wait exceeds the available deadline range ($((INTEGER_MAX - clock)) seconds at this clock)"
     return 2
   }
   previous="${clock}"
+  PASS_DEADLINE='' # the first pass always runs to its end
   while ((W_SIGNAL == 0)); do
+    PASS_PREVIOUS="${previous}"
     out="$(with_acquire_once 2>"$2")"
     rc=$?
     if ((rc == 0)); then
@@ -2851,6 +2964,10 @@ with_wait() { # wait-seconds errfile -> complete admission or refusal, never a p
       return 0
     fi
     ((W_SIGNAL == 0)) || return "${W_SIGNAL}"
+    if ((rc == 3)); then # the deadline passed before a replan: report the refusal last observed
+      printf '%s' "${last}" >&2
+      return 1
+    fi
     if ((rc != 1)); then
       cat "$2" >&2
       return "${rc}"
@@ -2865,7 +2982,16 @@ with_wait() { # wait-seconds errfile -> complete admission or refusal, never a p
       cat "$2" >&2
       return "${rc}"
     fi
-    clock_pause 1 || return 2
+    IFS= read -r -d '' last <"$2"
+    pause_then_sample "${deadline}" previous
+    rc=$?
+    ((rc != 2)) || return 2
+    ((W_SIGNAL == 0)) || return "${W_SIGNAL}"
+    if ((rc == 1)); then
+      printf '%s' "${last}" >&2
+      return 1
+    fi
+    PASS_DEADLINE="${deadline}"
   done
   return "${W_SIGNAL}"
 }
@@ -3154,9 +3280,12 @@ sem_show_line() { # name, after sem_read -> one JSON line or the text block
   printf '{"semaphore":%s,"capacity":%s,"live":%s,"slots":[%s]}\n' "${_j1}" "${SEM_CAP}" "${SEM_LIVE}" "${items[*]}"
 }
 
-sem_acquire_once() { # name job holder ttl -> 0 acquired (line printed), 1 refused, 2 usage/missing
+sem_acquire_once() { # name job holder ttl -> 0 acquired (line printed), 1 refused, 2 usage/missing, 3 past the wait deadline before a replan
   local attempt rc
   for ((attempt = 0; attempt < RETRIES; attempt++)); do
+    if ((attempt > 0)); then
+      replan_allowed || return
+    fi
     snapshot
     sem_acquire_attempt "$1" "$2" "$3" "$4"
     rc=$?
@@ -3395,11 +3524,13 @@ cmd_sem() {
       W_JOB="${job}"
       W_HOLDER="${holder}"
       W_TTL="${ttl}"
-      local errfile rc
-      errfile="$(mktemp "${TMPDIR:-/tmp}/git-locks-sem.XXXXXX" 2>&1)" || fail "cannot create a temporary file: ${errfile}" # mktemp's words go in the line, never raw on stderr
-      sem_acquire_with_wait "${wait}" "${errfile}"
+      local scratch rc
+      scratch="$(mktemp -d "${TMPDIR:-/tmp}/git-locks-sem.XXXXXX" 2>&1)" || fail "cannot create a temporary directory: ${scratch}" # mktemp's words go in the line, never raw on stderr
+      # A slot committed by a publication terminated at its budget expires at its TTL.
+      PUBLISH_SCRATCH="${scratch}/publish"
+      sem_acquire_with_wait "${wait}" "${scratch}/error"
       rc=$?
-      rm -f "${errfile}"
+      rm -rf -- "${scratch}"
       ((rc == 0)) || exit "${rc}"
       printf '%s\n' "${ACQUIRED_LINE}"
       ;;
