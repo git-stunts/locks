@@ -265,11 +265,16 @@ mod tests {
             path(b"\xff"),
             Err("<path> '\u{FFFD}' must be valid UTF-8".to_owned())
         );
-        for refused in [&b""[..], b"./", b"//", b"/"] {
-            assert!(
-                path(refused).unwrap_err().starts_with("<path> '"),
-                "{refused:?}"
-            );
+        for empty in [&b""[..], b"./", b".//./"] {
+            assert_eq!(path(empty), Err("an empty path".to_owned()), "{empty:?}");
         }
+        assert_eq!(
+            path(b"/"),
+            Err("<path> '/': paths are repo-relative".to_owned())
+        );
+        assert_eq!(
+            path(b"//"),
+            Err("<path> '//': paths are repo-relative".to_owned())
+        );
     }
 }

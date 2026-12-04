@@ -290,7 +290,9 @@ pub fn commit<P: Planner>(
         let snapshot = source.read_state().map_err(CommitError::Read)?;
         let now = planner.now().map_err(CommitError::Plan)?;
         let state = decode(&snapshot).map_err(CommitError::Read)?;
-        hasher.stored_paths(&state, &requested).map_err(CommitError::Read)?;
+        hasher
+            .stored_paths(&state, &requested)
+            .map_err(CommitError::Read)?;
         let checked = validate_relations(&state, now, |path| hash(path.as_bytes()));
         hasher.check().map_err(CommitError::Read)?;
         checked.map_err(CommitError::Read)?;
