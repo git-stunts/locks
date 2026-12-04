@@ -335,13 +335,17 @@ with tempfile.TemporaryDirectory(prefix='git-locks-test-shards-') as tmp:
     spec = importlib.util.spec_from_file_location('check_fast', CHECK_FAST)
     check_fast = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(check_fast)
-    receipt = {'commit': 'a' * 40, 'suites': fast, 'exit_code': 0}
+    receipt = {'commit': 'a' * 40, 'suites': fast, 'exit_code': 0,
+               'summary': f'test-tier: {len(fast)} suites in 48.7 s, 0 failed, 15 skipped'}
     assert check_fast.reusable(receipt, 'a' * 40, True, fast)
     assert not check_fast.reusable(receipt, 'b' * 40, True, fast), 'another commit'
     assert not check_fast.reusable(receipt, 'a' * 40, False, fast), 'a dirty checkout'
     assert not check_fast.reusable(receipt, 'a' * 40, True, fast[1:]), 'other suites'
     assert not check_fast.reusable({**receipt, 'exit_code': 1}, 'a' * 40, True, fast), 'a failed run'
     assert not check_fast.reusable(None, 'a' * 40, True, fast), 'an unreadable receipt'
+    assert not check_fast.reusable({k: v for k, v in receipt.items() if k != 'summary'}, 'a' * 40, True, fast), 'no total line'
+    assert not check_fast.reusable({**receipt, 'summary': 'test-tier: 28 suites in 48.7 s, 1 failed, 15 skipped'},
+                                   'a' * 40, True, fast), 'a failed total line'
     assert check_fast.fast_tier(MAKEFILE) == fast
     # A checkout that changed during the run gets no receipt, and push-verified (--require-commit) then fails.
     assert check_fast.settle(True, 'a' * 40, True, 'a' * 40, True) == (True, 0)

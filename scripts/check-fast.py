@@ -4,10 +4,13 @@
 Usage: python3 scripts/check-fast.py [--require-commit]
 
 On the host. When the checkout is clean (no staged, unstaged or untracked nonignored change), a passing run writes
-.test-results/check-fast/<commit>.json naming the commit, the FAST_TIER suites, the image and each suite's line.
+.test-results/check-fast/<commit>.json naming the commit, the FAST_TIER suites, the test-tier total line,
+the image and each suite's line.
 A later run for the same clean commit and the same suites reuses that receipt instead of running again. A run on a
 dirty checkout still runs the tier but writes no receipt, because no commit holds what it tested; with
---require-commit it refuses before running, and fails if the checkout changed during the run. Docker being unavailable or busy is a failure, never a pass.
+--require-commit it refuses before running, and fails if the checkout changed during the run. A pass whose runner
+receipts do not show this fast-tier run fails with no receipt. Docker being unavailable or busy is a failure, never
+a pass.
 """
 import json
 import os
@@ -47,7 +50,8 @@ def state():
 def reusable(receipt, commit, clean, suites):
     """A receipt proves the fast tier only for the clean commit it names, with the same suites, after a pass."""
     return (clean and isinstance(receipt, dict) and receipt.get('commit') == commit and receipt.get('suites') == suites
-            and receipt.get('exit_code') == 0)
+            and receipt.get('exit_code') == 0 and isinstance(receipt.get('summary'), str)
+            and SUMMARY.match(receipt['summary']) is not None)
 
 
 def settle(require_commit, commit, clean, after, still_clean):
