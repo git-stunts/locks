@@ -546,6 +546,24 @@ fn a_missing_store_is_created_and_read_alike() {
     }
 }
 
+/// An invalid path is refused before any store is selected or created, and
+/// before any line for the valid paths before it.
+#[test]
+fn an_invalid_path_is_refused_before_the_store() {
+    for program in [Program::Reference, Program::Preview] {
+        let fixture = Fixture::new();
+        let output = fixture.run(program, &["check", "free.md", "/abs"], NOW);
+        assert_eq!(output.status.code(), Some(2), "{program:?}: {output:?}");
+        assert!(output.stdout.is_empty(), "{program:?}: {output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr)
+                .starts_with("{\"event\":\"error\",\"reason\":\"usage\","),
+            "{program:?}: {output:?}"
+        );
+        assert!(!fixture.store().exists(), "{program:?} created the store");
+    }
+}
+
 // ------------------------------------------------- test/store-integrity.py
 
 const INTEGRITY_NOW: u64 = 100;
