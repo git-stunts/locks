@@ -102,11 +102,13 @@
     {"id": "F-show", "setup": [["claim", "--job", "j", "--holder", "h", "p"]], "args": ["show", "--job", "j"], "contract": {"kind": "ok", "fields": [{"job": "j", "state": "live"}]}},
     {"id": "F-show-missing-value", "args": ["show", "--job"], "contract": {"kind": "usage-error", "names": "--job"}, "bash": {"differences": ["D1", "D2"], "kind": "usage-object", "store": "created"}},
     {"id": "F-show-unknown-option", "args": ["show", "--job", "j", "--bogus"], "contract": {"kind": "usage-error", "names": "--bogus"}, "bash": {"differences": ["D1", "D2"], "kind": "usage-object", "store": "created"}},
+    {"id": "F-show-foreign-option", "setup": [["claim", "--job", "j", "--holder", "h", "p"]], "args": ["show", "--job", "j", "--ttl", "5"], "contract": {"kind": "usage-error", "names": "--ttl"}, "bash": {"differences": ["D1"], "kind": "usage-object"}},
     {"id": "F-show-no-job", "args": ["show"], "contract": {"kind": "usage-error", "names": "--job"}, "bash": {"differences": ["D1", "D2"], "kind": "usage-object", "store": "created"}},
 
     {"id": "F-ttl", "setup": [["claim", "--job", "j", "--holder", "h", "--ttl", "60", "p"]], "args": ["ttl", "--job", "j"], "contract": {"kind": "ok", "fields": [{"job": "j", "remaining": 60}]}},
     {"id": "F-ttl-missing-value", "args": ["ttl", "--job"], "contract": {"kind": "usage-error", "names": "--job"}, "bash": {"differences": ["D1", "D2"], "kind": "usage-object", "store": "created"}},
     {"id": "F-ttl-unknown-option", "args": ["ttl", "--job", "j", "--bogus"], "contract": {"kind": "usage-error", "names": "--bogus"}, "bash": {"differences": ["D1", "D2"], "kind": "usage-object", "store": "created"}},
+    {"id": "F-ttl-foreign-option", "setup": [["claim", "--job", "j", "--holder", "h", "p"]], "args": ["ttl", "--job", "j", "--ttl", "5"], "contract": {"kind": "usage-error", "names": "--ttl"}, "bash": {"differences": ["D1"], "kind": "usage-object"}},
     {"id": "F-ttl-no-job", "args": ["ttl"], "contract": {"kind": "usage-error", "names": "--job"}, "bash": {"differences": ["D1", "D2"], "kind": "usage-object", "store": "created"}},
 
     {"id": "F-extend", "setup": [["claim", "--job", "j", "--holder", "h", "p"]], "args": ["extend", "--job", "j", "--ttl", "60"], "contract": {"kind": "ok", "fields": [{"event": "extended", "job": "j", "expires": 1000060}]}},

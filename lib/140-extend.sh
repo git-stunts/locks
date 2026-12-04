@@ -9,12 +9,17 @@ renewal_refusal() { # job reason -> a refused renewal, exit 1
 
 cmd_extend() {
   local _j1 oid jref at expires record new_oid paths p ref have claimed parent family attempt acq ttl note
-  local expected_acq='' options=()
+  local expected_acq='' ttl_arg='' options=()
   while (($# > 0)); do
     case "$1" in
-      --job | --ttl)
+      --job)
         [[ $# -ge 2 ]] || usage
         options+=("$1" "$2")
+        shift 2
+        ;;
+      --ttl) # only extend lists --ttl, so it is parsed here rather than by the shared job_arg
+        [[ $# -ge 2 ]] || usage
+        ttl_arg="$2"
         shift 2
         ;;
       --acquisition)
@@ -27,7 +32,7 @@ cmd_extend() {
     esac
   done
   job_arg "${options[@]}"
-  valid_ttl ttl "${TTL_ARG}" || fail '--ttl is a positive number of seconds' 2
+  valid_ttl ttl "${ttl_arg}" || fail '--ttl is a positive number of seconds' 2
   jref="$(job_ref "${JOB_ARG}")"
   for ((attempt = 0; attempt < RETRIES; attempt++)); do
     snapshot

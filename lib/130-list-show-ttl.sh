@@ -28,19 +28,13 @@ cmd_list() {
   return 0
 }
 
-job_arg() { # --job <id> [--ttl <n>] -> JOB_ARG TTL_ARG, or usage
+job_arg() { # --job <id> -> JOB_ARG, or usage; any other argument, --ttl included, is unknown
   JOB_ARG=''
-  TTL_ARG=''
   while (($# > 0)); do
     case "$1" in
       --job)
         [[ $# -ge 2 ]] || usage
         JOB_ARG="$2"
-        shift 2
-        ;;
-      --ttl)
-        [[ $# -ge 2 ]] || usage
-        TTL_ARG="$2"
         shift 2
         ;;
       *) usage ;;
