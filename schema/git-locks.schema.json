@@ -1528,7 +1528,7 @@
     },
     "error_line": {
       "type": "object",
-      "description": "On stderr: usage, store-read, store-write, or clock errors exit 2; a failed operation exits 1. Inside `with`, an error during verification or cleanup is followed by with-failed and exit 125. `detail` is for people and may be reworded; match `reason`.",
+      "description": "On stderr: usage, store-read, store-write, or clock errors exit 2; a failed operation exits 1. Inside `with`, an error during verification, renewal or cleanup is followed by with-failed and exit 125. `detail` is for people and may be reworded; match `reason`.",
       "oneOf": [
         {
           "title": "error/exit-2",
@@ -2117,7 +2117,7 @@
     "with_failed_line": {
       "type": "object",
       "title": "with-failed",
-      "description": "An operational failure prevented wrapper verification, command launch, or cleanup. The lifecycle exit is 125, unless cancellation preserves exit 130 or 143.",
+      "description": "An operational failure prevented wrapper verification, command launch, renewal, or cleanup. Reason renewal is emitted only by `with --renew`, which the Rust preview implements and the Bash reference refuses (git-stunts/locks#78): a renewal cycle failed or passed its deadline, and the wrapper stopped the command. The lifecycle exit is 125, unless cancellation preserves exit 130 or 143.",
       "x-stream": {
         "with": "stderr"
       },
@@ -2142,7 +2142,8 @@
           "enum": [
             "cleanup",
             "verification",
-            "launch"
+            "launch",
+            "renewal"
           ]
         },
         "job": {

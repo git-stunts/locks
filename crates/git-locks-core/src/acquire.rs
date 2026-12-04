@@ -10,12 +10,16 @@
 //! [`reverify`] reads one root and returns an [`Owned`] handle only when every
 //! member is present, holds the acquisition and is live; nothing else makes
 //! one. [`release`] publishes [`crate::plan_cleanup`] with the same loop and
-//! no deadline: at most 200 attempts, as `with_cleanup` makes them.
+//! no deadline: at most 200 attempts, as `with_cleanup` makes them. [`renew`]
+//! runs one cycle of `with --renew` (git-stunts/locks#78): [`crate::plan_renewal`]
+//! through the same loop, within the cycle deadline the caller measures on
+//! its monotonic clock.
 //!
 //! Every Git call of the backend should carry the 10-second budget
 //! ([`crate::GitCli::with_budget`], [`crate::GIT_BUDGET`]); the snapshot read
-//! and the planner's hashing through the [`crate::Source`] are not yet
-//! bounded. A publication killed at its budget, or whose Git process could
+//! and the planner's hashing through the [`crate::Source`] are bounded only
+//! when the source is a [`crate::Store::with_read_budget`] store, as every
+//! renewal cycle's is. A publication killed at its budget, or whose Git process could
 //! not be talked to, may have committed; [`AdmitError::Write`] says so in `uncertain`, and the
 //! caller then releases by the request's [`crate::Claimant`] instead of
 //! running anything.
@@ -25,7 +29,7 @@ use std::time::Instant;
 
 use crate::admission::{
     AdmissionDecision, AdmissionError, AdmissionRefusal, AdmissionRequest, Claimant, Loss,
-    admission_losses, plan_admission, plan_cleanup,
+    RenewalDecision, admission_losses, plan_admission, plan_cleanup, plan_renewal,
 };
 use crate::claim::Grant;
 use crate::commit::{CommitError, Committed, Gate, Pass, Planner, Source, commit};
@@ -380,6 +384,125 @@ pub fn reverify(
             })
         }
         Err(error) => Err(commit_error(error, false, fault)),
+    }
+}
+
+/// How one supervised renewal cycle ended without an error.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Renewed {
+    /// Every member was renewed in `root`, or (`None`) every member already
+    /// reached the cycle's `now + ttl` and nothing was published. Either is a
+    /// successful cycle.
+    Renewed {
+        /// The published root; `None` when nothing was published.
+        root: Option<String>,
+    },
+    /// These members are no longer owned live; nothing was published.
+    Lost(Vec<Loss>),
+    /// The cycle's deadline passed before it published, and the last root it
+    /// read showed no loss: an operational failure.
+    Late,
+}
+
+/// The renewal writer: one cycle's plan, refused once its deadline passes.
+struct Renewal<'c, 'l> {
+    claimant: &'c Claimant,
+    ttl: u64,
+    lease: &'l mut dyn Lease,
+    monotonic: &'c dyn Clock,
+    deadline: Instant,
+}
+
+impl Planner for Renewal<'_, '_> {
+    type Value = Renewed;
+    type Error = Fault;
+
+    fn now(&mut self) -> Result<u64, Fault> {
+        self.lease.now().map_err(Fault::Lease)
+    }
+
+    fn plan(
+        &mut self,
+        state: &State,
+        now: u64,
+        hash: &dyn Fn(&[u8]) -> String,
+    ) -> Result<Pass<Renewed>, Fault> {
+        let planned =
+            plan_renewal(state, self.claimant, self.ttl, now, hash).map_err(Fault::Plan)?;
+        // A loss takes precedence over a passed deadline: the root read last
+        // classifies the failure.
+        let publish = match planned.decision {
+            RenewalDecision::Lost(losses) => return Ok(Pass::Refused(Renewed::Lost(losses))),
+            RenewalDecision::Renewed => true,
+            RenewalDecision::Unchanged => false,
+        };
+        if self.monotonic.now() >= self.deadline {
+            return Ok(Pass::Refused(Renewed::Late));
+        }
+        Ok(if publish {
+            Pass::Publish {
+                plan: planned.plan,
+                blobs: planned.blobs,
+                value: Renewed::Renewed { root: None },
+            }
+        } else {
+            Pass::Refused(Renewed::Renewed { root: None })
+        })
+    }
+
+    fn gate(&mut self, gate: Gate) {
+        self.lease.gate(gate);
+    }
+}
+
+/// Run one supervised renewal cycle of every member of `claimant` for `ttl`
+/// seconds, as `with --renew` runs it: read one root, plan
+/// [`plan_renewal`], and publish it with the root comparison every writer
+/// uses, replanning a lost comparison up to 200 attempts in all. The cycle
+/// must publish before `deadline` on `monotonic`; a cycle that reaches it
+/// first, or whose publication ends after it, is [`Renewed::Late`], unless
+/// the root it read last shows a loss. Nothing runs after this returns, so
+/// no renewal can publish once the caller has stopped calling it.
+///
+/// # Errors
+///
+/// Returns an [`AdmitError`] when a root cannot be read, a write fails, the
+/// lease clock fails, or every attempt loses its root comparison
+/// ([`AdmitError::Transaction`]): each an operational failure of the cycle.
+pub fn renew(
+    source: &dyn Source,
+    backend: &dyn Backend,
+    monotonic: &dyn Clock,
+    lease: &mut dyn Lease,
+    claimant: &Claimant,
+    ttl: u64,
+    deadline: Instant,
+) -> Result<Renewed, AdmitError> {
+    let watched = Watched {
+        backend,
+        uncertain: Cell::new(false),
+    };
+    let mut renewal = Renewal {
+        claimant,
+        ttl,
+        lease,
+        monotonic,
+        deadline,
+    };
+    let outcome = commit(
+        source,
+        &watched,
+        monotonic,
+        RetryPolicy::REPLAN,
+        SplitMix64::from_entropy(),
+        &mut renewal,
+    );
+    match outcome {
+        // A publication that ends after the deadline did not renew in time.
+        Ok(Committed::Published { .. }) if monotonic.now() > deadline => Ok(Renewed::Late),
+        Ok(Committed::Published { root, .. }) => Ok(Renewed::Renewed { root: Some(root) }),
+        Ok(Committed::Refused(value)) => Ok(value),
+        Err(error) => Err(commit_error(error, watched.uncertain.get(), fault)),
     }
 }
 

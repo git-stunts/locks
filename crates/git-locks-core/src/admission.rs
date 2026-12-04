@@ -1,9 +1,10 @@
 //! Admission planning (git-stunts/locks#14): pure functions from one decoded
 //! [`State`] to the one plan that admits every requested path and semaphore
 //! slot of an acquisition together, to the ownership of an admitted
-//! acquisition, and to the identity-guarded release of its still-owned
-//! members. A refusal or a loss is a decision, not an error; nothing here
-//! prints, exits or runs Git.
+//! acquisition, to the supervised renewal of every member in one plan
+//! (git-stunts/locks#78, [`plan_renewal`]), and to the identity-guarded
+//! release of its still-owned members. A refusal or a loss is a decision,
+//! not an error; nothing here prints, exits or runs Git.
 //!
 //! Follows `with_acquire_once`, `with_reason`, `with_verify` and
 //! `with_cleanup` (`lib/160-with.sh`), with the weighted, multi-semaphore
@@ -39,13 +40,15 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use crate::claim::{ClaimRequest, Decision, Grant, PlanError, Refusal, plan_claim};
-use crate::lifecycle::{LifecycleError, ReleaseDecision, ReleaseRequest, plan_release};
+use crate::claim::{ClaimRequest, Decision, Grant, PlanError, Refusal, View, plan_claim};
+use crate::lifecycle::{
+    LifecycleError, ReleaseDecision, ReleaseRequest, plan_release, rewrite_expiry,
+};
 use crate::semaphore::{
     SemAcquire, SemClaim, SemDecision, SemPlanError, SemRefusal, SemRelease, SlotGrant,
-    plan_sem_acquire, plan_sem_release,
+    plan_sem_acquire, plan_sem_release, rewrite_slot_expiry,
 };
-use crate::{Plan, PlanConflict, Record, State, is_live, lease_expiry};
+use crate::{Plan, PlanConflict, Record, State, is_live, lease_expiry, renewed_expiry};
 
 /// One acquisition's identity and members: the job, the acquisition ID
 /// allocated before admission, whether it holds paths, and the semaphores it
@@ -399,6 +402,100 @@ pub fn admission_losses(state: &State, claimant: &Claimant, now: u64) -> Vec<Los
         }
     }
     losses
+}
+
+/// What one supervised renewal cycle (`with --renew`) decides against one
+/// root.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RenewalDecision {
+    /// Every member is owned live; the plan moves each expiry that
+    /// [`crate::renewed_expiry`] extends, all in one publication.
+    Renewed,
+    /// Every member is owned live and already expires at or after the cycle's
+    /// `now + ttl`: nothing to publish, and the cycle succeeds.
+    Unchanged,
+    /// These members are not owned live, as [`admission_losses`] reports
+    /// them; nothing is published, not even for the other members.
+    Lost(Vec<Loss>),
+}
+
+/// A planned renewal: the plan, the decision, and the record blobs it writes.
+/// The plan and blobs are empty unless the decision is
+/// [`RenewalDecision::Renewed`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RenewalPlanned {
+    /// The transitions to publish.
+    pub plan: Plan,
+    /// The decision.
+    pub decision: RenewalDecision,
+    /// The bytes of every blob a planned write names, by object ID.
+    pub blobs: BTreeMap<String, Vec<u8>>,
+}
+
+/// Plan one supervised renewal of every member of `claimant` against `state`
+/// at `now` for `ttl` seconds, as `docs/decisions/reservation-lifecycle.md`
+/// defines it for `with --renew`: when any member is missing, holds another
+/// acquisition or has expired, the cycle is a loss and plans nothing.
+/// Otherwise each member's new expiry is `max(current, now + ttl)`
+/// ([`crate::renewed_expiry`]), so a renewal never shortens a lease; a member
+/// already at or past `now + ttl` is left as it is. The rewritten records
+/// keep their acquisition, holder, job, `claimed` value and slot count. The
+/// path record's job entry and path entries, and every slot, move in the one
+/// plan. `hash` is as for [`plan_admission`].
+///
+/// # Errors
+///
+/// Returns an [`AdmissionError`] when `now + ttl` is out of range, a
+/// rewritten record would be invalid, or the plan contradicts itself.
+pub fn plan_renewal(
+    state: &State,
+    claimant: &Claimant,
+    ttl: u64,
+    now: u64,
+    hash: &dyn Fn(&[u8]) -> String,
+) -> Result<RenewalPlanned, AdmissionError> {
+    let decided = |decision| RenewalPlanned {
+        plan: Plan::new(state.root.clone()),
+        decision,
+        blobs: BTreeMap::new(),
+    };
+    let losses = admission_losses(state, claimant, now);
+    if !losses.is_empty() {
+        return Ok(decided(RenewalDecision::Lost(losses)));
+    }
+    let fresh = lease_expiry(now, ttl).ok_or(AdmissionError::Expiry { now, ttl })?;
+    let mut plan = Plan::new(state.root.clone());
+    let mut blobs = BTreeMap::new();
+    if claimant.paths {
+        let Some(Record::Lock(lock)) = record_at(state, &job_entry(&claimant.job)) else {
+            return Err(AdmissionError::Undecided);
+        };
+        if let Some(expires) = renewed_expiry(lock.expires(), fresh) {
+            let view = View::new(state);
+            let (record, bytes) = rewrite_expiry(&view, &mut plan, lock, expires, hash)
+                .map_err(AdmissionError::Release)?;
+            blobs.insert(record, bytes);
+        }
+    }
+    for semaphore in &claimant.semaphores {
+        let Some(Record::Slot(slot)) = record_at(state, &slot_entry(semaphore, &claimant.job))
+        else {
+            return Err(AdmissionError::Undecided);
+        };
+        if let Some(expires) = renewed_expiry(slot.expires(), fresh) {
+            let (record, bytes) = rewrite_slot_expiry(&mut plan, slot, expires, hash)
+                .map_err(AdmissionError::Semaphore)?;
+            blobs.insert(record, bytes);
+        }
+    }
+    if plan.transitions().next().is_none() {
+        return Ok(decided(RenewalDecision::Unchanged));
+    }
+    Ok(RenewalPlanned {
+        plan,
+        decision: RenewalDecision::Renewed,
+        blobs,
+    })
 }
 
 /// A planned cleanup: one plan releasing every member the acquisition still
