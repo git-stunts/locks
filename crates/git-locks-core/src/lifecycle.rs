@@ -1,0 +1,435 @@
+//! Renewal, release and sweep planning: pure functions from one decoded
+//! [`State`] to a transition [`Plan`] and decisions. A refusal or an absent
+//! job is a decision, not an error; nothing here prints, exits or runs Git.
+//!
+//! Follows `cmd_extend` (`lib/140-extend.sh`), `cmd_release`
+//! (`lib/110-release.sh`) and `cmd_sweep` (`lib/150-sweep.sh`), with
+//! `descendants`, `plan_delete_job`, `plan_terminate` and `record_text`
+//! (`lib/080-families.sh`), shared with the claim planner. Liveness and the
+//! renewed expiry are decided by the predicates module. The caller supplies
+//! the clock and the store's blob hash, so planning is deterministic. The
+//! planner names only items of the decode, plan and predicates modules, the
+//! claim planner's record and family helpers, `std::collections` and
+//! `std::fmt`; the allow-list test in `tests/claim.rs` enforces it.
+//!
+//! Each Bash command plans against one snapshot per attempt, as these do. Two
+//! results differ from Bash, both because one plan replaces several:
+//!
+//! - [`plan_sweep`] plans every expired family in one plan, where `cmd_sweep`
+//!   publishes one plan per expired job. Its decisions are the `swept` lines
+//!   `cmd_sweep` prints when every publication succeeds: a job is reported
+//!   once, as an expired job or in the `cascaded` list of the first expired
+//!   job listed before it whose family holds it.
+//! - `cmd_sweep` also prints a `skipped` line with an empty job for each job
+//!   listed after the job whose sweep removed it, because it reads the
+//!   removed record from the refreshed snapshot. That line is a reference bug;
+//!   [`plan_sweep`] reports nothing for those jobs.
+
+#![forbid(
+    clippy::arithmetic_side_effects,
+    clippy::dbg_macro,
+    clippy::exit,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::panic_in_result_fn,
+    clippy::print_stderr,
+    clippy::print_stdout,
+    clippy::string_slice,
+    clippy::todo,
+    clippy::unimplemented,
+    clippy::unreachable,
+    clippy::unwrap_used
+)]
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+
+use crate::claim::{NewRecord, View, delete_job, descendants, job_entry, path_entry, record_text};
+use crate::decode::lock_record;
+use crate::{After, Plan, PlanConflict, RecordProblem, State, is_live, lease_expiry, lease_room};
+
+/// An `extend`, already parsed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExtendRequest {
+    /// The job ID.
+    pub job: String,
+    /// The TTL in seconds; the new expiry is the planning clock plus it.
+    pub ttl: u64,
+    /// The `--acquisition` guard: the acquisition the job's record must hold.
+    pub acquisition: Option<String>,
+}
+
+/// Why a renewal is refused: the `reason` of the Bash `renewal_refusal` line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RenewalRefusal {
+    /// The acquisition guard does not match the job's record.
+    Superseded,
+    /// The job's record is not live at the planning clock.
+    Expired,
+}
+
+impl RenewalRefusal {
+    /// The refusal's `reason` text.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Superseded => "superseded",
+            Self::Expired => "expired",
+        }
+    }
+}
+
+/// The decision about one renewal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ExtendDecision {
+    /// The job's record would be rewritten: the fields of the Bash `extended`
+    /// line, with the new record and the acquisition it keeps.
+    Extended {
+        /// The job.
+        job: String,
+        /// The new expiry.
+        expires: u64,
+        /// The object ID of the new record.
+        record: String,
+        /// The acquisition identifier, unchanged.
+        acquisition: String,
+    },
+    /// The job has no record: the `missing` event.
+    Missing {
+        /// The job.
+        job: String,
+    },
+    /// The renewal is refused.
+    Refused {
+        /// The job.
+        job: String,
+        /// Why.
+        reason: RenewalRefusal,
+    },
+}
+
+/// A planned renewal: the plan, the decision, and the record blob the plan
+/// writes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExtendPlanned {
+    /// The transitions to publish; empty unless the job is extended.
+    pub plan: Plan,
+    /// The decision.
+    pub decision: ExtendDecision,
+    /// The bytes of every blob a planned write names, by object ID.
+    pub blobs: BTreeMap<String, Vec<u8>>,
+}
+
+/// One `--job` of a `release`, already parsed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReleaseRequest {
+    /// The job ID.
+    pub job: String,
+    /// The `--record` guard: the object ID the job's record must have.
+    pub record: Option<String>,
+    /// The `--acquisition` guard: the acquisition the job's record must hold.
+    pub acquisition: Option<String>,
+}
+
+/// The decision about one released job.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ReleaseDecision {
+    /// The job and its descendants would be deleted: the Bash `released`
+    /// line.
+    Released {
+        /// The job.
+        job: String,
+        /// The path entries deleted for the job and its descendants.
+        paths: usize,
+        /// The descendants, in byte order.
+        cascaded: Vec<String>,
+    },
+    /// Nothing to release: the job has no record, or (`superseded`) a guard
+    /// does not match it.
+    Nothing {
+        /// The job.
+        job: String,
+        /// Whether a guard did not match.
+        superseded: bool,
+    },
+}
+
+/// A planned release: the plan and the decisions.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReleasePlanned {
+    /// The transitions to publish; empty when nothing is released.
+    pub plan: Plan,
+    /// The decisions in the order the Bash reference prints them: each
+    /// released job in request order, then each superseded job, then each
+    /// absent job. A job released earlier in the request gets no second
+    /// `Released`.
+    pub decisions: Vec<ReleaseDecision>,
+}
+
+/// One swept job: the fields of the Bash `swept` line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Swept {
+    /// The expired job.
+    pub job: String,
+    /// Its holder.
+    pub holder: String,
+    /// Its expiry.
+    pub expires: u64,
+    /// Its descendants not reported by an earlier `Swept`, in byte order.
+    pub cascaded: Vec<String>,
+}
+
+/// A planned sweep: the plan and one decision per expired family.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SweepPlanned {
+    /// The transitions to publish; empty when no record is expired.
+    pub plan: Plan,
+    /// The swept jobs, in byte order of job.
+    pub swept: Vec<Swept>,
+}
+
+/// Why planning stopped without a decision. Each is an error of the whole
+/// command, not a refusal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LifecycleError {
+    /// Two statements about one entry contradict each other.
+    Conflict(PlanConflict),
+    /// `now + ttl` passes `INTEGER_MAX`: the Bash `expiry_v` usage error.
+    Expiry {
+        /// The job.
+        job: String,
+        /// The planning clock.
+        now: u64,
+        /// The TTL.
+        ttl: u64,
+    },
+    /// The renewed record breaks a record rule.
+    Record {
+        /// The job.
+        job: String,
+        /// What is wrong.
+        problem: RecordProblem,
+    },
+}
+
+impl From<PlanConflict> for LifecycleError {
+    fn from(conflict: PlanConflict) -> Self {
+        Self::Conflict(conflict)
+    }
+}
+
+impl fmt::Display for LifecycleError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Conflict(conflict) => write!(f, "{conflict}"),
+            Self::Expiry { now, .. } => write!(
+                f,
+                "--ttl exceeds the available expiry range ({} seconds at this clock)",
+                lease_room(*now)
+            ),
+            Self::Record { job, problem } => write!(f, "job {job}: new record: {problem}"),
+        }
+    }
+}
+
+impl std::error::Error for LifecycleError {}
+
+/// Plan `extend` against `state` at `now`, as one attempt of `cmd_extend`:
+/// the job must have a record, the acquisition guard (checked first) must
+/// match it, and it must be live. The record is rewritten with expiry
+/// `now + ttl`, which may shorten the lease, keeping every other field; the
+/// job entry and each path entry naming the old record move to the new one.
+/// `hash` returns the store's blob object ID for some bytes. `state` is a
+/// root that passed [`crate::validate_relations`].
+///
+/// # Errors
+///
+/// Returns [`LifecycleError::Expiry`] when `now + ttl` passes `INTEGER_MAX`
+/// and the renewal is otherwise admissible, [`LifecycleError::Record`] when
+/// the new record is invalid, and [`LifecycleError::Conflict`] when the plan
+/// contradicts itself.
+pub fn plan_extend(
+    state: &State,
+    request: &ExtendRequest,
+    now: u64,
+    hash: impl Fn(&[u8]) -> String,
+) -> Result<ExtendPlanned, LifecycleError> {
+    let job = request.job.as_str();
+    let view = View::new(state);
+    let decided = |decision| ExtendPlanned {
+        plan: Plan::new(state.root.clone()),
+        decision,
+        blobs: BTreeMap::new(),
+    };
+    let Some(lock) = view.jobs.get(job).copied() else {
+        return Ok(decided(ExtendDecision::Missing {
+            job: job.to_owned(),
+        }));
+    };
+    let acquisition = lock.acquisition().as_str();
+    let refused = |reason| {
+        decided(ExtendDecision::Refused {
+            job: job.to_owned(),
+            reason,
+        })
+    };
+    if request
+        .acquisition
+        .as_deref()
+        .is_some_and(|guard| guard != acquisition)
+    {
+        return Ok(refused(RenewalRefusal::Superseded));
+    }
+    if !is_live(lock.expires(), now) {
+        return Ok(refused(RenewalRefusal::Expired));
+    }
+    let expires = lease_expiry(now, request.ttl).ok_or_else(|| LifecycleError::Expiry {
+        job: job.to_owned(),
+        now,
+        ttl: request.ttl,
+    })?;
+    let bytes = record_text(&NewRecord {
+        job: lock.job(),
+        holder: lock.holder(),
+        claimed: lock.claimed(),
+        expires,
+        parent: lock.parent(),
+        family: lock.family(),
+        acquisition,
+        note: lock.note(),
+        paths: lock.paths(),
+    });
+    let new = hash(&bytes);
+    lock_record(new.clone(), bytes.clone()).map_err(|problem| LifecycleError::Record {
+        job: job.to_owned(),
+        problem,
+    })?;
+    let old = lock.raw().oid();
+    let mut plan = Plan::new(state.root.clone());
+    plan.set(&job_entry(job), Some(old), After::Write(new.clone()))?;
+    for path in lock.paths() {
+        let entry = path_entry(&hash, path);
+        if view.oid(&entry) == Some(old) {
+            plan.set(&entry, Some(old), After::Write(new.clone()))?;
+        }
+    }
+    Ok(ExtendPlanned {
+        plan,
+        decision: ExtendDecision::Extended {
+            job: job.to_owned(),
+            expires,
+            record: new.clone(),
+            acquisition: acquisition.to_owned(),
+        },
+        blobs: BTreeMap::from([(new, bytes)]),
+    })
+}
+
+/// Plan `release` of every requested job against `state`, as one attempt of
+/// `cmd_release`. A job with no record is `nothing`; a job whose record
+/// differs from a given guard (the record guard its object ID, the
+/// acquisition guard its acquisition) is `nothing` with `superseded`;
+/// otherwise the job is released, live or expired, with every descendant.
+/// `hash` is as for [`plan_extend`].
+///
+/// # Errors
+///
+/// Returns [`LifecycleError::Conflict`] when the plan contradicts itself.
+pub fn plan_release(
+    state: &State,
+    requests: &[ReleaseRequest],
+    hash: impl Fn(&[u8]) -> String,
+) -> Result<ReleasePlanned, LifecycleError> {
+    let view = View::new(state);
+    let mut plan = Plan::new(state.root.clone());
+    let mut released = Vec::new();
+    let mut superseded = Vec::new();
+    let mut absent = Vec::new();
+    let mut present: BTreeSet<&str> = BTreeSet::new();
+    for request in requests {
+        let job = request.job.as_str();
+        let Some(lock) = view.jobs.get(job).copied() else {
+            absent.push(job);
+            continue;
+        };
+        let record_differs = request
+            .record
+            .as_deref()
+            .is_some_and(|record| record != lock.raw().oid());
+        let acquisition_differs = request
+            .acquisition
+            .as_deref()
+            .is_some_and(|acquisition| acquisition != lock.acquisition().as_str());
+        if record_differs || acquisition_differs {
+            superseded.push(job);
+            continue;
+        }
+        if !present.insert(job) {
+            continue;
+        }
+        let cascaded = descendants(&view, job);
+        let mut paths = delete_job(&view, &mut plan, &hash, job)?;
+        for descendant in &cascaded {
+            paths = paths.saturating_add(delete_job(&view, &mut plan, &hash, descendant)?);
+        }
+        released.push(ReleaseDecision::Released {
+            job: job.to_owned(),
+            paths,
+            cascaded: cascaded.into_iter().map(str::to_owned).collect(),
+        });
+    }
+    let nothing = |superseded| {
+        move |job: &str| ReleaseDecision::Nothing {
+            job: job.to_owned(),
+            superseded,
+        }
+    };
+    let mut decisions = released;
+    decisions.extend(superseded.into_iter().map(nothing(true)));
+    decisions.extend(absent.into_iter().map(nothing(false)));
+    Ok(ReleasePlanned { plan, decisions })
+}
+
+/// Plan `sweep` against `state` at `now`: every job that is not live, with
+/// every descendant, live or not, is deleted in one plan, and live jobs
+/// outside those families are untouched. Jobs are visited in byte order, as
+/// `cmd_sweep` lists them (`job_refs` sorts under `LC_ALL=C`); a job already
+/// deleted as a descendant is not visited again. `hash` is as for
+/// [`plan_extend`].
+///
+/// # Errors
+///
+/// Returns [`LifecycleError::Conflict`] when the plan contradicts itself.
+pub fn plan_sweep(
+    state: &State,
+    now: u64,
+    hash: impl Fn(&[u8]) -> String,
+) -> Result<SweepPlanned, LifecycleError> {
+    let view = View::new(state);
+    let mut plan = Plan::new(state.root.clone());
+    let mut swept = Vec::new();
+    let mut done: BTreeSet<&str> = BTreeSet::new();
+    for (&job, lock) in &view.jobs {
+        if is_live(lock.expires(), now) || done.contains(job) {
+            continue;
+        }
+        let cascaded: Vec<&str> = descendants(&view, job)
+            .into_iter()
+            .filter(|descendant| !done.contains(descendant))
+            .collect();
+        delete_job(&view, &mut plan, &hash, job)?;
+        for descendant in &cascaded {
+            delete_job(&view, &mut plan, &hash, descendant)?;
+        }
+        done.insert(job);
+        done.extend(&cascaded);
+        swept.push(Swept {
+            job: job.to_owned(),
+            holder: lock.holder().to_owned(),
+            expires: lock.expires(),
+            cascaded: cascaded.into_iter().map(str::to_owned).collect(),
+        });
+    }
+    Ok(SweepPlanned { plan, swept })
+}

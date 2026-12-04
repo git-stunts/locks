@@ -14,13 +14,17 @@
 //! without running Git. Its semaphore planners ([`plan_sem_create`],
 //! [`plan_sem_acquire`], [`plan_sem_release`], [`plan_sem_delete`]) and
 //! [`view_sem`] do the same for semaphores, admitting several semaphores
-//! together or not at all. It does not convert plans into edits. Nothing in
+//! together or not at all. Its lifecycle planners ([`plan_extend`],
+//! [`plan_release`], [`plan_sweep`]) renew a lease, release jobs with their
+//! descendants, and sweep every expired family the same way. It does not
+//! convert plans into edits. Nothing in
 //! `bin/git-locks` calls it.
 
 mod batch;
 mod claim;
 mod decode;
 mod git;
+mod lifecycle;
 mod plan;
 mod predicates;
 mod publish;
@@ -40,11 +44,15 @@ pub use decode::{
     RecordProblem, SEMAPHORE_SCHEMA, SLOT_COUNT_MAX, SLOT_SCHEMA, SemaphoreMeta, SlotRecord, State,
     StateEntry, WEIGHTED_SLOT_SCHEMA, decode,
 };
+pub use lifecycle::{
+    ExtendDecision, ExtendPlanned, ExtendRequest, LifecycleError, ReleaseDecision, ReleasePlanned,
+    ReleaseRequest, RenewalRefusal, SweepPlanned, Swept, plan_extend, plan_release, plan_sweep,
+};
 pub use plan::{After, Plan, PlanConflict, Transition};
 pub use predicates::{
     FamilyFault, Violation, ancestors, covers, diagnose_relations, family_admissible, has_children,
-    has_room, holders_agree, is_live, live_slot_count, on_parent_cycle, validate_relations,
-    within_capacity,
+    has_room, holders_agree, is_live, lease_expiry, lease_room, live_slot_count, on_parent_cycle,
+    validate_relations, within_capacity,
 };
 pub use publish::{Backend, Edit, GitCli, Publication, WriteError};
 pub use retry::{Backoff, Clock, Random, RetryPolicy, SplitMix64, SystemClock};

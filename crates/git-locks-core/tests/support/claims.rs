@@ -6,54 +6,12 @@
 //! Every case is planned at 1000000, the `GIT_LOCKS_NOW` of the Bash fixtures,
 //! and every claim asks for a TTL of 1000 seconds.
 
+use super::locks::Lock;
+
 /// The clock of every case.
 pub const NOW: u64 = 1_000_000;
 /// The TTL of every claim.
 pub const TTL: u64 = 1_000;
-
-/// A stored lock: `jobs/<job>` and a `paths/` entry per path name its record.
-pub struct Lock {
-    pub job: &'static str,
-    pub holder: &'static str,
-    pub expires: u64,
-    pub parent: Option<&'static str>,
-    pub note: Option<&'static str>,
-    pub paths: &'static [&'static str],
-}
-
-impl Lock {
-    /// The record, claimed at 1 with acquisition `a-<job>` and no `family`.
-    pub fn text(&self) -> String {
-        let parent = self
-            .parent
-            .map_or_else(String::new, |parent| format!("parent: {parent}\n"));
-        let note = self
-            .note
-            .map_or_else(String::new, |note| format!("note: {note}\n"));
-        format!(
-            "schema: git-locks/1\njob: {}\nholder: {}\nclaimed: 1\nexpires: {}\n{parent}acquisition: a-{}\n{note}paths:\n{}\n",
-            self.job,
-            self.holder,
-            self.expires,
-            self.job,
-            self.paths.join("\n")
-        )
-    }
-}
-
-/// The `(entry, record)` rows that store `locks`; `hash` names a path's
-/// `paths/` entry.
-pub fn rows(locks: &[Lock], hash: impl Fn(&str) -> String) -> Vec<(String, String)> {
-    let mut rows = Vec::new();
-    for lock in locks {
-        let text = lock.text();
-        rows.push((format!("jobs/{}", lock.job), text.clone()));
-        for path in lock.paths {
-            rows.push((format!("paths/{}", hash(path)), text.clone()));
-        }
-    }
-    rows
-}
 
 /// One requested claim.
 pub struct Claim {
