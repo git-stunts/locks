@@ -119,7 +119,7 @@ These rules apply to `with` and to `sem acquire`, with or without `--wait`.
 **The first pass always runs to its end.** The deadline does not cut it short. After it, the deadline bounds everything, compared in whole seconds of the waiting clock:
 
 1. After each refused pass, sample the waiting clock as `s`. If `s >= D`, admission ends.
-2. Otherwise pause until the waiting clock reaches `s + 1`, which is never later than `D` because `s < D`.
+2. Otherwise pause for one second (on a test clock, until it reads `s + 1`); the target `s + 1` is never later than `D` because `s < D`.
 3. Sample at the end of the pause as `t`. If `t > D`, admission ends without another pass. Otherwise start the next pass. A pass may therefore start in the second `D` itself, but never in a later second.
 4. Within a pass after the first, every publication attempt runs to its end: its snapshot read and its publication. A replan after a lost root comparison starts only if a waiting-clock sample taken before it is not past `D`; otherwise admission ends.
 
