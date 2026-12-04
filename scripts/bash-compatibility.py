@@ -23,7 +23,10 @@ parser.add_argument('operation', choices=['fetch', 'test'])
 parser.add_argument('--sources', type=Path, default=ROOT / 'bash-compat-input')
 parser.add_argument('--interpreters', type=Path, help='reuse explicitly supplied, locally built interpreters for a test run')
 parser.add_argument('--full', action='store_true', help='also run the full production suite through Bash 4.4')
+parser.add_argument('--suite-target', default='test-container',
+                    help='the make target --full runs: test-container (every suite) or one shard of its TEST_SHARDS')
 args = parser.parse_args()
+SUITE_TARGET = re.compile(r'test-container|test-shard-[0-9]+')
 
 
 def bounded(command, timeout, **kwargs):
@@ -134,6 +137,8 @@ def control_run(base, binaries):
 
 def test():
     subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
+    require(SUITE_TARGET.fullmatch(args.suite_target), f'--suite-target must name test-container or a test shard: {args.suite_target!r}')
+    require(args.full or args.suite_target == 'test-container', '--suite-target applies only with --full')
     bounded(['python3', str(ROOT / 'test/bash-input-integrity.py')], timeout=None)
     # The runner supplies CPU/memory limits, tmpfs quotas, a process-tree
     # deadline, and continuous data/log guards. Never compile on the host.
@@ -170,11 +175,12 @@ def test():
                  '--bash43', binaries[0], '--bash44', binaries[1]], timeout=None)
         if args.full:
             bounded(['python3', str(ROOT / 'test/bash-floor-suite.py'),
-                     '--bash44', binaries[1]], timeout=None)
+                     '--bash44', binaries[1], '--target', args.suite_target], timeout=None)
 
 
 if args.operation == 'fetch':
-    require(args.interpreters is None and not args.full, 'test options do not apply to fetch')
+    require(args.interpreters is None and not args.full and args.suite_target == 'test-container',
+            'test options do not apply to fetch')
     fetch()
 else:
     test()
