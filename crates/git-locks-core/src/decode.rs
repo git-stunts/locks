@@ -656,6 +656,17 @@ fn meta(raw: RawRecord) -> Result<SemaphoreMeta, RecordProblem> {
     })
 }
 
+/// Decode `bytes`, named by `oid`, as semaphore metadata: how a planner checks
+/// a record it writes against the rules every reader applies.
+pub(crate) fn meta_record(oid: String, bytes: Vec<u8>) -> Result<SemaphoreMeta, RecordProblem> {
+    meta(RawRecord { oid, bytes })
+}
+
+/// Decode `bytes`, named by `oid`, as a slot record of either schema.
+pub(crate) fn slot_record(oid: String, bytes: Vec<u8>) -> Result<SlotRecord, RecordProblem> {
+    slot(RawRecord { oid, bytes })
+}
+
 /// `validate_record` for a slot record of either schema.
 fn slot(raw: RawRecord) -> Result<SlotRecord, RecordProblem> {
     let parsed = parse(&raw.bytes)?;

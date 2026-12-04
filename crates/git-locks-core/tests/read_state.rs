@@ -22,10 +22,15 @@ mod support {
     pub mod claims;
     pub mod rejections;
     pub mod relations;
+    pub mod semaphores;
 }
 use support::claims::{CASES, Claim, Lock, NOW, TTL, rows};
 use support::rejections::REJECTIONS;
 use support::relations::{RELATIONS, expand};
+use support::semaphores::{
+    CASES as SEM_CASES, Command as SemCommand, RecordGuard, Sem, TTL as SEM_TTL, masked,
+    rows as sem_rows,
+};
 
 const FORMATS: [&str; 2] = ["sha1", "sha256"];
 
@@ -858,6 +863,138 @@ fn bash_and_the_planner_change_the_same_entries_for_a_prefix_claim() {
                 planned_changes.get(&entry),
                 Some(&Some(true)),
                 "{format} {entry}"
+            );
+        }
+    }
+}
+
+/// Point the root at a tree holding `sems`, and return the object ID of each
+/// stored entry by name.
+fn store_sems(fixture: &Fixture, sems: &[Sem]) -> BTreeMap<String, String> {
+    let rows: Vec<(String, String)> = sem_rows(sems)
+        .into_iter()
+        .map(|(name, record)| (name, fixture.blob(record.as_bytes())))
+        .collect();
+    if !rows.is_empty() {
+        let tree: Vec<(Vec<u8>, String)> = rows
+            .iter()
+            .map(|(name, oid)| (name.clone().into_bytes(), oid.clone()))
+            .collect();
+        fixture.update_ref(STATE_REF, &tree_of(fixture, &tree));
+    }
+    rows.into_iter().collect()
+}
+
+/// The Bash reference run on one semaphore table command: its exit status,
+/// stdout and stderr. A `with` admission reports only its `acquired` lines,
+/// as its stdout.
+fn bash_sem(
+    fixture: &Fixture,
+    stored: &BTreeMap<String, String>,
+    command: &SemCommand,
+) -> (Option<i32>, String, String) {
+    let ttl = SEM_TTL.to_string();
+    let text = |bytes: Vec<u8>| String::from_utf8(bytes).expect("UTF-8 output");
+    let output = match command {
+        SemCommand::Create { name, capacity } => {
+            let capacity = capacity.to_string();
+            fixture.locks_output(&["sem", "create", name, "--capacity", &capacity])
+        }
+        SemCommand::Acquire {
+            job,
+            sems: [(name, None)],
+        } => fixture.locks_output(&[
+            "sem", "acquire", name, "--job", job, "--holder", "h", "--ttl", &ttl,
+        ]),
+        SemCommand::Acquire { job, sems } => {
+            let claims: Vec<String> = sems
+                .iter()
+                .map(|(name, count)| {
+                    count.map_or_else(|| (*name).to_owned(), |count| format!("{name}*{count}"))
+                })
+                .collect();
+            let mut args = vec!["with", "--job", job, "--holder", "h", "--ttl", &ttl];
+            for claim in &claims {
+                args.extend(["--sem", claim.as_str()]);
+            }
+            args.extend(["--", "true"]);
+            let output = fixture.locks_output(&args);
+            if output.status.success() {
+                let acquired = text(output.stderr)
+                    .lines()
+                    .filter(|line| line.contains(r#""event":"acquired""#))
+                    .fold(String::new(), |mut acquired, line| {
+                        acquired.push_str(line);
+                        acquired.push('\n');
+                        acquired
+                    });
+                return (Some(0), acquired, String::new());
+            }
+            output
+        }
+        SemCommand::Release {
+            name,
+            job,
+            record,
+            acquisition,
+        } => {
+            let stale = "0".repeat(fixture.oid_len());
+            let current = stored
+                .get(&format!("sem/{name}/slots/{job}"))
+                .cloned()
+                .unwrap_or_default();
+            let mut args = vec!["sem", "release", name, "--job", job];
+            match record {
+                RecordGuard::Absent => {}
+                RecordGuard::Current => args.extend(["--record", current.as_str()]),
+                RecordGuard::Stale => args.extend(["--record", stale.as_str()]),
+            }
+            if let Some(acquisition) = acquisition {
+                args.extend(["--acquisition", acquisition]);
+            }
+            fixture.locks_output(&args)
+        }
+        SemCommand::Show { name } => fixture.locks_output(&["sem", "show", name]),
+        SemCommand::Delete { name } => fixture.locks_output(&["sem", "delete", name]),
+    };
+    (
+        output.status.code(),
+        text(output.stdout),
+        text(output.stderr),
+    )
+}
+
+/// Each semaphore fixture, stored in a real store in each format: the Bash
+/// reference prints exactly the table's lines, on stdout for an outcome and on
+/// stderr for a refusal, with the table's exit status and nothing on the
+/// other stream. `tests/semaphore.rs` checks the Rust decisions against the
+/// same lines.
+#[test]
+fn bash_prints_every_semaphore_fixture_line() {
+    for format in FORMATS {
+        for case in SEM_CASES {
+            let label = format!("{format} {}", case.label);
+            let fixture = Fixture::new(format);
+            let stored = store_sems(&fixture, case.sems);
+            let (exit, stdout, stderr) = bash_sem(&fixture, &stored, &case.command);
+            let (printed, silent) = if case.exit == 0 {
+                (stdout, stderr)
+            } else {
+                (stderr, stdout)
+            };
+            let lines: Vec<String> = printed
+                .lines()
+                .zip(case.lines.iter().copied().chain(std::iter::repeat("")))
+                .map(|(line, expected)| masked(line, expected))
+                .collect();
+            assert_eq!(
+                (exit, lines, silent),
+                (
+                    Some(case.exit),
+                    case.lines.iter().map(|line| (*line).to_owned()).collect(),
+                    String::new()
+                ),
+                "{label}"
             );
         }
     }
