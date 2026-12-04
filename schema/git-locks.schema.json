@@ -1423,20 +1423,13 @@
         },
         {
           "title": "error/failed",
-          "description": "An operation failed for a reason that is neither input nor the store, such as no scratch space for a temporary file.",
+          "description": "An operation failed for a reason that is neither input nor the store, such as no scratch space for a temporary file. `with` reports its own operational failures as store-write or with-failed instead.",
           "x-stream": {
-            "*": "stderr",
-            "with": "stderr"
+            "*": "stderr"
           },
           "x-exit": {
             "*": [
               1
-            ],
-            "with": [
-              1,
-              125,
-              130,
-              143
             ]
           },
           "required": [
