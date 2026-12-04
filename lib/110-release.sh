@@ -1,7 +1,7 @@
 # ---------------------------------------------------------------- release
 
-cmd_release() {
-  local jobs=() records=() acqs=() _j1 j have_acq
+release_args() { # parses release arguments into RA_JOBS RA_RECORDS RA_ACQS; runs before the store is resolved
+  local jobs=() records=() acqs=() j
   while (($# > 0)); do
     case "$1" in
       --job)
@@ -32,6 +32,13 @@ cmd_release() {
   for j in "${jobs[@]}"; do
     valid_job "${j}" || fail "job id '${j}' must match [A-Za-z0-9][A-Za-z0-9._-]*" 2
   done
+  RA_JOBS=("${jobs[@]}")
+  RA_RECORDS=("${records[@]}")
+  RA_ACQS=("${acqs[@]}")
+}
+
+cmd_release() {
+  local jobs=("${RA_JOBS[@]}") records=("${RA_RECORDS[@]}") acqs=("${RA_ACQS[@]}") _j1 j have_acq
   local attempt i present counts cascades absent superseded jref oid
   for ((attempt = 0; attempt < RETRIES; attempt++)); do
     snapshot

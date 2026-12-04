@@ -5,7 +5,8 @@
 //! reads the environment's store selection, discovers, creates or reads a
 //! store. `help`, `version`, `schema`, `store`, `claim`, `batch`, `sem`
 //! (with `sem acquire --wait`, git-stunts/locks#14), `extend`, `release`,
-//! `sweep`, `doctor`, `check`, `list` (without `--no-init`), `show` and `ttl`
+//! `sweep`, `doctor`, `with` (without a terminal, git-stunts/locks#265),
+//! `check`, `list` (without `--no-init`), `show` and `ttl`
 //! run; every other command
 //! parses, checks its values and the environment as the Bash reference does
 //! before store discovery, and then returns a stable "not available in this
@@ -22,7 +23,10 @@ mod inspect;
 mod lifecycle;
 mod parse;
 mod sem;
+mod supervise;
 mod text;
+mod unix;
+mod with;
 
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStrExt;
@@ -155,6 +159,10 @@ fn store_command(
             environment,
             selected(environment)?.path,
         )),
+        // Refused before store selection, which may create a store, and
+        // before admission and any launch (git-stunts/locks#265).
+        Request::With(_) if unix::foreground_terminal() => Ok(with::terminal_refusal()),
+        Request::With(request) => Ok(with::run(request, environment, selected(environment)?.path)),
         _ => {
             environment::store_home(environment)?;
             Ok(Decision::not_available(request.command()))

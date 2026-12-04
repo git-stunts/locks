@@ -24,8 +24,7 @@ plan_batch() { # plans every parsed record against the current snapshot; B_LINES
   done
 }
 
-cmd_batch() {
-  (($# == 0)) || usage
+batch_args() { # reads and checks every record on stdin into B_*; runs before the store is resolved
   local input rc temporary read_error='' error_read='' error_write='' error_rc
   # Read stdin in this shell: a command-substitution reader could survive a
   # signal sent only to the CLI PID. Keep diagnostics in an anonymous file,
@@ -61,6 +60,9 @@ cmd_batch() {
     valid_ttl ttl "${ttl}" || fail 'batch: ttl is a positive number of seconds' 2
     valid_holder "${holder}" || fail 'batch: holder must be one valid UTF-8 line' 2
     valid_note "${note}" || fail 'batch: note must be one valid UTF-8 line' 2
+    paths_valid "${paths[@]}" # planning repeats these checks, the TTL at the lease clock it reads then
+    ttl_in_range "${ttl}"
+    [[ -z "${parent}" ]] || valid_job "${parent}" || fail "parent id '${parent}' must match [A-Za-z0-9][A-Za-z0-9._-]*" 2
     B_JOB+=("${job}")
     B_HOLDER+=("${holder}")
     B_TTL+=("${ttl}")
@@ -103,6 +105,9 @@ cmd_batch() {
   done <<<"${input}"
   finish_record
   ((count > 0)) || fail 'batch: no records on stdin' 2
+}
+
+cmd_batch() {
   commit_claims plan_batch
   printf '%s\n' "${B_LINES[@]}"
 }
