@@ -1,12 +1,15 @@
 """The executable the suites drive (#68).
 
 `LOCKS_TEST_CANDIDATE=<path>` names a candidate implementation, such as the Rust preview binary; unset or
-empty, every suite drives `bin/git-locks` exactly as before. Suites that read the Bash script's text, such as
-its generated header, keep reading `bin/git-locks` itself.
+empty, every suite drives `bin/git-locks` exactly as before. A relative path is resolved against the current
+directory, and a candidate that is not an executable file stops the suite at once. Suites that read the Bash
+script's text, such as its generated header, keep reading `bin/git-locks` itself.
 """
 import os
 from pathlib import Path
 
 REFERENCE = str(Path(__file__).resolve().parents[1] / 'bin/git-locks')
-CANDIDATE = os.environ.get('LOCKS_TEST_CANDIDATE', '')
+CANDIDATE = os.path.abspath(os.environ['LOCKS_TEST_CANDIDATE']) if os.environ.get('LOCKS_TEST_CANDIDATE') else ''
+if CANDIDATE and not (os.path.isfile(CANDIDATE) and os.access(CANDIDATE, os.X_OK)):
+    raise SystemExit(f'LOCKS_TEST_CANDIDATE is not an executable file: {CANDIDATE}')
 CLI = CANDIDATE or REFERENCE

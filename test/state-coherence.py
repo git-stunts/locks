@@ -16,7 +16,7 @@ import jsonschema
 
 from candidate import CLI  # bin/git-locks, or LOCKS_TEST_CANDIDATE
 
-VALIDATOR =jsonschema.Draft202012Validator(json.loads((ROOT / 'schema/git-locks.schema.json').read_text()))
+VALIDATOR = jsonschema.Draft202012Validator(json.loads((ROOT / 'schema/git-locks.schema.json').read_text()))
 
 with tempfile.TemporaryDirectory(prefix='locks-state-') as tmp:
     store = Path(tmp) / 'store.git'

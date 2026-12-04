@@ -158,5 +158,5 @@ done
 # The model derives expected admission and complete state independently of
 # production parsing, doctor and descendants; each failure reports seed/step.
 FAMILY_TEST_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-python3 "${FAMILY_TEST_DIR}/family-model.py" "${FAMILY_TEST_DIR}/../bin/git-locks"
+python3 "${FAMILY_TEST_DIR}/family-model.py" "${LOCKS_TEST_CANDIDATE:-${FAMILY_TEST_DIR}/../bin/git-locks}"
 check "192 seeded family operations match an independent state model" "$?" 0

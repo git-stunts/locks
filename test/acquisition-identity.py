@@ -13,7 +13,7 @@ import unicodedata
 
 from candidate import CLI  # bin/git-locks, or LOCKS_TEST_CANDIDATE
 
-BASE ={key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
+BASE = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
 
 
 def exercise(directory, kind, identity):
