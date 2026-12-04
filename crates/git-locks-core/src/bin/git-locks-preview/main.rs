@@ -3,11 +3,13 @@
 //! It parses every synopsis of the frozen input contract (`docs/contract.md`)
 //! and refuses a malformed invocation with one `usage` error line before it
 //! reads the environment's store selection, discovers, creates or reads a
-//! store. `help`, `version`, `schema`, `store`, `claim` and `batch` run;
-//! every other command parses, checks its values and the environment as the
-//! Bash reference does before store discovery, and then returns a stable "not
-//! available in this preview" error until its port merges. It is built by the
-//! guarded toolchain and not installed by `make install`.
+//! store. `help`, `version`, `schema`, `store`, `claim`, `batch` and `sem`
+//! run, except that `sem acquire --wait` with a positive wait does not yet
+//! (git-stunts/locks#14); every other command parses, checks its values and
+//! the environment as the Bash reference does before store discovery, and
+//! then returns a stable "not available in this preview" error until its
+//! port merges. It is built by the guarded toolchain and not installed by
+//! `make install`.
 
 mod batch;
 mod claim;
@@ -15,6 +17,7 @@ mod decision;
 mod environment;
 mod grammar;
 mod parse;
+mod sem;
 mod text;
 
 use std::ffi::OsString;
@@ -96,6 +99,15 @@ fn store_command(
         )),
         Request::Batch => Ok(claim::run(
             &records,
+            environment,
+            selected(environment)?.path,
+        )),
+        Request::Sem(Semaphore::Acquire { wait, .. }) if *wait > 0 => {
+            environment::store_home(environment)?;
+            Ok(Decision::not_available("sem acquire --wait"))
+        }
+        Request::Sem(semaphore) => Ok(sem::run(
+            semaphore,
             environment,
             selected(environment)?.path,
         )),

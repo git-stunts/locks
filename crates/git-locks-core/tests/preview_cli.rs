@@ -274,14 +274,11 @@ const UNPORTED: &[&[&str]] = &[
     ],
     &["doctor"],
     &["migrate", "--offline"],
-    &["sem", "create", "s", "--capacity", "1"],
+    // The one `sem` form left to git-stunts/locks#14; `tests/preview_sem.rs`
+    // runs the other `sem` verbs.
     &[
-        "sem", "acquire", "s", "--job", "j", "--holder", "h", "--wait", "0",
+        "sem", "acquire", "s", "--job", "j", "--holder", "h", "--wait", "5",
     ],
-    &["sem", "release", "s", "--job", "j"],
-    &["sem", "show", "s"],
-    &["sem", "list"],
-    &["sem", "delete", "s"],
 ];
 
 #[test]
