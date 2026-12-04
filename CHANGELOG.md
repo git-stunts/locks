@@ -4,6 +4,8 @@ All notable changes to this project are recorded here. The format follows Keep a
 
 ## [Unreleased]
 
+- Record the weighted multi-semaphore admission decision (#131) in `docs/decisions/weighted-semaphore-admission.md`: the capability is adopted in the Bash reference by #126 and shipped in 0.9.0. The record covers the `git-locks-slot/2` format, how a 0.8.0 client behaves on a store with weighted records, the client upgrade order, and repeated `--sem`. The README now says that a 0.8.0 client refuses the whole store: `doctor` exits 1 with a `sem-record` finding, and every other command that reads the store exits 2 with `store-read`. A 0.8.0 `with` that was already running when the record appeared, and exits while it remains, exits 125 even when its command succeeded, and its reservations stay held until they expire or are released. It also says that a 0.8.0 client keeps only the last `--sem`, and that every `with` started by a 0.8.0 client must exit before anyone uses weighted slots.
+
 - Correct the `sweep` row in `docs/usage.md`: `sweep` removes expired path reservations only; expired semaphore slots are evicted by the next `sem acquire` or `sem release` on that semaphore.
 
 - Run the git hooks on the host without Docker. Pre-commit lints with shellcheck and shfmt (`make lint-host`); pre-push adds the roadmap check. The complete Docker lint and test suite now runs only in CI as the required `lint-and-test` check, so a push no longer waits about five minutes on the shared Docker worker. Fix seven shellcheck 0.11 SC2319 warnings in `test/test.sh`.
