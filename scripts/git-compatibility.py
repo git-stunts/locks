@@ -26,9 +26,14 @@ SOURCES = {
                ('symbolic-ref',), True),
     FLOOR: ('ba199b13fb5a99ca3dec917b0bd736bc0eb5a9df87737d435eddfdf10d69265b', 7157548, (), True),
 }
-# Smallest build that installs every builtin git-locks and its tests use.
+# Only the `git` binary is built: every command git-locks and its tests run is
+# a builtin. The worker's guard counts every generated non-object byte against
+# one budget, so the full `all` target (one hardlink per dashed builtin, plus
+# helper programs and translations) does not fit; neither do the sources the
+# build never reads.
 MAKE_FLAGS = ['NO_PERL=1', 'NO_PYTHON=1', 'NO_TCLTK=1', 'NO_GETTEXT=1', 'NO_CURL=1', 'NO_EXPAT=1',
-              'NO_OPENSSL=1', 'INSTALL_SYMLINKS=1', 'CFLAGS=-O2']
+              'NO_OPENSSL=1', 'SKIP_DASHED_BUILT_INS=1', 'CFLAGS=-O2']
+UNUSED_SOURCES = {'Documentation', 'contrib', 'git-gui', 'gitk-git', 'gitweb', 'po'}
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('operation', choices=['fetch', 'test'])
@@ -78,6 +83,8 @@ def extract(destination):
             relative = Path(member.name)
             require(not relative.is_absolute() and '..' not in relative.parts, 'unsafe archive path')
             require(relative.parts and relative.parts[0] == prefix, 'unexpected archive root')
+            if len(relative.parts) > 1 and relative.parts[1] in UNUSED_SOURCES:
+                continue
             target = destination / relative
             if member.isdir():
                 target.mkdir(parents=True, exist_ok=True)
@@ -106,8 +113,15 @@ def build(base):
         # No deadline here: the guarded runner bounds process time, CPU,
         # memory, temporary storage and log volume; the CI job bounds a hang.
         flags = [*MAKE_FLAGS, f'prefix={install}']
-        subprocess.run(['make', '-j2', *flags, 'all'], cwd=source, check=True, stdout=subprocess.DEVNULL)
-        subprocess.run(['make', *flags, 'install'], cwd=source, check=True, stdout=subprocess.DEVNULL)
+        subprocess.run(['make', '-j2', *flags, 'git'], cwd=source, check=True, stdout=subprocess.DEVNULL)
+        # Install by hand what `make install` would for these commands: the
+        # binary, the default templates its prefix names (git init warns
+        # without them), and the exec-path entry subcommands re-execute.
+        (install / 'bin').mkdir(parents=True)
+        shutil.copy2(source / 'git', install / 'bin/git')
+        subprocess.run(['make', '-C', 'templates', *flags, 'install'], cwd=source, check=True, stdout=subprocess.DEVNULL)
+        (install / 'libexec/git-core').mkdir(parents=True)
+        (install / 'libexec/git-core/git').symlink_to('../../bin/git')
     finally:
         shutil.rmtree(work)
     version = subprocess.check_output([str(install / 'bin/git'), 'version'], text=True).strip()
