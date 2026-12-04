@@ -17,6 +17,7 @@ subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
 import json
 import os
 import queue
+import shutil
 import signal
 import stat
 import tempfile
@@ -578,6 +579,80 @@ def _():
         assert authority(fixture.store) == before
         assert fixture.backup.is_dir(), 'the partial backup is left for inspection'
         assert not Path(str(fixture.backup) + '.receipt.json').exists()
+
+
+def shimmed(fixture, name, script):
+    """fixture's environment with an executable `name` on PATH ahead of the real one."""
+    shims = fixture.base / 'shims'
+    shims.mkdir(exist_ok=True)
+    (shims / name).write_text(script)
+    (shims / name).chmod(0o755)
+    return dict(fixture.env, PATH=f'{shims}{os.pathsep}{fixture.env["PATH"]}')
+
+
+for tool, script in (('du', '#!/bin/sh\necho "du: cannot measure"\n'),
+                     ('df', '#!/bin/sh\necho "Filesystem 1024-blocks Used Available"\necho "x y z unknown"\n')):
+    @case(f'an unreadable free-space check ({tool}) is a refusal')
+    def _():
+        with tempfile.TemporaryDirectory(prefix='locks-recovery-') as tmp:
+            fixture = Fixture(Path(tmp), 'sha1')
+            fixture.damage('legacy-030')
+            before = (authority(fixture.store), tree_state(fixture.store))
+            result = locks(shimmed(fixture, tool, script), ['recover', '--offline', '--backup', str(fixture.backup)])
+            assert result.returncode == 1 and not result.stdout, result
+            assert [line['class'] for line in rows(result.stderr)] == ['backup'], result
+            assert (authority(fixture.store), tree_state(fixture.store)) == before
+            assert not fixture.backup.exists() and not Path(str(fixture.backup) + '.receipt.json').exists()
+
+
+def with_doctor_lines(fixture, text):
+    """GIT_LOCKS_DOCTOR_APPEND: lines recover reads after doctor's own findings (test hook)."""
+    path = fixture.base / 'doctor-lines'
+    path.write_text(text)
+    return dict(fixture.env, GIT_LOCKS_DOCTOR_APPEND=str(path))
+
+
+for label, line in (
+        ('a doctor finding line recover cannot parse', '{"event":"finding","check":"unparsed" broken}\n'),
+        ('a clean plan that doctor does not confirm',
+         '{"event":"finding","check":"path-ref-stray","subject":"paths/x","detail":"not repaired by any plan"}\n')):
+    @case(f'{label} is a refusal')
+    def _():
+        with tempfile.TemporaryDirectory(prefix='locks-recovery-') as tmp:
+            fixture = Fixture(Path(tmp), 'sha1')
+            before = (authority(fixture.store), tree_state(fixture.store))
+            result = locks(with_doctor_lines(fixture, line), ['recover', '--offline', '--backup', str(fixture.backup)])
+            assert result.returncode == 1 and not result.stdout, result
+            refusals = rows(result.stderr)
+            assert [r['class'] for r in refusals] == ['other'] and all(r['detail'] for r in refusals), result
+            assert (authority(fixture.store), tree_state(fixture.store)) == before
+            assert not fixture.backup.exists()
+
+
+@case('the doctor-lines hook needs the test opt-in')
+def _():
+    with tempfile.TemporaryDirectory(prefix='locks-recovery-') as tmp:
+        fixture = Fixture(Path(tmp), 'sha1')
+        env = with_doctor_lines(fixture, '')
+        env = {k: v for k, v in env.items() if k not in ('GIT_LOCKS_TEST_HOOKS', 'GIT_LOCKS_NOW')}
+        result = locks(env, ['recover', '--offline', '--backup', str(fixture.backup)])
+        assert result.returncode == 2 and json.loads(result.stderr)['reason'] == 'usage', result
+
+
+@case('a failed generation-token write leaves a failed receipt')
+def _():
+    with tempfile.TemporaryDirectory(prefix='locks-recovery-') as tmp:
+        fixture = Fixture(Path(tmp), 'sha1')
+        root = fixture.damage('legacy-slot')
+        # Only the new generation token is written with hash-object -w; fail exactly that write.
+        env = shimmed(fixture, 'git', '#!/bin/sh\ncase " $* " in *" hash-object -w "*) '
+                      'echo "fatal: unable to write object" >&2; exit 128;; esac\n'
+                      f'exec {shutil.which("git")} "$@"\n')
+        result = locks(env, ['recover', '--offline', '--backup', str(fixture.backup)])
+        assert result.returncode == 2 and json.loads(result.stderr)['reason'] == 'store-write', result
+        assert [line['status'] for line in rows(result.stdout)] == ['pending', 'failed'], result
+        assert json.loads(Path(str(fixture.backup) + '.receipt.json').read_text())['status'] == 'failed'
+        assert git(fixture.store, 'rev-parse', 'refs/locks/state') == root
 
 
 print(f'store recovery: {checks} passed; {len(failures)} failed')

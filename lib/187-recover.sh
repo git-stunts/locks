@@ -19,7 +19,8 @@ RV_FILES=0
 RV_BYTES=0
 RV_MANIFEST=''
 RV_REFS=''
-RV_DIR='' # the store's physical directory
+RV_DIR=''           # the store's physical directory
+RV_DOCTOR_HEALTHY=0 # 1 when doctor's findings are none or only parent-expired
 
 recover_args() { # the arguments of recover; runs before the store is resolved, so nothing is read without --offline
   local seen_backup=0
@@ -140,12 +141,23 @@ recover_expiry_v() { # VAR oid: the single expires value in a record's header; 1
 }
 
 recover_doctor() { # refuse every doctor finding the procedure does not repair
-  local out rc line check subject detail class
+  local out rc line check subject detail class extra _j1
   out="$(cmd_doctor)"
   rc=$?
-  ((rc < 2)) || exit 2 # doctor already printed the store error
+  ((rc < 2)) || exit 2                                                   # doctor already printed the store error
+  if test_hooks_enabled && [[ -n "${GIT_LOCKS_DOCTOR_APPEND:-}" ]]; then # tests: lines read as if doctor printed them
+    extra="$(cat -- "${GIT_LOCKS_DOCTOR_APPEND}")" || fail 'GIT_LOCKS_DOCTOR_APPEND must name a readable file' 2
+    out+=$'\n'"${extra}"
+  fi
+  RV_DOCTOR_HEALTHY=1
   while IFS= read -r line; do
-    [[ "${line}" =~ ^\{\"event\":\"finding\",\"check\":\"([a-z-]+)\",\"subject\":(\"([^\"\\]|\\.)*\"),\"detail\":(\"([^\"\\]|\\.)*\")\}$ ]] || continue
+    [[ "${line}" == '{"event":"finding"'* ]] || continue # the doctor line, or a blank
+    [[ "${line}" == '{"event":"finding","check":"parent-expired",'* ]] || RV_DOCTOR_HEALTHY=0
+    if ! [[ "${line}" =~ ^\{\"event\":\"finding\",\"check\":\"([a-z-]+)\",\"subject\":(\"([^\"\\]|\\.)*\"),\"detail\":(\"([^\"\\]|\\.)*\")\}$ ]]; then
+      json_str _j1 "${line}" # a finding this parser cannot read is refused, never skipped
+      RV_REFUSALS+=("{\"event\":\"refused\",\"reason\":\"recovery\",\"class\":\"other\",\"subject\":\"doctor\",\"detail\":\"unreadable doctor finding: ${_j1:1}}")
+      continue
+    fi
     check="${BASH_REMATCH[1]}"
     subject="${BASH_REMATCH[2]}"
     detail="${BASH_REMATCH[4]}"
@@ -362,9 +374,14 @@ recover_backup() { # copy the store, verify the copy, and set RV_FILES RV_BYTES 
     recover_refuse backup "${STORE}" 'the store holds a special file or cannot be read; nothing was copied'
     recover_refused
   }
-  need="$(du -sk -- "${RV_DIR}" 2>/dev/null)" && need="${need%%[[:space:]]*}"
-  avail="$(df -Pk -- "${RECOVER_BACKUP%/*}/" 2>/dev/null)" && avail="${avail##*$'\n'}" && read -r _ _ _ avail _ <<<"${avail}"
-  if [[ "${need}" =~ ^[0-9]+$ && "${avail}" =~ ^[0-9]+$ ]] && ((need > avail)); then
+  need="$(du -sk -- "${RV_DIR}" 2>/dev/null)" && need="${need%%[[:space:]]*}" || need=''
+  avail="$(df -Pk -- "${RECOVER_BACKUP%/*}/" 2>/dev/null)" && avail="${avail##*$'\n'}" && read -r _ _ _ avail _ <<<"${avail}" || avail=''
+  # An unknown size or free space is not room enough: refuse rather than copy on a guess.
+  if ! decimal_uint need "${need}" || ! decimal_uint avail "${avail}"; then
+    recover_refuse backup "${RECOVER_BACKUP}" "cannot measure the store (du: '${need}') or the free space (df: '${avail}'); nothing was copied"
+    recover_refused
+  fi
+  if ((need > avail)); then
     recover_refuse backup "${RECOVER_BACKUP}" "the backup needs ${need} KiB and its filesystem has ${avail} KiB free; nothing was copied"
     recover_refused
   fi
@@ -458,6 +475,11 @@ cmd_recover() {
   ((${#RV_REFUSALS[@]} == 0)) || recover_refused
   changes=$((${#RV_SET[@]} + ${#RV_DEL[@]} + ${#RV_GEN[@]}))
   if ((changes == 0 && ${#RV_LOCKS[@]} == 0)); then
+    # Clean needs two witnesses: an empty plan and a doctor with no finding but parent-expired.
+    if ((RV_DOCTOR_HEALTHY == 0)); then
+      recover_refuse other "${STATE_REF}" 'doctor reports findings that no repair addresses, so the store is not clean; run git locks doctor'
+      recover_refused
+    fi
     local _j1 root=null
     json_str _j1 "${STORE}"
     [[ -z "${STATE_OID}" ]] || root="\"${STATE_OID}\""
@@ -482,7 +504,13 @@ cmd_recover() {
   next="${STATE_OID}"
   if ((changes > 0)); then
     for ref in "${!RV_GEN[@]}"; do
-      gen_blob token
+      # gen_blob's own write failure would exit with the receipt still pending; write the token here instead.
+      now_v token
+      if ! token="$(printf 'generation %s %s %s\n' "${token}" "$$" "${RANDOM}${RANDOM}" | g hash-object -w --stdin 2>&1)" \
+        || ! valid_oid "${token}"; then
+        recover_receipt failed
+        store_write_error "could not write a semaphore generation token: ${token}"
+      fi
       plan_set "${NS}/sem/${ref}/gen" "${REF_OID["${NS}/sem/${ref}/gen"]}" "${token}" || {
         recover_receipt failed
         store_write_error "${PLAN_CONFLICT}"
