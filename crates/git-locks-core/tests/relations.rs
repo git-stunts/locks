@@ -737,7 +737,7 @@ fn call_open(chars: &[char], at: usize) -> Option<usize> {
             for (i, c) in chars.iter().enumerate().skip(at + 2) {
                 match c {
                     '<' => depth += 1,
-                    '>' if chars.get(i.wrapping_sub(1)) == Some(&'-') => {}
+                    '>' if chars[i - 1] == '-' => {}
                     '>' if depth == 1 => return (chars.get(i + 1) == Some(&'(')).then_some(i + 1),
                     '>' => depth -= 1,
                     _ => {}
@@ -872,11 +872,13 @@ fn the_expiry_detector_finds_comparisons_of_an_expiry_and_nothing_else() {
         "expires.overflowing_sub(now);",
         "expires.abs_diff(now);",
         "remaining -= expires;",
+        "x = a - b -= expires;",
         "expires -= now;",
         "expires.sub(now);",
         "Sub::sub(now, expires);",
         "expires.max::<u64>(now);",
         "expires.max::<fn() -> u64>(now);",
+        "u64::max::<fn() -> u64>(now, expires);",
         "u64::min::<>(now, expires);",
         "remaining.sub_assign(expires);",
         "SubAssign::sub_assign(&mut remaining, expires);",
