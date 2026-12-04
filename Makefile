@@ -6,7 +6,7 @@ PREFIX ?= $(HOME)/.local
 DEVRUN ?= $(HOME)/git/devcontainers/bin/devrun
 RUST_COMMIT ?= HEAD
 
-.PHONY: build lint lint-host lint-container test test-container test-docker rust-test rust-dev rust-container study-observation test-observation-calibration install uninstall
+.PHONY: build lint lint-host lint-container test test-container test-docker check-fast check-fast-container push-verified rust-test rust-dev rust-container study-observation test-observation-calibration install uninstall
 
 build: # assemble bin/git-locks from lib/*.sh and schema/git-locks.schema.json; commit the result with the lib change
 	bash scripts/build.sh
@@ -90,6 +90,26 @@ test-shard-4: # about 190 s
 	bash test/literal-paths.sh
 	bash test/directory-token-churn.sh
 	python3 test/observation/study.py --output /work/artifacts/observation-$$(date +%s)-$$$$
+
+# Two tiers (docs/testing.md#test-tiers). The complete tier is test-container, every shard above: CI runs it as the
+# required lint-and-test check, and it is the only merge gate. The fast tier is FAST_TIER, suites of the complete tier
+# chosen to finish within 120 seconds on the reference runner; make check-fast runs it, printing a duration for each
+# suite it runs and a SKIP line for each complete-tier suite it omits. No CI job and no git hook runs the fast tier.
+# Every FAST_TIER suite took 4.8 seconds or less in the recorded run (docs/testing.md#fast-tier-measurement); test/test.sh,
+# at 72 to 80 seconds, cannot fit beside the worker's start-up and stays complete-tier only (a recorded shortfall).
+# test/test-shards.py fails when a FAST_TIER suite is not in the complete tier, or the fast tier is wired to CI or a hook.
+FAST_TIER := test/docker-boundary.py test/docker-resources.py test/docker-slots.py test/acquisition-identity.py test/state-coherence.py test/root-refs.py test/test-hooks.py test/store-hooks.py test/store-selection.py test/store-home.py test/planning-graph.py test/doctor-findings.py test/doctor-operational.py test/renewal.py test/sem-acquire-guards.py test/evidence-verifier.py test/nul-streams.py test/help-synopses.py test/build-help.py test/git-floor-docs.py test/sem-verb-options.py test/unicode-locale.sh test/unicode-locale-calibration.sh test/root-cas-calibration.py test/store-failures.py test/store-bootstrap.py test/store-environment.py test/release-guards.py
+
+check-fast: # on the host: check-fast-container in the guarded worker, with a receipt for a clean commit
+	python3 scripts/check-fast.py
+
+push-verified: # the fast tier for the clean checked-out commit (or its receipt), then git push $(PUSH_ARGS)
+	python3 scripts/check-fast.py --require-commit
+	git push $(PUSH_ARGS)
+
+check-fast-container:
+	node scripts/require-docker.mjs
+	python3 scripts/test-tier.py $(FAST_TIER)
 
 rust-test: # the crate's gates at a pinned commit (merge-gate evidence), in the guarded runner
 	$(DEVRUN) locks . --commit $(RUST_COMMIT) --fetch -- make rust-container
