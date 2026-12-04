@@ -38,7 +38,7 @@ child = subprocess.Popen(['sleep', '300'])
 (base / 'identity').write_text(json.dumps({'pid': os.getpid(), 'pgrp': os.getpgrp(), 'child': child.pid}))
 print('COMMAND-READY', flush=True)
 with open(base / 'gate') as gate:
-    gate.read()
+    gate.readline()
 line = sys.stdin.readline()
 print('COMMAND-INPUT:' + line.strip(), flush=True)
 if sys.argv[2] == 'lose':
@@ -138,9 +138,14 @@ class Term:
         os.write(self.fd, text.encode())
 
 
+GATES = []
+
+
 def open_gate(base):
-    with open(base / 'gate', 'w') as gate:
-        gate.write('go')
+    """Release the command. The write end stays open (O_RDWR never blocks), so a command that died first cannot hang the probe."""
+    fd = os.open(base / 'gate', os.O_RDWR)
+    os.write(fd, b'go\n')
+    GATES.append(fd)
 
 
 class Run:
@@ -366,7 +371,11 @@ def main():
             with tempfile.TemporaryDirectory(prefix='locks-139-') as tmp:
                 base = Path(tmp).resolve()
                 run = Run(executable, base)
-                result = CONDITIONS[condition](run, condition)
+                try:
+                    result = CONDITIONS[condition](run, condition)
+                finally:
+                    while GATES:
+                        os.close(GATES.pop())
                 result['attempt'] = attempt
                 result = scrub(result, [(str(base), '<run>'), (str(Path.home()), '~'), (str(ROOT), '<repo>')])
             if attempt and not result.get('warning_lines') and not result.get('error'):
