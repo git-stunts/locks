@@ -8,10 +8,12 @@ there is no daemon, external mutex, heartbeat service, or filesystem fence.
 The wrapper generates one acquisition identity and plans every requested path
 and semaphore claim against one state root. They publish together.
 Waiting holds no partial reservation, and one `--wait` deadline covers the whole
-admission. The Bash reference checks that deadline between admission passes; the
+admission. The Bash reference checks that deadline after each refused admission
+pass, before its one-second pause, so the pause and the pass after it can cross
+the deadline. The
 [reservation lifecycle decision](decisions/reservation-lifecycle.md#admission)
-also bounds replans and Git calls, which [#151](https://github.com/git-stunts/locks/issues/151)
-implements. A live job or slot with the same name is refused with `reason: active`;
+also bounds the pause, later passes, replans and Git calls, which
+[#151](https://github.com/git-stunts/locks/issues/151) implements. A live job or slot with the same name is refused with `reason: active`;
 a second wrapper cannot take over the first wrapper's running command.
 
 After publication, the wrapper reads another snapshot and checks that every
@@ -84,7 +86,7 @@ the command runs. `check` is an observation, never launch authorization.
 ## Evidence
 
 The guarded Docker suite checks path and semaphore loss, exact expiry, combined
-admission, active-job refusal, three forced stale-admission races, a replacement
+admission, active-job refusal, four forced stale-admission races, a replacement
 during cleanup, expiry/replacement before launch, cancellation after publication
 but before its receipt, forwarding to child processes, forced termination of a
 stubborn group, cleanup and launch failures, background terminal ownership, terminal restoration,
