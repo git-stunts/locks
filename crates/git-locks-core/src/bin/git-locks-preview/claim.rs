@@ -29,9 +29,10 @@ use crate::grammar::{INTEGER_MAX, past_range};
 use crate::parse;
 use crate::text::json_string;
 
-/// Publish `claims` (one for `claim`, every record for `batch`) into `store`.
+/// Publish `claims` (one for `claim`, every record for `batch`) into `store`,
+/// which store selection has validated.
 pub(crate) fn run(claims: &[parse::Claim], environment: &Environment, store: PathBuf) -> Decision {
-    let store = Store::with_environment(store, environment.variables().iter().cloned());
+    let store = Store::with_environment(store, environment.variables().iter().cloned()).selected();
     let backend = GitCli::new(&store);
     let mut writer = Writer {
         claims,
@@ -149,6 +150,15 @@ impl Planner for Writer<'_> {
             blobs: planned.blobs,
             value: planned.decisions,
         })
+    }
+
+    /// Every requested path, so their `paths/` and `dirs/` entries are named
+    /// from the one batch that also hashes the stored paths.
+    fn paths(&self) -> Vec<String> {
+        self.claims
+            .iter()
+            .flat_map(|claim| claim.paths.iter().cloned())
+            .collect()
     }
 
     fn gate(&mut self, gate: Gate) {

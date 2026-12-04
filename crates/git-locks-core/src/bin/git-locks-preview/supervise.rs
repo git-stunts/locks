@@ -10,7 +10,9 @@
 //! member acts on it; it then waits until no member remains, and after a
 //! two-second grace on the monotonic clock sends KILL. The child's own status
 //! is its exit code, or 128 plus the signal that ended it, as a shell reports
-//! it.
+//! it. With `--renew` (git-stunts/locks#78), the same loop runs each renewal
+//! cycle when it falls due while the child runs ([`Renewal`]); a cycle that
+//! finds a loss or fails stops the group as a TERM would.
 //!
 //! Terminal ownership (git-stunts/locks#266) is part of the same machine.
 //! The child is launched in the terminal's foreground when the wrapper's
@@ -107,6 +109,40 @@ pub(crate) trait Supervised {
     fn reclaim_terminal(&mut self);
 }
 
+/// The opt-in renewal of `with --renew` (git-stunts/locks#78), which the
+/// event loop runs between its waits while the child runs. Its cycles run in
+/// the loop, one at a time, so none is in flight once the loop has moved on
+/// and none can publish after supervision returns.
+pub(crate) trait Renewal {
+    /// Whether a cycle is due at `now`.
+    fn due(&mut self, now: Instant) -> bool;
+
+    /// How long the loop may wait at `now` before it asks [`Renewal::due`]
+    /// again; `None` to wait for an event alone.
+    fn wake(&mut self, now: Instant) -> Option<Duration>;
+
+    /// Run one cycle: `false` when it found a loss or failed, and renewal
+    /// has stopped; the supervisor then stops the child's group.
+    fn renew(&mut self) -> bool;
+}
+
+/// No renewal: `with` without `--renew`.
+pub(crate) struct Manual;
+
+impl Renewal for Manual {
+    fn due(&mut self, _now: Instant) -> bool {
+        false
+    }
+
+    fn wake(&mut self, _now: Instant) -> Option<Duration> {
+        None
+    }
+
+    fn renew(&mut self) -> bool {
+        true
+    }
+}
+
 /// The supervisor's phase.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Phase {
@@ -141,10 +177,14 @@ pub(crate) struct Failed {
 /// A process operation failed. The group has then been sent KILL and the
 /// child reaped (as far as the operating system allowed), so nothing of it
 /// outlives the error; [`Failed::status`] holds its status.
-pub(crate) fn supervise(target: &mut dyn Supervised, clock: &dyn Clock) -> Result<Ended, Failed> {
+pub(crate) fn supervise(
+    target: &mut dyn Supervised,
+    clock: &dyn Clock,
+    renewal: &mut dyn Renewal,
+) -> Result<Ended, Failed> {
     let mut status = None;
     let mut signal = None;
-    let ran = run(target, clock, &mut status, &mut signal);
+    let ran = run(target, clock, renewal, &mut status, &mut signal);
     target.reclaim_terminal();
     if let Err(error) = ran {
         let _ = target.signal_group(GroupSignal::Kill);
@@ -166,10 +206,12 @@ pub(crate) fn supervise(target: &mut dyn Supervised, clock: &dyn Clock) -> Resul
 fn run(
     target: &mut dyn Supervised,
     clock: &dyn Clock,
+    renewal: &mut dyn Renewal,
     status: &mut Option<i32>,
     signal: &mut Option<Signal>,
 ) -> io::Result<()> {
     let mut phase = Phase::Running;
+    let mut lost = false;
     loop {
         if status.is_none() {
             *status = target.try_exit()?;
@@ -178,11 +220,8 @@ fn run(
                 target.reclaim_terminal();
             }
         }
-        if phase == Phase::Running
-            && status.is_none()
-            && signal.is_none()
-            && let Some(stop) = target.stopped()?
-        {
+        let running = phase == Phase::Running && status.is_none() && signal.is_none() && !lost;
+        if running && let Some(stop) = target.stopped()? {
             // A wrapper brought to the foreground after its child stopped on
             // the terminal in the background hands over and goes on. A second
             // terminal stop finds the child's group in the foreground, and a
@@ -203,7 +242,14 @@ fn run(
             target.signal_group(GroupSignal::Continue)?;
             continue;
         }
-        if phase == Phase::Running && (status.is_some() || signal.is_some()) {
+        // A renewal runs only while the child runs and nothing has asked it
+        // to stop; an exit or a signal seen first ends renewal unrun. A cycle
+        // that finds a loss or fails stops the group as a signal would.
+        if running && renewal.due(clock.now()) {
+            lost = !renewal.renew();
+            continue;
+        }
+        if phase == Phase::Running && (status.is_some() || signal.is_some() || lost) {
             let stop = if *signal == Some(Signal::Interrupt) {
                 Signal::Interrupt
             } else {
@@ -228,7 +274,7 @@ fn run(
             }
         }
         let timeout = match phase {
-            Phase::Running => None,
+            Phase::Running => renewal.wake(clock.now()),
             Phase::Stopping(_) => Some(TICK),
         };
         for received in target.wait_event(timeout)? {
@@ -247,7 +293,7 @@ mod tests {
 
     use git_locks_core::Clock;
 
-    use super::{Ended, GRACE, Supervised, supervise};
+    use super::{Ended, GRACE, Manual, Renewal, Supervised, supervise};
     use crate::unix::{GroupSignal, Signal, Stop};
 
     /// A clock that moves only when a test step says so.
@@ -444,7 +490,7 @@ mod tests {
     fn a_child_that_exits_alone_ends_with_its_status() {
         let clock = clock();
         let mut target = script(&clock, vec![Step::Running, Step::Exits(17)]);
-        let ended = supervise(&mut target, &clock).unwrap();
+        let ended = supervise(&mut target, &clock, &mut Manual).unwrap();
         assert_eq!(
             ended,
             Ended {
@@ -476,7 +522,7 @@ mod tests {
         );
         target.members = true;
         target.members_until = None;
-        let ended = supervise(&mut target, &clock).unwrap();
+        let ended = supervise(&mut target, &clock, &mut Manual).unwrap();
         assert_eq!(ended.status, 0);
         assert_eq!(target.sent.last(), Some(&GroupSignal::Kill));
         assert!(clock.elapsed() >= GRACE);
@@ -489,7 +535,7 @@ mod tests {
             &clock,
             vec![Step::Signals(vec![Signal::Interrupt]), Step::Exits(130)],
         );
-        let ended = supervise(&mut target, &clock).unwrap();
+        let ended = supervise(&mut target, &clock, &mut Manual).unwrap();
         assert_eq!(
             ended,
             Ended {
@@ -515,7 +561,7 @@ mod tests {
             vec![Step::Signals(vec![Signal::Terminate]), Step::Advance(GRACE)],
         );
         target.members_until = None;
-        let ended = supervise(&mut target, &clock).unwrap();
+        let ended = supervise(&mut target, &clock, &mut Manual).unwrap();
         assert_eq!(ended.signal, Some(Signal::Terminate));
         assert_eq!(target.sent.last(), Some(&GroupSignal::Kill));
         assert!(target.waited, "the killed child was not reaped");
@@ -525,7 +571,7 @@ mod tests {
     fn a_failed_wait_kills_and_reaps_the_child_before_returning() {
         let clock = clock();
         let mut target = script(&clock, vec![Step::Fails]);
-        let failed = supervise(&mut target, &clock).unwrap_err();
+        let failed = supervise(&mut target, &clock, &mut Manual).unwrap_err();
         assert_eq!(target.sent, [GroupSignal::Kill]);
         assert!(target.waited, "the child outlived the failure");
         // A launched child has a status once reaped, never null.
@@ -536,7 +582,7 @@ mod tests {
     fn a_stopped_child_stops_the_wrapper_and_resumes_with_it() {
         let clock = clock();
         let mut target = script(&clock, vec![Step::Stops(Stop::Other), Step::Exits(4)]);
-        let ended = supervise(&mut target, &clock).unwrap();
+        let ended = supervise(&mut target, &clock, &mut Manual).unwrap();
         assert_eq!(ended.status, 4);
         assert_eq!(target.suspended, 1);
         assert_eq!(target.sent.first(), Some(&GroupSignal::Continue));
@@ -553,7 +599,7 @@ mod tests {
     fn the_terminal_returns_before_the_group_is_told_to_stop() {
         let clock = clock();
         let mut target = in_terminal(&clock, vec![Step::Exits(17)]);
-        let ended = supervise(&mut target, &clock).unwrap();
+        let ended = supervise(&mut target, &clock, &mut Manual).unwrap();
         assert_eq!(ended.status, 17);
         assert_eq!(
             target.acts[..2],
@@ -569,7 +615,7 @@ mod tests {
     fn ctrl_z_then_fg_returns_the_terminal_and_hands_it_back() {
         let clock = clock();
         let mut target = in_terminal(&clock, vec![Step::Stops(Stop::Other), Step::Exits(17)]);
-        let ended = supervise(&mut target, &clock).unwrap();
+        let ended = supervise(&mut target, &clock, &mut Manual).unwrap();
         assert_eq!(ended.status, 17);
         // The caller's shell finds the terminal with the wrapper's group
         // when the wrapper stops, and the child gets it before it continues.
@@ -591,7 +637,7 @@ mod tests {
         let clock = clock();
         let mut target = in_terminal(&clock, vec![Step::Stops(Stop::Other), Step::Exits(0)]);
         target.resumed_by = Holder::Shell;
-        supervise(&mut target, &clock).unwrap();
+        supervise(&mut target, &clock, &mut Manual).unwrap();
         assert_eq!(
             target.acts[..3],
             [Act::Reclaim, Act::Suspend, Act::Sent(GroupSignal::Continue)]
@@ -608,7 +654,7 @@ mod tests {
         let clock = clock();
         let mut target = script(&clock, vec![Step::Stops(Stop::Terminal), Step::Exits(17)]);
         target.foreground = Holder::Wrapper;
-        let ended = supervise(&mut target, &clock).unwrap();
+        let ended = supervise(&mut target, &clock, &mut Manual).unwrap();
         assert_eq!(ended.status, 17);
         assert_eq!(target.suspended, 0);
         assert_eq!(
@@ -629,7 +675,7 @@ mod tests {
             ],
         );
         target.foreground = Holder::Shell;
-        let ended = supervise(&mut target, &clock).unwrap();
+        let ended = supervise(&mut target, &clock, &mut Manual).unwrap();
         assert_eq!(ended.status, 17);
         // The first stop suspends the background wrapper; `fg` gives the
         // wrapper the terminal, which it hands on. A second terminal stop
@@ -659,7 +705,7 @@ mod tests {
         );
         target.foreground = Holder::Wrapper;
         target.refuses = true;
-        let ended = supervise(&mut target, &clock).unwrap();
+        let ended = supervise(&mut target, &clock, &mut Manual).unwrap();
         assert_eq!(ended.status, 1);
         assert_eq!(target.suspended, 2);
         assert_eq!(
@@ -677,8 +723,126 @@ mod tests {
     fn a_failed_wait_returns_the_terminal() {
         let clock = clock();
         let mut target = in_terminal(&clock, vec![Step::Fails]);
-        supervise(&mut target, &clock).unwrap_err();
+        supervise(&mut target, &clock, &mut Manual).unwrap_err();
         assert_eq!(target.acts, [Act::Reclaim, Act::Sent(GroupSignal::Kill)]);
         assert_eq!(target.foreground, Holder::Wrapper);
+    }
+
+    /// A renewal due every second of the fake clock, whose cycles succeed
+    /// until `fails_at`.
+    struct Every<'c> {
+        clock: &'c Fake,
+        next: Duration,
+        fails_at: Option<usize>,
+        cycles: usize,
+    }
+
+    impl Every<'_> {
+        fn new(clock: &Fake, fails_at: Option<usize>) -> Every<'_> {
+            Every {
+                clock,
+                next: Duration::from_secs(1),
+                fails_at,
+                cycles: 0,
+            }
+        }
+    }
+
+    impl Renewal for Every<'_> {
+        fn due(&mut self, _now: Instant) -> bool {
+            self.clock.elapsed() >= self.next
+        }
+
+        fn wake(&mut self, _now: Instant) -> Option<Duration> {
+            Some(self.next.saturating_sub(self.clock.elapsed()))
+        }
+
+        fn renew(&mut self) -> bool {
+            self.cycles += 1;
+            self.next += Duration::from_secs(1);
+            self.fails_at != Some(self.cycles)
+        }
+    }
+
+    #[test]
+    fn renewal_runs_each_cycle_while_the_child_runs() {
+        let clock = clock();
+        let second = Duration::from_secs(1);
+        let mut target = script(
+            &clock,
+            vec![
+                Step::Advance(second),
+                Step::Advance(second),
+                Step::Advance(second),
+                Step::Exits(5),
+            ],
+        );
+        let mut renewal = Every::new(&clock, None);
+        let ended = supervise(&mut target, &clock, &mut renewal).unwrap();
+        assert_eq!(ended.status, 5);
+        assert_eq!(renewal.cycles, 3);
+        assert_eq!(
+            target.sent,
+            [
+                GroupSignal::Forward(Signal::Terminate),
+                GroupSignal::Continue
+            ]
+        );
+    }
+
+    #[test]
+    fn a_failed_renewal_stops_the_group_with_term_and_renews_no_more() {
+        let clock = clock();
+        let second = Duration::from_secs(1);
+        let mut target = script(
+            &clock,
+            vec![
+                Step::Advance(second),
+                Step::Advance(second),
+                Step::Advance(second),
+                Step::Exits(143),
+            ],
+        );
+        let mut renewal = Every::new(&clock, Some(2));
+        let ended = supervise(&mut target, &clock, &mut renewal).unwrap();
+        assert_eq!(
+            ended,
+            Ended {
+                status: 143,
+                signal: None
+            }
+        );
+        // The second cycle failed; the third second passed while stopping.
+        assert_eq!(renewal.cycles, 2);
+        assert_eq!(
+            target.sent,
+            [
+                GroupSignal::Forward(Signal::Terminate),
+                GroupSignal::Continue
+            ]
+        );
+    }
+
+    #[test]
+    fn no_renewal_runs_once_the_child_has_exited_or_a_signal_arrived() {
+        let clock = clock();
+        let second = Duration::from_secs(1);
+        let mut exited = script(&clock, vec![Step::Advance(second), Step::Exits(0)]);
+        exited.exited = Some(0);
+        let mut renewal = Every::new(&clock, None);
+        supervise(&mut exited, &clock, &mut renewal).unwrap();
+        assert_eq!(renewal.cycles, 0, "a cycle ran after the child exited");
+        let clock = self::clock();
+        let mut signalled = script(
+            &clock,
+            vec![
+                Step::Signals(vec![Signal::Terminate]),
+                Step::Advance(second),
+                Step::Exits(143),
+            ],
+        );
+        let mut renewal = Every::new(&clock, None);
+        supervise(&mut signalled, &clock, &mut renewal).unwrap();
+        assert_eq!(renewal.cycles, 0, "a cycle ran after TERM arrived");
     }
 }

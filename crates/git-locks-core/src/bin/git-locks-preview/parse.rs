@@ -57,14 +57,20 @@ pub(crate) struct ReleaseJob {
 }
 
 /// A `with` invocation: a claim over its paths, its semaphore requests, the
-/// admission wait and the wrapped command.
+/// admission wait, whether it renews (`--renew`, git-stunts/locks#78) and
+/// the wrapped command.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct With {
     pub(crate) claim: Claim,
     pub(crate) wait: u64,
     pub(crate) semaphores: Vec<(String, u64)>,
+    pub(crate) renew: bool,
     pub(crate) command: Vec<OsString>,
 }
+
+/// The smallest TTL `with --renew` accepts, so the renewal interval
+/// (`TTL / 3`) is at least one second.
+pub(crate) const RENEW_TTL_MIN: u64 = 3;
 
 /// A `sem` subcommand with its semaphore name.
 #[derive(Debug, PartialEq, Eq)]
@@ -204,6 +210,7 @@ fn flag_options(command: &str) -> &'static [&'static str] {
         "list" => &["--no-init"],
         "store" => &["--objects"],
         "migrate" | "recover" | "gc" => &["--offline"],
+        "with" => &["--renew"],
         _ => &[],
     }
 }
@@ -376,9 +383,11 @@ fn no_arguments(command: &str, args: &[OsString]) -> Result<(), Usage> {
     flags(command, args).map(|_| ())
 }
 
-/// The last value of each value option, and the operands, in order.
+/// The last value of each value option, the flags given, and the operands,
+/// in order.
 struct Options<'a> {
     values: Vec<(&'static str, &'a [u8])>,
+    flags: Vec<&'static str>,
     operands: Vec<&'a [u8]>,
 }
 
@@ -386,16 +395,22 @@ impl<'a> Options<'a> {
     fn new(items: Vec<Item<'a>>) -> Self {
         let mut options = Self {
             values: Vec::new(),
+            flags: Vec::new(),
             operands: Vec::new(),
         };
         for item in items {
             match item {
                 Item::Option(option, Some(value)) => options.values.push((option, value)),
-                Item::Option(_, None) => {}
+                Item::Option(flag, None) => options.flags.push(flag),
                 Item::Operand(operand) => options.operands.push(operand),
             }
         }
         options
+    }
+
+    /// Whether `flag` was given, once or more.
+    fn flag(&self, flag: &str) -> bool {
+        self.flags.contains(&flag)
     }
 
     /// The last value given to `option`: a repeated single-value option keeps it.
@@ -673,10 +688,18 @@ fn with(args: &[OsString]) -> Result<With, Usage> {
         .map(|operand| path(operand).map_err(Usage))
         .collect::<Result<_, _>>()?;
     let claim = claim_options("with", &options, normalized)?;
+    let renew = options.flag("--renew");
+    if renew && claim.ttl < RENEW_TTL_MIN {
+        return Err(Usage(format!(
+            "--ttl {} is too short for --renew, which needs at least {RENEW_TTL_MIN} seconds",
+            claim.ttl
+        )));
+    }
     Ok(With {
         claim,
         wait,
         semaphores,
+        renew,
         command: command.to_vec(),
     })
 }
@@ -980,6 +1003,16 @@ mod tests {
             (0, vec![("s".into(), 2), ("t".into(), 1)])
         );
         assert!(with.claim.paths.is_empty());
+        assert!(!with.renew, "renewal is opt-in");
+        let Request::With(renewing) = run(&[
+            "with", "--renew", "--job", "w", "--holder", "h", "--ttl", "3", "p", "--renew", "--",
+            "true", "--renew",
+        ]) else {
+            panic!()
+        };
+        assert!(renewing.renew);
+        assert_eq!(renewing.claim.ttl, 3);
+        assert_eq!(renewing.command, ["true", "--renew"]);
         assert_eq!(
             run(&[
                 "sem", "acquire", "a..b", "--job", "j", "--holder", "h", "--wait", "0"
@@ -1130,6 +1163,16 @@ mod tests {
             ],
             "--wait",
         ),
+        (
+            &[
+                "with", "--renew", "--job", "j", "--holder", "h", "--ttl", "2", "p", "--", "true",
+            ],
+            "--ttl",
+        ),
+        (
+            &["claim", "--renew", "--job", "j", "--holder", "h", "p"],
+            "--renew",
+        ),
         (&["sem"], "sem"),
         (&["sem", "bogus"], "bogus"),
         (&["sem", "create"], "<name>"),
@@ -1201,7 +1244,7 @@ mod tests {
         }
     }
 
-    const WORDS: [&str; 48] = [
+    const WORDS: [&str; 49] = [
         "recover",
         "gc",
         "--backup",
@@ -1238,6 +1281,7 @@ mod tests {
         "--capacity",
         "--no-init",
         "--offline",
+        "--renew",
         "--help",
         "-h",
         "--",

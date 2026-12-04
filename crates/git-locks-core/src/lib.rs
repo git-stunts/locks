@@ -24,8 +24,9 @@
 //! admission passes under the admission deadline; the admission API
 //! ([`plan_admission`], [`admit`], [`reverify`], [`release`]) admits every
 //! requested path and semaphore slot of one acquisition together, returns an
-//! [`Owned`] handle only after reverifying every member, and releases the
-//! still-owned members guarded by the acquisition. Its [`diagnose`] reports
+//! [`Owned`] handle only after reverifying every member, renews every member
+//! in one publication for `with --renew` ([`plan_renewal`], [`renew`]), and
+//! releases the still-owned members guarded by the acquisition. Its [`diagnose`] reports
 //! `doctor`'s structural findings for one snapshot, decoding each entry on
 //! its own and evaluating every relationship through
 //! [`diagnose_relations`]. Nothing in `bin/git-locks` calls it.
@@ -53,11 +54,13 @@ pub use selection::{
 };
 
 pub use acquire::{
-    AdmitError, Admitted, Lease, Owned, Refused, Released, Reverified, admit, release, reverify,
+    AdmitError, Admitted, Lease, Owned, Refused, Released, Renewed, Reverified, admit, release,
+    renew, reverify,
 };
 pub use admission::{
     AdmissionDecision, AdmissionError, AdmissionPlanned, AdmissionRefusal, AdmissionRequest,
-    Claimant, CleanupPlanned, Loss, LossReason, admission_losses, plan_admission, plan_cleanup,
+    Claimant, CleanupPlanned, Loss, LossReason, RenewalDecision, RenewalPlanned, admission_losses,
+    plan_admission, plan_cleanup, plan_renewal,
 };
 pub use wait::{
     ClockFault, Deadline, Deadlined, PassEnd, Stopped, SystemWaitClock, WaitClock, Waited,
@@ -83,7 +86,7 @@ pub use plan::{After, Plan, PlanConflict, Transition};
 pub use predicates::{
     FamilyFault, Violation, ancestors, covers, diagnose_relations, family_admissible, has_children,
     has_room, holders_agree, is_live, lease_expiry, lease_room, live_slot_count, on_parent_cycle,
-    remaining, validate_relations, within_capacity,
+    remaining, renewed_expiry, validate_relations, within_capacity,
 };
 pub use publish::{Backend, Edit, GIT_BUDGET, GitCli, Migration, Publication, WriteError};
 pub use retry::{Backoff, Clock, Random, RetryPolicy, SplitMix64, SystemClock};
@@ -96,8 +99,8 @@ pub use semaphore::{
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fmt;
-use std::os::unix::ffi::OsStringExt;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 /// The one ref that holds a store's state authority.
 pub const STATE_REF: &str = "refs/locks/state";
@@ -190,6 +193,9 @@ impl std::error::Error for ReadError {}
 pub struct Store {
     git_dir: PathBuf,
     environment: Vec<(OsString, OsString)>,
+    /// The budget of each Git call that reads or hashes; publication has its
+    /// own in the backend ([`GitCli::with_budget`]).
+    read_budget: Option<git::Budget>,
     /// Whether store selection already showed that Git recognizes `git_dir`
     /// as a repository ([`Store::selected`]).
     selected: bool,
@@ -213,6 +219,7 @@ impl Store {
         Self {
             git_dir: git_dir.into(),
             environment: environment.into_iter().collect(),
+            read_budget: None,
             selected: false,
         }
     }
@@ -233,6 +240,21 @@ impl Store {
         }
     }
 
+    /// The same store, giving each Git call that reads its root or hashes
+    /// ([`Self::read_state`], [`Self::hash`], [`Self::hash_paths`]) at most
+    /// `limit` on `clock`. A call past it is killed, and the read fails with
+    /// [`ReadError::Operational`] naming the budget.
+    #[must_use]
+    pub fn with_read_budget(mut self, limit: std::time::Duration, clock: Arc<dyn Clock>) -> Self {
+        self.read_budget = Some(git::Budget { limit, clock });
+        self
+    }
+
+    /// The store's Git, under its read budget if it has one.
+    fn runner(&self) -> git::Runner {
+        git::Runner::new(&self.git_dir, &self.environment).with_budget(self.read_budget.clone())
+    }
+
     /// Read the entries and blob bytes of the store's one state root.
     ///
     /// A store with no root is an empty snapshot, not an error.
@@ -242,10 +264,7 @@ impl Store {
     /// Returns a [`ReadError`] when the authority, the root's shape, an object
     /// or Git itself prevents a complete read.
     pub fn read_state(&self) -> Result<Snapshot, ReadError> {
-        read::read_state(
-            &git::Runner::new(&self.git_dir, &self.environment),
-            self.selected,
-        )
+        read::read_state(&self.runner(), self.selected)
     }
 
     /// Read the store as offline migration does (`SNAP_LEGACY_ALLOWED` in
@@ -285,7 +304,7 @@ impl Store {
     /// Returns [`ReadError::Operational`] when Git cannot hash the bytes or
     /// prints something other than one object ID.
     pub fn hash(&self, bytes: &[u8]) -> Result<String, ReadError> {
-        let runner = git::Runner::new(&self.git_dir, &self.environment);
+        let runner = self.runner();
         let output = runner
             .run_with_input(&["hash-object", "--stdin"], bytes.to_vec())
             .map_err(|error| {
@@ -311,9 +330,11 @@ impl Store {
 
     /// The object IDs of blobs holding exactly each of `paths`, in order, from
     /// one Git process, as `hash_paths` (`lib/035-path-hashes.sh`) computes
-    /// them: each path becomes a file in a private directory under the store
-    /// environment's `TMPDIR`, and `hash-object --no-filters --stdin-paths`
-    /// hashes them all. An empty list runs nothing.
+    /// them: each path becomes a file with a numeric name in a private
+    /// directory under the store environment's `TMPDIR`, and `hash-object
+    /// --no-filters --stdin-paths`, run in that directory, hashes them all by
+    /// those relative names, so any `TMPDIR` works, a newline in it included.
+    /// An empty list runs nothing.
     ///
     /// # Errors
     ///
@@ -334,19 +355,19 @@ impl Store {
             })?;
         let mut list = Vec::new();
         for (number, path) in paths.iter().enumerate() {
-            let file = scratch.0.join(number.to_string());
-            std::fs::write(&file, path.as_bytes())
+            let name = number.to_string();
+            std::fs::write(scratch.0.join(&name), path.as_bytes())
                 .map_err(|_| fail("cannot write temporary path-hashing input".to_owned()))?;
-            let name = file.into_os_string().into_vec();
-            if name.contains(&b'\n') {
-                return Err(fail(
-                    "temporary path-hashing storage has a newline in its path".to_owned(),
-                ));
-            }
-            list.extend_from_slice(&name);
+            list.extend_from_slice(name.as_bytes());
             list.push(b'\n');
         }
-        let runner = git::Runner::new(&self.git_dir, &self.environment);
+        // Git runs in the private directory, so the store must not be named
+        // relative to this process's directory.
+        let git_dir = std::path::absolute(&self.git_dir)
+            .map_err(|error| fail(format!("cannot resolve the store path: {error}")))?;
+        let runner = git::Runner::new(&git_dir, &self.environment)
+            .with_budget(self.read_budget.clone())
+            .in_directory(&scratch.0);
         let output = runner
             .run_with_input(&["hash-object", "--no-filters", "--stdin-paths"], list)
             .map_err(|error| fail(format!("cannot run git hash-object: {error}")))?;
