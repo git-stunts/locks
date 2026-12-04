@@ -598,17 +598,12 @@ sys.exit(17)
         assert os.tcgetpgrp(fd) == pid, 'the wrapper did not return the terminal to its caller'
         os.write(fd, b'caller\n')
         expect(b'CALLER-INPUT:caller')
-        while True:
-            try:
-                chunk = os.read(fd, 65536)
-            except OSError:
-                break  # PTY EIO after the last slave closes.
-            if not chunk:
-                break
+        # Reap the caller without draining the terminal to end-of-file: a surviving descendant would hold it open.
         _, value = os.waitpid(pid, 0)
         pid = None
         assert os.waitstatus_to_exitcode(value) == 0, value
-        assert not invoke(env, 'list').stdout, 'the reservation outlived the command'
+        listing = invoke(env, 'list')
+        assert listing.returncode == 0 and not listing.stdout, ('the reservation outlived the command', listing)
         path = Path(f'/proc/{identity["child"]}/stat')
         assert not path.exists() or path.read_text().rsplit(')', 1)[1].split()[0] == 'Z', 'descendant outlived the wrapper'
     finally:
