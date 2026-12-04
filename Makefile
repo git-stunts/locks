@@ -54,6 +54,7 @@ test-container:
 	python3 test/acquisition-identity.py
 	python3 test/output-contract.py
 	python3 test/wrapper-lifecycle.py
+	python3 test/with-existing-store.py
 	bash test/test.sh
 	python3 test/capacity.py
 	bash test/literal-paths.sh

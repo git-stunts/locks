@@ -54,7 +54,7 @@ cmd_with() {
   W_PARENT=''
   W_NOTE=''
   W_PATHS=()
-  local wait=0 command=() seen_dashdash=0 a W_SEM_NAMES=()
+  local wait=0 command=() seen_dashdash=0 a W_SEM_NAMES=() existing_store='' use_existing=0
   local -A W_SEM_COUNTS=()
   while (($# > 0)); do
     a="$1"
@@ -77,6 +77,12 @@ cmd_with() {
       --ttl)
         [[ $# -ge 2 ]] || usage
         W_TTL="$2"
+        shift 2
+        ;;
+      --existing-store)
+        [[ $# -ge 2 ]] || fail '--existing-store requires an absolute path' 2
+        existing_store="$2"
+        use_existing=1
         shift 2
         ;;
       --wait)
@@ -110,6 +116,10 @@ cmd_with() {
         ;;
     esac
   done
+  if ((use_existing)); then
+    [[ "${existing_store}" == /* && "${existing_store}" != *$'\n'* ]] || fail '--existing-store requires an absolute path on one line' 2
+    valid_utf8 "${existing_store}" || fail '--existing-store requires a UTF-8 path' 2
+  fi
   [[ -n "${W_JOB}" && -n "${W_HOLDER}" ]] || usage
   ((${#command[@]} > 0)) || usage
   ((${#W_SEM_NAMES[@]} + ${#W_PATHS[@]} > 0)) || usage
@@ -121,7 +131,14 @@ cmd_with() {
   valid_note "${W_NOTE}" || fail '--note must be one valid UTF-8 line' 2
   [[ -z "${W_PARENT}" ]] || valid_job "${W_PARENT}" || fail "parent id '${W_PARENT}' must match [A-Za-z0-9][A-Za-z0-9._-]*" 2
 
-  resolve_store
+  local caller_tmpdir="${TMPDIR-}" caller_has_tmpdir="${TMPDIR+x}"
+  if ((!use_existing)); then
+    resolve_store
+  else
+    bind_existing_store "${existing_store}"
+    # The caller's temporary directory can be inside the store that moves.
+    local TMPDIR=/tmp
+  fi
 
   local work result rc verify_rc status=0 input_fd error_fd supervisor_body report_lost=1
   work="$(mktemp -d "${TMPDIR:-/tmp}/git-locks-with.XXXXXXXX" 2>&1)" || store_write_error "cannot prepare wrapper scratch space: ${work}"
@@ -166,11 +183,19 @@ cmd_with() {
       set +m
       supervisor_body="$(declare -f with_supervise)"
       (
+        local supervisor_env=(env BASH_ENV=/dev/null)
         # Reset the asynchronous shell's INT disposition before exec. Sharing
         # the caller's group lets fg restore the terminal to that same group.
         trap - INT TERM TSTP
-        exec env BASH_ENV=/dev/null "${BASH}" --noprofile --norc -c "${supervisor_body}; with_supervise \"\$@\"" \
-          git-locks-supervisor "$$" "${work}" "${input_fd}" "${error_fd}" "${command[@]}" 2>/dev/null
+        if [[ -n "${STORE_EXPECTED}" ]]; then
+          if [[ -n "${caller_has_tmpdir}" ]]; then
+            supervisor_env+=("TMPDIR=${caller_tmpdir}")
+          else
+            supervisor_env=(env -u TMPDIR BASH_ENV=/dev/null)
+          fi
+        fi
+        exec "${supervisor_env[@]}" "${BASH}" --noprofile --norc -c "${supervisor_body}; with_supervise \"\$@\"" \
+          git-locks-supervisor "$$" "${work}" "${input_fd}" "${error_fd}" "${STORE_EXPECTED}" "${command[@]}" 2>/dev/null
       ) &
       W_SUPERVISOR=$!
       exec {input_fd}<&-
@@ -199,6 +224,9 @@ cmd_with() {
       if [[ -e "${work}/failure" ]]; then
         with_failed launch
         status=125
+      elif [[ -e "${work}/store-moved" ]]; then
+        with_failed verification
+        status=125
       else
         W_COMMAND_STATUS="${status}"
       fi
@@ -213,6 +241,11 @@ cmd_with() {
       ((rc == 125)) || with_failed cleanup
       status=125
     fi
+    result="$(bound_store_current 2>&1)" || {
+      printf '%s\n' "${result}" >&2
+      with_failed verification
+      status=125
+    }
   fi
   ((W_SIGNAL == 0)) || status="${W_SIGNAL}"
   trap - INT TERM TSTP
@@ -220,9 +253,9 @@ cmd_with() {
   return "${status}"
 }
 
-with_supervise() { # wrapper-pid work input-fd error-fd command...; fresh Bash
-  local parent_pid="$1" work="$2" input_fd="$3" error_fd="$4"
-  shift 4
+with_supervise() { # wrapper-pid work input-fd error-fd expected-store command...; fresh Bash
+  local parent_pid="$1" work="$2" input_fd="$3" error_fd="$4" expected_store="$5"
+  shift 5
   exec 2>&"${error_fd}"
   exec {error_fd}>&-
   local command=("$@")
@@ -236,16 +269,21 @@ with_supervise() { # wrapper-pid work input-fd error-fd command...; fresh Bash
   BASH_ENV=/dev/null "${BASH}" --noprofile --norc -c '
     input_fd="$1"
     work="$2"
-    shift 2
+    expected_store="$3"
+    shift 3
     exec {input_fd}<&-
     trap '\''result=$?; printf "%s\n" "${result}" >"${work}/status"'\'' EXIT
     trap '\''exit 130'\'' INT
     trap '\''exit 143'\'' TERM
     kill -STOP "${BASHPID}"
     while [[ ! -e "${work}/run" ]]; do sleep 0.01; done
+    if [[ -n "${expected_store}" && ! "${expected_store}" -ef . ]]; then
+      : >"${work}/store-moved"
+      exit 125
+    fi
     exec {command_error}>&2
     { "$@" 2>&"${command_error}" {command_error}>&-; } 2>/dev/null
-  ' git-locks-command "${input_fd}" "${work}" "${command[@]}" <&"${input_fd}" &
+  ' git-locks-command "${input_fd}" "${work}" "${expected_store}" "${command[@]}" <&"${input_fd}" &
   local command_pid=$!
   exec {input_fd}<&-
   # The command cannot finish before fg: only foregrounding resumes this stop.
@@ -312,6 +350,7 @@ with_active_refusal() { # [semaphore] -> this job is already owned by a live inv
 with_acquire_once() { # one root publication owns every requested resource
   local attempt ref oid at name sem_lines=()
   for ((attempt = 0; attempt < RETRIES; attempt++)); do
+    bound_store_current
     snapshot
     claim_reset
     sem_lines=()
@@ -340,6 +379,7 @@ with_acquire_once() { # one root publication owns every requested resource
       plan_sem_acquire "${name}" "${W_JOB}" "${W_HOLDER}" "${W_TTL}" "${W_ACQUISITION}" "${W_SEM_COUNTS[${name}]}" || return 1
       sem_lines+=("${SEM_ACQUIRED_LINE}")
     done
+    bound_store_current
     if transact; then
       ((${#sem_lines[@]} == 0)) || printf '%s\n' "${sem_lines[@]}"
       ((${#W_PATHS[@]} == 0)) || printf '%s\n' "${CLAIM_LINE}"
@@ -424,6 +464,7 @@ with_failed() { # cleanup|verification|launch -> lifecycle failed independently 
 
 with_verify() { # check ownership and liveness once more before launching the command
   local ref lost=0 name
+  bound_store_current
   snapshot
   if ((${#W_PATHS[@]})); then
     ref="$(job_ref "${W_JOB}")"
@@ -441,6 +482,7 @@ with_verify() { # check ownership and liveness once more before launching the co
       lost=1
     fi
   done
+  bound_store_current
   return "${lost}"
 }
 
