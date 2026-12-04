@@ -172,10 +172,12 @@ impl Clock for FakeClock {
 }
 
 /// A writer that plans one record at `jobs/a`, plus a delete and a verify,
-/// or refuses, and records what it saw.
+/// or refuses, and records what it saw. Its clock advances by one at each
+/// reading, so each plan shows which reading it was given.
 struct Writer {
     refuse: bool,
     plans: usize,
+    clock: u64,
     events: Vec<String>,
 }
 
@@ -184,6 +186,7 @@ impl Writer {
         Self {
             refuse,
             plans: 0,
+            clock: 1_000_000,
             events: Vec::new(),
         }
     }
@@ -194,17 +197,18 @@ impl Planner for Writer {
     type Error = String;
 
     fn now(&mut self) -> Result<u64, String> {
-        Ok(1_000_000)
+        self.clock += 1;
+        Ok(self.clock)
     }
 
     fn plan(
         &mut self,
         state: &State,
-        _now: u64,
+        now: u64,
         hash: &dyn Fn(&[u8]) -> String,
     ) -> Result<Pass<usize>, String> {
         self.plans += 1;
-        self.events.push("plan".into());
+        self.events.push(format!("plan at {now}"));
         if self.refuse {
             return Ok(Pass::Refused(self.plans));
         }
@@ -267,9 +271,21 @@ fn a_moved_root_is_reread_and_replanned_until_it_publishes() {
     );
     assert_eq!(*source.reads.borrow(), 3);
     assert_eq!(clock.pauses().len(), 2);
+    // Each attempt plans at a fresh clock reading, as `now_v` is refreshed
+    // after every snapshot.
     assert_eq!(
         writer.events,
-        ["AfterRead", "plan", "BeforeCommit"].repeat(3)
+        [
+            "AfterRead",
+            "plan at 1000001",
+            "BeforeCommit",
+            "AfterRead",
+            "plan at 1000002",
+            "BeforeCommit",
+            "AfterRead",
+            "plan at 1000003",
+            "BeforeCommit",
+        ]
     );
     // The last attempt's record is written; a verify and a delete of an
     // absent entry publish no edit.
@@ -420,7 +436,7 @@ fn a_refusal_writes_and_publishes_nothing() {
     assert_eq!(result, Ok(Committed::Refused(1)));
     assert!(backend.writes.borrow().is_empty());
     assert!(backend.publications.borrow().is_empty());
-    assert_eq!(writer.events, ["AfterRead", "plan"]);
+    assert_eq!(writer.events, ["AfterRead", "plan at 1000001"]);
 }
 
 #[test]
