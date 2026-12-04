@@ -35,6 +35,8 @@ git locks store
 An explicit shared store lets different repositories coordinate named resources.
 Relative overrides use a shared repository anchor. See [store selection and initialization](store-initialization.md) before changing an existing configuration.
 
+`git locks store` prints one line, `{"store":"<absolute path>","source":"env|config|default","self":true|false}`. `source` names the selector that chose the store: `env` for a nonempty `GIT_LOCKS_STORE`, `config` for a nonempty `locks.store`, and `default` for the per-user default store. `self` is true exactly when the store is the subject repository's own common Git directory, whether `self` or its absolute path selected it. Neither field says whether other users coordinate through the store: two users whose `source` is `default` each have their own store, and only an explicitly shared path coordinates them.
+
 ## Identity, renewal, and release
 
 A reservation has three identifiers:
@@ -176,7 +178,7 @@ The [public input contract](contract.md) states which names, option values and a
 | `batch < records` | Acquire the input records together, or none. |
 | `with --job <id> --holder <name> [--ttl <s>] [--wait <s>] [--sem <name[*count]>]... [--parent <id>] [--note <text>] [<path>...] -- <command>...` | Acquire, run, and attempt release. See the wrapper syntax above. |
 | `sweep` | Remove expired path reservations and their descendants. Expired semaphore slots stay until a later `sem acquire` or `sem release` on that semaphore evicts them. An expired lock that was removed or replaced before sweep could delete it, or whose deletion kept losing to concurrent writers, is reported as `skipped` on stderr; sweep still exits 0. |
-| `store` | Report the resolved store location. |
+| `store` | Report the resolved store location, the selector that chose it (`source`), and whether it is the subject's own Git directory (`self`). |
 | `doctor` | Check one snapshot without repair. Report findings and the inspected basis. |
 | `migrate --offline` | Import legacy state after all old clients stop. See the [upgrade procedure](state-protocol.md#upgrade). |
 | `version`, `schema`, `help` | Report version, output schema, or usage. |

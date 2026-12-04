@@ -3,8 +3,9 @@
 //! This crate reads the entries and blob bytes of one `refs/locks/state` root
 //! through Git CLI plumbing run under the store's isolation policy, decodes
 //! them into typed records that keep their stored bytes, and models a
-//! transition plan against that root. It does not check relations between
-//! records, write objects, select a store, or publish a root. Nothing in
+//! transition plan against that root. [`select_store`] selects, creates and
+//! validates a caller's store as `resolve_store` does. It does not check
+//! relations between records, write objects, or publish a root. Nothing in
 //! `bin/git-locks` calls it.
 
 mod batch;
@@ -12,6 +13,9 @@ mod decode;
 mod git;
 mod plan;
 mod read;
+mod selection;
+
+pub use selection::{SelectError, SelectedStore, StoreSource, select_store};
 
 pub use decode::{
     Acquisition, LOCK_SCHEMA, LockRecord, RawRecord, Record, RecordClass, RecordError,

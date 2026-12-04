@@ -879,7 +879,7 @@
     "store_line": {
       "type": "object",
       "title": "store",
-      "description": "The single line of `git locks store`: the absolute path of the store this repository resolves to.",
+      "description": "The single line of `git locks store`: the absolute path of the store this repository resolves to, the selector that chose it, and whether it is the subject repository's own Git directory. Neither field says whether other users coordinate through the store; only an explicitly shared path does that.",
       "x-stream": {
         "store": "stdout"
       },
@@ -889,12 +889,26 @@
         ]
       },
       "required": [
-        "store"
+        "store",
+        "source",
+        "self"
       ],
       "properties": {
         "store": {
           "type": "string",
           "minLength": 1
+        },
+        "source": {
+          "description": "The selector that chose the store: `env` for a nonempty GIT_LOCKS_STORE, `config` for a nonempty locks.store, `default` for the per-user default under GIT_LOCKS_HOME or ~/.git-stunts.",
+          "enum": [
+            "env",
+            "config",
+            "default"
+          ]
+        },
+        "self": {
+          "description": "True exactly when the store path is the subject repository's common Git directory, as `self` or its absolute path selects it.",
+          "type": "boolean"
         }
       },
       "additionalProperties": false

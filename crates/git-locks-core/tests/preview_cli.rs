@@ -277,7 +277,6 @@ const UNPORTED: &[&[&str]] = &[
     &["check", "--", "-p"],
     &["list", "--no-init"],
     &["sweep"],
-    &["store"],
     &["show", "--job", "j"],
     &["ttl", "--job", "j"],
     &["extend", "--job", "j", "--ttl", "60"],

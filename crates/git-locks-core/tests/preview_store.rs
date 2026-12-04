@@ -10,7 +10,6 @@ use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier};
 
 const PREVIEW: &str = env!("CARGO_BIN_EXE_git-locks-preview");
@@ -28,32 +27,24 @@ fn root(slot: &str) -> PathBuf {
     let base = fs::canonicalize(std::env::temp_dir()).expect("resolve the temporary directory");
     let path = base.join(format!("git-locks-store-{}-{slot}", std::process::id()));
     if path.exists() {
-        make_writable(&path);
         fs::remove_dir_all(&path).expect("clear the fixture root");
     }
     fs::create_dir(&path).expect("create the fixture root");
     path
 }
 
-fn make_writable(path: &Path) {
-    for entry in walk(path) {
-        let metadata = fs::symlink_metadata(&entry).expect("stat");
-        if metadata.is_dir() {
-            let _ = fs::set_permissions(&entry, fs::Permissions::from_mode(0o755));
-        }
-    }
-}
-
-/// Every path below `path`, without following symbolic links.
+/// Every path below `path`, `path` included, without following symbolic links.
 fn walk(path: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let mut pending = vec![path.to_path_buf()];
     while let Some(next) = pending.pop() {
-        if fs::symlink_metadata(&next).is_ok_and(|metadata| metadata.is_dir()) {
-            if let Ok(entries) = fs::read_dir(&next) {
-                for entry in entries {
-                    pending.push(entry.expect("entry").path());
-                }
+        if fs::symlink_metadata(&next)
+            .expect("stat")
+            .file_type()
+            .is_dir()
+        {
+            for entry in fs::read_dir(&next).expect("list a fixture directory") {
+                pending.push(entry.expect("entry").path());
             }
         }
         out.push(next);
@@ -92,11 +83,14 @@ fn base_environment() -> Vec<(OsString, OsString)> {
     environment
 }
 
-/// Run Git for a fixture; it must succeed.
+/// Run Git for a fixture; it must succeed. Commit dates are fixed so a fixture
+/// rebuilt at the same path has the same bytes.
 fn git(cwd: &Path, args: &[&str]) -> String {
     let output = Command::new("git")
         .env_clear()
         .envs(base_environment())
+        .env("GIT_AUTHOR_DATE", "@1000000 +0000")
+        .env("GIT_COMMITTER_DATE", "@1000000 +0000")
         .args(args)
         .current_dir(cwd)
         .stdin(Stdio::null())
@@ -202,7 +196,10 @@ fn check(name: &str, program: Program, output: &Output, expect: &Expect) {
             is_self,
         } => {
             assert_eq!(
-                (output.status.code(), String::from_utf8_lossy(&output.stdout)),
+                (
+                    output.status.code(),
+                    String::from_utf8_lossy(&output.stdout)
+                ),
                 (Some(0), store_line(path, source, *is_self).into()),
                 "{name} ({program:?}): {output:?}"
             );
@@ -235,13 +232,17 @@ fn compare(slot: &str, build: &dyn Fn(&Path) -> Setup) -> PathBuf {
         let setup = build(&root_path);
         let output = store(program, &setup.cwd, &setup.environment);
         check(slot, program, &output, &setup.expect);
-        make_writable(&root_path);
         seen.push((output.stdout, output.stderr, inventory(&root_path)));
         if program == Program::Reference {
             let again = store(Program::Preview, &setup.cwd, &setup.environment);
             check(slot, Program::Preview, &again, &setup.expect);
             assert_eq!(again.stdout, seen[1].0, "{slot}: rerun stdout");
-            assert_eq!(inventory(&root_path), seen[1].2, "{slot}: rerun changed files");
+            assert_eq!(again.stderr, seen[1].1, "{slot}: rerun stderr");
+            assert_eq!(
+                inventory(&root_path),
+                seen[1].2,
+                "{slot}: rerun changed files"
+            );
         }
     }
     let (preview, reference) = (&seen[0], &seen[1]);
@@ -256,10 +257,23 @@ fn compare(slot: &str, build: &dyn Fn(&Path) -> Setup) -> PathBuf {
         "{slot}: stderr"
     );
     let paths = |rows: &[(PathBuf, u32, Vec<u8>)]| -> Vec<(PathBuf, u32)> {
-        rows.iter().map(|(path, mode, _)| (path.clone(), *mode)).collect()
+        rows.iter()
+            .map(|(path, mode, _)| (path.clone(), *mode))
+            .collect()
     };
     assert_eq!(paths(&preview.2), paths(&reference.2), "{slot}: files");
     assert_eq!(preview.2, reference.2, "{slot}: file bytes");
+    // The fixture table row (`cargo test -- --nocapture`): the same line from both.
+    let shown = |bytes: &[u8]| {
+        String::from_utf8_lossy(bytes)
+            .trim_end()
+            .replace(&*root_path.to_string_lossy(), "$ROOT")
+    };
+    println!(
+        "| `{slot}` | `{}` | `{}` |",
+        shown(&preview.0),
+        shown(&preview.1)
+    );
     root_path
 }
 
@@ -301,10 +315,17 @@ fn linked(root: &Path, subject: &Path) -> PathBuf {
     linked
 }
 
-/// The selector table of the acceptance criteria.
+/// Builds one fixture under the given root.
+type Build = Box<dyn Fn(&Path) -> Setup>;
+
+/// The selector table of the acceptance criteria, its edges and its failures.
 #[test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one table: each row is a fixture the PR reports"
+)]
 fn selectors_match_the_reference() {
-    let table: Vec<(&str, Box<dyn Fn(&Path) -> Setup>)> = vec![
+    let table: Vec<(&str, Build)> = vec![
         (
             "default-with-locks-home",
             Box::new(|root| {
@@ -313,7 +334,10 @@ fn selectors_match_the_reference() {
                 let expected = home.join(format!("locks{}", subject.display()));
                 Setup::new(
                     subject,
-                    &[("HOME", os(root.join("home"))), ("GIT_LOCKS_HOME", os(&home))],
+                    &[
+                        ("HOME", os(root.join("home"))),
+                        ("GIT_LOCKS_HOME", os(&home)),
+                    ],
                     ok(expected, "default", false),
                 )
             }),
@@ -799,7 +823,6 @@ fn selectors_match_the_reference() {
     ];
     for (slot, build) in &table {
         let root_path = compare(slot, build.as_ref());
-        make_writable(&root_path);
         fs::remove_dir_all(&root_path).expect("remove the fixture root");
     }
 }
@@ -851,8 +874,11 @@ fn concurrent_initializers_publish_one_store() {
     let start = Arc::new(Barrier::new(20));
     let runners: Vec<_> = (0..20)
         .map(|_| {
-            let (environment, start, subject) =
-                (Arc::clone(&environment), Arc::clone(&start), subject.clone());
+            let (environment, start, subject) = (
+                Arc::clone(&environment),
+                Arc::clone(&start),
+                subject.clone(),
+            );
             std::thread::spawn(move || {
                 start.wait();
                 store(Program::Preview, &subject, &environment)
@@ -863,7 +889,10 @@ fn concurrent_initializers_publish_one_store() {
     for runner in runners {
         let output = runner.join().expect("runner");
         assert_eq!(
-            (output.status.code(), String::from_utf8_lossy(&output.stdout)),
+            (
+                output.status.code(),
+                String::from_utf8_lossy(&output.stdout)
+            ),
             (Some(0), expected.as_str().into()),
             "{output:?}"
         );
@@ -898,7 +927,11 @@ fn creation_runs_no_hook_in_a_hostile_environment() {
         let template = root_path.join("template");
         for directory in [&hooks, &template.join("hooks")] {
             fs::create_dir_all(directory).expect("hooks directory");
-            for name in ["reference-transaction", "post-checkout", "post-index-change"] {
+            for name in [
+                "reference-transaction",
+                "post-checkout",
+                "post-index-change",
+            ] {
                 let hook = directory.join(name);
                 fs::write(
                     &hook,
@@ -931,7 +964,8 @@ fn creation_runs_no_hook_in_a_hostile_environment() {
             ],
             ok(target.clone(), "env", false),
         );
-        // Calibration: plain Git with this environment copies the template's hooks.
+        // Calibration: plain Git with this environment copies the template's
+        // hooks and runs the configured reference-transaction hook.
         let calibration = root_path.join("calibration.git");
         let plain = Command::new("git")
             .env_clear()
@@ -943,6 +977,8 @@ fn creation_runs_no_hook_in_a_hostile_environment() {
             .expect("plain git init");
         assert!(plain.status.success(), "{plain:?}");
         assert!(calibration.join("hooks/reference-transaction").exists());
+        assert!(marker.exists(), "calibration: plain git init ran no hook");
+        fs::remove_file(&marker).expect("reset the hook marker");
         let output = store(program, &setup.cwd, &setup.environment);
         check("hostile environment", program, &output, &setup.expect);
         assert!(!marker.exists(), "{program:?}: a hook ran");

@@ -21,41 +21,41 @@ const TEST_CONTROLS: [&str; 5] = [
     "GIT_LOCKS_PAUSE_BEFORE_COMMIT",
 ];
 
-/// Looks up one environment variable.
-type Lookup = Box<dyn Fn(&str) -> Option<OsString>>;
-
 /// The process environment, or a fixed one in tests.
 pub(crate) struct Environment {
-    lookup: Lookup,
+    variables: Vec<(OsString, OsString)>,
 }
 
 impl Environment {
     /// The environment of this process.
     pub(crate) fn process() -> Self {
         Self {
-            lookup: Box::new(|name| std::env::var_os(name)),
+            variables: std::env::vars_os().collect(),
         }
     }
 
     /// A fixed environment.
     #[cfg(test)]
     pub(crate) fn fixed(variables: &[(&str, &str)]) -> Self {
-        let variables: Vec<(String, OsString)> = variables
-            .iter()
-            .map(|(name, value)| ((*name).to_owned(), OsString::from(value)))
-            .collect();
         Self {
-            lookup: Box::new(move |name| {
-                variables
-                    .iter()
-                    .find(|(key, _)| key == name)
-                    .map(|(_, value)| value.clone())
-            }),
+            variables: variables
+                .iter()
+                .map(|(name, value)| (OsString::from(name), OsString::from(value)))
+                .collect(),
         }
     }
 
+    /// Every variable, as child processes inherit them.
+    pub(crate) fn variables(&self) -> &[(OsString, OsString)] {
+        &self.variables
+    }
+
     fn get(&self, name: &str) -> Option<OsString> {
-        (self.lookup)(name)
+        self.variables
+            .iter()
+            .rev()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.clone())
     }
 
     fn nonempty(&self, name: &str) -> bool {

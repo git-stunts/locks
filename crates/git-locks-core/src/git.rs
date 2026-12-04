@@ -31,12 +31,20 @@ fn inherited(name: &OsStr) -> bool {
 
 /// Runs `git` against one store with a fixed, explicit environment.
 pub struct Runner {
-    git_dir: PathBuf,
+    git_dir: Option<PathBuf>,
     environment: Vec<(OsString, OsString)>,
 }
 
 impl Runner {
     pub fn new(git_dir: &Path, environment: &[(OsString, OsString)]) -> Self {
+        Self {
+            git_dir: Some(git_dir.to_path_buf()),
+            ..Self::without_repository(environment)
+        }
+    }
+
+    /// The same isolation with no `--git-dir`, for `git init` of a new store.
+    pub fn without_repository(environment: &[(OsString, OsString)]) -> Self {
         let mut kept: Vec<(OsString, OsString)> = environment
             .iter()
             .filter(|(name, _)| {
@@ -50,14 +58,12 @@ impl Runner {
                 .map(|(name, value)| (OsString::from(name), OsString::from(value))),
         );
         Self {
-            git_dir: git_dir.to_path_buf(),
+            git_dir: None,
             environment: kept,
         }
     }
 
-    fn command(&self, args: &[&str]) -> Command {
-        let mut git_dir = OsString::from("--git-dir=");
-        git_dir.push(&self.git_dir);
+    fn command<S: AsRef<OsStr>>(&self, args: &[S]) -> Command {
         let mut command = Command::new("git");
         command
             .env_clear()
@@ -67,8 +73,13 @@ impl Runner {
                 "core.hooksPath=/dev/null",
                 "-c",
                 "core.fsmonitor=false",
-            ])
-            .arg(git_dir)
+            ]);
+        if let Some(path) = &self.git_dir {
+            let mut git_dir = OsString::from("--git-dir=");
+            git_dir.push(path);
+            command.arg(git_dir);
+        }
+        command
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -77,7 +88,7 @@ impl Runner {
     }
 
     /// Run `git ARGS` to completion with no input.
-    pub fn run(&self, args: &[&str]) -> io::Result<Output> {
+    pub fn run<S: AsRef<OsStr>>(&self, args: &[S]) -> io::Result<Output> {
         self.command(args).output()
     }
 
