@@ -4,6 +4,16 @@ All notable changes to this project are recorded here. The format follows Keep a
 
 ## [Unreleased]
 
+- Run the git hooks on the host without Docker. Pre-commit lints with shellcheck and shfmt (`make lint-host`); pre-push adds the roadmap check. The complete Docker lint and test suite now runs only in CI as the required `lint-and-test` check, so a push no longer waits about five minutes on the shared Docker worker. Fix seven shellcheck 0.11 SC2319 warnings in `test/test.sh`.
+
+- Add the Taskalisk issue templates (feature, bug, decision, research, investigation, spike, task) under `.github/ISSUE_TEMPLATE/`. Each opens with `issue-dag/2` frontmatter so `taskalisk plan` can compile the issue dependency graph; CONTRIBUTING.md describes the fields.
+
+- Make the GitHub issues the task records. Every open issue now carries `issue-dag/2` frontmatter and follows its template; the roadmap cards that had no issue, and the pieces of cards that bundled several outcomes, became issues. ROADMAP.md states that the issue graph is authoritative for scheduling and keeps the cards as the 2026-10-05.3 planning record; `docs/planning/issue-map.md` maps every card and pre-existing issue to its current issue.
+
+- Group the issues into seven milestones (Hardened Bash release, Contracts and operations, Rust core, Rust preview, Rust cutover and release, Gated extensions, Deferred ideas), each with an umbrella issue that Taskalisk reads as a container. ROADMAP.md lists them.
+
+- Split every issue sized above eight hours into issues of eight hours or less, and remove the `.blocked_by` edges another path already implies, so `taskalisk doctor` and `taskalisk plan` report no warnings. Each Prerequisites section keeps the reason for a removed edge.
+
 ### Changed
 
 - The acquisition identifier contract is accepted (#143): identifiers stay opaque, nonempty, valid UTF-8 single lines without carriage return, line feed or NUL, compared byte for byte without normalization. The decision record (`docs/decisions/acquisition-identifiers.md`) says that record object IDs are neither reservation lifetimes nor fencing tokens, cites a test for every row of its required-behavior table, and explains how wrapper and weighted semaphore admission share one acquisition. James Ross accepts it by merging this change; runtime behavior does not change.

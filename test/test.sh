@@ -203,8 +203,8 @@ valid "absent inventory event" "${out}"
 reported_store=''
 jstr reported_store "${out}" store
 check "the missing event names the selected store" "${reported_store}" "${inventory_store}"
-test -e "${HOME}/read-only-inventory"
-check "list --no-init creates no store directories" "$?" "1"
+if test -e "${HOME}/read-only-inventory"; then status=0; else status=1; fi
+check "list --no-init creates no store directories" "${status}" "1"
 
 empty_inventory="${HOME}/empty-inventory.git"
 GIT_LOCKS_STORE="${empty_inventory}" git-locks store >/dev/null
@@ -232,21 +232,21 @@ nested_missing="${HOME}/missing-inventory-parent"
 out="$(GIT_LOCKS_STORE="${nested_missing}/${oversized_component}/store.git" git-locks list --no-init 2>&1)"
 check "an overlong component below an absent parent is an operational error" "$?" "2"
 jfields "the hidden invalid component cannot appear absent" "${out}" 'event="error"' 'reason="store-read"'
-test -e "${nested_missing}"
-check "checking an invalid component creates no parent" "$?" "1"
+if test -e "${nested_missing}"; then status=0; else status=1; fi
+check "checking an invalid component creates no parent" "${status}" "1"
 
 inventory_siblings="${HOME}/inventory-siblings"
 mkdir -p "${inventory_siblings}"
 check "create the directory for the sibling symlink fixture" "$?" "0"
 ln -s "${inventory_siblings}/${oversized_component}" "${inventory_siblings}/store.git"
 check "create the unrelated sibling symlink" "$?" "0"
-test -L "${inventory_siblings}/store.git"
-check "the unrelated fixture really is a symlink" "$?" "0"
+if test -L "${inventory_siblings}/store.git"; then status=0; else status=1; fi
+check "the unrelated fixture really is a symlink" "${status}" "0"
 out="$(GIT_LOCKS_STORE="${inventory_siblings}/missing/store.git" git-locks list --no-init 2>&1)"
 check "an unrelated sibling symlink cannot invalidate an absent store" "$?" "1"
 jfields "a valid path beside the unrelated symlink reports absence" "${out}" 'event="store-missing"'
-test -e "${inventory_siblings}/missing"
-check "a sibling probe creates no directories" "$?" "1"
+if test -e "${inventory_siblings}/missing"; then status=0; else status=1; fi
+check "a sibling probe creates no directories" "${status}" "1"
 
 # Git's diagnostic buffer can be shorter than a valid pathname on Linux.
 path_max="$(getconf PATH_MAX "${HOME}")"
@@ -884,15 +884,15 @@ marker="${R}/unexpected-weighted-child"
 out="$(git-locks with --sem missing-first --sem weighted-b --job refused-weighted --holder alice -- touch "${marker}" 2>&1)"
 check "a missing first semaphore refuses the entire invocation" "$?" "1"
 jfields "failure names the missing first semaphore" "${out}" 'event="missing"' 'semaphore="missing-first"'
-test -e "${marker}"
-check "a missing semaphore never starts the child" "$?" "1"
+if test -e "${marker}"; then status=0; else status=1; fi
+check "a missing semaphore never starts the child" "${status}" "1"
 
 git-locks sem acquire weighted-b --job occupied --holder bob >/dev/null
 out="$(git-locks with --sem 'weighted-a*2' --sem weighted-b --job denied --holder alice untouched/ -- touch "${marker}" 2>&1)"
 check "late capacity refusal rejects the entire request" "$?" "1"
 jfields "the late refusal names the full semaphore" "${out}" 'reason="capacity"' 'semaphore="weighted-b"'
-test -e "${marker}"
-check "late capacity refusal never starts the child" "$?" "1"
+if test -e "${marker}"; then status=0; else status=1; fi
+check "late capacity refusal never starts the child" "${status}" "1"
 out="$(git-locks sem show weighted-a 2>&1)"
 jfields "a late refusal leaves the first semaphore free" "${out}" 'live=0'
 git-locks check untouched/ >/dev/null
@@ -944,8 +944,8 @@ fi
 invalid_store="${HOME}/invalid-wrapper-sem.git"
 out="$(GIT_LOCKS_STORE="${invalid_store}" git-locks with --sem weighted-a --sem 'weighted-a*2' --job invalid --holder alice -- true 2>&1)"
 check "duplicate semaphore names fail before store initialization" "$?" "2"
-test -e "${invalid_store}"
-check "duplicate claims leave the store absent" "$?" "1"
+if test -e "${invalid_store}"; then status=0; else status=1; fi
+check "duplicate claims leave the store absent" "${status}" "1"
 
 # with --sem: take a slot, run, release
 git-locks sem create pool --capacity 1 >/dev/null 2>&1

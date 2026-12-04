@@ -31,6 +31,24 @@ The checklist is the complete active task set. The [prior-task disposition](docs
 accounts for every old card. Removed cards remain recoverable from Git history;
 there are no duplicate archived task cards in the active task directory.
 
+## Issue authority
+
+Since 2026-12-03 the GitHub issues are the task records. Each open issue opens with `issue-dag/2` frontmatter, and `taskalisk plan` compiles those blocks into the dependency graph, the ready frontier and the critical path. That issue graph is authoritative for scheduling. The cards under `docs/tasks/`, `graph.json`, `DAG.md` and the checklist below are the 2026-10-05.3 planning record: they keep the rationale behind each edge and stay checked by `scripts/roadmap.py`, but they are not updated as work lands.
+
+The issue graph refines this record. Cards that failed the one-outcome test were split into several issues (GL-043, GL-044, GL-045, GL-026, GL-047), cards larger than eight hours were split again (GL-003, GL-007, GL-032, GL-039, GL-046, GL-048), the Rust migration release audit (GL-030) moved to its own issue so that #41 keeps the hardened Bash release, and issues filed after this record (for example #125, #127, #129, #130) joined the graph. [Issue map](docs/planning/issue-map.md) maps every card and every pre-existing issue to its current issue.
+
+Every open issue belongs to exactly one GitHub milestone, and each milestone has an umbrella issue: a Taskalisk container whose `.children` lists the milestone's issues, which never blocks and is never blocked. No issue depends on an issue in a later milestone. The milestones follow the delivery stages below, with the hardened Bash release separated from the Rust migration release:
+
+| Milestone | Umbrella |
+| --- | --- |
+| Hardened Bash release | [#160](https://github.com/git-stunts/locks/issues/160) |
+| Contracts and operations | [#161](https://github.com/git-stunts/locks/issues/161) |
+| Rust core | [#162](https://github.com/git-stunts/locks/issues/162) |
+| Rust preview | [#163](https://github.com/git-stunts/locks/issues/163) |
+| Rust cutover and release | [#164](https://github.com/git-stunts/locks/issues/164) |
+| Gated extensions | [#165](https://github.com/git-stunts/locks/issues/165) |
+| Deferred ideas | [#166](https://github.com/git-stunts/locks/issues/166) |
+
 ## Delivery stages and safe intermediate states
 
 | Stage | Result | Main remains usable because |
@@ -101,7 +119,9 @@ publication approval, but the delivery remains incomplete.
 
 ## Dependency model and ownership
 
-Task frontmatter is authoritative. Edges are evidence-backed proposals in this
+Card frontmatter is authoritative for this 2026-10-05.3 planning record only;
+scheduling follows the issue graph described under [Issue authority](#issue-authority).
+Edges are evidence-backed proposals in this
 graph version, not claims about tracker-recorded blockers or approval of every
 future product decision. A shared file, worker, API, or topic creates resource
 coordination work rather than a correctness dependency. Antichain layers are not
@@ -119,8 +139,11 @@ maximum-width calculations or runtime schedules.
 Each card belongs to exactly one workstream. This is a partition of the current
 inventory, not proof that future defects or required work cannot emerge. A decision
 or research result that discovers necessary delivery work must add the atomic
-card, inventory entry, and graph edge before unblocking dependents or declaring
-the release ready. A rejected conditional extension retires its implementation
+card, inventory entry, and graph edge, and file the matching GitHub issue with its
+`.blocked_by` edges so `taskalisk plan` sees it. It must also add the new issue to
+the `.blocked_by` list of each issue that directly depends on it, because the
+issue graph, not the card graph, decides what is ready. Both happen before
+unblocking dependents or declaring the release ready. A rejected conditional extension retires its implementation
 card instead of leaving it outside the roadmap.
 
 ## Resource and validation discipline
