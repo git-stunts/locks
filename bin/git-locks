@@ -2897,6 +2897,34 @@ with_supervise() { # wrapper-pid work input-fd error-fd command...; fresh Bash
     kill -STOP "${BASHPID}"
     while [[ ! -e "${work}/run" ]]; do sleep 0.01; done
     exec {command_error}>&2
+    # Bash would prefix a command it cannot find with this shell'\''s name and
+    # a line in this script (#210). Report it as the tool instead, for a name
+    # PATH lookup does not find, and for a path whose lookup fails with ENOENT:
+    # shorter than 256 bytes (so no name or path is too long) and with a
+    # searchable directory as its nearest existing ancestor. Every other
+    # failure, a dangling symlink on the way included, keeps Bash'\''s own
+    # message and status.
+    command_not_found_handle() {
+      printf "git-locks: %s: command not found\n" "$1" >&2
+      return 127
+    }
+    if [[ "$1" == */* && ! -e "$1" && ! -L "$1" ]] && (($(LC_ALL=C; printf %s "${#1}") < 256)); then
+      parent="$1"
+      while
+        case "${parent}" in
+          */*)
+            parent="${parent%/*}"
+            parent="${parent:-/}"
+            ;;
+          *) parent=. ;;
+        esac
+        [[ ! -e "${parent}" && ! -L "${parent}" ]]
+      do :; done
+      if [[ -d "${parent}" && -x "${parent}" ]]; then
+        printf "git-locks: %s: command not found\n" "$1" >&"${command_error}"
+        exit 127
+      fi
+    fi
     { "$@" 2>&"${command_error}" {command_error}>&-; } 2>/dev/null
   ' git-locks-command "${input_fd}" "${work}" "${command[@]}" <&"${input_fd}" &
   local command_pid=$!
