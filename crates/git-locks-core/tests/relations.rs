@@ -1,0 +1,989 @@
+//! The predicates and the two relationship modes on states built in memory, in
+//! both hash formats. `tests/read_state.rs` pairs the same table with the Bash
+//! reference; the source checks at the end keep the predicates single-sourced.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use git_locks_core::{
+    FamilyFault, LockRecord, ReadError, Record, State, Violation, ancestors, covers, decode,
+    diagnose_relations, family_admissible, has_children, has_room, is_live, live_slot_count,
+    on_parent_cycle, validate_relations, within_capacity,
+};
+
+mod support {
+    pub mod objects;
+    pub mod random;
+    pub mod relations;
+}
+use support::objects::{FORMATS, blob_oid, snapshot};
+use support::random::Bytes;
+use support::relations::{RELATIONS, expand};
+
+/// The clock of every fixture: the Bash fixtures' `GIT_LOCKS_NOW`.
+const NOW: u64 = 1_000_000;
+
+/// A decoded state of `(entry, record)` rows whose `<h:PATH>` names are expanded.
+fn state(format: &str, rows: &[(String, Vec<u8>)]) -> State {
+    let rows: Vec<(&str, &[u8])> = rows
+        .iter()
+        .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
+        .collect();
+    decode(&snapshot(format, &rows)).unwrap_or_else(|error| panic!("{format}: {error}"))
+}
+
+fn rows_of(format: &str, rows: &[(&str, &str)]) -> Vec<(String, Vec<u8>)> {
+    let hash = |path: &str| blob_oid(format, path.as_bytes());
+    rows.iter()
+        .map(|(name, record)| (expand(name, &hash), record.as_bytes().to_vec()))
+        .collect()
+}
+
+fn codes(violations: &[Violation]) -> Vec<&'static str> {
+    let mut codes: Vec<&'static str> = violations.iter().map(Violation::code).collect();
+    codes.sort_unstable();
+    codes
+}
+
+/// The two modes on one state, with the shared-evaluation invariant checked:
+/// the mutation verdict is the first diagnosis finding that is not
+/// diagnosis-only, and nothing else.
+fn both_modes(format: &str, state: &State) -> (Result<(), ReadError>, Vec<Violation>) {
+    let hash = |path: &str| blob_oid(format, path.as_bytes());
+    let mutation = validate_relations(state, NOW, hash);
+    let diagnosis = diagnose_relations(state, NOW, hash);
+    let first = diagnosis
+        .iter()
+        .find(|violation| !violation.diagnosis_only())
+        .cloned();
+    match (&mutation, first) {
+        (Ok(()), None) => {}
+        (Err(ReadError::Relation(refused)), Some(first)) => assert_eq!(*refused, first),
+        (mutation, first) => panic!(
+            "{format}: the modes disagree: mutation {mutation:?}, diagnosis {diagnosis:?} (first {first:?})"
+        ),
+    }
+    (mutation, diagnosis)
+}
+
+// ---------------------------------------------------------------- predicates
+
+#[test]
+fn liveness_is_one_comparison_where_equality_is_expired() {
+    assert!(!is_live(NOW - 1, NOW), "expires = now - 1 is expired");
+    assert!(!is_live(NOW, NOW), "expires = now is expired");
+    assert!(is_live(NOW + 1, NOW), "expires = now + 1 is live");
+    assert!(!is_live(0, 0));
+    assert!(is_live(u64::MAX, u64::MAX - 1));
+}
+
+#[test]
+fn ancestors_are_the_directory_keys_above_a_path_shortest_first() {
+    let all = |path| ancestors(path).collect::<Vec<_>>();
+    assert_eq!(all("a/b/c.md"), ["a/", "a/b/"]);
+    assert_eq!(all("a/b/"), ["a/"], "a prefix of a prefix");
+    assert!(all("a/").is_empty());
+    assert!(all("c.md").is_empty());
+    assert!(all("").is_empty());
+}
+
+#[test]
+fn a_key_covers_itself_and_what_lies_under_a_directory_key() {
+    assert!(covers("src/", "src/"), "a prefix equal to a path");
+    assert!(covers("src/", "src/x/"), "a prefix of a prefix");
+    assert!(covers("src/", "src/x/y.md"));
+    assert!(covers("a.md", "a.md"));
+    assert!(!covers("src", "src/x.md"), "a file key covers only itself");
+    assert!(!covers("src/x/", "src/"));
+    assert!(!covers("src/", "srcs/x.md"));
+    assert!(!covers("Src/", "src/x.md"), "keys compare byte for byte");
+}
+
+fn lock(job: &str, holder: &str, expires: u64, parent: Option<&str>) -> LockRecord {
+    let parent = parent.map_or_else(String::new, |parent| format!("parent: {parent}\n"));
+    let text = format!(
+        "schema: git-locks/1\njob: {job}\nholder: {holder}\nclaimed: 1\nexpires: {expires}\nacquisition: a\n{parent}paths:\n{job}.md"
+    );
+    let decoded = decode(&snapshot(
+        "sha1",
+        &[(&format!("jobs/{job}"), text.as_bytes())],
+    ))
+    .expect("a valid lock");
+    match &decoded.entries[0].record {
+        Record::Lock(lock) => lock.clone(),
+        other => panic!("not a lock: {other:?}"),
+    }
+}
+
+#[test]
+fn family_admissibility_needs_a_present_live_parent_with_the_same_holder() {
+    let parent = lock("p", "h", NOW + 1, None);
+    assert_eq!(family_admissible("h", Some(&parent), NOW), Ok(()));
+    assert_eq!(family_admissible("h", None, NOW), Err(FamilyFault::Missing));
+    assert_eq!(
+        family_admissible("h", Some(&lock("p", "h", NOW, None)), NOW),
+        Err(FamilyFault::Expired)
+    );
+    assert_eq!(
+        family_admissible("H", Some(&parent), NOW),
+        Err(FamilyFault::Holder),
+        "holders compare byte for byte"
+    );
+}
+
+#[test]
+fn parent_chains_with_a_cycle_are_found_within_the_bound() {
+    let parents = BTreeMap::from([("a", "b"), ("b", "c"), ("c", "a"), ("d", "a"), ("e", "z")]);
+    let parent_of = |job: &str| parents.get(job).copied();
+    for job in ["a", "b", "c"] {
+        assert!(on_parent_cycle(job, parent_of, parents.len()), "{job}");
+    }
+    assert!(
+        !on_parent_cycle("d", parent_of, parents.len()),
+        "d leads into a cycle but is not on it"
+    );
+    assert!(
+        !on_parent_cycle("e", parent_of, parents.len()),
+        "a missing parent ends the chain"
+    );
+    // The limit counts parent edges: a self-cycle has one, `a -> b -> c -> a` three.
+    assert!(
+        !on_parent_cycle("s", |_| Some("s"), 0),
+        "no edge is followed at limit 0"
+    );
+    assert!(
+        on_parent_cycle("s", |_| Some("s"), 1),
+        "a job that is its own parent"
+    );
+    assert!(
+        !on_parent_cycle("a", parent_of, 2),
+        "a three-edge cycle at limit 2"
+    );
+    assert!(
+        on_parent_cycle("a", parent_of, 3),
+        "a three-edge cycle at limit 3"
+    );
+}
+
+#[test]
+fn a_parent_with_children_is_found() {
+    let locks = [
+        lock("p", "h", NOW + 1, None),
+        lock("c", "h", NOW + 1, Some("p")),
+    ];
+    assert!(has_children("p", &locks));
+    assert!(!has_children("c", &locks));
+}
+
+#[test]
+fn semaphore_room_counts_live_weighted_slots_against_capacity() {
+    assert!(within_capacity(2, 2), "capacity exactly filled");
+    assert!(!within_capacity(3, 2));
+    assert!(has_room(1, 1, 2));
+    assert!(!has_room(1, 2, 2));
+    assert!(
+        !has_room(u64::MAX, 1, u64::MAX),
+        "an overflowing request has no room"
+    );
+    let state = state(
+        "sha256",
+        &rows_of(
+            "sha256",
+            &[
+                (
+                    "sem/s/slots/w",
+                    "schema: git-locks-slot/2\nsemaphore: s\njob: w\nholder: h\nclaimed: 1\nexpires: 1000001\nacquisition: a\ncount: 3",
+                ),
+                (
+                    "sem/s/slots/x",
+                    "schema: git-locks-slot/1\nsemaphore: s\njob: x\nholder: h\nclaimed: 1\nexpires: 1000000\nacquisition: a",
+                ),
+                (
+                    "sem/s/slots/y",
+                    "schema: git-locks-slot/1\nsemaphore: s\njob: y\nholder: h\nclaimed: 1\nexpires: 2000000\nacquisition: a",
+                ),
+            ],
+        ),
+    );
+    let slots = state
+        .entries
+        .iter()
+        .filter_map(|entry| match &entry.record {
+            Record::Slot(slot) => Some(slot),
+            _ => None,
+        });
+    assert_eq!(
+        live_slot_count(slots, NOW),
+        Some(4),
+        "3 + 1; the slot expiring now is not live"
+    );
+}
+
+// ---------------------------------------------------------------- the table in both modes
+
+#[test]
+fn both_modes_reach_the_table_verdicts_in_both_formats() {
+    for format in FORMATS {
+        let hash = |path: &str| blob_oid(format, path.as_bytes());
+        for relation in RELATIONS {
+            let label = format!("{format} {}", relation.label);
+            let state = state(format, &rows_of(format, relation.rows));
+            let (mutation, diagnosis) = both_modes(format, &state);
+            match (relation.bash, &mutation) {
+                (None, Ok(())) => {}
+                (Some(bash), Err(error)) => {
+                    assert_eq!(error.reason(), "store-read", "{label}");
+                    let Some(ReadError::Relation(violation)) = mutation.as_ref().err() else {
+                        panic!("{label}: not a relation error: {error:?}");
+                    };
+                    assert_eq!(violation.to_string(), expand(bash, &hash), "{label}");
+                    assert_eq!(
+                        error.to_string(),
+                        format!("inconsistent state: {}", expand(bash, &hash)),
+                        "{label}"
+                    );
+                }
+                (bash, mutation) => panic!("{label}: expected {bash:?}, got {mutation:?}"),
+            }
+            assert_eq!(codes(&diagnosis), relation.codes, "{label}");
+        }
+    }
+}
+
+#[test]
+fn every_bash_refusal_and_doctor_code_has_a_fixture() {
+    let refusals = [
+        "missing parent",
+        "holder differs from parent",
+        "cycle through parent",
+        "missing or inconsistent path index",
+        "orphan or stray path index",
+        "overlaps",
+        "missing capacity metadata",
+        "missing generation",
+        "live slots exceed capacity",
+    ];
+    for refusal in refusals {
+        assert!(
+            RELATIONS
+                .iter()
+                .any(|relation| relation.bash.is_some_and(|bash| bash.contains(refusal))),
+            "no fixture for {refusal}"
+        );
+    }
+    // The rows recording the known `doctor` bug are refused roots whose Rust
+    // diagnosis says why; the Bash `doctor` reports less there.
+    for relation in RELATIONS {
+        if let Some(doctor) = relation.doctor {
+            assert!(
+                relation.label.starts_with("bare sem/"),
+                "{}",
+                relation.label
+            );
+            assert!(relation.bash.is_some(), "{}", relation.label);
+            assert!(
+                doctor.iter().all(|code| relation.codes.contains(code)),
+                "{}",
+                relation.label
+            );
+            assert!(doctor.len() < relation.codes.len(), "{}", relation.label);
+        }
+    }
+    let mut seen: Vec<&str> = RELATIONS
+        .iter()
+        .flat_map(|relation| relation.codes.iter().copied())
+        .collect();
+    seen.sort_unstable();
+    seen.dedup();
+    assert_eq!(
+        seen,
+        [
+            "family-cycle",
+            "parent-expired",
+            "parent-holder",
+            "parent-missing",
+            "path-overlap",
+            "path-ref-elsewhere",
+            "path-ref-missing",
+            "path-ref-orphan",
+            "path-ref-stray",
+            "sem-capacity",
+            "sem-gen",
+            "sem-meta",
+        ]
+    );
+}
+
+/// `parent-expired` is the one relationship finding that diagnosis reports and
+/// mutation accepts: sweep removes the family.
+#[test]
+fn a_child_of_an_expired_parent_is_the_one_diagnosis_only_finding() {
+    let relation = RELATIONS
+        .iter()
+        .find(|relation| relation.codes == ["parent-expired"])
+        .expect("the parent-expired fixture");
+    assert_eq!(relation.bash, None);
+    for format in FORMATS {
+        let (mutation, diagnosis) =
+            both_modes(format, &state(format, &rows_of(format, relation.rows)));
+        assert_eq!(mutation, Ok(()), "{format}");
+        assert_eq!(
+            diagnosis,
+            [Violation::ParentExpired {
+                job: "c".into(),
+                parent: "p".into(),
+                expires: NOW,
+            }],
+            "{format}"
+        );
+    }
+    for relation in RELATIONS.iter().filter(|relation| relation.bash.is_none()) {
+        assert!(
+            relation.codes.iter().all(|code| *code == "parent-expired"),
+            "{}: an accepted root has only diagnosis-only findings",
+            relation.label
+        );
+    }
+}
+
+#[test]
+fn three_independent_violations_are_all_diagnosed_and_the_first_refuses() {
+    let relation = RELATIONS
+        .iter()
+        .find(|relation| relation.codes.len() == 3)
+        .expect("the three-violation fixture");
+    for format in FORMATS {
+        let (mutation, diagnosis) =
+            both_modes(format, &state(format, &rows_of(format, relation.rows)));
+        assert_eq!(diagnosis.len(), 3, "{format}: {diagnosis:?}");
+        assert_eq!(
+            mutation,
+            Err(ReadError::Relation(diagnosis[0].clone())),
+            "{format}"
+        );
+        assert_eq!(
+            diagnosis[0],
+            Violation::ParentMissing {
+                job: "c".into(),
+                parent: "p".into()
+            },
+            "{format}"
+        );
+    }
+}
+
+#[test]
+fn every_job_on_a_cycle_is_diagnosed_and_the_first_refuses() {
+    let rows = [
+        (
+            "jobs/a",
+            "schema: git-locks/1\njob: a\nholder: h\nclaimed: 1\nexpires: 2000000\nacquisition: a\nparent: b\npaths:\na.md",
+        ),
+        (
+            "paths/<h:a.md>",
+            "schema: git-locks/1\njob: a\nholder: h\nclaimed: 1\nexpires: 2000000\nacquisition: a\nparent: b\npaths:\na.md",
+        ),
+        (
+            "jobs/b",
+            "schema: git-locks/1\njob: b\nholder: h\nclaimed: 1\nexpires: 2000000\nacquisition: a\nparent: a\npaths:\nb.md",
+        ),
+        (
+            "paths/<h:b.md>",
+            "schema: git-locks/1\njob: b\nholder: h\nclaimed: 1\nexpires: 2000000\nacquisition: a\nparent: a\npaths:\nb.md",
+        ),
+    ];
+    let (mutation, diagnosis) = both_modes("sha1", &state("sha1", &rows_of("sha1", &rows)));
+    assert_eq!(codes(&diagnosis), ["family-cycle", "family-cycle"]);
+    assert_eq!(
+        mutation.map_err(|error| error.to_string()),
+        Err("inconsistent state: job a: cycle through parent a".to_owned())
+    );
+}
+
+#[test]
+fn the_path_index_check_follows_record_order() {
+    let rows = [(
+        "jobs/j",
+        "schema: git-locks/1\njob: j\nholder: h\nclaimed: 1\nexpires: 2000000\nacquisition: a\npaths:\nz.md\na.md",
+    )];
+    let (mutation, diagnosis) = both_modes("sha1", &state("sha1", &rows_of("sha1", &rows)));
+    assert_eq!(
+        mutation.map_err(|error| error.to_string()),
+        Err("inconsistent state: job j: missing or inconsistent path index for 'z.md'".to_owned())
+    );
+    assert_eq!(codes(&diagnosis), ["path-ref-missing", "path-ref-missing"]);
+}
+
+#[test]
+fn a_store_without_a_root_has_no_violations() {
+    let (mutation, diagnosis) = both_modes("sha1", &State::default());
+    assert_eq!(mutation, Ok(()));
+    assert!(diagnosis.is_empty());
+}
+
+// ---------------------------------------------------------------- property
+
+/// Random roots built from a small vocabulary, so that families, shared
+/// paths, prefixes, damaged path indexes and semaphores collide often.
+fn random_rows(random: &mut Bytes, format: &str) -> Vec<(String, Vec<u8>)> {
+    const JOBS: [&str; 5] = ["a", "b", "c", "A", "d"];
+    const PATHS: [&str; 6] = ["src/", "src/x.md", "src/x/", "docs/a.md", "a", "a/"];
+    const EXPIRES: [u64; 4] = [NOW - 1, NOW, NOW + 1, 2_000_000];
+    let hash = |path: &str| blob_oid(format, path.as_bytes());
+    // Half the roots are tidy: no shared path, an intact path index and a
+    // complete semaphore, so families, overlaps and capacity decide them.
+    let tidy = random.below(2) == 0;
+    let mut used: Vec<&str> = Vec::new();
+    let mut rows: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    let mut records = Vec::new();
+    for job in JOBS {
+        if random.below(4) == 0 {
+            continue;
+        }
+        let holder = ["h", "H"][random.below(2)];
+        let expires = EXPIRES[random.below(EXPIRES.len())];
+        let parent = if random.below(3) == 0 {
+            format!("parent: {}\n", JOBS[random.below(JOBS.len())])
+        } else {
+            String::new()
+        };
+        let mut paths: Vec<&str> = (0..=random.below(2))
+            .map(|_| PATHS[random.below(PATHS.len())])
+            .collect();
+        paths.dedup();
+        if tidy {
+            paths.retain(|path| !used.contains(path));
+            if paths.is_empty() {
+                continue;
+            }
+            used.extend(&paths);
+        }
+        let text = format!(
+            "schema: git-locks/1\njob: {job}\nholder: {holder}\nclaimed: 1\nexpires: {expires}\nacquisition: a\n{parent}paths:\n{}",
+            paths.join("\n")
+        );
+        rows.insert(format!("jobs/{job}"), text.clone().into_bytes());
+        records.push((paths, text));
+    }
+    for (paths, text) in &records {
+        for path in paths {
+            match if tidy { 2 } else { random.below(8) } {
+                0 => {}
+                1 => {
+                    let (_, other) = &records[random.below(records.len())];
+                    rows.insert(format!("paths/{}", hash(path)), other.clone().into_bytes());
+                }
+                _ => {
+                    rows.insert(format!("paths/{}", hash(path)), text.clone().into_bytes());
+                }
+            }
+        }
+    }
+    if !tidy && random.below(6) == 0 {
+        rows.insert(
+            format!("paths/{}", hash("ghost.md")),
+            b"schema: git-locks/1\njob: ghost\nholder: h\nclaimed: 1\nexpires: 2000000\nacquisition: a\npaths:\nghost.md".to_vec(),
+        );
+    }
+    if random.below(2) == 0 {
+        if tidy || random.below(5) != 0 {
+            let capacity = 1 + random.below(3);
+            rows.insert(
+                "sem/s/meta".into(),
+                format!("schema: git-locks-sem/1\nsemaphore: s\ncapacity: {capacity}\ncreated: 1")
+                    .into_bytes(),
+            );
+        }
+        if tidy || random.below(5) != 0 {
+            rows.insert("sem/s/gen".into(), b"generation 1 1 1".to_vec());
+        }
+        for job in JOBS.iter().take(random.below(4)) {
+            let expires = EXPIRES[random.below(EXPIRES.len())];
+            let (schema, count) = if random.below(3) == 0 {
+                (
+                    "git-locks-slot/2",
+                    format!("\ncount: {}", 2 + random.below(2)),
+                )
+            } else {
+                ("git-locks-slot/1", String::new())
+            };
+            rows.insert(
+                format!("sem/s/slots/{job}"),
+                format!("schema: {schema}\nsemaphore: s\njob: {job}\nholder: h\nclaimed: 1\nexpires: {expires}\nacquisition: a{count}").into_bytes(),
+            );
+        }
+    }
+    rows.into_iter().collect()
+}
+
+#[test]
+fn mutation_refuses_exactly_when_diagnosis_finds_more_than_parent_expired() {
+    let mut random = Bytes(0x2545_F491_4F6C_DD1D);
+    let mut refused = 0;
+    let mut accepted = 0;
+    let mut expired_only = 0;
+    for round in 0..3_000 {
+        let format = FORMATS[round % 2];
+        let state = state(format, &random_rows(&mut random, format));
+        let (mutation, diagnosis) = both_modes(format, &state);
+        let blocking = diagnosis
+            .iter()
+            .any(|violation| !violation.diagnosis_only());
+        assert_eq!(mutation.is_err(), blocking, "round {round}: {diagnosis:?}");
+        if blocking {
+            refused += 1;
+        } else {
+            accepted += 1;
+            if !diagnosis.is_empty() {
+                expired_only += 1;
+            }
+        }
+    }
+    assert!(
+        refused > 100 && accepted > 100 && expired_only > 10,
+        "the generator must reach every verdict: {refused} refused, {accepted} accepted, {expired_only} with only parent-expired"
+    );
+}
+
+// ---------------------------------------------------------------- single sourcing
+
+/// Binary operators whose operands the expiry detector inspects, longest first.
+const OPERATORS: [&str; 7] = ["<=", ">=", "==", "!=", "<", ">", "-"];
+
+/// Comparison, ordering and subtraction methods whose receiver or arguments the
+/// expiry detector inspects.
+const METHODS: [&str; 18] = [
+    "gt",
+    "lt",
+    "ge",
+    "le",
+    "eq",
+    "ne",
+    "cmp",
+    "partial_cmp",
+    "max",
+    "min",
+    "clamp",
+    "checked_sub",
+    "saturating_sub",
+    "wrapping_sub",
+    "overflowing_sub",
+    "sub",
+    "abs_diff",
+    "sub_assign",
+];
+
+/// Rust source with comments removed and every string and character literal
+/// emptied, so that neither can hide or fake an operator or a name.
+fn code_only(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        let next = chars.get(i + 1).copied();
+        if c == '/' && next == Some('/') {
+            while i < chars.len() && chars[i] != '\n' {
+                i += 1;
+            }
+        } else if c == '/' && next == Some('*') {
+            // Block comments nest.
+            let mut depth = 0_usize;
+            while i < chars.len() {
+                if chars[i] == '/' && chars.get(i + 1) == Some(&'*') {
+                    depth += 1;
+                    i += 2;
+                } else if chars[i] == '*' && chars.get(i + 1) == Some(&'/') {
+                    depth -= 1;
+                    i += 2;
+                    if depth == 0 {
+                        break;
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+            out.push(' ');
+        } else if c == 'r'
+            && matches!(next, Some('"' | '#'))
+            && (!is_ident(chars.get(i.wrapping_sub(1)))
+                || (matches!(chars.get(i.wrapping_sub(1)), Some('b' | 'c'))
+                    && !is_ident(chars.get(i.wrapping_sub(2)))))
+        {
+            // A raw string: r"...", r#"..."#, br"...", cr"..." and so on.
+            let mut hashes = 0;
+            let mut j = i + 1;
+            while chars.get(j) == Some(&'#') {
+                hashes += 1;
+                j += 1;
+            }
+            if chars.get(j) == Some(&'"') {
+                j += 1;
+                let closing: Vec<char> = std::iter::once('"')
+                    .chain(std::iter::repeat_n('#', hashes))
+                    .collect();
+                while j < chars.len() && !chars[j..].starts_with(&closing) {
+                    j += 1;
+                }
+                i = j + closing.len();
+                out.push_str("\"\"");
+            } else {
+                out.push(c);
+                i += 1;
+            }
+        } else if c == '"' {
+            i += 1;
+            while i < chars.len() && chars[i] != '"' {
+                i += if chars[i] == '\\' { 2 } else { 1 };
+            }
+            i += 1;
+            out.push_str("\"\"");
+        } else if c == '\'' && (chars.get(i + 2) == Some(&'\'') || next == Some('\\')) {
+            // A character literal; a lifetime such as 'a has no closing quote.
+            i += 1;
+            while i < chars.len() && chars[i] != '\'' {
+                i += if chars[i] == '\\' { 2 } else { 1 };
+            }
+            i += 1;
+            out.push_str("' '");
+        } else {
+            out.push(c);
+            i += 1;
+        }
+    }
+    out
+}
+
+fn is_ident(c: Option<&char>) -> bool {
+    c.is_some_and(|c| c.is_alphanumeric() || *c == '_')
+}
+
+/// Whether `operand` names `expires` as a whole identifier.
+fn names_expiry(operand: &[char]) -> bool {
+    let word: Vec<char> = "expires".chars().collect();
+    operand.windows(word.len()).enumerate().any(|(at, window)| {
+        window == word.as_slice()
+            && !is_ident(operand.get(at.wrapping_sub(1)))
+            && !is_ident(operand.get(at + word.len()))
+    })
+}
+
+/// The operand that ends just before `end`: back to an unmatched opening
+/// bracket, a comma, an assignment, `&&`, `||`, `->` or `=>`.
+fn left_operand(chars: &[char], end: usize) -> usize {
+    let mut depth = 0_usize;
+    let mut i = end;
+    while i > 0 {
+        let c = chars[i - 1];
+        let before = if i >= 2 { Some(chars[i - 2]) } else { None };
+        match c {
+            ')' | ']' => depth += 1,
+            '(' | '[' | ',' if depth == 0 => return i,
+            '(' | '[' => depth -= 1,
+            '&' | '|' if depth == 0 && before == Some(c) => return i,
+            '>' if depth == 0 && matches!(before, Some('-' | '=')) => return i,
+            '=' if depth == 0
+                && !matches!(before, Some('<' | '>' | '=' | '!'))
+                && chars.get(i) != Some(&'=') =>
+            {
+                return i;
+            }
+            _ => {}
+        }
+        i -= 1;
+    }
+    0
+}
+
+/// The operand that starts at `start`: up to an unmatched closing bracket, a
+/// comma, `&&`, `||`, `=>` or an assignment. Only at `start`, right after the
+/// `-` under inspection, is an `=` part of the operator (`-=`), not an assignment.
+fn right_operand(chars: &[char], start: usize) -> usize {
+    let mut depth = 0_usize;
+    let mut i = start;
+    while i < chars.len() {
+        let c = chars[i];
+        let before = if i > 0 { Some(chars[i - 1]) } else { None };
+        let after = chars.get(i + 1).copied();
+        match c {
+            '(' | '[' => depth += 1,
+            ')' | ']' | ',' if depth == 0 => return i,
+            ')' | ']' => depth -= 1,
+            '&' | '|' if depth == 0 && after == Some(c) => return i,
+            '=' if depth == 0
+                && !matches!(before, Some('<' | '>' | '=' | '!'))
+                && !(i == start && before == Some('-'))
+                && after != Some('=') =>
+            {
+                return i;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    chars.len()
+}
+
+/// The index of the `(` that opens a call whose name ends just before `at`:
+/// directly, or after a turbofish such as `::<u64>`. `None` when no call
+/// follows, as when the name is an identifier's prefix or a path segment. The
+/// `>` of a `->` inside the generics, as in `::<fn() -> u64>`, closes nothing.
+fn call_open(chars: &[char], at: usize) -> Option<usize> {
+    match chars.get(at) {
+        Some('(') => Some(at),
+        Some(':') if chars.get(at + 1) == Some(&':') && chars.get(at + 2) == Some(&'<') => {
+            let mut depth = 0_usize;
+            for (i, c) in chars.iter().enumerate().skip(at + 2) {
+                match c {
+                    '<' => depth += 1,
+                    '>' if chars[i - 1] == '-' => {}
+                    '>' if depth == 1 => return (chars.get(i + 1) == Some(&'(')).then_some(i + 1),
+                    '>' => depth -= 1,
+                    _ => {}
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+/// The index of the `)` that closes the `(` at `open`, or the end of `chars`.
+fn matching_close(chars: &[char], open: usize) -> usize {
+    let mut depth = 0_usize;
+    for (i, c) in chars.iter().enumerate().skip(open) {
+        match c {
+            '(' | '[' => depth += 1,
+            ')' | ']' if depth <= 1 => return i,
+            ')' | ']' => depth -= 1,
+            _ => {}
+        }
+    }
+    chars.len()
+}
+
+/// The operator at `i` in `chars`, if one starts there: `->`, `=>`, shifts and
+/// compound assignments other than `-=` are not comparisons.
+fn operator_at(chars: &[char], i: usize) -> Option<&'static str> {
+    let before = if i > 0 { Some(chars[i - 1]) } else { None };
+    let after = chars.get(i + 1).copied();
+    let op = OPERATORS.into_iter().find(|op| {
+        op.chars()
+            .enumerate()
+            .all(|(k, c)| chars.get(i + k) == Some(&c))
+    })?;
+    let rejected = match op {
+        "<" | ">" => {
+            matches!(before, Some('-' | '=' | '<' | '>')) || matches!(after, Some('<' | '>'))
+        }
+        "-" => after == Some('>'),
+        "==" => before == Some('='),
+        _ => matches!(before, Some('<' | '>' | '=' | '!')),
+    };
+    (!rejected).then_some(op)
+}
+
+/// The comparisons, ordering calls and subtractions in Rust source `text`
+/// whose operand, receiver or argument names `expires`, each as its
+/// whitespace-collapsed expression. Statements are split at `;`, `{` and `}`,
+/// so an operand that is a block is out of reach (git-stunts/locks#219).
+fn expires_comparisons(text: &str) -> Vec<String> {
+    let code = code_only(text);
+    let code = code.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut found = Vec::new();
+    for statement in code.split([';', '{', '}']) {
+        let chars: Vec<char> = statement.chars().collect();
+        let mut i = 0;
+        while i < chars.len() {
+            if let Some(op) = operator_at(&chars, i) {
+                let from = left_operand(&chars, i);
+                let to = right_operand(&chars, i + op.len());
+                if names_expiry(&chars[from..i]) || names_expiry(&chars[i + op.len()..to]) {
+                    found.push(chars[from..to].iter().collect::<String>().trim().to_owned());
+                }
+                i += op.len();
+                continue;
+            }
+            let method = METHODS.into_iter().find_map(|name| {
+                let matched = !is_ident(chars.get(i.wrapping_sub(1)))
+                    && name
+                        .chars()
+                        .enumerate()
+                        .all(|(k, c)| chars.get(i + k) == Some(&c));
+                if matched {
+                    call_open(&chars, i + name.len())
+                } else {
+                    None
+                }
+            });
+            if let Some(open) = method {
+                let from = left_operand(&chars, i);
+                let close = matching_close(&chars, open);
+                if names_expiry(&chars[from..i]) || names_expiry(&chars[open + 1..close]) {
+                    let end = (close + 1).min(chars.len());
+                    found.push(
+                        chars[from..end]
+                            .iter()
+                            .collect::<String>()
+                            .trim()
+                            .to_owned(),
+                    );
+                }
+                i = open;
+                continue;
+            }
+            i += 1;
+        }
+    }
+    found
+}
+
+#[test]
+fn the_expiry_detector_finds_comparisons_of_an_expiry_and_nothing_else() {
+    assert_eq!(
+        expires_comparisons("if lock.expires()\n    > now {\n}"),
+        ["if lock.expires() > now"],
+        "a comparison spread over lines"
+    );
+    for spelling in [
+        "a.expires().cmp(&now);",
+        "a.expires().partial_cmp(&now);",
+        "let live = expires == now;",
+        "let live = expires != now;",
+        "if lock.expires() < now {",
+        "if now >= lock.expires() {",
+        "let live = expires <= now;",
+        "let ttl = expires - now;",
+        "assert!(expires>now);",
+        "assert!(now<expires);",
+        "expires.gt(&now);",
+        "expires.lt(&now);",
+        "expires.ge(&now);",
+        "expires.le(&now);",
+        "expires.eq(&now);",
+        "expires.ne(&now);",
+        "u64::max(expires, now);",
+        "std::cmp::min(expires, now);",
+        "expires.clamp(now, now);",
+        "expires.checked_sub(now);",
+        "expires.saturating_sub(now);",
+        "expires.wrapping_sub(now);",
+        "expires.overflowing_sub(now);",
+        "expires.abs_diff(now);",
+        "remaining -= expires;",
+        "x = a - b -= expires;",
+        "expires -= now;",
+        "expires.sub(now);",
+        "Sub::sub(now, expires);",
+        "expires.max::<u64>(now);",
+        "expires.max::<fn() -> u64>(now);",
+        "u64::max::<fn() -> u64>(now, expires);",
+        "u64::min::<>(now, expires);",
+        "remaining.sub_assign(expires);",
+        "SubAssign::sub_assign(&mut remaining, expires);",
+        "u64::max(now, expires);",
+        "std::cmp::min(now, lock.expires());",
+        "now.clamp(now, expires);",
+        "Ord::cmp(&now, &expires);",
+        r#"let s = br"\"; let late = expires > now;"#,
+        "/* a /* b */ c */ let late = expires > now;",
+    ] {
+        assert_eq!(expires_comparisons(spelling).len(), 1, "{spelling}");
+    }
+    for unrelated in [
+        "Some(expires) => expires,",
+        "pub const fn expires(&self) -> u64 {",
+        "pub fn expires(&self) -> Option<u64> {",
+        "// expires > now\n",
+        "/* expires > now */",
+        "let info = (lock.expires(), retries > 0);",
+        "let x = rexp <= at && expires;",
+        r#"let text = "expires > now";"#,
+        "let expires_at = deadline > now;",
+        "let late = parent_expires > now;",
+        "let s = subtotal(expires);",
+        "let m = maximum(lock.expires());",
+        "let v: Option<u64> = lock.expires();",
+        "let v: Vec<u64> = vec![expires];",
+        "/* a /* b */ expires > now */",
+        "let width = '>' ; let e = expires;",
+        "let f = u64::max::<>;",
+        "let pair = (u64::max::<u64>, expires);",
+    ] {
+        assert!(
+            expires_comparisons(unrelated).is_empty(),
+            "{unrelated}: {:?}",
+            expires_comparisons(unrelated)
+        );
+    }
+}
+
+/// Every `.rs` file under `directory`, at any depth.
+fn rust_files(directory: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    for entry in fs::read_dir(directory).expect("read a source directory") {
+        let path = entry.expect("a source entry").path();
+        if path.is_dir() {
+            files.extend(rust_files(&path));
+        } else if path.extension().is_some_and(|extension| extension == "rs") {
+            files.push(path);
+        }
+    }
+    files.sort();
+    files
+}
+
+#[test]
+fn no_module_but_predicates_compares_an_expiry() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let files = rust_files(&source);
+    for path in &files {
+        let text = fs::read_to_string(path).expect("read a source file");
+        let found = expires_comparisons(&text);
+        if path.file_name().is_some_and(|name| name == "predicates.rs") {
+            assert_eq!(found, ["expires > now"], "the one definition of liveness");
+        } else {
+            assert!(
+                found.is_empty(),
+                "{} compares an expiry outside the predicates module: {found:?}",
+                path.display()
+            );
+        }
+    }
+    assert!(files.len() >= 6, "src has the crate's modules: {files:?}");
+}
+
+#[test]
+fn the_predicates_module_forbids_printing_exit_panics_and_unchecked_arithmetic() {
+    let text = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/predicates.rs"))
+        .expect("read predicates.rs");
+    let attribute = text
+        .split_once("#![forbid(")
+        .and_then(|(_, rest)| rest.split_once(")]"))
+        .map(|(lints, _)| lints)
+        .expect("a module-level forbid attribute, which no item-level allow can override");
+    let lints: Vec<&str> = attribute
+        .split(',')
+        .map(str::trim)
+        .filter(|lint| !lint.is_empty())
+        .collect();
+    for lint in [
+        "clippy::print_stdout",
+        "clippy::print_stderr",
+        "clippy::dbg_macro",
+        "clippy::exit",
+        "clippy::panic",
+        "clippy::unwrap_used",
+        "clippy::expect_used",
+        "clippy::indexing_slicing",
+        "clippy::string_slice",
+        "clippy::unreachable",
+        "clippy::arithmetic_side_effects",
+    ] {
+        assert!(
+            lints.contains(&lint),
+            "predicates.rs must forbid {lint}: {lints:?}"
+        );
+    }
+}

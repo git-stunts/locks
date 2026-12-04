@@ -259,7 +259,8 @@ pub struct StateEntry {
 }
 
 /// A decoded state root: every entry's record validated on its own. Relations
-/// between records are not checked here; that is git-stunts/locks#72.
+/// between records are checked by [`crate::validate_relations`] and
+/// [`crate::diagnose_relations`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct State {
     /// The root tree's object ID, or `None` for a store with no root.
