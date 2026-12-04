@@ -1920,6 +1920,18 @@
                 }
               ]
             }
+          },
+          "if": {
+            "properties": {
+              "status": {
+                "const": "repaired"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "repaired_root"
+            ]
           }
         }
       ]

@@ -107,7 +107,9 @@ schema   print the JSON Schema every output line conforms to
 migrate  import a legacy per-ref store into one immutable state tree. Stop every
          old reader and writer first; --offline asserts that this has been done.
 recover  offline repair of damage that grants nothing: expired malformed records, the path index, stale
-         lock files (docs/decisions/offline-recovery.md). Anything ambiguous is refused, writing nothing.
+         lock files (docs/decisions/offline-recovery.md). Damage that is ambiguous is refused before the
+         backup, writing nothing; a concurrent-writer refusal after the backup may already have removed
+         lock files and written objects, but publishes no root.
          Stop every client first; --offline asserts it. Before writing, it copies the store to the new
          --backup directory, verifies the copy and writes <dir>.receipt.json; exit 0 repaired or clean
 

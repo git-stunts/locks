@@ -183,6 +183,13 @@ class Fixture:
             self.values[path_key(self.store, 'src/')] = oid
         elif mode == 'unknown-entry':
             self.values['future/authority'] = self.values['jobs/a']
+        elif mode == 'duplicate-parent':
+            # Two expired malformed records; c names p only in its second parent header.
+            parent = blob(self.store, LEGACY_030.format(job='p', path='legacy/p.md'))
+            child = blob(self.store, LEGACY_030.format(job='c', path='legacy/c.md').replace(
+                'expires: 70\n', 'expires: 70\nparent: zz\nparent: p\n'))
+            self.values.update({'jobs/p': parent, path_key(self.store, 'legacy/p.md'): parent,
+                                'jobs/c': child, path_key(self.store, 'legacy/c.md'): child})
         elif mode in ('state-lock', 'packed-refs-lock', 'missing-object', 'legacy-beside-root'):
             pass  # written after the root is published
         else:
@@ -250,10 +257,16 @@ def case(name):
 
 
 def doctor_healthy(fixture, clock):
+    """Doctor's own evidence: exit 0 says healthy; exit 1 only for parent-expired findings it counts."""
     result = fixture.run('doctor', clock=clock)
     lines = rows(result.stdout)
     findings = [line['check'] for line in lines if line['event'] == 'finding']
-    assert result.returncode in (0, 1) and set(findings) <= {'parent-expired'}, result
+    summary = [line for line in lines if line['event'] == 'doctor']
+    assert len(summary) == 1 and summary[0]['findings'] == len(findings), result
+    if result.returncode == 0:
+        assert summary[0]['healthy'] is True and not findings, result
+    else:
+        assert result.returncode == 1 and findings and set(findings) == {'parent-expired'}, result
     return result
 
 
@@ -332,14 +345,14 @@ REFUSALS = [
     ('semaphores-missing-gen', 'missing-gen', 100, ['other']),
     ('semaphores-over-capacity', 'over-capacity', 100, ['other']),
     ('unknown-entry', 'unknown-entry', 100, ['other']),
+    ('duplicate-parent', 'duplicate-parent', 100, ['malformed-record']),
 ]
 
 
 def legacy_gone(fixture, receipt, listed):
     after = entries(fixture.store)
-    assert 'jobs/old' not in after and path_key(fixture.store, 'legacy/a.md') not in after, after
-    assert {k: v for k, v in after.items() if k in fixture.values} == \
-        {k: v for k, v in fixture.values.items() if k not in ('jobs/old', path_key(fixture.store, 'legacy/a.md'))}
+    gone = ('jobs/old', path_key(fixture.store, 'legacy/a.md'))
+    assert after == {k: v for k, v in fixture.values.items() if k not in gone}, after
     check = fixture.run('check', 'legacy/a.md')
     assert check.returncode == 0 and rows(check.stdout)[0]['state'] == 'free', check
 
@@ -511,13 +524,19 @@ def gated(fixture, clock, during):
     process = subprocess.Popen([CLI, 'recover', '--offline', '--backup', str(fixture.backup)], env=env, text=True,
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
                                start_new_session=True)
-    events = queue.Queue()
-    threading.Thread(target=lambda: events.put(('ready', ready.read_text())), daemon=True).start()
-    threading.Thread(target=lambda: events.put(('exit', process.wait())), daemon=True).start()
-    kind, _ = events.get()
-    assert kind == 'ready', f'recover exited {process.returncode} before its commit gate'
-    during(process, gate)
-    stdout, stderr = process.communicate()
+    try:
+        # Whichever comes first ends the wait: the readiness line or the process exit. No timeout.
+        events = queue.Queue()
+        threading.Thread(target=lambda: events.put(('ready', ready.read_text())), daemon=True).start()
+        threading.Thread(target=lambda: events.put(('exit', process.wait())), daemon=True).start()
+        kind, _ = events.get()
+        assert kind == 'ready', f'recover exited {process.returncode} before its commit gate'
+        during(process, gate)
+        stdout, stderr = process.communicate()
+    finally:
+        if process.poll() is None:  # a failed step never leaves the gated process behind
+            os.killpg(process.pid, signal.SIGKILL)
+            process.communicate()
     for line in (stdout + stderr).splitlines():
         VALIDATOR.validate(json.loads(line))
     return process.returncode, stdout, stderr
@@ -653,6 +672,86 @@ def _():
         assert [line['status'] for line in rows(result.stdout)] == ['pending', 'failed'], result
         assert json.loads(Path(str(fixture.backup) + '.receipt.json').read_text())['status'] == 'failed'
         assert git(fixture.store, 'rev-parse', 'refs/locks/state') == root
+
+
+def after_copy(fixture, then):
+    """fixture's environment with a cp that copies, then runs the shell line `then` (another writer)."""
+    return shimmed(fixture, 'cp', f'#!/bin/sh\n{shutil.which("cp")} "$@" || exit\n{then}\n')
+
+
+@case('a lock file replaced at the same path after the backup is a concurrent writer')
+def _():
+    with tempfile.TemporaryDirectory(prefix='locks-recovery-') as tmp:
+        fixture = Fixture(Path(tmp), 'sha1')
+        root = fixture.damage('state-lock')
+        lock = fixture.store / 'refs/locks/state.lock'
+        # Another writer takes the same lock name: new file, new bytes, same path.
+        env = after_copy(fixture, f"printf 'another writer\\n' > '{lock}.new' && mv -f '{lock}.new' '{lock}'")
+        result = locks(env, ['recover', '--offline', '--backup', str(fixture.backup)])
+        assert result.returncode == 1, result
+        assert [line['class'] for line in rows(result.stderr)] == ['concurrent-writer'], result
+        assert [line['status'] for line in rows(result.stdout)] == ['pending', 'refused'], result
+        assert lock.read_text() == 'another writer\n', 'the other writer\'s lock file was removed'
+        assert git(fixture.store, 'rev-parse', 'refs/locks/state') == root
+
+
+@case('a self-mode store selected through a symbolic link keeps packed-refs.lock')
+def _():
+    with tempfile.TemporaryDirectory(prefix='locks-recovery-') as tmp:
+        fixture = Fixture(Path(tmp), 'sha1')
+        link = fixture.base / 'alias.git'
+        link.symlink_to(fixture.store)
+        # Run inside the bare repository and select it under another name: it is the subject's own Git directory.
+        fixture.env['GIT_LOCKS_STORE'] = str(link)
+        fixture.cwd = fixture.store
+        refused(fixture, 'self-alias-packed-lock', 'packed-refs-lock', 100, ['lock-residue'])
+        assert (fixture.store / 'packed-refs.lock').read_text() == 'left behind\n'
+
+
+@case('a root that moves while the store is read is a concurrent writer')
+def _():
+    with tempfile.TemporaryDirectory(prefix='locks-recovery-') as tmp:
+        fixture = Fixture(Path(tmp), 'sha1')
+        root = fixture.damage('legacy-030')
+        values = dict(fixture.values)
+        values['jobs/other'] = values['jobs/a']
+        moved = publish(fixture.store, values)
+        git(fixture.store, 'update-ref', 'refs/locks/state', root)
+        (fixture.store / 'refs/locks/stale.lock').write_text('left behind\n')
+        count = fixture.base / 'ls-tree-count'
+        # The second tree read is the planning snapshot (the first is the probe): another writer moves the root
+        # just after it, so the root recover plans from is older than the one it lists unless it lists first.
+        env = shimmed(fixture, 'git', '#!/bin/sh\ncase " $* " in *" ls-tree -r "*)\n'
+                      f'  n=$(cat "{count}" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "{count}"\n'
+                      f'  if [ "$n" = 2 ]; then {shutil.which("git")} "$@"; rc=$?; '
+                      f'{shutil.which("git")} --git-dir="{fixture.store}" update-ref refs/locks/state {moved}; '
+                      'exit $rc; fi;;\nesac\n'
+                      f'exec {shutil.which("git")} "$@"\n')
+        result = locks(env, ['recover', '--offline', '--backup', str(fixture.backup)])
+        assert result.returncode == 1, result
+        assert [line['class'] for line in rows(result.stderr)] == ['concurrent-writer'], result
+        assert [line['status'] for line in rows(result.stdout)] == ['pending', 'refused'], result
+        assert (fixture.store / 'refs/locks/stale.lock').exists(), 'a lock file was removed after the root moved'
+        assert git(fixture.store, 'rev-parse', 'refs/locks/state') == moved
+
+
+@case('recovery writes the store it backed up, even if the selecting link moves')
+def _():
+    with tempfile.TemporaryDirectory(prefix='locks-recovery-') as tmp:
+        fixture = Fixture(Path(tmp), 'sha1')
+        root = fixture.damage('legacy-030')
+        twin = fixture.base / 'twin.git'
+        shutil.copytree(fixture.store, twin, symlinks=True)
+        link = fixture.base / 'link.git'
+        link.symlink_to(fixture.store)
+        fixture.env['GIT_LOCKS_STORE'] = str(link)
+        # After the copy the selecting link points at an identical twin store.
+        env = after_copy(fixture, f"ln -sfn '{twin}' '{link}'")
+        result = locks(env, ['recover', '--offline', '--backup', str(fixture.backup)])
+        assert result.returncode == 0, result
+        assert [line['status'] for line in rows(result.stdout)] == ['pending', 'repaired'], result
+        assert git(twin, 'rev-parse', 'refs/locks/state') == root, 'the repair was published to another store'
+        assert 'jobs/old' not in entries(fixture.store), 'the backed-up store was not repaired'
 
 
 print(f'store recovery: {checks} passed; {len(failures)} failed')

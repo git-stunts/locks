@@ -20,6 +20,7 @@ RV_BYTES=0
 RV_MANIFEST=''
 RV_REFS=''
 RV_DIR=''           # the store's physical directory
+RV_SELF=0           # 1 when that directory is the subject repository's own Git directory
 RV_DOCTOR_HEALTHY=0 # 1 when doctor's findings are none or only parent-expired
 
 recover_args() { # the arguments of recover; runs before the store is resolved, so nothing is read without --offline
@@ -51,14 +52,37 @@ recover_backup_path() { # make RECOVER_BACKUP absolute and check it is new and o
   parent="${parent:-/}"
   name="${path##*/}"
   [[ -n "${name}" && "${name}" != . && "${name}" != .. ]] || fail "recover: the backup path must name a new directory: ${RECOVER_BACKUP}" 2
-  parent_phys="$(builtin cd -P -- "${parent}" 2>/dev/null && pwd -P)" || fail "recover: the backup's parent directory does not exist: ${parent}" 2
-  store_phys="$(builtin cd -P -- "${STORE}" && pwd -P)" || store_error "cannot resolve the store directory: ${STORE}"
-  RV_DIR="${store_phys}" # the physical directory: a store selected through a symbolic link is copied, scanned and measured, never the link
+  # The sentinel keeps a trailing newline in a physical path, so it is refused rather than silently stripped.
+  parent_phys="$(builtin cd -P -- "${parent}" 2>/dev/null && pwd -P && printf x)" || fail "recover: the backup's parent directory does not exist: ${parent}" 2
+  parent_phys="${parent_phys%x}"
+  parent_phys="${parent_phys%$'\n'}"
+  [[ "${parent_phys}" != *$'\n'* ]] || fail 'recover: the backup path must not contain a newline' 2
+  store_phys="$(builtin cd -P -- "${STORE}" && pwd -P && printf x)" || store_error "cannot resolve the store directory: ${STORE}"
+  store_phys="${store_phys%x}"
+  store_phys="${store_phys%$'\n'}"
+  [[ "${store_phys}" != *$'\n'* ]] || store_error 'the physical store path must not contain a newline'
+  # Every later read, copy, scan and write uses the physical directory, so moving a link that selected the
+  # store cannot make recovery back up one store and repair another.
+  RV_DIR="${store_phys}"
+  STORE="${store_phys}"
+  recover_self
   RECOVER_BACKUP="${parent_phys%/}/${name}"
   RECOVER_RECEIPT="${RECOVER_BACKUP}.receipt.json"
   [[ ! -e "${RECOVER_BACKUP}" && ! -L "${RECOVER_BACKUP}" ]] || fail "recover: the backup path already exists: ${RECOVER_BACKUP}" 2
   [[ ! -e "${RECOVER_RECEIPT}" && ! -L "${RECOVER_RECEIPT}" ]] || fail "recover: the receipt path already exists: ${RECOVER_RECEIPT}" 2
   [[ "${RECOVER_BACKUP}" != "${store_phys}" && "${RECOVER_BACKUP}" != "${store_phys}/"* ]] || fail 'recover: the backup must be outside the store' 2
+}
+
+recover_self() { # RV_SELF=1 when the store is physically the subject's own Git directory, whatever name selected it
+  local common
+  RV_SELF=0
+  [[ "${STORE_SELF}" == false ]] || RV_SELF=1
+  common="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null && printf x)" || return 0 # outside a repository
+  common="${common%x}"
+  common="${common%$'\n'}"
+  common="$(builtin cd -P -- "${common}" 2>/dev/null && pwd -P && printf x)" || return 0
+  common="${common%x}"
+  [[ "${common%$'\n'}" != "${RV_DIR}" ]] || RV_SELF=1
 }
 
 recover_refuse() { # class subject detail
@@ -140,6 +164,21 @@ recover_expiry_v() { # VAR oid: the single expires value in a record's header; 1
   ((_rx_count == 1)) && decimal_uint "$1" "${_rx_value}"
 }
 
+recover_parents_v() { # VAR oid: every parent header value in a record's header, one per line; 1 when there are several
+  local _rp_text="${BLOB[$2]:-}" _rp_line _rp_out='' _rp_count=0
+  while [[ -n "${_rp_text}" ]]; do
+    _rp_line="${_rp_text%%$'\n'*}"
+    if [[ "${_rp_line}" == "${_rp_text}" ]]; then _rp_text=''; else _rp_text="${_rp_text#*$'\n'}"; fi
+    [[ "${_rp_line}" != 'paths:' ]] || break
+    [[ "${_rp_line}" == parent:* ]] || continue
+    _rp_count=$((_rp_count + 1))
+    _rp_line="${_rp_line#parent:}"
+    _rp_out+="${_rp_line# }"$'\n'
+  done
+  printf -v "$1" '%s' "${_rp_out}"
+  ((_rp_count < 2))
+}
+
 recover_doctor() { # refuse every doctor finding the procedure does not repair
   local out rc line check subject detail class extra _j1
   out="$(cmd_doctor)"
@@ -173,7 +212,7 @@ recover_doctor() { # refuse every doctor finding the procedure does not repair
 
 recover_plan() { # classify records and the path index; plan repairs without writing anything
   local at ref oid job parent exp error p paths rest name kind
-  local -A job_oid=() named=() has_child=() valid=() remove=() expected=() owner=()
+  local -A job_oid=() named=() has_child=() parents=() valid=() remove=() expected=() owner=()
   local all=()
   now_v at
   for ref in "${!REF_OID[@]}"; do
@@ -182,9 +221,11 @@ recover_plan() { # classify records and the path index; plan repairs without wri
     oid="${REF_OID[${ref}]}"
     job_oid["${job}"]="${oid}"
     named["${oid}"]=1
-    parse_record "${oid}"
-    parent="${R_FIELD["${oid} parent"]:-}"
-    [[ -z "${parent}" ]] || has_child["${parent}"]=1
+    # Every parent header counts, not just the first the parser keeps: each names a job that must stay.
+    recover_parents_v parent "${oid}" || parents["${job}"]=1
+    while IFS= read -r p; do
+      [[ -z "${p}" ]] || has_child["${p}"]=1
+    done <<<"${parent}"
   done
   for job in "${!job_oid[@]}"; do
     oid="${job_oid[${job}]}"
@@ -193,7 +234,9 @@ recover_plan() { # classify records and the path index; plan repairs without wri
       continue
     fi
     error="${RECORD_ERROR}"
-    if ! recover_expiry_v exp "${oid}"; then
+    if [[ -n "${parents[${job}]+x}" ]]; then
+      recover_refuse malformed-record "jobs/${job}" "record ${oid}: ${error}; it has more than one parent header, so its family is ambiguous"
+    elif ! recover_expiry_v exp "${oid}"; then
       recover_refuse malformed-record "jobs/${job}" "record ${oid}: ${error}; its expiry cannot be read, so it may still be live"
     elif ((exp > at)); then
       recover_refuse malformed-record "jobs/${job}" "record ${oid}: ${error}; it expires at ${exp}, after ${at}, so it may still be live"
@@ -289,22 +332,35 @@ recover_plan() { # classify records and the path index; plan repairs without wri
   done
 }
 
-recover_lock_scan() { # VAR: every *.lock under the store, one per line; RV_LOCKS gets the removable ones
-  local _rl_list='' _rl_file _rl_rel _rl_tmp
+recover_lock_scan() { # VAR: every *.lock under the store with its identity, one per line; RV_LOCKS gets the removable ones
+  local _rl_list='' _rl_file _rl_rel _rl_tmp _rl_id _rl_hash _rl_format='%d:%i %Y %s'
   _rl_tmp="$(mktemp "${TMPDIR:-/tmp}/git-locks-recover.XXXXXX")" || store_error 'cannot create a temporary file'
   if ! find "${RV_DIR}" -name '*.lock' -print0 >"${_rl_tmp}" 2>/dev/null; then
     rm -f -- "${_rl_tmp}"
     store_error 'cannot search the store for lock files'
   fi
+  stat -c '%i' -- "${_rl_tmp}" >/dev/null 2>&1 || _rl_format='' # BSD stat
   RV_LOCKS=()
   while IFS= read -r -d '' _rl_file; do
     _rl_rel="${_rl_file#"${RV_DIR}"/}"
-    _rl_list+="${_rl_rel}"$'\n'
+    # Identity, not just the name: a lock file replaced at the same path is another writer's.
+    if [[ -n "${_rl_format}" ]]; then
+      _rl_id="$(stat -c "${_rl_format}" -- "${_rl_file}" 2>&1)" || _rl_id="unreadable: ${_rl_id}"
+    else
+      _rl_id="$(stat -f '%d:%i %m %z' -- "${_rl_file}" 2>&1)" || _rl_id="unreadable: ${_rl_id}"
+    fi
+    _rl_hash=''
+    if [[ -f "${_rl_file}" && ! -L "${_rl_file}" ]]; then
+      _rl_hash="$(g hash-object --no-filters -- "${_rl_file}" 2>&1)" || _rl_hash="unreadable: ${_rl_hash}"
+    fi
+    printf -v _rl_rel '%q' "${_rl_rel}"
+    _rl_list+="${_rl_rel} ${_rl_id} ${_rl_hash}"$'\n'
+    _rl_rel="${_rl_file#"${RV_DIR}"/}"
     if [[ ! -f "${_rl_file}" || -L "${_rl_file}" ]]; then
       recover_refuse lock-residue "${_rl_rel}" 'not a regular lock file'
     elif [[ "${_rl_rel}" == refs/locks/* ]]; then
       RV_LOCKS+=("${_rl_file}")
-    elif [[ "${_rl_rel}" == packed-refs.lock && "${STORE_SELF}" == false ]]; then
+    elif [[ "${_rl_rel}" == packed-refs.lock ]] && ((RV_SELF == 0)); then
       RV_LOCKS+=("${_rl_file}")
     elif [[ "${_rl_rel}" == packed-refs.lock ]]; then
       recover_refuse lock-residue "${_rl_rel}" "in a self-mode store it may belong to the project's own Git, which the offline assertion does not cover"
@@ -352,7 +408,10 @@ recover_manifest() ( # dir -> the manifest on stdout, then a "files bytes" line;
     mode="${info%% *}"
     size="${info#* }"
     if [[ -L "${entry}" ]]; then
-      target="$(readlink -- "${entry}")" || exit 1
+      # The sentinel keeps a trailing newline in the target; %q makes any target one unambiguous word.
+      target="$(readlink -- "${entry}" && printf x)" || exit 1
+      target="${target%x}"
+      printf -v target '%q' "${target%$'\n'}"
       line="l ${target}"
     elif [[ -d "${entry}" ]]; then
       line="d ${mode}"
@@ -453,8 +512,9 @@ cmd_recover() {
     recover_unreadable "${probe}"
     recover_refused
   fi
-  snapshot
+  # The baseline is listed before the planning read: a root that moves during that read differs from it at the recheck.
   RV_REFS="$(g for-each-ref --format='%(refname) %(objectname)' "${NS}/" 2>&1)" || store_error "for-each-ref failed: ${RV_REFS}"
+  snapshot
   if [[ -z "${STATE_OID}" ]] && ((${#REF_OID[@]} > 0)); then
     store_error 'legacy per-ref state: stop all writers, then run git locks migrate --offline'
   fi
