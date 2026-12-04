@@ -86,6 +86,8 @@ Build output goes only to the image's `CARGO_TARGET_DIR`, `/target`, which `devr
 
 `store` is ported ([#84](https://github.com/git-stunts/locks/issues/84)). The crate's `select_store` does what `resolve_store`, `create_store` and `validate_store` in `lib/040-the-store.sh` do: subject discovery and the `locks.store` read run Git with the caller's environment, including the refusal to fall back beside damaged repository metadata; the selector precedence, relative anchors, trailing-slash normalization and the newline and UTF-8 refusals match; `git init` and the bare-repository check run through the isolated store plumbing; and `mkdir -p`, `mktemp -d`, `mv -n` and `rm -rf` run as the same commands. Every one of those commands runs with `LC_ALL=C`, which `lib/000-prelude.sh` exports for the whole Bash script, so concurrent initializers and failure details behave as the reference's in any caller locale. It reports the selector (`source`) and the `self` indicator that the Bash `store` line also carries. `tests/preview_store.rs` builds each fixture of the selector table twice at the same paths, runs the preview and `bin/git-locks store`, and requires identical lines, exit statuses and files; two rows run with `LC_ALL=C.UTF-8` and `LANGUAGE=de`, and with `git` and `mkdir` shims that answer in German unless `LC_ALL=C`. It also runs twenty concurrent initializers of one missing store and a creation in a caller environment with `GIT_DIR`, `GIT_INDEX_FILE`, global hooks and hook templates, calibrated against plain `git init`. `--nocapture` prints the table. One difference remains: `create_store` traps INT and TERM so its `EXIT` trap removes the `.git-locks.init.*` preparation, while an interrupted preview can leave it behind; nothing reads it as a store.
 
+`claim` and `batch` are ported ([#150](https://github.com/git-stunts/locks/issues/150)). Each attempt reads one root, checks its whole-store invariants (`validate_relations`), reads the lease clock afresh, computes every expiry, draws a new acquisition ID in the Bash format (`<now>-<pid>-<two 15-bit draws>`), and plans with the crate's pure claim planner; a granted plan's record blobs are written with `hash-object -w` and the plan is published only over the root it was made against. The loop is the crate's `commit`, which every later preview writer reuses instead of copying it as the Bash reference does (git-stunts/locks#14): a moved root is re-read and replanned, at most 200 attempts in all (`RetryPolicy::REPLAN`, jittered 5 to 20 ms pauses in place of the reference's flat 10 ms), then refused with `{"event":"refused","reason":"transaction","detail":<Git's words>}` and exit 1. An unreadable root, a broken invariant or a hash Git cannot compute is `store-read`; a refused blob or publication, including a busy ref lock, is `store-write` at once, without another attempt. Refusals print the reference's `refused` lines (a held path with its `via`, `duplicate`, and `parent` with `cycle`, `descendants`, `holder`, `missing` or `expired`) for every record of a batch, publish nothing and exit 1. Paths hash through `git hash-object --stdin` once each per invocation, as `path_ref` does. `GIT_LOCKS_PAUSE_AFTER_READ` and `GIT_LOCKS_PAUSE_BEFORE_COMMIT` pause as `test_gate` does; `GIT_LOCKS_TRACE` is accepted and not written. Unlike the reference, a refused claim writes no record blob. `tests/preview_claim.rs` builds each case's store twice through `bin/git-locks`, runs the step with the reference and the preview, and requires the same exit status and lines with record and acquisition IDs masked, the same `list`, and a clean reference `doctor`; it also checks the catalogue's refused names leave the root and the object directory untouched, that the reference shows, extends and releases a preview reservation with its acquisition ID unchanged, ten concurrent claims of one path, and a read-only object directory. `tests/commit.rs` drives the loop with a fake store, backend and clock.
+
 `make rust-test` and `make rust-dev` build and test it with the crate: unit tests of the parser, the grammar, the `batch` record reader, the environment checks and the emitter, a deterministic generated-argument property test, and `tests/preview_cli.rs`, which runs the binary beside `bin/git-locks`. To run the Python contract suites against it, build a Linux binary in the guarded runner, export it, copy it into the checkout as an untracked file and run the suites in the Docker worker with `LOCKS_TEST_CANDIDATE` set ([testing](testing.md#candidate-executable)):
 
 ```sh
@@ -98,6 +100,19 @@ rm -r preview-candidate
 ```
 
 The static link lets the binary built in the `rust-dev` image run in the test worker's older C library.
+
+The other suites use commands the preview does not run yet, so run them with a router as the candidate: an untracked `preview-candidate/router` beside the binary that sends `claim` and `batch` to the preview and every other command, fixture setup and cleanup included, to the Bash reference:
+
+```sh
+#!/usr/bin/env bash
+here="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+case "${1:-}" in
+  claim | batch) exec "${here}/git-locks-preview" "$@" ;;
+  *) exec "${here}/../bin/git-locks" "$@" ;;
+esac
+```
+
+Then run a suite with `LOCKS_TEST_CANDIDATE=/work/source/preview-candidate/router`, for example `python3 scripts/docker-run.py env LOCKS_TEST_CANDIDATE=/work/source/preview-candidate/router bash test/test.sh`.
 
 CI runs the same `make rust-container` in the `rust-core` job, in the `rust` base image digest that `flyingrobots/rust-dev:1.96.0` is built from, with `CARGO_TARGET_DIR` set to a temporary directory. Change the toolchain pin, the image tag in the commands above and that digest together.
 
