@@ -11,7 +11,12 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use git_locks_core::{Entry, ReadError, STATE_REF, Snapshot, Store};
+use git_locks_core::{Entry, ReadError, Record, STATE_REF, Snapshot, Store, decode};
+
+mod support {
+    pub mod rejections;
+}
+use support::rejections::REJECTIONS;
 
 const FORMATS: [&str; 2] = ["sha1", "sha256"];
 
@@ -181,16 +186,34 @@ impl Fixture {
 
     /// The Bash reference CLI, run against this store from the subject repository.
     fn locks(&self, args: &[&str]) {
+        Self::checked(self.locks_output(args), &format!("git locks {args:?}"));
+    }
+
+    /// The Bash reference CLI's complete result, success or not.
+    fn locks_output(&self, args: &[&str]) -> Output {
         let cli = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../bin/git-locks");
-        let output = Self::command("bash", &self.base().join("subject"))
+        Self::command("bash", &self.base().join("subject"))
             .arg(cli)
             .args(args)
             .env("GIT_LOCKS_STORE", &self.store)
             .env("GIT_LOCKS_TEST_HOOKS", "1")
             .env("GIT_LOCKS_NOW", "1000000")
             .output()
-            .expect("run git-locks");
-        Self::checked(output, &format!("git locks {args:?}"));
+            .expect("run git-locks")
+    }
+
+    /// Point the root at a tree holding one blob at `name`, building a subtree
+    /// per component, and return the blob's object ID.
+    fn single_entry(&self, name: &[u8], bytes: &[u8]) -> String {
+        let oid = self.blob(bytes);
+        let parts: Vec<&[u8]> = name.split(|byte| *byte == b'/').collect();
+        let (leaf, parents) = parts.split_last().expect("a name has a leaf");
+        let mut child = self.tree(&[("100644", "blob", &oid, leaf)], false);
+        for parent in parents.iter().rev() {
+            child = self.tree(&[("040000", "tree", &child, parent)], false);
+        }
+        self.update_ref(STATE_REF, &child);
+        oid
     }
 
     fn read(&self) -> Result<Snapshot, ReadError> {
@@ -312,6 +335,125 @@ fn golden_store_matches_ls_tree_and_cat_file_in_both_formats() {
             snapshot.root.as_ref().map(String::len),
             Some(fixture.oid_len()),
             "{format}"
+        );
+    }
+}
+
+/// The decoder accepts what the Bash reference writes, and every typed record
+/// keeps the exact bytes `git cat-file blob` reports for its entry.
+#[test]
+fn golden_store_written_by_bash_decodes_in_both_formats() {
+    for format in FORMATS {
+        let fixture = golden(format);
+        let snapshot = fixture
+            .read()
+            .unwrap_or_else(|error| panic!("{format}: {error}"));
+        let state = decode(&snapshot).unwrap_or_else(|error| panic!("{format}: {error}"));
+        assert_eq!(state.root, snapshot.root, "{format}");
+        assert_eq!(state.entries.len(), snapshot.entries.len(), "{format}");
+        let mut locks = BTreeMap::new();
+        let mut slots = BTreeMap::new();
+        let mut metas = BTreeMap::new();
+        for (entry, decoded) in snapshot.entries.iter().zip(&state.entries) {
+            assert_eq!(decoded.name, entry.name, "{format}");
+            let raw = decoded.record.raw();
+            assert_eq!(raw.oid(), entry.oid, "{format}");
+            assert_eq!(
+                raw.bytes(),
+                fixture.git(&["cat-file", "blob", &entry.oid]),
+                "{format}"
+            );
+            match &decoded.record {
+                Record::Lock(lock) => {
+                    locks.insert(lock.job().to_owned(), lock.clone());
+                }
+                Record::Slot(slot) => {
+                    slots.insert(slot.job().to_owned(), slot.clone());
+                }
+                Record::SemaphoreMeta(meta) => {
+                    metas.insert(meta.semaphore().to_owned(), meta.capacity());
+                }
+                Record::Opaque(_) => {}
+            }
+        }
+        assert_eq!(
+            locks.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["child", "parent", "solo"],
+            "{format}"
+        );
+        assert_eq!(locks["child"].parent(), Some("parent"), "{format}");
+        assert_eq!(locks["child"].paths(), ["docs/child.md"], "{format}");
+        assert_eq!(locks["parent"].family(), 1, "{format}: the child bumped it");
+        assert_eq!(locks["solo"].note(), Some("one lock"), "{format}");
+        assert_eq!(locks["solo"].holder(), "alice", "{format}");
+        assert_eq!(locks["solo"].claimed(), 1_000_000, "{format}");
+        assert_eq!(
+            metas,
+            BTreeMap::from([("db".to_owned(), 1), ("gpu".to_owned(), 2)]),
+            "{format}"
+        );
+        assert_eq!(slots["trainer"].semaphore(), "gpu", "{format}");
+        assert_eq!(slots["migrator"].holder(), "dave", "{format}");
+        assert_eq!(slots["migrator"].weight(), 1, "{format}");
+    }
+}
+
+/// Each row of the rejection table, stored in a real store, is refused by the
+/// Bash reference with the row's detail and by the decoder with the same one.
+#[test]
+fn bash_and_the_decoder_refuse_every_rejection_with_the_same_detail() {
+    for format in FORMATS {
+        for (entry, record, bash, _) in REJECTIONS {
+            let fixture = Fixture::new(format);
+            let oid = fixture.single_entry(entry.as_bytes(), record);
+            let shown = record.escape_ascii();
+            let detail = format!("refs/locks/{entry}: {}", bash.replace("OID", &oid));
+            let output = fixture.locks_output(&["list"]);
+            assert_eq!(
+                (
+                    output.status.code(),
+                    String::from_utf8_lossy(&output.stderr).trim_end()
+                ),
+                (
+                    Some(2),
+                    format!(r#"{{"event":"error","reason":"store-read","detail":"{detail}"}}"#)
+                        .as_str()
+                ),
+                "{format} {entry} {shown}: the Bash reference"
+            );
+            let snapshot = fixture
+                .read()
+                .unwrap_or_else(|error| panic!("{format} {entry}: {error}"));
+            match decode(&snapshot) {
+                Err(ReadError::Record(error)) => {
+                    assert_eq!(error.to_string(), detail, "{format} {entry} {shown}");
+                }
+                other => panic!("{format} {entry} {shown}: {other:?}"),
+            }
+        }
+    }
+}
+
+/// `expires: 0042` decodes to 42 from a real store in each format, and the
+/// decoder keeps the stored bytes that Git hashes to the entry's object ID.
+/// (`test/output-contract.py` pins the Bash reference's reading of the same rule.)
+#[test]
+fn leading_zero_numbers_read_as_decimal_in_a_real_store() {
+    for format in FORMATS {
+        let fixture = Fixture::new(format);
+        let text = b"schema: git-locks/1\njob: zeros\nholder: alice\nclaimed: 0000\nexpires: 0042\nfamily: 007\nacquisition: a-1\npaths:\nzeros.md";
+        let oid = fixture.single_entry(b"jobs/zeros", text);
+        let state = decode(&fixture.read().expect("read")).expect("decode");
+        let Record::Lock(lock) = &state.entries[0].record else {
+            panic!("{format}: not a lock");
+        };
+        assert_eq!((lock.claimed(), lock.expires(), lock.family()), (0, 42, 7));
+        assert_eq!(lock.raw().bytes(), text, "{format}");
+        assert_eq!(lock.raw().oid(), oid, "{format}");
+        assert_eq!(
+            fixture.git_input(&["hash-object", "--stdin"], lock.raw().bytes()),
+            oid,
+            "{format}: Git hashes the kept bytes to the entry's object ID"
         );
     }
 }
