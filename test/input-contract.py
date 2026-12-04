@@ -1,0 +1,338 @@
+#!/usr/bin/env python3
+"""Run the input contract catalogue against bin/git-locks and check docs/contract.md against it (#169).
+
+Each fixture in test/input-contract.json states the contract's outcome. Where the Bash reference departs,
+the fixture names the deliberate-difference rows that permit each departing key, and this test checks the
+merged outcome instead. A departure with no register row fails, and so does a register row that no longer
+describes a departure. The lease clock comes from GIT_LOCKS_NOW; no fixture waits (every --wait is 0 or refused
+before admission), and nothing here sleeps, polls or measures time.
+"""
+from pathlib import Path
+import subprocess
+
+ROOT = Path(__file__).resolve().parents[1]
+subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
+
+import copy
+import json
+import os
+import re
+import tempfile
+
+import jsonschema
+
+CLI = str(ROOT / 'bin/git-locks')
+CATALOGUE = json.loads((ROOT / 'test/input-contract.json').read_text())
+CONTRACT_DOC = ROOT / 'docs/contract.md'
+SCHEMA = json.loads((ROOT / 'schema/git-locks.schema.json').read_text())
+VALIDATOR = jsonschema.Draft202012Validator(SCHEMA)
+BASE = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
+KINDS = {'ok', 'usage-error', 'usage-object', 'help'}
+OUTCOME_KEYS = {'kind', 'names', 'store', 'fields', 'stdout_lines'}
+DIAGNOSTIC_LIMIT = 512  # bytes, besides any argument value the diagnostic quotes
+# Acceptance of #169: the catalogue must keep these boundary names and argument errors.
+REQUIRED = ['F-job-dotdot', 'F-job-dot-lock', 'F-job-trailing-dot', 'F-job-256-bytes', 'F-job-case-distinct',
+            'F-sem-name-dot-lock', 'F-sem-name-dotdot', 'F-claim-no-paths', 'F-sem-no-subcommand', 'F-with-no-dashdash']
+COMMANDS = ['claim', 'batch', 'release', 'check', 'list', 'sweep', 'store', 'show', 'ttl', 'extend', 'with',
+            'sem', 'doctor', 'migrate', 'version', 'schema', 'help']
+POLICY_CHANGES = ['a new optional flag', 'a new event', 'a new field on an existing event', 'removing an event',
+                  'narrowing the name grammar', 'changing an exit status']
+
+failures = []
+checks = 0
+
+
+def check(label, condition):
+    global checks
+    checks += 1
+    print(('PASS ' if condition else 'FAIL ') + label)
+    if not condition:
+        failures.append(label)
+
+
+def lines(data):
+    return [line for line in data.decode('utf-8', 'surrogateescape').split('\n') if line]
+
+
+def store_state(store):
+    """None when no store exists, else every ref with its object ID."""
+    if not store.exists():
+        return None
+    return subprocess.run(['git', '--git-dir=' + str(store), 'for-each-ref', '--format=%(refname) %(objectname)'],
+                          check=True, capture_output=True).stdout
+
+
+def run_fixture(fixture, full_usage):
+    """Run one fixture in a fresh scratch store and return what happened."""
+    with tempfile.TemporaryDirectory(prefix='git-locks-contract-') as tmp:
+        base = Path(tmp)
+        subject = base / 'subject'
+        subject.mkdir()
+        store = base / 'store.git'
+        env = dict(BASE, HOME=str(base), GIT_LOCKS_STORE=str(store), GIT_LOCKS_TEST_HOOKS='1',
+                   GIT_LOCKS_NOW='1000000', LC_ALL='C')
+        for step in fixture.get('setup', []):
+            done = subprocess.run([CLI, *step], env=env, cwd=subject, capture_output=True, stdin=subprocess.DEVNULL)
+            if done.returncode != 0:
+                return {'setup_failed': step, 'detail': done.stderr.decode('utf-8', 'replace')}
+        before = store_state(store)
+        stdin = fixture.get('stdin')
+        done = subprocess.run([CLI, *fixture['args']], env=env, cwd=subject, capture_output=True,
+                              input=None if stdin is None else stdin.encode(),
+                              stdin=subprocess.DEVNULL if stdin is None else None)
+        after = store_state(store)
+    if before is None and after is not None:
+        store_effect = 'created'
+    elif before == after:
+        store_effect = 'unchanged'
+    else:
+        store_effect = 'changed'
+    return {'rc': done.returncode, 'stdout': lines(done.stdout), 'stderr': lines(done.stderr),
+            'store': store_effect, 'full_usage': full_usage}
+
+
+def parse(line):
+    try:
+        value = json.loads(line)
+    except ValueError:
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def matches(want, row):
+    return row is not None and all((key not in row) if value is None else row.get(key) == value
+                                   for key, value in want.items())
+
+
+def problems(expected, observed, args):
+    """Every way the observed run departs from the expected outcome; empty when it matches."""
+    if 'setup_failed' in observed:
+        return [f"setup {observed['setup_failed']} failed: {observed['detail']}"]
+    found = []
+    rc, out, err = observed['rc'], observed['stdout'], observed['stderr']
+    rows = [parse(line) for line in out + err]
+    if any(row is None for row in rows):
+        found.append('an output line is not a JSON object')
+    for row in rows:
+        if row is not None and '$schema' in row:  # `schema` prints the schema itself, not an output line
+            if row != SCHEMA:
+                found.append('schema output differs from schema/git-locks.schema.json')
+        elif row is not None:
+            try:
+                VALIDATOR.validate(row)
+            except jsonschema.ValidationError as error:
+                found.append(f'schema: {error.message}')
+    kind = expected['kind']
+    if kind == 'ok':
+        if rc != 0:
+            found.append(f'exit {rc}, expected 0')
+        if any(row and row.get('event') in ('error', 'usage') for row in rows):
+            found.append('an error or usage line')
+    elif kind in ('usage-error', 'usage-object'):
+        if rc != 2:
+            found.append(f'exit {rc}, expected 2')
+        if out:
+            found.append('stdout is not empty')
+        if len(err) != 1:
+            found.append(f'{len(err)} stderr lines, expected 1')
+        else:
+            row = parse(err[0])
+            if kind == 'usage-object':
+                if not (row and row.get('event') == 'usage' and row.get('usage') == observed['full_usage']):
+                    found.append('stderr is not the whole usage object')
+            elif not (row and row.get('event') == 'error' and row.get('reason') == 'usage'):
+                found.append('stderr is not one error line with reason usage')
+            else:
+                if expected.get('names', '') not in row.get('detail', ''):
+                    found.append(f"detail does not name {expected.get('names')!r}")
+                quoted = max((len(arg.encode()) for arg in args), default=0)
+                if len(err[0].encode()) >= DIAGNOSTIC_LIMIT + quoted:
+                    found.append(f'diagnostic is {len(err[0].encode())} bytes')
+    elif kind == 'help':
+        if rc != 0:
+            found.append(f'exit {rc}, expected 0')
+        if err:
+            found.append('stderr is not empty')
+        row = parse(out[0]) if len(out) == 1 else None
+        if not (row and row.get('event') == 'usage' and expected.get('names', '') in row.get('usage', '')):
+            found.append(f"stdout is not one usage object naming {expected.get('names')!r}")
+    store = expected.get('store', None if kind == 'ok' else 'unchanged')
+    if store is not None and observed['store'] != store:
+        found.append(f"store {observed['store']}, expected {store}")
+    if 'stdout_lines' in expected and len(out) != expected['stdout_lines']:
+        found.append(f"{len(out)} stdout lines, expected {expected['stdout_lines']}")
+    for want in expected.get('fields', []):
+        if not any(matches(want, row) for row in rows):
+            found.append(f'no line matches {want}')
+    return found
+
+
+def bash_outcome(fixture):
+    """The contract outcome merged with the fixture's registered Bash departures."""
+    merged = dict(fixture['contract'])
+    merged.update({k: v for k, v in fixture.get('bash', {}).items() if k != 'differences'})
+    return merged
+
+
+def verdict(fixture, observed):
+    """Problems for one fixture, each prefixed with its ID so a failure names the fixture."""
+    found = problems(bash_outcome(fixture), observed, fixture['args'])
+    if 'bash' in fixture and not problems(fixture['contract'], observed, fixture['args']):
+        found.append('the Bash reference now meets the contract; remove the registered difference')
+    return [f"{fixture['id']}: {problem}" for problem in found]
+
+
+def catalogue_shape(fixtures, register):
+    """Structural problems in the catalogue itself."""
+    found = []
+    ids = [f['id'] for f in fixtures]
+    found += [f'duplicate fixture {i}' for i in sorted({i for i in ids if ids.count(i) > 1})]
+    for fixture in fixtures:
+        fid = fixture['id']
+        if not re.fullmatch(r'F-[a-z0-9-]+', fid):
+            found.append(f'{fid}: malformed fixture ID')
+        contract = fixture['contract']
+        if contract.get('kind') not in KINDS or set(contract) - OUTCOME_KEYS:
+            found.append(f'{fid}: malformed contract outcome')
+        bash = fixture.get('bash')
+        if bash is None:
+            continue
+        rows = bash.get('differences', [])
+        departing = set(bash) - {'differences'}
+        if not rows or not departing:
+            found.append(f'{fid}: a Bash departure needs both register rows and departing keys')
+        for row in rows:
+            if row not in register:
+                found.append(f'{fid}: unregistered difference {row}')
+        permitted = {key for row in rows for key in register.get(row, [])}
+        for key in sorted(departing - permitted):
+            found.append(f'{fid}: departing key {key} is not permitted by {rows}')
+        for row in rows:
+            if row in register and not departing & set(register[row]):
+                found.append(f'{fid}: {row} is cited but permits none of its departing keys')
+        default_store = None if contract.get('kind') == 'ok' else 'unchanged'
+        for key in sorted(departing):
+            if bash[key] == contract.get(key, default_store if key == 'store' else None):
+                found.append(f'{fid}: departing key {key} equals the contract')
+    for row in register:
+        if not any(row in f.get('bash', {}).get('differences', []) for f in fixtures):
+            found.append(f'register row {row} is used by no fixture')
+    return found
+
+
+def section(text, heading):
+    parts = re.split(r'^## ', text, flags=re.M)
+    for part in parts[1:]:
+        title, _, body = part.partition('\n')
+        if title.strip() == heading:
+            return body
+    return None
+
+
+def table_rows(body):
+    """Body rows of every table in a section, without each table's header and separator."""
+    rows, position = [], 0
+    for line in body.splitlines():
+        position = position + 1 if line.startswith('|') else 0
+        if position > 2:
+            rows.append(line)
+    return rows
+
+
+def document_checks(fixtures, register, synopses):
+    if not CONTRACT_DOC.exists():
+        check('docs/contract.md exists', False)
+        return
+    text = CONTRACT_DOC.read_text()
+    headings = ['Synopses', 'Key grammar', 'Argument diagnostics', 'Version and upgrade policy',
+                'Deliberate differences from the Bash reference']
+    bodies = {h: section(text, h) for h in headings}
+    for heading, body in bodies.items():
+        check(f'contract has section {heading}', body is not None)
+    if any(body is None for body in bodies.values()):
+        return
+    cited = set(re.findall(r'`(F-[a-z0-9-]+)`', text))
+    ids = {f['id'] for f in fixtures}
+    for fid in sorted(cited - ids):
+        check(f'contract cites existing fixture {fid}', False)
+    for fid in sorted(ids - cited):
+        check(f'contract cites fixture {fid}', False)
+    check('every contract citation names a catalogue fixture', cited <= ids)
+    check('the contract cites every catalogue fixture', ids <= cited)
+    for heading in ('Key grammar', 'Argument diagnostics'):
+        rows = table_rows(bodies[heading])
+        check(f'{heading} has rule rows', bool(rows))
+        for row in rows:
+            check(f'{heading} rule cites a fixture: {row[:60]}', bool(re.search(r'`F-[a-z0-9-]+`', row)))
+    documented = {re.match(r'\| (D\d+) \|', row).group(1)
+                  for row in table_rows(bodies['Deliberate differences from the Bash reference'])
+                  if re.match(r'\| (D\d+) \|', row)}
+    check('the register table lists exactly the catalogue rows', documented == set(register))
+    for row in table_rows(bodies['Deliberate differences from the Bash reference']):
+        cells = [cell.strip() for cell in row.strip('|').split('|')]
+        check(f'register row {cells[0]} states a reason', len(cells) >= 4 and all(cells))
+    policy = table_rows(bodies['Version and upgrade policy'])
+    for change in POLICY_CHANGES:
+        row = next((r for r in policy if change in r.lower()), '')
+        check(f'version policy classifies {change}', bool(re.search(r'\b(Additive|Breaking)\b', row)))
+    block = re.search(r'```text\n(.*?)```', bodies['Synopses'], flags=re.S)
+    listed = [line for line in (block.group(1).splitlines() if block else []) if line.strip()]
+    check('contract lists synopses', bool(listed))
+    for line in listed:
+        check(f'synopsis equals sub_usage_text: {line[:60]}', line in synopses)
+    check('contract lists every synopsis', set(synopses) <= set(listed))
+
+
+def help_line(*args):
+    done = subprocess.run([CLI, *args], capture_output=True, stdin=subprocess.DEVNULL,
+                          env=dict(BASE, HOME=tempfile.gettempdir()))
+    assert done.returncode == 0 and not done.stderr, done
+    return json.loads(done.stdout)['usage']
+
+
+full_usage = help_line('help')
+# The full usage opens with every synopsis from sub_usage_text, one per line (scripts/generate-help.py).
+synopses = [line.strip().removeprefix('usage: ') for line in full_usage.split('\n\n', 1)[0].splitlines()]
+check('full usage lists one synopsis per command', len(synopses) == len(COMMANDS))
+for command in COMMANDS[:-3]:  # version, schema and help have no command help in the Bash reference (D5)
+    check(f'{command} --help prints its synopsis', help_line(command, '--help').removeprefix('usage: ') in synopses)
+fixtures = CATALOGUE['fixtures']
+register = CATALOGUE['register']
+by_id = {f['id']: f for f in fixtures}
+
+for problem in catalogue_shape(fixtures, register):
+    check(problem, False)
+check('catalogue is well formed', not catalogue_shape(fixtures, register))
+for fid in REQUIRED:
+    check(f'catalogue has {fid}', fid in by_id)
+check('F-job-256-bytes uses a 256-byte name', len(by_id['F-job-256-bytes']['args'][-1].encode()) == 256)
+for command in ('claim', 'release', 'show', 'ttl', 'extend', 'with', 'sem'):
+    check(f'catalogue has a missing value for {command}', any(
+        f['id'].startswith(f'F-{command}-') and f['id'].endswith('-missing-value') for f in fixtures))
+for command in ('claim', 'batch', 'release', 'check', 'list', 'sweep', 'store', 'show', 'ttl', 'extend', 'with',
+                'doctor', 'migrate', 'version', 'schema', 'sem-create', 'sem-acquire', 'sem-release', 'sem-show',
+                'sem-list', 'sem-delete'):
+    check(f'catalogue has an unknown option for {command}', f'F-{command}-unknown-option' in by_id)
+
+observed = {}
+for fixture in fixtures:
+    observed[fixture['id']] = run_fixture(fixture, full_usage)
+    found = verdict(fixture, observed[fixture['id']])
+    for problem in found:
+        print('  ' + problem)
+    check(fixture['id'], not found)
+
+# A scratch copy with one expected outcome edited must fail, naming the fixture: once for a parity fixture
+# (no registered difference), once for a fixture whose registered difference is dropped.
+check('F-sem-count-zero is a parity fixture', 'bash' not in by_id['F-sem-count-zero'])
+check('F-claim-no-paths is a registered fixture', 'bash' in by_id['F-claim-no-paths'])
+for fid, edit in (('F-sem-count-zero', lambda f: f['contract'].update(kind='ok')),
+                  ('F-claim-no-paths', lambda f: f.pop('bash'))):
+    scratch = copy.deepcopy(by_id[fid])
+    edit(scratch)
+    found = verdict(scratch, observed[fid])
+    check(f'an edited {fid} fails naming it', bool(found) and all(p.startswith(fid + ': ') for p in found))
+
+document_checks(fixtures, register, synopses)
+print(f'{checks - len(failures)} passed; {len(failures)} failed')
+raise SystemExit(bool(failures))
