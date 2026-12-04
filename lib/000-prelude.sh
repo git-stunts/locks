@@ -31,11 +31,18 @@
 #
 # Exit codes: 0 done (or free), 1 refused / held, 2 usage or a store error.
 # Test controls require the explicit opt-in GIT_LOCKS_TEST_HOOKS=1.
-# GIT_LOCKS_NOW=<epoch seconds> fixes the clock (tests).
+# GIT_LOCKS_NOW=<epoch seconds> fixes the lease clock (tests).
+# GIT_LOCKS_CLOCK=<file> is a clock the test moves: every time read uses the
+# file's decimal epoch, and every wait (--wait retries and deadlines) waits for
+# the file to reach the next instant, which it first writes to <file>.ready when
+# that is a FIFO. It excludes GIT_LOCKS_NOW.
 # GIT_LOCKS_PAUSE_BEFORE_COMMIT=<file> makes every transaction wait for that
 # file to exist before committing; GIT_LOCKS_PAUSE_AFTER_READ=<file> makes
-# every store read wait after loading; GIT_LOCKS_TRACE=<file> appends one line
-# per store read. Tests force interleavings and count reads with them.
+# every store read wait after loading. Each gate pass first writes <file>.ready,
+# one line when the test made it a FIFO (blocking until the test reads it);
+# a FIFO gate then waits for its release with no cap, otherwise up to 30 s.
+# GIT_LOCKS_TRACE=<file> appends one line per store read. Tests force
+# interleavings and count reads with them.
 set -uo pipefail
 if ((BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4))); then
   # Older Bash treats empty arrays as unset under nounset. Reject before any
@@ -105,9 +112,13 @@ output:  JSON Lines, always: one object per result on stdout, written as each re
 store:   GIT_LOCKS_STORE=<path|self>, else `git config locks.store`,
          else ${GIT_LOCKS_HOME:-~/.git-stunts}/locks/<main repo path>
          Relative paths use the shared main-repository anchor, not the current subdirectory.
-tests:   GIT_LOCKS_TEST_HOOKS=1 enables GIT_LOCKS_NOW, GIT_LOCKS_TRACE, and GIT_LOCKS_PAUSE_*.
+tests:   GIT_LOCKS_TEST_HOOKS=1 enables GIT_LOCKS_NOW, GIT_LOCKS_CLOCK, GIT_LOCKS_TRACE, and GIT_LOCKS_PAUSE_*.
          Test controls without this opt-in are errors; use only with isolated test stores.
+         A GIT_LOCKS_PAUSE_* gate writes one line to <file>.ready when that is a FIFO.
 clock:   GIT_LOCKS_NOW=<nonnegative decimal epoch> (test mode only; empty is invalid)
+         GIT_LOCKS_CLOCK=<file holding a decimal epoch> (test mode only; excludes GIT_LOCKS_NOW):
+         every time read uses the file; waits wait for it to advance and announce the instant
+         they wait for on <file>.ready when that is a FIFO
 numbers: decimal digits only, at most 9223372036854775807; TTL is positive,
          wait may be zero; expiry and wait-deadline sums must fit the same range
 exit:    0 done or free, 1 refused or held, 2 usage or a store error

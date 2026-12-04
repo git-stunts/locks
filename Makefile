@@ -29,6 +29,7 @@ test-container:
 	python3 test/state-coherence.py
 	python3 test/root-refs.py
 	python3 test/test-hooks.py
+	python3 test/test-clock.py
 	python3 test/utf8-json.py
 	python3 test/nul-streams.py
 	python3 test/time-arithmetic.py
@@ -47,6 +48,7 @@ test-container:
 	python3 test/renewal.py
 	python3 test/release-guards.py
 	python3 test/sem-acquire-guards.py
+	python3 test/sem-verb-options.py
 	python3 test/acquisition-identity.py
 	python3 test/wrapper-lifecycle.py
 	bash test/test.sh

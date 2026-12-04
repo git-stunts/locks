@@ -2,7 +2,7 @@
 
 sem_acquire_with_wait() { # wait-seconds errfile -> 0 acquired (ACQUIRED_LINE set)
   local wait="$1" errfile="$2" out rc clock deadline previous
-  system_now_v clock || return 2 # waiting uses real wall time, independent of the lease-clock override
+  system_now_v clock || return 2 # the wait clock (real time, or GIT_LOCKS_CLOCK), independent of GIT_LOCKS_NOW
   time_sum_v deadline "${clock}" "${wait}" || {
     path_error "--wait exceeds the available deadline range ($((INTEGER_MAX - clock)) seconds at this clock)"
     return 2
@@ -22,7 +22,7 @@ sem_acquire_with_wait() { # wait-seconds errfile -> 0 acquired (ACQUIRED_LINE se
     fi
     system_now_v clock || return 2
     if ((clock < previous)); then
-      clock_error 'system clock moved backwards while waiting'
+      clock_backwards
       return 2
     fi
     previous="${clock}"
@@ -30,7 +30,7 @@ sem_acquire_with_wait() { # wait-seconds errfile -> 0 acquired (ACQUIRED_LINE se
       cat "${errfile}" >&2
       return "${rc}"
     fi
-    sleep 1
+    clock_pause 1 || return 2
   done
 }
 
@@ -373,7 +373,7 @@ with_wait() { # wait-seconds errfile -> complete admission or refusal, never a p
     fi
     system_now_v clock || return 2
     if ((clock < previous)); then
-      clock_error 'system clock moved backwards while waiting'
+      clock_backwards
       return 2
     fi
     previous="${clock}"
@@ -381,7 +381,7 @@ with_wait() { # wait-seconds errfile -> complete admission or refusal, never a p
       cat "$2" >&2
       return "${rc}"
     fi
-    sleep 1
+    clock_pause 1 || return 2
   done
   return "${W_SIGNAL}"
 }
