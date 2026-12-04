@@ -85,7 +85,7 @@ Put the actual command on one shell line, or use shell continuation characters.
 `with` acquires all paths and all named semaphore slots in one publication. Repeat `--sem` for distinct names and append `*COUNT` to request multiple slots.
 A live job or slot with the same name causes refusal. The wrapper checks ownership before it starts the command.
 
-`--wait` checks the deadline after a refusal, then sleeps one second before retrying. A sleep can cross the deadline and start a late retry. A failed attempt holds no partial reservation. [Deadline tracking](https://github.com/git-stunts/locks/issues/151)
+`--wait N` keeps retrying a refused admission once a second until the deadline, N seconds after admission starts: the first attempt always runs to its end, and no later attempt or replan starts in a second past the deadline. Each admission publication has a 10-second Git budget; a publication terminated at it is a `store-write` error with exit 2 ([Time](time.md#waiting)). A failed attempt holds no partial reservation. [Deadline tracking](https://github.com/git-stunts/locks/issues/151)
 Without it, refusal exits immediately and the command does not start.
 
 The command retains stdin, stdout, and stderr. git-locks sends its lifecycle JSON to stderr.

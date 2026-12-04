@@ -129,9 +129,12 @@ sem_show_line() { # name, after sem_read -> one JSON line or the text block
   printf '{"semaphore":%s,"capacity":%s,"live":%s,"slots":[%s]}\n' "${_j1}" "${SEM_CAP}" "${SEM_LIVE}" "${items[*]}"
 }
 
-sem_acquire_once() { # name job holder ttl -> 0 acquired (line printed), 1 refused, 2 usage/missing
+sem_acquire_once() { # name job holder ttl -> 0 acquired (line printed), 1 refused, 2 usage/missing, 3 past the wait deadline before a replan
   local attempt rc
   for ((attempt = 0; attempt < RETRIES; attempt++)); do
+    if ((attempt > 0)); then
+      replan_allowed || return
+    fi
     snapshot
     sem_acquire_attempt "$1" "$2" "$3" "$4"
     rc=$?
@@ -370,11 +373,13 @@ cmd_sem() {
       W_JOB="${job}"
       W_HOLDER="${holder}"
       W_TTL="${ttl}"
-      local errfile rc
-      errfile="$(mktemp "${TMPDIR:-/tmp}/git-locks-sem.XXXXXX" 2>&1)" || fail "cannot create a temporary file: ${errfile}" # mktemp's words go in the line, never raw on stderr
-      sem_acquire_with_wait "${wait}" "${errfile}"
+      local scratch rc
+      scratch="$(mktemp -d "${TMPDIR:-/tmp}/git-locks-sem.XXXXXX" 2>&1)" || fail "cannot create a temporary directory: ${scratch}" # mktemp's words go in the line, never raw on stderr
+      # A slot committed by a publication terminated at its budget expires at its TTL.
+      PUBLISH_SCRATCH="${scratch}/publish"
+      sem_acquire_with_wait "${wait}" "${scratch}/error"
       rc=$?
-      rm -f "${errfile}"
+      rm -rf -- "${scratch}"
       ((rc == 0)) || exit "${rc}"
       printf '%s\n' "${ACQUIRED_LINE}"
       ;;

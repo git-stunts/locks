@@ -1,20 +1,54 @@
 # ---------------------------------------------------------------- with
 
+PASS_DEADLINE='' # empty in the first admission pass; afterwards the deadline D that bounds each replan
+PASS_PREVIOUS='' # the last wait-clock sample before this pass, to catch a clock that moves backwards
+
+replan_allowed() { # before a replan in a pass: 0 replan, 3 the deadline has passed, 2 clock error
+  [[ -n "${PASS_DEADLINE}" ]] || return 0
+  local _ra_clock
+  system_now_v _ra_clock || return 2
+  if ((_ra_clock < PASS_PREVIOUS)); then
+    clock_backwards
+    return 2
+  fi
+  ((_ra_clock > PASS_DEADLINE)) && return 3
+  return 0
+}
+
+pause_then_sample() { # deadline previous-var: pause one second, then 0 when another pass may start, 1 when past the deadline, 2 on a clock error
+  local _ps_clock
+  clock_pause 1 || return 2
+  ((${W_SIGNAL:-0} == 0)) || return 0 # a wrapper's INT or TERM: the caller ends admission
+  system_now_v _ps_clock || return 2
+  if ((_ps_clock < ${!2})); then
+    clock_backwards
+    return 2
+  fi
+  printf -v "$2" '%s' "${_ps_clock}"
+  ((_ps_clock <= $1))
+}
+
 sem_acquire_with_wait() { # wait-seconds errfile -> 0 acquired (ACQUIRED_LINE set)
-  local wait="$1" errfile="$2" out rc clock deadline previous
+  local wait="$1" errfile="$2" out rc clock deadline previous last=''
   system_now_v clock || return 2 # the wait clock (real time, or GIT_LOCKS_CLOCK), independent of GIT_LOCKS_NOW
   time_sum_v deadline "${clock}" "${wait}" || {
     path_error "--wait exceeds the available deadline range ($((INTEGER_MAX - clock)) seconds at this clock)"
     return 2
   }
   previous="${clock}"
+  PASS_DEADLINE='' # the first pass always runs to its end
   while :; do
     SNAP_LOADED=0 # each attempt reads afresh; a subshell cannot invalidate for us
+    PASS_PREVIOUS="${previous}"
     out="$(sem_acquire_once "${W_SEM}" "${W_JOB}" "${W_HOLDER}" "${W_TTL}" 2>"${errfile}")"
     rc=$?
     if ((rc == 0)); then
       ACQUIRED_LINE="${out}"
       return 0
+    fi
+    if ((rc == 3)); then # the deadline passed before a replan: report the refusal last observed
+      printf '%s' "${last}" >&2
+      return 1
     fi
     if ((rc != 1)); then
       cat "${errfile}" >&2
@@ -30,7 +64,15 @@ sem_acquire_with_wait() { # wait-seconds errfile -> 0 acquired (ACQUIRED_LINE se
       cat "${errfile}" >&2
       return "${rc}"
     fi
-    clock_pause 1 || return 2
+    IFS= read -r -d '' last <"${errfile}"
+    pause_then_sample "${deadline}" previous
+    rc=$?
+    ((rc != 2)) || return 2
+    if ((rc == 1)); then
+      printf '%s' "${last}" >&2
+      return 1
+    fi
+    PASS_DEADLINE="${deadline}"
   done
 }
 
@@ -123,7 +165,7 @@ cmd_with() {
 
   resolve_store
 
-  local work result rc verify_rc status=0 input_fd error_fd supervisor_body report_lost=1
+  local work result rc verify_rc status=0 input_fd error_fd supervisor_body report_lost=1 uncertain=0
   work="$(mktemp -d "${TMPDIR:-/tmp}/git-locks-with.XXXXXXXX" 2>&1)" || store_write_error "cannot prepare wrapper scratch space: ${work}"
   W_ACQUISITION=''
   W_CHILD=''
@@ -136,6 +178,7 @@ cmd_with() {
   trap 'with_signal TERM 143' TERM
   trap 'with_suspend' TSTP
 
+  PUBLISH_SCRATCH="${work}/publish" # admission and cleanup publish within the Git budget
   with_wait "${wait}" "${work}/error"
   rc=$?
   if ((rc == 0)); then
@@ -147,10 +190,16 @@ cmd_with() {
     W_ADMITTED=1
     report_lost=0
     status="${W_SIGNAL}"
+  elif [[ -e "${PUBLISH_SCRATCH}.uncertain" ]]; then
+    # A publication terminated at its budget may have committed: never launch, clean up by identity, keep exit 2.
+    W_ADMITTED=1
+    report_lost=0
+    uncertain=1
+    status="${rc}"
   else
     status="${rc}"
   fi
-  if ((W_ADMITTED && W_SIGNAL == 0)); then
+  if ((W_ADMITTED && W_SIGNAL == 0 && uncertain == 0)); then
     result="$(with_verify 2>&1)"
     verify_rc=$?
     if ((verify_rc != 0)); then
@@ -209,7 +258,8 @@ cmd_with() {
     result="$(with_cleanup "${report_lost}" 2>&1)"
     rc=$?
     [[ -z "${result}" ]] || printf '%s\n' "${result}" >&2
-    if ((rc != 0)); then
+    # After an uncertain publication, 125 means nothing of this invocation was present to release.
+    if ((rc != 0)) && ! ((uncertain && rc == 125)); then
       ((rc == 125)) || with_failed cleanup
       status=125
     fi
@@ -309,9 +359,12 @@ with_active_refusal() { # [semaphore] -> this job is already owned by a live inv
   return 1
 }
 
-with_acquire_once() { # one root publication owns every requested resource
+with_acquire_once() { # one root publication owns every requested resource: 0 admitted, 1 refused, 3 past the wait deadline before a replan
   local attempt ref oid at name sem_lines=()
   for ((attempt = 0; attempt < RETRIES; attempt++)); do
+    if ((attempt > 0)); then
+      replan_allowed || return
+    fi
     snapshot
     claim_reset
     sem_lines=()
@@ -352,14 +405,16 @@ with_acquire_once() { # one root publication owns every requested resource
 }
 
 with_wait() { # wait-seconds errfile -> complete admission or refusal, never a partial slot
-  local clock deadline previous out rc
+  local clock deadline previous out rc last=''
   system_now_v clock || return 2
   time_sum_v deadline "${clock}" "$1" || {
     path_error "--wait exceeds the available deadline range ($((INTEGER_MAX - clock)) seconds at this clock)"
     return 2
   }
   previous="${clock}"
+  PASS_DEADLINE='' # the first pass always runs to its end
   while ((W_SIGNAL == 0)); do
+    PASS_PREVIOUS="${previous}"
     out="$(with_acquire_once 2>"$2")"
     rc=$?
     if ((rc == 0)); then
@@ -367,6 +422,10 @@ with_wait() { # wait-seconds errfile -> complete admission or refusal, never a p
       return 0
     fi
     ((W_SIGNAL == 0)) || return "${W_SIGNAL}"
+    if ((rc == 3)); then # the deadline passed before a replan: report the refusal last observed
+      printf '%s' "${last}" >&2
+      return 1
+    fi
     if ((rc != 1)); then
       cat "$2" >&2
       return "${rc}"
@@ -381,7 +440,16 @@ with_wait() { # wait-seconds errfile -> complete admission or refusal, never a p
       cat "$2" >&2
       return "${rc}"
     fi
-    clock_pause 1 || return 2
+    IFS= read -r -d '' last <"$2"
+    pause_then_sample "${deadline}" previous
+    rc=$?
+    ((rc != 2)) || return 2
+    ((W_SIGNAL == 0)) || return "${W_SIGNAL}"
+    if ((rc == 1)); then
+      printf '%s' "${last}" >&2
+      return 1
+    fi
+    PASS_DEADLINE="${deadline}"
   done
   return "${W_SIGNAL}"
 }

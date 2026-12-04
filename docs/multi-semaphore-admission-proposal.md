@@ -15,7 +15,7 @@ git locks with --job task-42 --holder coordinator \
 
 Reject duplicate names, zero or unrepresentable counts, invalid names, and malformed claims before observing or changing the store. The current semaphore grammar remains the CLI boundary. Taskalisk documents how its broader meter-name grammar maps to semaphore names, including the reserved prefix for encoded names. [Taskalisk projection](https://github.com/flyingrobots/taskalisk/pull/175)
 
-An acquisition succeeds only when the same transaction reserves all path keys and slot counts against one observed Git root. A capacity refusal leaves the invocation with no reservations and does not start the child. A transient root conflict can trigger a fresh plan. The wrapper checks its wait deadline after a refusal, so a retry can start after the deadline if the preceding sleep crosses it. [Deadline tracking](https://github.com/git-stunts/locks/issues/151) Expansion into a series of independent `with` calls can hold only part of the set and has different contention behavior. [State protocol](state-protocol.md) · [Time and deadlines](time.md)
+An acquisition succeeds only when the same transaction reserves all path keys and slot counts against one observed Git root. A capacity refusal leaves the invocation with no reservations and does not start the child. A transient root conflict can trigger a fresh plan. No pass or replan after the first pass starts in a second later than the wait deadline. [Deadline tracking](https://github.com/git-stunts/locks/issues/151) Expansion into a series of independent `with` calls can hold only part of the set and has different contention behavior. [State protocol](state-protocol.md) · [Time and deadlines](time.md)
 
 ## State and supervision
 

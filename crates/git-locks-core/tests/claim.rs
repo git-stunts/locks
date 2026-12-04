@@ -808,7 +808,7 @@ fn pure_items() -> Vec<String> {
 }
 
 /// Rust cannot stop one module of a crate from naming another's public items,
-/// so the planner's dependencies are checked against an allow-list: every
+/// so each planner's dependencies are checked against an allow-list: every
 /// `use` names an item of the decode, plan or predicates modules,
 /// `std::collections` or `std::fmt`; every other path outside a `use` is one
 /// of two standard library items; and nothing names `super`, `self::` or an
@@ -816,8 +816,22 @@ fn pure_items() -> Vec<String> {
 /// can be named.
 #[test]
 fn the_planner_module_names_only_pure_items() {
-    let source = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/claim.rs"))
-        .expect("read claim.rs");
+    assert_names_only_pure_items("claim.rs");
+}
+
+/// The semaphore planners (git-stunts/locks#132) meet the same allow-list.
+#[test]
+fn the_semaphore_planner_module_names_only_pure_items() {
+    assert_names_only_pure_items("semaphore.rs");
+}
+
+fn assert_names_only_pure_items(module: &str) {
+    let source = fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src")
+            .join(module),
+    )
+    .unwrap_or_else(|error| panic!("read {module}: {error}"));
     let code = without_comments(&source);
     let allowed = pure_items();
     let mut body = String::new();
@@ -844,7 +858,7 @@ fn the_planner_module_names_only_pure_items() {
                     .any(|module| leaf.starts_with(module))
                 || leaf.starts_with("std::collections::")
                 || leaf == "std::fmt";
-            assert!(pure, "claim.rs uses {leaf}, outside the pure modules");
+            assert!(pure, "{module} uses {leaf}, outside the pure modules");
         }
     }
     assert!(uses >= 3, "the use statements were found: {uses}");
@@ -859,7 +873,7 @@ fn the_planner_module_names_only_pure_items() {
     ] {
         assert!(
             !body.contains(forbidden),
-            "claim.rs names {forbidden} outside a use"
+            "{module} names {forbidden} outside a use"
         );
     }
     let mut rest = body.as_str();
@@ -870,7 +884,7 @@ fn the_planner_module_names_only_pure_items() {
             .collect();
         assert!(
             ["std::slice::from_ref", "std::error::Error"].contains(&path.as_str()),
-            "claim.rs names {path}"
+            "{module} names {path}"
         );
         rest = &rest[at + path.len()..];
     }

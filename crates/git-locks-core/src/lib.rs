@@ -11,7 +11,10 @@
 //! the ref still holds the expected one, with jittered [`Backoff`] for
 //! retries. Its claim planner ([`plan_claim`], [`plan_batch`]) turns a decoded
 //! root and the requested claims into a plan and a [`Decision`] per claim
-//! without running Git. Its one publication retry loop ([`commit`]) reads a
+//! without running Git. Its semaphore planners ([`plan_sem_create`],
+//! [`plan_sem_acquire`], [`plan_sem_release`], [`plan_sem_delete`]) and
+//! [`view_sem`] do the same for semaphores, admitting several semaphores
+//! together or not at all. Its one publication retry loop ([`commit`]) reads a
 //! root, checks its invariants, asks a writer's [`Planner`] for a plan, and
 //! publishes it over that root, replanning a lost race a bounded number of
 //! times. Nothing in `bin/git-locks` calls it.
@@ -27,6 +30,7 @@ mod publish;
 mod read;
 mod retry;
 mod selection;
+mod semaphore;
 
 pub use selection::{SelectError, SelectedStore, StoreSource, select_store};
 
@@ -48,6 +52,11 @@ pub use predicates::{
 };
 pub use publish::{Backend, Edit, GitCli, Publication, WriteError};
 pub use retry::{Backoff, Clock, Random, RetryPolicy, SplitMix64, SystemClock};
+pub use semaphore::{
+    SemAcquire, SemClaim, SemCreate, SemDecision, SemPlanError, SemPlanned, SemRefusal, SemRelease,
+    SemView, SlotGrant, SlotView, plan_sem_acquire, plan_sem_create, plan_sem_delete,
+    plan_sem_release, view_sem,
+};
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
