@@ -6,6 +6,8 @@ All notable changes to this project are recorded here. The format follows Keep a
 
 - Record the weighted multi-semaphore admission decision (#131) in `docs/decisions/weighted-semaphore-admission.md`: the capability is adopted in the Bash reference by #126 and shipped in 0.9.0. The record covers the `git-locks-slot/2` format, how a 0.8.0 client behaves on a store with weighted records, the client upgrade order, and repeated `--sem`. The README now says that a 0.8.0 client refuses the whole store: `doctor` exits 1 with a `sem-record` finding, and every other command that reads the store exits 2 with `store-read`. A 0.8.0 `with` that was already running when the record appeared, and exits while it remains, exits 125 even when its command succeeded, and its reservations stay held until they expire or are released. It also says that a 0.8.0 client keeps only the last `--sem`, and that every `with` started by a 0.8.0 client must exit before anyone uses weighted slots.
 
+- Correct the `sweep` row in `docs/usage.md`: `sweep` removes expired path reservations only; expired semaphore slots are evicted by the next `sem acquire` or `sem release` on that semaphore.
+
 - Run the git hooks on the host without Docker. Pre-commit lints with shellcheck and shfmt (`make lint-host`); pre-push adds the roadmap check. The complete Docker lint and test suite now runs only in CI as the required `lint-and-test` check, so a push no longer waits about five minutes on the shared Docker worker. Fix seven shellcheck 0.11 SC2319 warnings in `test/test.sh`.
 
 - Add the Taskalisk issue templates (feature, bug, decision, research, investigation, spike, task) under `.github/ISSUE_TEMPLATE/`. Each opens with `issue-dag/2` frontmatter so `taskalisk plan` can compile the issue dependency graph; CONTRIBUTING.md describes the fields.
@@ -17,6 +19,8 @@ All notable changes to this project are recorded here. The format follows Keep a
 - Split every issue sized above eight hours into issues of eight hours or less, and remove the `.blocked_by` edges another path already implies, so `taskalisk doctor` and `taskalisk plan` report no warnings. Each Prerequisites section keeps the reason for a removed edge.
 
 ### Changed
+
+- **Breaking:** Bash 4.4 is the minimum supported interpreter (#66). Bash 4.0 to 4.3 crashed in `claim`, `release`, `with` and `doctor` with a raw `unbound variable` error and exit 1, the contention code; every command, including `help`, now refuses them at startup with one JSON error line on stderr naming the minimum and exit 2, before any store is resolved, created or touched. The refusal was plain text and admitted Bash 4.0 to 4.3. README.md, `docs/bash-compatibility.md` and the startup message name the same minimum, and a CI job runs the contract suite under real GNU Bash 4.4 and the refusal under real GNU Bash 4.3, both built from SHA-256-pinned source.
 
 - The acquisition identifier contract is accepted (#143): identifiers stay opaque, nonempty, valid UTF-8 single lines without carriage return, line feed or NUL, compared byte for byte without normalization. The decision record (`docs/decisions/acquisition-identifiers.md`) says that record object IDs are neither reservation lifetimes nor fencing tokens, cites a test for every row of its required-behavior table, and explains how wrapper and weighted semaphore admission share one acquisition. James Ross accepts it by merging this change; runtime behavior does not change.
 
