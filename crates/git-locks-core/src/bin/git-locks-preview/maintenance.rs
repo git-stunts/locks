@@ -41,7 +41,7 @@ use crate::decision::{Decision, Reason, Stream};
 use crate::doctor::{self, Access, access};
 use crate::environment::{self, Environment};
 use crate::text::{display, json_string};
-use crate::unix::{Group, GroupSignal, Signal, SignalChannel};
+use crate::unix::{Group, GroupSignal, Signal, SignalChannel, SpawnError};
 
 /// Decode `snapshot` and check every relation between its records at
 /// `now`, as `validate_snapshot` does: path hashes come from one batch,
@@ -580,11 +580,15 @@ fn prune(
         "--quiet",
     ]);
     command.stdout(stdout).stderr(stderr);
-    let (mut child, group) = Group::spawn(&mut command).map_err(|error| {
-        failed(&format!(
-            "git gc exited 127; the store keeps its published root: {error}"
-        ))
-    })?;
+    // No terminal handoff and no launch gate: `git gc` runs in the
+    // background of maintenance. A signal during the launch cancels it.
+    let (mut child, group) =
+        Group::spawn(&mut command, None, channel, None).map_err(|error| match error {
+            SpawnError::Cancelled => cancelled(),
+            SpawnError::Exec(error) | SpawnError::Gate(error) => failed(&format!(
+                "git gc exited 127; the store keeps its published root: {error}"
+            )),
+        })?;
     let status = loop {
         if channel.received().is_some() {
             let _ = group.signal(GroupSignal::Forward(Signal::Terminate));
