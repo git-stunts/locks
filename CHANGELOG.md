@@ -6,7 +6,7 @@ All notable changes to this project are recorded here. The format follows Keep a
 
 ### Added
 
-- Record the lock store's storage lifecycle contract in `docs/decisions/storage-lifecycle.md`: retention and the two-week grace, quiescent destructive maintenance, the process-crash durability model, format identification and rollback, and a testable growth bound (#69). Link it from the README, `docs/design-options.md`, and `docs/state-protocol.md`.
+- Record the lock store's storage lifecycle contract in `docs/decisions/storage-lifecycle.md`: retention, pruning maintenance only with every client stopped, the process-crash durability model, format identification and rollback, and a testable growth bound (#69). Link it from the README, `docs/design-options.md`, and `docs/state-protocol.md`.
 
 - Tests for the acquisition guard contract (#143): invalid UTF-8 release guards, glob characters compared as literal bytes in guards and in stored identities (path release, semaphore release and renewal), a well-formed guard on an absent job or slot, both guards on a path release in either order, malformed renewal guards, and empty, carriage-return, invalid UTF-8, or NUL acquisitions in stored lock and slot records.
 
