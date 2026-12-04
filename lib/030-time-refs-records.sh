@@ -86,17 +86,13 @@ now() {
 
 declare -A PATH_HASH=() # path -> git's hash of the path string, memoised per invocation
 
-cache_path_hash() { # path: populate PATH_HASH in the caller's shell
+path_ref() { # VAR path: set VAR to the path's ref; the hash is memoised in this shell (never call inside $(…))
   local h
-  if [[ -z "${PATH_HASH[$1]+x}" ]]; then
-    h="$(printf '%s' "$1" | g hash-object --stdin 2>&1)" || store_error "could not hash a path: ${h}"
+  if [[ -z "${PATH_HASH[$2]+x}" ]]; then
+    h="$(printf '%s' "$2" | g hash-object --stdin 2>&1)" || store_error "could not hash a path: ${h}"
     valid_oid "${h}" || store_error "hash-object returned an invalid path id: ${h}"
-    PATH_HASH["$1"]="${h}"
+    PATH_HASH["$2"]="${h}"
   fi
-}
-
-path_ref() { # VAR path: set VAR to the path's ref
-  cache_path_hash "$2"
   printf -v "$1" '%s/paths/%s' "${NS}" "${PATH_HASH[$2]}"
 }
 

@@ -80,7 +80,7 @@ cmd_with() {
         shift 2
         ;;
       --existing-store)
-        [[ $# -ge 2 && -n "$2" && -z "${existing_store}" ]] || usage
+        [[ $# -ge 2 && -n "$2" ]] || fail '--existing-store requires an absolute path' 2
         existing_store="$2"
         shift 2
         ;;
@@ -126,10 +126,13 @@ cmd_with() {
   valid_note "${W_NOTE}" || fail '--note must be one valid UTF-8 line' 2
   [[ -z "${W_PARENT}" ]] || valid_job "${W_PARENT}" || fail "parent id '${W_PARENT}' must match [A-Za-z0-9][A-Za-z0-9._-]*" 2
 
+  local caller_tmpdir="${TMPDIR-}" caller_has_tmpdir="${TMPDIR+x}"
   if [[ -z "${existing_store}" ]]; then
     resolve_store
   else
     bind_existing_store "${existing_store}"
+    # The caller's temporary directory can be inside the store that moves.
+    local TMPDIR=/tmp
   fi
 
   local work result rc verify_rc status=0 input_fd error_fd supervisor_body report_lost=1
@@ -175,10 +178,18 @@ cmd_with() {
       set +m
       supervisor_body="$(declare -f with_supervise)"
       (
+        local supervisor_env=(env BASH_ENV=/dev/null)
         # Reset the asynchronous shell's INT disposition before exec. Sharing
         # the caller's group lets fg restore the terminal to that same group.
         trap - INT TERM TSTP
-        exec env BASH_ENV=/dev/null "${BASH}" --noprofile --norc -c "${supervisor_body}; with_supervise \"\$@\"" \
+        if [[ -n "${STORE_EXPECTED}" ]]; then
+          if [[ -n "${caller_has_tmpdir}" ]]; then
+            supervisor_env+=("TMPDIR=${caller_tmpdir}")
+          else
+            supervisor_env=(env -u TMPDIR BASH_ENV=/dev/null)
+          fi
+        fi
+        exec "${supervisor_env[@]}" "${BASH}" --noprofile --norc -c "${supervisor_body}; with_supervise \"\$@\"" \
           git-locks-supervisor "$$" "${work}" "${input_fd}" "${error_fd}" "${STORE_EXPECTED}" "${command[@]}" 2>/dev/null
       ) &
       W_SUPERVISOR=$!

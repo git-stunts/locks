@@ -83,9 +83,11 @@ Put the actual command on one shell line, or use shell continuation characters.
 `with` acquires all paths and all named semaphore slots in one publication. Repeat `--sem` for distinct names and append `*COUNT` to request multiple slots.
 A live job or slot with the same name causes refusal. The wrapper checks ownership before it starts the command.
 
-`--existing-store <path>` requires an absolute path to the standalone bare repository already open as the process's current directory. In this mode Git Locks skips store discovery and initialization. It reads and writes relative to the inherited directory, so moving the store or replacing its pathname cannot redirect the reservation. The wrapped command inherits the same working directory.
+`--existing-store <path>` requires an absolute path to the standalone bare repository already open as the process's current directory. In this mode Git Locks skips store discovery and initialization. It reads and writes relative to the inherited directory, so moving the store or replacing its pathname cannot redirect the reservation. The wrapped command inherits the same working directory. The mode refuses linked Git metadata and alternate object stores that can redirect operations outside the opened directory.
 
-If the original pathname stops identifying the opened directory during admission, Git Locks refuses to launch the command. If it changes during the command, Git Locks attempts exact cleanup in the original directory and reports a wrapper failure with exit 125. A signal retains its usual exit status.
+Git Locks checks the path before publication and just before the command starts. A mismatch detected before launch prevents the command from running. A move that races a store update can briefly leave a reservation in the original directory. Git Locks attempts exact cleanup there and reports exit 125 for a mismatch detected after admission. A signal retains its usual exit status. The wrapper uses private scratch under `/tmp` in this mode. The wrapped command still receives the caller's `TMPDIR`.
+
+Freeze admissions and drain every client before renaming or replacing a store. Git can retain absolute lockfile paths after preparing a ref update. A directory move during that interval can interrupt cleanup or let the in-flight update reach a replacement. [Git Locks #200](https://github.com/git-stunts/locks/issues/200)
 
 `--wait` checks the deadline after a refusal, then sleeps one second before retrying. A sleep can cross the deadline and start a late retry. A failed attempt holds no partial reservation. [Deadline tracking](https://github.com/git-stunts/locks/issues/151)
 Without it, refusal exits immediately and the command does not start.

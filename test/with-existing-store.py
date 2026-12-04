@@ -24,9 +24,9 @@ def refs(store):
     return git(store, 'for-each-ref', '--format=%(refname) %(objectname)')
 
 
-def wrap(store, env, *command, cwd=None):
+def wrap(store, env, *command, cwd=None, options=()):
     return subprocess.run(
-        [CLI, 'with', '--existing-store', store, '--job', 'bound', '--holder', 'fixture',
+        [CLI, 'with', *options, '--existing-store', store, '--job', 'bound', '--holder', 'fixture',
          '--sem', 'gpu*2', 'artifact', '--', *command],
         cwd=cwd or store, env=env, text=True, capture_output=True,
     )
@@ -44,7 +44,8 @@ def setup(base):
 
 def successful_wrapper(base):
     store, env = setup(base)
-    result = wrap(store, env, sys.executable, '-c', 'print("wrapped")')
+    result = wrap(store, env, sys.executable, '-c', 'print("wrapped")',
+                  options=('--existing-store', base / 'superseded.git'))
     assert result.returncode == 0, result
     assert result.stdout == 'wrapped\n', result
     events = [json.loads(line)['event'] for line in result.stderr.splitlines()]
@@ -60,6 +61,30 @@ def refused_path_never_initializes_a_store(base):
     assert wrong_cwd.returncode == 2 and not wrong_cwd.stdout, wrong_cwd
     assert wrong_path.returncode == 2 and not wrong_path.stdout, wrong_path
     assert not missing.exists() and refs(store) == before
+
+
+def refused_redirected_refs(base):
+    store, env = setup(base)
+    before = refs(store)
+    original = store / 'refs/locks'
+    target = store / 'redirected'
+    original.rename(target)
+    original.symlink_to(target, target_is_directory=True)
+    result = wrap(store, env, sys.executable, '-c', 'print("unexpected launch")')
+    assert result.returncode == 2 and not result.stdout and refs(store) == before, result
+    assert 'symbolic links' in result.stderr, result
+
+
+def assert_no_grant(store, env):
+    listing_env = {**env, 'GIT_LOCKS_STORE': str(store), 'TMPDIR': '/tmp'}
+    for args in (('list',), ('sem', 'show', 'gpu')):
+        result = subprocess.run([CLI, *args], cwd=store, env=listing_env,
+                                capture_output=True, text=True)
+        assert result.returncode == 0, result
+        if args[0] == 'list':
+            assert not result.stdout, result
+        else:
+            assert json.loads(result.stdout)['live'] == 0, result
 
 
 def changed_before_publication(base, replace):
@@ -92,21 +117,23 @@ os.execv(git, [git, *args])
         assert store.is_dir() and not refs(store), result
     else:
         assert not store.exists(), result
-    listing_env = {**env, 'GIT_LOCKS_STORE': str(moved)}
-    listing = subprocess.run([CLI, 'list'], cwd=moved, env=listing_env,
-                             capture_output=True, text=True, check=True)
-    assert not listing.stdout, listing
+    assert_no_grant(moved, env)
     assert 'changed' in result.stderr, result
 
 
 def changed_during_wrapped_command(base):
     store, env = setup(base)
+    scratch = store / 'nested-tmp'
+    scratch.mkdir()
+    env['TMPDIR'] = str(scratch)
     moved = base / 'moved.git'
     script = '''from pathlib import Path
+import os
 import subprocess
 import sys
 
 store = Path(sys.argv[1])
+assert os.environ['TMPDIR'] == str(store / 'nested-tmp')
 store.rename(sys.argv[2])
 subprocess.run([sys.argv[3], 'init', '--bare', '-q', str(store)], cwd=store.parent, check=True)
 '''
@@ -115,16 +142,14 @@ subprocess.run([sys.argv[3], 'init', '--bare', '-q', str(store)], cwd=store.pare
     assert result.returncode == 125 and not refs(store), result
     assert 'changed' in result.stderr, result
     assert [json.loads(line)['event'] for line in result.stderr.splitlines()].count('released') == 2
-    listing_env = {**env, 'GIT_LOCKS_STORE': str(moved)}
-    listing = subprocess.run([CLI, 'list'], cwd=moved, env=listing_env,
-                             capture_output=True, text=True, check=True)
-    assert not listing.stdout, listing
+    assert_no_grant(moved, env)
 
 
 def main():
     for name, case in (
         ('healthy', successful_wrapper),
         ('refused-initial-path', refused_path_never_initializes_a_store),
+        ('refused-redirected-refs', refused_redirected_refs),
         ('moved', lambda base: changed_before_publication(base, False)),
         ('replaced', lambda base: changed_before_publication(base, True)),
         ('changed-during-command', changed_during_wrapped_command),
