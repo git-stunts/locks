@@ -1,6 +1,6 @@
 FROM node:24.18.0@sha256:5711a0d445a1af54af9589066c646df387d1831a608226f4cd694fc59e745059
 
-# Ruff lints and formats the Python test tooling (make lint-container). The release binary is
+# Ruff lints the Python test tooling (make lint-python, run by make lint-container). The release binary is
 # pinned by version and by the SHA-256 of each architecture's archive; any other architecture fails.
 ARG RUFF_VERSION=0.17.6
 ARG RUFF_SHA256_AMD64=94b33791f48cd54ab35ad673a443a5c001d3e6d87effeaba9899070b700d45f3
