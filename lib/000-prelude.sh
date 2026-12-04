@@ -39,7 +39,8 @@
 # GIT_LOCKS_PAUSE_BEFORE_COMMIT=<file> makes every transaction wait for that
 # file to exist before committing; GIT_LOCKS_PAUSE_AFTER_READ=<file> makes
 # every store read wait after loading. Each gate pass first writes <file>.ready,
-# one line when the test made it a FIFO (blocking until the test reads it).
+# one line when the test made it a FIFO (blocking until the test reads it);
+# a FIFO gate then waits for its release with no cap, otherwise up to 30 s.
 # GIT_LOCKS_TRACE=<file> appends one line per store read. Tests force
 # interleavings and count reads with them.
 set -uo pipefail

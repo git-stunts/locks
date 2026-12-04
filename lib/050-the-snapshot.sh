@@ -159,18 +159,20 @@ snapshot() {
   test_gate "${GIT_LOCKS_PAUSE_AFTER_READ:-}" # tests force an interleaving between a read and what follows it
 }
 
-test_gate() { # file-or-empty: when set, say so in <file>.ready and wait here until the file exists (at most 30 s); tests only
+test_gate() { # file-or-empty: when set, say so in <file>.ready and wait here until the file exists; tests only
   test_hooks_enabled && [[ -n "$1" ]] || return 0
   # The test waits for this before racing us: a sleep would let the racer win before we had read and planned.
-  # A FIFO the test made gets one line per pass, and the write blocks until the test reads it; otherwise the
-  # marker is a file the test must poll for.
+  # A FIFO the test made gets one line per pass, and the write blocks until the test reads it; the gate then
+  # waits for its release with no real-time cap (the test, or its suite's job limit, ends the wait).
+  # Otherwise the marker is a file the test must poll for, and the gate gives up after 30 s.
+  local waited=0 cap=600
   if [[ -p "$1.ready" ]]; then
     printf 'ready\n' >"$1.ready"
+    cap=-1
   else
     : >"$1.ready"
   fi
-  local waited=0
-  until [[ -e "$1" ]] || ((waited >= 600)); do
+  until [[ -e "$1" ]] || ((cap >= 0 && waited >= cap)); do
     sleep 0.05
     waited=$((waited + 1))
   done

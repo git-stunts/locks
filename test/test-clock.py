@@ -18,6 +18,7 @@ subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
 import json
 import os
 import queue
+import signal
 import tempfile
 import threading
 
@@ -197,6 +198,32 @@ def unreadable_during_wait(base):
 case('a clock file that stops holding an epoch during a wait exits 2', unreadable_during_wait)
 
 
+def state(env):
+    return subprocess.run(['git', '--git-dir=' + env['GIT_LOCKS_STORE'], 'rev-parse', 'refs/locks/state'],
+                          text=True, capture_output=True, check=True).stdout
+
+
+def signalled(base, number, status):
+    env, _ = fixture(base)
+    hold(env)
+    before = state(env)
+    marker = base / 'ran'
+    waiter = Run(env, 'with', '--job', 'waiter', '--holder', 'bob', '--wait', '10', 'x.md', '--', 'touch', str(marker))
+    assert waiter.ready(base / 'clock.ready') == f'{T + 1}\n'
+    os.kill(waiter.process.pid, number)  # the wrapper is now waiting on the clock, which never moves
+    result = waiter.finish()
+    assert result.returncode == status and not result.stdout, result
+    assert state(env) == before, 'the interrupted waiter published'
+    assert not marker.exists(), 'the command ran without admission'
+    assert run(env, 'show', '--job', 'waiter').returncode == 1, 'the waiter holds a reservation'
+
+
+case('INT ends a with waiting on the test clock with 130 and nothing published',
+     lambda base: signalled(base, signal.SIGINT, 130))
+case('TERM ends a with waiting on the test clock with 143 and nothing published',
+     lambda base: signalled(base, signal.SIGTERM, 143))
+
+
 def semaphore_wait(base):
     env, clock = fixture(base)
     assert run(env, 'sem', 'create', 's', '--capacity', '1').returncode == 0
@@ -221,6 +248,7 @@ def fifo_gate(base, name):
     paused = Run(dict(env, **{name: str(gate)}), 'claim', '--job', 'gated', '--holder', 'bob', 'gated.md')
     assert paused.ready(base / 'gate.ready') == 'ready\n', 'the gate must write one readiness line'
     assert (base / 'gate.ready').is_fifo(), 'the gate replaced the FIFO'
+    # A FIFO gate has no real-time cap, so the claim stays paused however long this check takes.
     assert run(env, 'check', 'gated.md').returncode == 0, 'the paused claim published before its gate opened'
     gate.touch()
     result = paused.finish()

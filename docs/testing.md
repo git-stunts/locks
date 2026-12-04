@@ -28,7 +28,7 @@ store. Never enable these controls on a shared production store.
 | --- | --- |
 | `GIT_LOCKS_NOW` | Sets lease time to a decimal Unix epoch; does not change wait time |
 | `GIT_LOCKS_CLOCK` | Names a file holding a decimal Unix epoch that the test moves; lease time and wait time both read it; excludes `GIT_LOCKS_NOW` |
-| `GIT_LOCKS_PAUSE_AFTER_READ` | Writes `<value>.ready` (one line when it is a FIFO), then waits up to 30 seconds for `<value>` to exist |
+| `GIT_LOCKS_PAUSE_AFTER_READ` | Writes `<value>.ready` (one line when it is a FIFO), then waits for `<value>` to exist: with no cap after a FIFO line, otherwise up to 30 seconds |
 | `GIT_LOCKS_PAUSE_BEFORE_COMMIT` | Uses the same gate before each publication attempt |
 | `GIT_LOCKS_TRACE` | Appends snapshot and record-parse events to a file |
 
@@ -38,9 +38,25 @@ A test never sleeps, polls against a deadline, or asserts on elapsed real time. 
 
 With `GIT_LOCKS_CLOCK=<file>`, every time read uses the file's value, and every wait for time to pass (the `with --wait` and `sem acquire --wait` retry interval and deadline) waits for the file to reach the next instant instead of for real seconds. Before each such wait the CLI writes that instant, one decimal line, to `<file>.ready` if the test created it as a FIFO; the write blocks until the test reads it. The test then rewrites the clock file; replace it by rename so the CLI never reads a partial write. Moving the clock past several intervals at once allows one retry, not one per interval. A clock moved backwards during a wait is refused with a `clock` error, exit 2, as for the system clock. The file must be a readable regular file holding one decimal epoch, optionally followed by one newline; otherwise the command exits 2 before store discovery (or with a `clock` error if the file changes during a wait). Setting both `GIT_LOCKS_CLOCK` and `GIT_LOCKS_NOW` is a `usage` error.
 
-A pause gate writes `ready` and a newline to `<value>.ready` on every pass when the test created that path as a FIFO; the write blocks until the test reads it, so a test blocks on the read instead of polling for a file. Read once per gate pass you expect. A gate the test never reads keeps the command paused; the suite's watchdog, not a test deadline, ends such a run. Without a FIFO, the gate creates a regular marker file as before.
+A pause gate writes `ready` and a newline to `<value>.ready` on every pass when the test created that path as a FIFO; the write blocks until the test reads it, so a test blocks on the read instead of polling for a file. Read once per gate pass you expect. A gate the test never reads keeps the command paused, and after the readiness line a FIFO gate waits for its release with no real-time cap; the CI job limit, not a test deadline, ends such a run. Without a FIFO, the gate creates a regular marker file as before and gives up waiting for its release after 30 seconds.
 
-Retries after a lost compare-and-swap (in claim, release, extend, sweep, semaphore and wrapper cleanup) and the two-second grace before a wrapper kills its command's group still use short real-time pauses. They are bounded by attempt counts or by the command's exit, not measured by a clock a test observes. `test/test-clock.py` covers the clock, the FIFO gates and their refusals.
+With `GIT_LOCKS_CLOCK` set, a waiter that has announced its instant re-reads the clock file every 10 ms; the test, not that interval, decides when time passes, and an INT or TERM to the wrapper ends the wait (exit 130 or 143, nothing published).
+
+### Real-time pauses that remain in the product
+
+Each of these pauses measures no time a test observes: it is bounded by an attempt count, by another process's progress, or by a command's exit. None changes with `GIT_LOCKS_CLOCK`.
+
+| Pause | Where | Bound | Why it stays real time |
+| --- | --- | --- | --- |
+| 10 ms backoff after a lost compare-and-swap | claim (`lib/090-claim-planning.sh`), release (`lib/110-release.sh`), extend (`lib/140-extend.sh`), sweep (`lib/150-sweep.sh`), semaphore acquire, release, create and delete (`lib/170-semaphores.sh`), wrapper admission and cleanup (`lib/160-with.sh`) | `RETRIES` (200) attempts | A yield between replans; putting it on the test clock would stall every contended test until it moved the clock |
+| 20 ms retry while another publisher holds the state ref's `.lock` | `transact` (`lib/060-the-transition-plan.sh`) | 6 attempts, then a store error | Waits for a concurrent Git publication, not for time |
+| 10 ms polls for the supervisor's `pid` file, the command shell's `run` file, and the supervisor's `continue` file after a resume | wrapper start-up and job control (`lib/160-with.sh`) | The supervisor's exit, or the wrapper creating the file | Synchronizes processes inside the wrapper |
+| Up to 100 × 20 ms (two seconds) for a signalled command's group to exit before `KILL` | `with_stop_child` (`lib/160-with.sh`) | The group's exit | A grace period after a signal; cases observe the exit status, not the grace |
+| 50 ms polls for a gate's release, capped at 30 seconds without a FIFO | `test_gate` (`lib/050-the-snapshot.sh`) | The test creating the gate file | Test hooks only; uncapped in FIFO mode |
+| 10 ms polls of the clock file | `clock_pause` (`lib/030-time-refs-records.sh`) | The test moving the clock, or a signal | Test hooks only; reads the fake clock |
+| One second between `--wait` attempts without `GIT_LOCKS_CLOCK` | `clock_pause` | The `--wait` deadline | Production behavior, unchanged |
+
+`test/test-clock.py` covers the clock, the FIFO gates, signals during a clock wait, and the refusals.
 
 Without the literal opt-in value `1`, any supplied control, including an empty
 value, returns a structured `usage` error and exit 2. This check runs before store
