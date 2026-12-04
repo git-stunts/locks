@@ -249,35 +249,23 @@ sem_release_attempt() { # one read-plan-transact; 0 done, 2 lost the race
   printf '{"event":"released","semaphore":%s,"job":%s,"live":%s,"capacity":%s}\n' "${_j1}" "${_j2}" "${live_after}" "${SEM_CAP}"
 }
 
-cmd_sem() {
+sem_args() { # parses sem arguments into SA_VERB SA_NAME SA_JOB SA_HOLDER SA_TTL SA_WAIT SA_CAPACITY SA_RECORD SA_ACQ; runs before the store is resolved
   (($# > 0)) || usage
-  local verb="$1" name='' job='' holder='' ttl="${DEFAULT_TTL}" wait=0 capacity='' record='' acquisition='' _j1
+  local verb="$1" name='' job='' holder='' ttl="${DEFAULT_TTL}" wait=0 capacity='' record='' acquisition=''
   shift
   case "${verb}" in
-    list)
-      (($# == 0)) || usage
-      local rows ref oid
-      rows="$(refs_under "${NS}/sem/")"
-      while IFS=' ' read -r ref oid; do
-        name="${ref#"${NS}"/sem/}"
-        [[ "${name#*/}" == meta ]] || continue # not */meta: that also matches the slot of a job named meta
-        name="${name%/meta}"
-        sem_read "${name}" || continue
-        sem_show_line "${name}"
-      done <<<"${rows}"
-      return 0
+    list) (($# == 0)) || usage ;;
+    create | acquire | release | show | delete)
+      (($# > 0)) || usage
+      name="$1"
+      shift
+      valid_job "${name}" || fail "semaphore name '${name}' must match [A-Za-z0-9][A-Za-z0-9._-]*" 2
       ;;
-    create | acquire | release | show | delete) ;;
     *) usage ;;
   esac
-  (($# > 0)) || usage
-  name="$1"
-  shift
-  valid_job "${name}" || fail "semaphore name '${name}' must match [A-Za-z0-9][A-Za-z0-9._-]*" 2
   while (($# > 0)); do
     # Per-verb allowlist, from each sem synopsis in sub_usage_text: a verb refuses any option it would otherwise
-    # parse and ignore, before the semaphore is read or any ref is written (store discovery and the
-    # snapshot happen first, as for every subcommand usage error).
+    # parse and ignore, before the store is discovered, created or read, as for every subcommand usage error.
     case "${verb} $1" in
       'create --capacity' | 'acquire --job' | 'acquire --holder' | 'acquire --ttl' | 'acquire --wait') ;;
       'release --job' | 'release --record' | 'release --acquisition') ;;
@@ -334,6 +322,50 @@ cmd_sem() {
   case "${verb}" in
     create)
       valid_capacity capacity "${capacity}" || fail '--capacity is a decimal integer from 1 through 9223372036854775807' 2
+      ;;
+    acquire)
+      [[ -n "${job}" && -n "${holder}" ]] || usage
+      valid_job "${job}" || fail "job id '${job}' must match [A-Za-z0-9][A-Za-z0-9._-]*" 2
+      valid_ttl ttl "${ttl}" || fail '--ttl is a positive number of seconds' 2
+      valid_holder "${holder}" || fail 'holder must be one valid UTF-8 line' 2
+      decimal_uint wait "${wait}" || fail '--wait is a decimal integer from 0 through 9223372036854775807 seconds' 2
+      wait_deadline "${wait}" # the wait starts here: sem_acquire_with_wait does not sample the wait clock again before its first pass
+      ttl_in_range "${ttl}"
+      ;;
+    release)
+      [[ -n "${job}" ]] || usage
+      valid_job "${job}" || fail "job id '${job}' must match [A-Za-z0-9][A-Za-z0-9._-]*" 2
+      ;;
+    *) ;;
+  esac
+  SA_VERB="${verb}"
+  SA_NAME="${name}"
+  SA_JOB="${job}"
+  SA_HOLDER="${holder}"
+  SA_TTL="${ttl}"
+  SA_WAIT="${wait}"
+  SA_CAPACITY="${capacity}"
+  SA_RECORD="${record}"
+  SA_ACQ="${acquisition}"
+}
+
+cmd_sem() {
+  local verb="${SA_VERB}" name="${SA_NAME}" job="${SA_JOB}" holder="${SA_HOLDER}" ttl="${SA_TTL}" wait="${SA_WAIT}"
+  local capacity="${SA_CAPACITY}" record="${SA_RECORD}" acquisition="${SA_ACQ}" _j1
+  case "${verb}" in
+    list)
+      local rows ref oid
+      rows="$(refs_under "${NS}/sem/")"
+      while IFS=' ' read -r ref oid; do
+        name="${ref#"${NS}"/sem/}"
+        [[ "${name#*/}" == meta ]] || continue # not */meta: that also matches the slot of a job named meta
+        name="${name%/meta}"
+        sem_read "${name}" || continue
+        sem_show_line "${name}"
+      done <<<"${rows}"
+      return 0
+      ;;
+    create)
       local at meta gen mref gref content attempt created=0
       for ((attempt = 0; attempt < RETRIES; attempt++)); do
         ((attempt == 0)) || snapshot
@@ -364,11 +396,6 @@ cmd_sem() {
       printf '{"event":"created","semaphore":%s,"capacity":%s}\n' "${_j1}" "${capacity}"
       ;;
     acquire)
-      [[ -n "${job}" && -n "${holder}" ]] || usage
-      valid_job "${job}" || fail "job id '${job}' must match [A-Za-z0-9][A-Za-z0-9._-]*" 2
-      valid_ttl ttl "${ttl}" || fail '--ttl is a positive number of seconds' 2
-      valid_holder "${holder}" || fail 'holder must be one valid UTF-8 line' 2
-      decimal_uint wait "${wait}" || fail '--wait is a decimal integer from 0 through 9223372036854775807 seconds' 2
       W_SEM="${name}"
       W_JOB="${job}"
       W_HOLDER="${holder}"
@@ -377,15 +404,13 @@ cmd_sem() {
       scratch="$(mktemp -d "${TMPDIR:-/tmp}/git-locks-sem.XXXXXX" 2>&1)" || fail "cannot create a temporary directory: ${scratch}" # mktemp's words go in the line, never raw on stderr
       # A slot committed by a publication terminated at its budget expires at its TTL.
       PUBLISH_SCRATCH="${scratch}/publish"
-      sem_acquire_with_wait "${wait}" "${scratch}/error"
+      sem_acquire_with_wait "${scratch}/error"
       rc=$?
       rm -rf -- "${scratch}"
       ((rc == 0)) || exit "${rc}"
       printf '%s\n' "${ACQUIRED_LINE}"
       ;;
     release)
-      [[ -n "${job}" ]] || usage
-      valid_job "${job}" || fail "job id '${job}' must match [A-Za-z0-9][A-Za-z0-9._-]*" 2
       sem_release_once "${name}" "${job}" "${record}" "${acquisition}" || exit 1
       ;;
     show)

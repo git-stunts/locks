@@ -116,7 +116,6 @@ doctor_operational() { # VAR -> the JSON array of operational observations; read
 }
 
 cmd_doctor() {
-  (($# == 0)) || usage
   ensure_snapshot
   local rows ref oid job name rest at refs_n=0 recs_n="${#BLOB[@]}" hook_policy
   doctor_hook_policy hook_policy
