@@ -406,7 +406,7 @@ fn bash_and_the_decoder_refuse_every_rejection_with_the_same_detail() {
         for (entry, record, bash, _) in REJECTIONS {
             let fixture = Fixture::new(format);
             let oid = fixture.single_entry(entry.as_bytes(), record);
-            let shown = String::from_utf8_lossy(record);
+            let shown = record.escape_ascii();
             let detail = format!("refs/locks/{entry}: {}", bash.replace("OID", &oid));
             let output = fixture.locks_output(&["list"]);
             assert_eq!(
