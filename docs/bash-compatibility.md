@@ -19,4 +19,4 @@ Under Bash 4.3, every command the CLI dispatches, including `help`, `version`, `
 
 Focused coverage under Bash 4.4 includes claims, conflicts, renewal, release, batch input, semaphore capacity, wrapped-command output and cleanup, and doctor. With `--full`, a PATH selector also routes the normal `bin/git-locks` entry to Bash 4.4 for the full suite and counts those invocations. Test and build scripts retain the worker's normal Bash because the benchmark harness requires Bash 5. Tests that explicitly select another interpreter or construct another CLI copy retain that behavior. The selector does not change production source or its assembled bytes.
 
-This Linux check does not establish native macOS compatibility or support for older Git versions. Full-suite checks on the normal toolchain remain separate release gates.
+This Linux check does not establish native macOS compatibility or support for older Git versions; [Git compatibility](git-compatibility.md) covers the Git floor. Full-suite checks on the normal toolchain remain separate release gates.
