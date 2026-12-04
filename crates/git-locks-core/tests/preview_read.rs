@@ -416,12 +416,13 @@ fn check_answers_each_path_as_the_reference_does() {
     let fixture = fixture_store();
     for (path, why) in PATHS {
         let answer = fixture.agree(&["check", path], NOW);
+        assert_eq!(answer.stdout.lines().count(), 1, "{path}: {answer:?}");
         let state = answer
             .stdout
             .split("\"state\":\"")
             .nth(1)
             .and_then(|rest| rest.split('"').next())
-            .unwrap_or_default();
+            .expect("a state");
         assert!(why.starts_with(state), "{path}: {state}, expected {why}");
         assert_eq!(answer.exit, Some(i32::from(state == "held")), "{path}");
         assert_eq!(
@@ -701,6 +702,11 @@ fn random_stores_answer_alike() {
                 args.push(POOL[random.below(POOL.len())]);
             }
             let output = fixture.run(Program::Reference, &args, at.parse().expect("clock"));
+            // A refusal (exit 1) is part of the model; a setup error is not.
+            assert!(
+                matches!(output.status.code(), Some(0 | 1)),
+                "{args:?}: {output:?}"
+            );
             if output.status.success() {
                 jobs.push(job);
             }
