@@ -6,8 +6,10 @@
 //! Follows `sem_read`, `sem_plan_evict_expired`, `sem_plan_generation`,
 //! `plan_sem_acquire`, `sem_release_attempt`, `sem_show_line` and the
 //! `create` and `delete` verbs of `cmd_sem` (`lib/170-semaphores.sh`), and the
-//! semaphore half of `with_acquire_once` (`lib/160-with.sh`), which admits
-//! several semaphores in one plan or none. Liveness and room are decided by the
+//! semaphore loop of `with_acquire_once` (`lib/160-with.sh`), which admits
+//! several semaphores in one plan or none. A live slot of the job is
+//! refreshed, as `sem acquire` does; the `active` refusal `with_acquire_once`
+//! checks first belongs to the wrapper's caller (git-stunts/locks#14). Liveness and room are decided by the
 //! predicates module, and the records a plan writes are checked by the
 //! decoder. The caller supplies the clock, the expiry, a fresh acquisition
 //! identifier, a fresh generation token and the store's blob hash, so planning

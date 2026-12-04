@@ -290,9 +290,10 @@ fn each_bash_semaphore_line_has_a_fixture_with_the_matching_decision() {
             let label = format!("{format} {}", case.label);
             let state = state(format, case.sems);
             let (exit, actual, planned) = run(format, &state, &case.command);
+            // An extra line is compared against "", so it fails the case.
             let actual: Vec<String> = actual
                 .iter()
-                .zip(case.lines)
+                .zip(case.lines.iter().copied().chain(std::iter::repeat("")))
                 .map(|(line, expected)| masked(line, expected))
                 .collect();
             let expected: Vec<String> = case.lines.iter().map(ToString::to_string).collect();
