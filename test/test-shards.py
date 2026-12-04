@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Every suite of make test-container runs in exactly one CI shard, and lint-and-test fails unless all pass.
 
-The complete tier is make test-container (every shard). The fast tier (make check-fast) is FAST_TIER, a subset of
-the complete tier's suites that no CI job and no git hook runs; the hooks run on the host without Docker. Test entry points carry an executable
-bit exactly when they start with a shebang."""
+The complete tier is make test-container (every shard). The fast tier (make check-fast) is FAST_TIER,
+a subset of the complete tier's suites that no CI job and no git hook runs; the hooks run on the host
+without Docker. Test entry points carry an executable bit exactly when they start with a shebang."""
 from pathlib import Path
 import subprocess
 
@@ -78,21 +78,24 @@ def floor_targets(job_text):
 
 # A hook line that would start Docker or the fast tier: a docker command, the fast-tier targets, or any make target
 # (make lint and make test run in the Docker worker).
-DOCKER_LINE = re.compile(r'docker|check-fast|push-verified|(?:^|[;&|(]\s*)make\b')
+DOCKER_LINE = re.compile(r'docker|check-fast|push-verified|(?:^|[;&|(!]\s*|\b(?:if|then|else|do|exec|env|command|time)\s+)make\b')
+# The one kind of hook line that may name the fast tier: an echo of a single-quoted string and nothing else.
+ECHO_LINE = re.compile(r"^echo '[^']*'$")
 
 
 def hook_errors(hooks):
     """Return an error for each git hook line that would run Docker, and if pre-push does not name make check-fast."""
     errors = []
-    for hook in sorted(hooks.iterdir()):
+    for hook in sorted(path for path in hooks.iterdir() if path.is_file()):
         for line in hook.read_text().splitlines():
             command = line.strip()
-            if command.startswith(('#', 'echo ')):
+            if command.startswith('#') or ECHO_LINE.match(command):
                 continue
             if DOCKER_LINE.search(command):
                 errors.append(f'scripts/hooks/{hook.name} runs Docker or the fast tier, not host checks: {command!r}')
     pre_push = hooks / 'pre-push'
-    if not pre_push.is_file() or not re.search(r"^echo '[^']*make check-fast[^']*'$", pre_push.read_text(), re.M):
+    lines = [line for line in pre_push.read_text().splitlines() if line.strip()] if pre_push.is_file() else []
+    if not lines or not re.fullmatch(r"echo '[^']*make check-fast[^']*'", lines[-1]):
         errors.append('the pre-push hook does not end by naming make check-fast as the next step')
     return errors
 
@@ -113,7 +116,9 @@ def fast_tier(makefile, workflow, hooks, complete):
         errors.append('check-fast does not run scripts/check-fast.py')
     if recipe(makefile, 'push-verified')[:1] != ['python3 scripts/check-fast.py --require-commit']:
         errors.append('push-verified does not run the fast tier for a clean commit before it pushes')
-    if "[sys.executable, 'scripts/docker-run.py', 'make', 'check-fast-container']" not in CHECK_FAST.read_text():
+    runner = CHECK_FAST.read_text()
+    if ("COMMAND = ['make', 'check-fast-container']\n" not in runner
+            or "[sys.executable, 'scripts/docker-run.py', *COMMAND]" not in runner):
         errors.append('scripts/check-fast.py does not run check-fast-container through the guarded Docker runner')
     if recipe(makefile, 'check-fast-container') != ['python3 scripts/test-tier.py ' + ' '.join(suites)]:
         errors.append('check-fast-container does not run exactly FAST_TIER through scripts/test-tier.py')
@@ -311,8 +316,8 @@ with tempfile.TemporaryDirectory(prefix='git-locks-test-shards-') as tmp:
     # next-step line; naming make check-fast in that echo line is not running it.
     roadmap = 'python3 scripts/roadmap.py --check\n'
     for added in ('make check-fast\n', 'python3 scripts/docker-run.py make test-container\n', 'make lint\n',
-                  'true && make test\n', 'docker ps\n'):
-        hooks = scratch / f'hooks-{len(added)}-{added.split()[0]}'
+                  'true && make test\n', 'docker ps\n', 'if make test; then :; fi\n', "echo 'x'; make test\n"):
+        hooks = scratch / f'hooks-{len(added)}-{added.split()[0].strip(";")}'
         shutil.copytree(HOOKS, hooks)
         mutated(hooks, 'pre-push', HOOKS / 'pre-push', roadmap, roadmap + added)
         expect(check(MAKEFILE, WORKFLOW, TESTS, hooks), f'scripts/hooks/pre-push runs Docker or the fast tier, not host checks: {added.strip()!r}')
@@ -320,6 +325,12 @@ with tempfile.TemporaryDirectory(prefix='git-locks-test-shards-') as tmp:
     shutil.copytree(HOOKS, silent)
     mutated(silent, 'pre-push', HOOKS / 'pre-push', "\necho 'pre-push: host checks passed;", "\n: 'pre-push: host checks passed;")
     expect(check(MAKEFILE, WORKFLOW, TESTS, silent), 'the pre-push hook does not end by naming make check-fast')
+    # The next-step line must be the last one, not merely present.
+    early = scratch / 'hooks-early'
+    shutil.copytree(HOOKS, early)
+    mutated(early, 'pre-push', HOOKS / 'pre-push', roadmap, '')
+    (early / 'pre-push').write_text((early / 'pre-push').read_text() + roadmap)
+    expect(check(MAKEFILE, WORKFLOW, TESTS, early), 'the pre-push hook does not end by naming make check-fast')
     # A fast-tier receipt proves only the clean commit it names, with the same suites, after a pass.
     spec = importlib.util.spec_from_file_location('check_fast', CHECK_FAST)
     check_fast = importlib.util.module_from_spec(spec)
@@ -332,6 +343,13 @@ with tempfile.TemporaryDirectory(prefix='git-locks-test-shards-') as tmp:
     assert not check_fast.reusable({**receipt, 'exit_code': 1}, 'a' * 40, True, fast), 'a failed run'
     assert not check_fast.reusable(None, 'a' * 40, True, fast), 'an unreadable receipt'
     assert check_fast.fast_tier(MAKEFILE) == fast
+    # A checkout that changed during the run gets no receipt, and push-verified (--require-commit) then fails.
+    assert check_fast.settle(True, 'a' * 40, True, 'a' * 40, True) == (True, 0)
+    assert check_fast.settle(False, 'a' * 40, True, 'a' * 40, True) == (True, 0)
+    assert check_fast.settle(True, 'a' * 40, True, 'b' * 40, True) == (False, 1), 'a new commit during the run'
+    assert check_fast.settle(True, 'a' * 40, True, 'a' * 40, False) == (False, 1), 'an edit during the run'
+    assert check_fast.settle(False, 'a' * 40, True, 'b' * 40, True) == (False, 0), 'a plain run is still a pass'
+    assert check_fast.settle(False, 'a' * 40, False, 'a' * 40, False) == (False, 0), 'a dirty checkout gets no receipt'
     # An entry point whose executable bit disagrees with its shebang is reported, both ways.
     (scratch / 'test').mkdir(exist_ok=True)
     (scratch / 'scripts').mkdir()

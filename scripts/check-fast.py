@@ -7,7 +7,7 @@ On the host. When the checkout is clean (no staged, unstaged or untracked nonign
 .test-results/check-fast/<commit>.json naming the commit, the FAST_TIER suites, the image and each suite's line.
 A later run for the same clean commit and the same suites reuses that receipt instead of running again. A run on a
 dirty checkout still runs the tier but writes no receipt, because no commit holds what it tested; with
---require-commit it refuses before running. Docker being unavailable or busy is a failure, never a pass.
+--require-commit it refuses before running, and fails if the checkout changed during the run. Docker being unavailable or busy is a failure, never a pass.
 """
 import json
 import os
@@ -20,6 +20,8 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 RECEIPTS = ROOT / '.test-results' / 'check-fast'
 RESULT = re.compile(r'^(?:PASS|FAIL|SKIP) \S+ (?:[0-9]+\.[0-9] s|\(complete tier only\))$')
+SUMMARY = re.compile(r'^test-tier: [0-9]+ suites in [0-9]+\.[0-9] s, 0 failed, [0-9]+ skipped$')
+COMMAND = ['make', 'check-fast-container']
 
 
 def git(*args):
@@ -48,6 +50,17 @@ def reusable(receipt, commit, clean, suites):
             and receipt.get('exit_code') == 0)
 
 
+def settle(require_commit, commit, clean, after, still_clean):
+    """After a passing run: (write a receipt?, exit status).
+
+    A receipt needs the same clean commit before and after the run. Without one, a plain run still passed, but
+    --require-commit (make push-verified, which pushes next) fails so that an untested commit is never pushed.
+    """
+    if clean and still_clean and after == commit:
+        return True, 0
+    return False, 1 if require_commit else 0
+
+
 def load(path):
     try:
         return json.loads(path.read_text())
@@ -65,24 +78,35 @@ def main(argv):
         print('check-fast: the checkout has uncommitted or untracked changes; commit them first', file=sys.stderr)
         return 2
     receipt_path = RECEIPTS / f'{commit}.json'
-    if reusable(load(receipt_path), commit, clean, suites):
-        print(f'check-fast: passed for {commit} (receipt .test-results/check-fast/{commit}.json reused)')
+    previous = load(receipt_path)
+    if reusable(previous, commit, clean, suites):
+        print(f'check-fast: passed for {commit}: {previous.get("summary")} (receipt .test-results/check-fast/{commit}.json reused)')
         return 0
     began = time.monotonic()
-    status = subprocess.run([sys.executable, 'scripts/docker-run.py', 'make', 'check-fast-container'], cwd=ROOT,
-                            check=False).returncode
+    status = subprocess.run([sys.executable, 'scripts/docker-run.py', *COMMAND], cwd=ROOT, check=False).returncode
     wall = round(time.monotonic() - began, 1)
     if status:
         print(f'check-fast: FAILED (exit {status}); no receipt for {commit}', file=sys.stderr)
         return status
     after, still_clean = state()
-    if not (clean and still_clean and after == commit):
-        print(f'check-fast: passed, but the checkout was not exactly {commit} throughout; no receipt written')
-        return 0
+    write, status = settle(bool(argv), commit, clean, after, still_clean)
+    if not write:
+        print(f'check-fast: the suites passed, but the checkout was not exactly {commit} throughout; no receipt written',
+              file=sys.stderr if status else sys.stdout)
+        return status
+    # The runner has released its checkout lock, so confirm these receipts are this run's before binding them.
     isolation = load(ROOT / '.test-results' / 'isolation.json') or {}
-    log = (ROOT / '.test-results' / 'latest.log').read_text(errors='replace').splitlines()
+    try:
+        log = (ROOT / '.test-results' / 'latest.log').read_text(errors='replace').splitlines()
+    except OSError:
+        log = []
+    summary = [line for line in log if SUMMARY.match(line)]
+    if isolation.get('command') != COMMAND or len(summary) != 1:
+        print(f'check-fast: the suites passed, but this run\'s receipts are missing or belong to another run; no receipt for {commit}',
+              file=sys.stderr)
+        return 1
     receipt = {
-        'commit': commit, 'suites': suites, 'exit_code': 0, 'wall_seconds': wall,
+        'commit': commit, 'suites': suites, 'exit_code': 0, 'wall_seconds': wall, 'summary': summary[0],
         'image': isolation.get('image'), 'source_archive_sha256': isolation.get('source_archive_sha256'),
         'docker_slot': os.environ.get('GIT_LOCKS_DOCKER_SLOT'), 'results': [line for line in log if RESULT.match(line)],
     }
@@ -90,7 +114,7 @@ def main(argv):
     temporary = receipt_path.with_suffix('.tmp')
     temporary.write_text(json.dumps(receipt, indent=2) + '\n')
     temporary.replace(receipt_path)
-    print(f'check-fast: passed for {commit} in {wall} s (receipt .test-results/check-fast/{commit}.json)')
+    print(f'check-fast: passed for {commit} in {wall} s: {summary[0]} (receipt .test-results/check-fast/{commit}.json)')
     return 0
 
 
