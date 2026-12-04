@@ -47,7 +47,7 @@ for options in ('rev-parse --path-format=absolute --git-common-dir', 'config --g
                 "for-each-ref --format='%(refname) %(objectname) %(symref)'", 'symbolic-ref --quiet --no-recurse',
                 'cat-file -t', 'cat-file --batch', 'hash-object --stdin', 'hash-object --no-filters --stdin-paths',
                 'hash-object -w --stdin', 'ls-tree -r', 'read-tree --empty', 'update-index --index-info', 'write-tree',
-                'update-ref --no-deref --stdin', 'core.filesRefLockTimeout=0', 'core.packedRefsTimeout=0'):
+                'update-ref --no-deref --stdin', '-c core.filesRefLockTimeout=0', '-c core.packedRefsTimeout=0'):
     check(f'`{options}' in text, f'evidence omits the exact options {options!r}')
 check(re.search(r'reftable[^\n]*unsupported', text, re.IGNORECASE), 'evidence does not state reftable support')
 print(f'Git floor documents: {checks} checks passed (floor {floor})', flush=True)
