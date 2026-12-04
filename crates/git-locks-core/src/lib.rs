@@ -1,13 +1,24 @@
 //! Non-default Rust core for git-locks.
 //!
 //! This crate reads the entries and blob bytes of one `refs/locks/state` root
-//! through Git CLI plumbing run under the store's isolation policy. It does
-//! not decode or validate records, write objects, select a store, or publish a
-//! root. Nothing in `bin/git-locks` calls it.
+//! through Git CLI plumbing run under the store's isolation policy, decodes
+//! them into typed records that keep their stored bytes, and models a
+//! transition plan against that root. It does not check relations between
+//! records, write objects, select a store, or publish a root. Nothing in
+//! `bin/git-locks` calls it.
 
 mod batch;
+mod decode;
 mod git;
+mod plan;
 mod read;
+
+pub use decode::{
+    Acquisition, LOCK_SCHEMA, LockRecord, RawRecord, Record, RecordClass, RecordError,
+    RecordProblem, SEMAPHORE_SCHEMA, SLOT_COUNT_MAX, SLOT_SCHEMA, SemaphoreMeta, SlotRecord, State,
+    StateEntry, WEIGHTED_SLOT_SCHEMA, decode,
+};
+pub use plan::{After, Plan, PlanConflict, Transition};
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -34,7 +45,7 @@ pub struct Entry {
 /// An undecoded read of one immutable state root. Entries pass the read checks of
 /// the Bash `snapshot` (`lib/050-the-snapshot.sh`): ordinary `100644` blobs, valid
 /// and unique names, and records without NUL bytes. Records are not decoded or
-/// validated; that is git-stunts/locks#73.
+/// validated here; [`decode`] does that.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Snapshot {
     /// The root tree's object ID, or `None` for a store with no root.
@@ -61,6 +72,10 @@ pub enum ReadError {
     /// Git could not be run, the store path is not a Git repository, or Git
     /// failed for a reason outside the store's content.
     Operational(String),
+    /// An entry's record is refused by [`decode`]: an unknown entry, an
+    /// unsupported schema, or a malformed record ([`RecordError::problem`]'s
+    /// [`RecordProblem::class`] tells them apart).
+    Record(RecordError),
 }
 
 impl ReadError {
@@ -78,6 +93,13 @@ impl fmt::Display for ReadError {
             Self::UnsupportedFormat(detail) => ("unsupported format", detail),
             Self::Corrupt(detail) => ("corrupt or missing object", detail),
             Self::Operational(detail) => ("operational failure", detail),
+            Self::Record(error) => {
+                let kind = match error.problem.class() {
+                    RecordClass::UnsupportedFormat => "unsupported format",
+                    RecordClass::Malformed => "malformed record",
+                };
+                return write!(f, "{kind}: {error}");
+            }
         };
         write!(f, "{kind}: {detail}")
     }
