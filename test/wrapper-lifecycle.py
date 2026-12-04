@@ -287,6 +287,24 @@ def unstartable(base, kind):
     assert not invoke(env, 'list').stdout
 
 
+def symlink_loop(base):
+    # A loop is ELOOP, not a missing command: Bash's status 126 and its own
+    # message stay, as for every failure the wrapper does not classify.
+    env = setup(base)
+    (base / 'loop1').symlink_to(base / 'loop2')
+    (base / 'loop2').symlink_to(base / 'loop1')
+    for command in ('./loop1', './loop1/tool'):
+        result = subprocess.run([CLI, 'with', '--job', 'w', '--holder', 'alice', 'x.md', '--', command],
+                                env=env, cwd=base, text=True, capture_output=True)
+        assert result.returncode == 126, result
+        lines = result.stderr.splitlines()
+        diagnostics = [line for line in lines if not line.startswith('{')]
+        assert len(diagnostics) == 1 and diagnostics[0].endswith(f'{command}: Too many levels of symbolic links'), result.stderr
+        assert 'command not found' not in result.stderr, result.stderr
+        assert [row['event'] for row in rows('\n'.join(line for line in lines if line.startswith('{')))] == ['claimed', 'released']
+    assert not invoke(env, 'list').stdout
+
+
 def leftover_child(base):
     env = setup(base)
     pidfile = base / 'child'
@@ -1128,6 +1146,7 @@ case('stdin and command status', pass_through)
 case('command exit statuses', command_statuses)
 for kind in UNSTARTABLE:
     case(f'unstartable command {kind}', lambda base, k=kind: unstartable(base, k))
+case('unstartable command symlink loop', symlink_loop)
 case('remaining command group stops before cleanup', leftover_child)
 case('blocked SIGCHLD in the caller', blocked_child_signal)
 case('launch fails closed', launch_error)
