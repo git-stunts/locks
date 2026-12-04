@@ -35,7 +35,7 @@ def dispatched_commands():
     body = source[source.index('\nmain() {'):]
     body = body[:body.index('\n  esac\n')]
     words = set()
-    for arm in re.findall(r'^ {4}([a-z|\- ]+)\)', body, re.MULTILINE):
+    for arm in re.findall(r'^ {4}([A-Za-z0-9|\- ]+)\)', body, re.MULTILINE):
         words.update(word.strip() for word in arm.split('|'))
     assert {'help', 'claim', 'doctor', 'with', 'sem'} <= words, words
     return words
