@@ -33,7 +33,12 @@ SOURCES = {
 # build never reads.
 MAKE_FLAGS = ['NO_PERL=1', 'NO_PYTHON=1', 'NO_TCLTK=1', 'NO_GETTEXT=1', 'NO_CURL=1', 'NO_EXPAT=1',
               'NO_OPENSSL=1', 'SKIP_DASHED_BUILT_INS=1', 'CFLAGS=-O2']
-UNUSED_SOURCES = {'Documentation', 'contrib', 'git-gui', 'gitk-git', 'gitweb', 'po'}
+# What a release without `symbolic-ref --no-recurse` prints through the CLI.
+MISSING_OPTION = b"unknown option `no-recurse'"
+# Translations and the Tcl/Tk tools. Everything else stays: the Makefile
+# includes gitweb/Makefile from 2.38 on, and command-list.h and config-list.h
+# are generated from Documentation/.
+UNUSED_SOURCES = {'git-gui', 'gitk-git', 'po'}
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('operation', choices=['fetch', 'test'])
@@ -144,9 +149,14 @@ def suite(selected, receipts):
     lines = subprocess.check_output(['make', '-s', '-n', 'test-container'], cwd=ROOT, text=True).splitlines()
     require(len(lines) > 20, f'unexpected test-container recipe: {lines}')
     outcomes = []
+    missing_option = []
     for line in lines:
-        code = subprocess.run(['sh', '-c', line], cwd=ROOT, env=env).returncode
+        result = subprocess.run(['sh', '-c', line], cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        sys.stdout.buffer.write(result.stdout)
+        code = result.returncode
         outcomes.append((line, code))
+        if code and MISSING_OPTION in result.stdout:
+            missing_option.append(line)
         print(f'SUITE {"pass" if code == 0 else f"FAIL exit {code}"}: {line}', flush=True)
     count = trace.stat().st_size if trace.exists() else 0
     print(f'SUITE git {args.release}: {sum(c == 0 for _, c in outcomes)}/{len(outcomes)} recipe lines passed; '
@@ -154,7 +164,7 @@ def suite(selected, receipts):
     (receipts / f'git-{args.release}-suite.txt').write_text(
         ''.join(f'{code}\t{line}\n' for line, code in outcomes) + f'invocations\t{count}\n')
     require(count > 0, 'the suite never invoked the built git')
-    return [line for line, code in outcomes if code]
+    return [line for line, code in outcomes if code], missing_option
 
 
 def test():
@@ -167,12 +177,14 @@ def test():
                        check=True)
         if not FULL_SUITE:
             return
-        failed = suite(selected, receipts)
+        failed, missing_option = suite(selected, receipts)
         if REJECTS:
-            # Below the floor the contract suite must fail; a pass would mean
-            # the floor is not tight.
+            # Below the floor the contract suite must fail, and for the reason
+            # the inventory found; a pass would mean the floor is not tight.
             require(failed, f'the contract suite passed on git {args.release}, below the floor')
-            print(f'SUITE git {args.release}: contract suite fails below the floor, as required', flush=True)
+            require(missing_option, f'no failing suite line on git {args.release} reports {MISSING_OPTION!r}')
+            print(f'SUITE git {args.release}: contract suite fails below the floor; '
+                  f'{len(missing_option)} of {len(failed)} failing lines report the missing --no-recurse', flush=True)
         else:
             require(not failed, f'the contract suite failed on the floor git {args.release}: {failed}')
 

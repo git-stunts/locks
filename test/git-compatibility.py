@@ -340,8 +340,8 @@ def main():
             try:
                 function(Path(scratch))
                 scenarios[name] = {'ok': True}
-            except AssertionError as error:
-                scenarios[name] = {'ok': False, 'detail': str(error)[:800]}
+            except Exception as error:  # any failure is this scenario's outcome; keep the others and the receipt
+                scenarios[name] = {'ok': False, 'detail': f'{type(error).__name__}: {error}'[:800]}
     receipt = {'git': version, 'families': {name: {'accepted': probe.accepted, 'checks': probe.checks}
                                             for name, probe in probes.items()},
                'scenarios': scenarios}
