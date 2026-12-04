@@ -11,6 +11,8 @@ python3 scripts/bash-compatibility.py fetch
 python3 scripts/docker-run.py python3 scripts/bash-compatibility.py test --full
 ```
 
+`--suite-target test-shard-N` with `--full` runs one shard of `make test-container` through Bash 4.4 instead of all of it. CI runs one job per shard of `TEST_SHARDS` ([CI shards](testing.md#ci-shards)); each job builds both interpreters and runs the focused checks below before its shard.
+
 The fetch step reuses verified archives in `bash-compat-input/`. Keep these local inputs untracked so the Docker source copier can include them. Each archive is at most 10 MiB; the two archives total less than 20 MiB. Fetching has a 120-second deadline plus a 10-second socket timeout. Compilation runs offline with the worker's existing CPU, memory, temporary-storage, log, and process-time limits. Source and object trees are removed after each interpreter build. No compiler output is added to an image.
 
 For repeated local checks, `test --interpreters PATH` reuses explicitly supplied binaries named `bash-4.3` and `bash-4.4`. Use binaries from a verified local build. The test checks their actual version strings; this option does not authenticate their provenance. CI always builds from pinned source archives. Archive identity, extraction limits, and download limits remain enforced with Python optimization enabled. A regression check supplies corrupt cached inputs to both normal Python and `python -O`.

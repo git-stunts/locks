@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the full suite with the production CLI selected through real Bash 4.4."""
+"""Run the full suite, or one of its shards, with the production CLI selected through real Bash 4.4."""
 from pathlib import Path
 import subprocess
 
@@ -8,6 +8,7 @@ subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
 
 import argparse
 import os
+import re
 import shutil
 import shlex
 import signal
@@ -15,7 +16,9 @@ import tempfile
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--bash44', required=True, type=Path)
+parser.add_argument('--target', default='test-container', help='test-container or one shard of its TEST_SHARDS')
 args = parser.parse_args()
+assert re.fullmatch(r'test-container|test-shard-[0-9]+', args.target), f'not a suite target: {args.target!r}'
 interpreter = args.bash44.resolve()
 version = subprocess.check_output([str(interpreter), '-c', 'printf "%s" "$BASH_VERSION"'])
 assert version.startswith(b'4.4.'), version
@@ -43,13 +46,13 @@ with tempfile.TemporaryDirectory(prefix='locks-bash-selector-') as scratch:
                         'exec "$selected" "$@"\n')
     selector.chmod(0o700)
     env = dict(os.environ, PATH=str(directory) + os.pathsep + os.environ['PATH'])
-    process = subprocess.Popen(['make', 'test-container'], cwd=ROOT, env=env, start_new_session=True)
+    process = subprocess.Popen(['make', args.target], cwd=ROOT, env=env, start_new_session=True)
     try:
         code = process.wait()  # no deadline; the CI job's timeout bounds a hang
-        assert code == 0, f'full suite exited {code}'
+        assert code == 0, f'make {args.target} exited {code}'
         count = trace.stat().st_size
-        assert count > 0, 'full suite never selected the minimum-version CLI'
-        print(f'Bash 4.4 production CLI invocations: {count}', flush=True)
+        assert count > 0, f'make {args.target} never selected the minimum-version CLI'
+        print(f'Bash 4.4 production CLI invocations in make {args.target}: {count}', flush=True)
     finally:
         try:
             os.killpg(process.pid, signal.SIGKILL)
