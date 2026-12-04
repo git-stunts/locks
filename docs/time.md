@@ -11,6 +11,7 @@ the same parser. Output and newly written records use canonical decimal.
 | Wait duration | 0 | `system clock + wait` must fit that range |
 | Semaphore capacity | 1 | Fits that range |
 | Test clock override | 0 | Fits that range; an explicitly empty value is invalid |
+| Test clock file contents | 0 | Fits that range; one optional trailing newline; empty is invalid |
 
 The program checks the remaining range before adding a duration. It never tries
 an overflowing addition and then checks the wrapped result. The largest valid
@@ -42,6 +43,8 @@ Without that opt-in, any supplied override returns a `usage` error before store
 access. Omit the override to use the system clock; an empty value is an error.
 Use test mode only with an isolated test store. See [test controls](testing.md#test-controls).
 
+`GIT_LOCKS_CLOCK=<file>` is the moving test clock. It also requires `GIT_LOCKS_TEST_HOOKS=1`, uses the same decimal parser on the file's contents, and cannot be combined with `GIT_LOCKS_NOW`. It replaces the system clock for both lease time and wait time: the `--wait` deadline and its one-second retry interval are measured on the file's value, so a test decides when time passes. See [tests do not use wall clocks](testing.md#tests-do-not-use-wall-clocks).
+
 ## Renewal
 
 `extend` requires the selected reservation to be live at the snapshot's clock:
@@ -69,8 +72,7 @@ changes, not the passage of time. It does not fence a command's filesystem write
 
 ## Waiting
 
-`--wait 08` means eight seconds; `--wait 010` means ten. Zero allows one attempt.
-Each wait window uses the system wall clock. A wrapper waits for all requested resources together. Invalid samples, failed clock reads, and a detected backward step while retrying return a `clock` error. The wrapper ends the wait when it observes the deadline after a refusal. A sleep or an in-flight retry can cross that deadline. The wrapper publishes its paths and all requested semaphore claims together, so a failed wait leaves no partial reservations. [Deadline tracking](https://github.com/git-stunts/locks/issues/151)
+`--wait 08` means eight seconds; `--wait 010` means ten. Zero allows one attempt. Each wait window uses the system wall clock, or with test hooks the `GIT_LOCKS_CLOCK` file, whose backward step is a `clock` error before the next attempt. A wrapper waits for all requested resources together. Invalid samples, failed clock reads, and a detected backward step while retrying return a `clock` error. The wrapper ends the wait when it observes the deadline after a refusal. A sleep or an in-flight retry can cross that deadline. The wrapper publishes its paths and all requested semaphore claims together, so a failed wait leaves no partial reservations. [Deadline tracking](https://github.com/git-stunts/locks/issues/151)
 
 This does not make lease time monotonic across processes, recheck the clock
 atomically with a Git ref update, renew a running command, or fence filesystem

@@ -9,7 +9,7 @@ cmd_store() {
 
 main() {
   (($# > 0)) || usage
-  local cmd="$1" a line no_init=0
+  local cmd="$1" a line no_init=0 clock
   shift
   case "${cmd}" in
     help | --help | -h)
@@ -45,6 +45,10 @@ main() {
   fi
   [[ "${cmd}" == doctor ]] && DIAGNOSTIC_READ=1
   validate_test_hooks # fail before store discovery, initialization, or instrumentation writes
+  if [[ -n "${GIT_LOCKS_CLOCK+x}" ]]; then
+    [[ -z "${GIT_LOCKS_NOW+x}" ]] || fail 'GIT_LOCKS_CLOCK and GIT_LOCKS_NOW are mutually exclusive; set one test clock' 2
+    clock_file_v clock || fail "${CLOCK_PROBLEM}" 2
+  fi
   if [[ -n "${GIT_LOCKS_NOW+x}" ]]; then
     decimal_uint GIT_LOCKS_NOW "${GIT_LOCKS_NOW}" || fail 'GIT_LOCKS_NOW must be a decimal epoch from 0 through 9223372036854775807' 2
   fi
