@@ -42,8 +42,13 @@
 //! 1. Parent, before `spawn()`: finds the controlling terminal, opens the
 //!    report pipe, and (test hooks only) opens the launch-gate FIFOs.
 //! 2. Child, in std, before the gate: `setpgid(0, 0)`, so it leads group P.
-//! 3. Child gate: resets this module's handlers to their defaults, so a
-//!    terminal signal in the window acts on the child as on the command.
+//! 3. Child gate: resets this module's handlers to their defaults, so an
+//!    INT or TERM in the window acts on the child as on the command. It
+//!    catches SIGTSTP with a handler that does nothing, unless the caller
+//!    ignored it: once the child holds the terminal, a Ctrl-Z reaches its
+//!    group alone, and a child stopped before `exec` would leave the wrapper
+//!    blocked in `spawn()` and the session hung. Such a Ctrl-Z is dropped;
+//!    `exec` restores the default, so the command still stops on the next.
 //! 4. Child gate: if the terminal's foreground group is still the wrapper's
 //!    group G, it reports `h` and its PID on the report pipe, then
 //!    `tcsetpgrp(tty, P)` with SIGTTOU blocked. If the foreground is not G
@@ -73,7 +78,7 @@
 //! child whose `exec` failed, so none outlives a failed launch.
 //!
 //! Everything the gate calls is async-signal-safe: `sigaction`,
-//! `pthread_sigmask`, `sigemptyset`, `sigaddset`, `getpgrp`, `getpid`,
+//! `pthread_sigmask`, `sigemptyset`, `sigaddset`, `getpgrp`,
 //! `tcgetpgrp`, `tcsetpgrp`, `poll`, `read` and `write`, on integers the
 //! parent captured before the fork. It allocates nothing, takes no lock,
 //! reads no environment and formats nothing; its errors are
@@ -629,6 +634,32 @@ fn default_dispositions() {
     }
 }
 
+/// Does nothing: the launching child's SIGTSTP handler until `exec`.
+extern "C" fn drop_stop(_: libc::c_int) {}
+
+/// Catch SIGTSTP with [`drop_stop`] if its disposition is the default, so
+/// a Ctrl-Z that reaches the launching child after it took the terminal
+/// cannot stop it before `exec` (launch ordering, step 3). `exec` resets a
+/// caught signal to the default, so the command sees the disposition it
+/// inherited; an ignored SIGTSTP stays ignored. Async-signal-safe.
+fn drop_stops_until_exec() {
+    // SAFETY: zeroed `sigaction` values are valid for the kernel to fill or
+    // to install; the mask is initialized with `sigemptyset`; `drop_stop` is
+    // an `extern "C" fn(c_int)` that does nothing, so it is async-signal-safe.
+    unsafe {
+        let mut old: libc::sigaction = std::mem::zeroed();
+        if libc::sigaction(libc::SIGTSTP, std::ptr::null(), &raw mut old) == 0
+            && old.sa_sigaction == libc::SIG_DFL
+        {
+            let mut action: libc::sigaction = std::mem::zeroed();
+            action.sa_sigaction = drop_stop as extern "C" fn(libc::c_int) as libc::sighandler_t;
+            action.sa_flags = libc::SA_RESTART;
+            libc::sigemptyset(&raw mut action.sa_mask);
+            libc::sigaction(libc::SIGTSTP, &raw const action, std::ptr::null_mut());
+        }
+    }
+}
+
 /// The test gate's wait (launch ordering, step 5): `Ok(())` on a `g` byte,
 /// `Err(true)` on a cancellation, `Err(false)` on any other byte, end of
 /// file or a failed wait. Async-signal-safe.
@@ -670,6 +701,7 @@ fn hold(plan: Plan) -> Result<(), bool> {
 /// ordering, steps 3 to 6). Async-signal-safe throughout.
 fn launch_gate(plan: Plan) -> io::Result<()> {
     default_dispositions();
+    drop_stops_until_exec();
     if plan.terminal >= 0 && foreground_of(plan.terminal) == Some(plan.caller) {
         let me = own_group();
         let pid = me.to_ne_bytes();

@@ -442,7 +442,8 @@ struct Launched<'c> {
 
 /// The test hooks' launch gate: with `GIT_LOCKS_TEST_HOOKS=1` and
 /// `GIT_LOCKS_PAUSE_IN_LAUNCH=<fifo>`, the launching child writes `closed`
-/// to `<fifo>.ready` once it holds the terminal, then waits for a `g` byte
+/// to `<fifo>.ready` after its handoff step (whether or not it took the
+/// terminal), then waits for a `g` byte
 /// on `<fifo>`; any other byte or end of file fails the launch, and INT or
 /// TERM cancels it. Both FIFOs are opened here, before the fork; the open
 /// of `<fifo>` waits for the test's writer.
