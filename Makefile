@@ -46,6 +46,7 @@ test-container:
 	python3 test/doctor-findings.py
 	python3 test/renewal.py
 	python3 test/release-guards.py
+	python3 test/sem-acquire-guards.py
 	python3 test/acquisition-identity.py
 	python3 test/wrapper-lifecycle.py
 	bash test/test.sh
