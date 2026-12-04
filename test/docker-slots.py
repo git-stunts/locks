@@ -30,4 +30,26 @@ for bad in ('', '0', '10', 'a', '1 ', '-1', '٣', '../x'):
         check('GIT_LOCKS_DOCKER_SLOT' in str(error), f'{bad!r} refusal names the variable')
     else:
         check(False, f'{bad!r} was accepted')
+
+# The script refuses a bad slot before it contacts Docker: a docker stub first
+# on PATH records any call.
+import os
+import tempfile
+
+with tempfile.TemporaryDirectory() as tmp:
+    stub = Path(tmp) / 'docker'
+    marker = Path(tmp) / 'docker-called'
+    stub.write_text(f'#!/bin/sh\ntouch "{marker}"\nexit 99\n')
+    stub.chmod(0o755)
+    env = dict(os.environ, PATH=f'{tmp}:{os.environ["PATH"]}', GIT_LOCKS_DOCKER_SLOT='0')
+    result = subprocess.run(['python3', str(ROOT / 'scripts/docker-run.py'), 'true'], env=env, text=True, capture_output=True)
+    check(result.returncode == 2, f'bad slot exits 2, not {result.returncode}: {result.stderr}')
+    check('GIT_LOCKS_DOCKER_SLOT must be one digit from 1 to 9' in result.stderr, f'bad slot message: {result.stderr}')
+    check(not marker.exists(), 'a bad slot contacted Docker')
+
+# Every Docker call in the script names the run's worker, never a module-level
+# default that a slot could fail to replace.
+source = (ROOT / 'scripts/docker-run.py').read_text()
+check('WORKER' not in source, 'scripts/docker-run.py names the worker through a module-level WORKER')
+check('image["Id"], stdout=subprocess.DEVNULL)' in source, 'the worker is created from the pinned image ID, not the shared tag')
 print(f'Docker slots: {checks} checks passed')
