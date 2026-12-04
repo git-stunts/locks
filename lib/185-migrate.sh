@@ -6,9 +6,15 @@ cmd_migrate() {
   [[ $# == 1 && "$1" == --offline ]] || fail 'migration requires stopped writers: git locks migrate --offline' 2
   shift
   SNAP_LEGACY_ALLOWED=1
+  # Classify before validating: a record the validator rejects, such as one from
+  # 0.3.0 without acquisition, must reach doctor so the refusal names the
+  # old-client repair route. Validation still runs before anything is written.
+  DIAGNOSTIC_READ=1
   snapshot
+  DIAGNOSTIC_READ=0
   local diagnostic ref next rc result
   diagnostic="$(cmd_doctor "$@")" || store_error "legacy state is unhealthy; repair with the old client before migration: ${diagnostic}"
+  validate_snapshot
   if [[ -n "${STATE_OID}" ]]; then
     next="${STATE_OID}"
   else

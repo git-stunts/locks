@@ -198,3 +198,42 @@ with tempfile.TemporaryDirectory(prefix='locks-renewal-guard-') as temporary:
 cases += 1
 print('PASS renewal guards', flush=True)
 print(f'acquisition guard contract: {cases} stored-authority/renewal cases passed')
+
+
+def legacy_migration(directory, kind):
+    """migrate --offline names the old-client repair route for a pre-0.3.1 record and writes nothing."""
+    run, git, receipt = fixture(directory, kind)
+    store = directory / 'store.git'
+    before = git('rev-parse', 'refs/locks/state').decode().strip()
+    original = git('cat-file', 'blob', receipt['record'])
+    marker = b'acquisition: ' + receipt['acquisition'].encode() + b'\n'
+    assert original.count(marker) == 1
+    # A 0.3.0 record: identical except that it has no acquisition line.
+    legacy = git('hash-object', '-w', '--stdin', data=original.replace(marker, b'')).decode().strip()
+    # The per-ref layout such a client wrote: one ref per state entry and no root.
+    for entry in git('ls-tree', '-r', before).decode().splitlines():
+        metadata, name = entry.split('\t')
+        oid = metadata.split()[2]
+        git('update-ref', 'refs/locks/' + name, legacy if oid == receipt['record'] else oid)
+    git('update-ref', '-d', 'refs/locks/state', before)
+    files = {path: path.read_bytes() for path in store.rglob('*') if path.is_file()}
+    result = run('migrate', '--offline')
+    assert result.returncode == 2 and not result.stdout, result
+    error = json.loads(result.stderr)
+    assert error['event'] == 'error' and error['reason'] == 'store-read', error
+    hint = 'legacy state is unhealthy; repair with the old client before migration: '
+    assert error['detail'].startswith(hint), error
+    findings = [json.loads(line) for line in error['detail'][len(hint):].splitlines()]
+    check = 'record-decodes' if kind == 'path' else 'sem-record'
+    assert any(item.get('check') == check and legacy in item['detail'] and
+               item['detail'].endswith(': invalid acquisition') for item in findings), findings
+    assert findings[-1]['event'] == 'doctor' and findings[-1]['healthy'] is False, findings
+    after = {path: path.read_bytes() for path in store.rglob('*') if path.is_file()}
+    assert after == files, 'a refused migration wrote to the store'
+
+
+for kind in ('path', 'semaphore'):
+    with tempfile.TemporaryDirectory(prefix='locks-legacy-migration-') as temporary:
+        legacy_migration(Path(temporary), kind)
+    print('PASS legacy migration hint', kind, flush=True)
+print('legacy migration: 2 old-client repair hint cases passed')

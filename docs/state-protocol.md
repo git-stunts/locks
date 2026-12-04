@@ -150,13 +150,15 @@ git locks doctor
 ```
 
 `--offline` explicitly asserts that old clients have stopped; the tool cannot
-prove that no old process will wake up. Migration validates the records and
+prove that no old process will wake up. Migration runs doctor over the legacy
+refs first, so a record that fails to decode is refused with doctor's findings
+and the hint to repair with the old client, then validates the records and
 doctor invariants, constructs a tree preserving their OIDs, and creates the
 root while conditionally deleting every observed legacy ref in one transaction.
 New readers reject a mixture of old refs and a root during publication. Retrying
 migration on an already migrated healthy store returns the same root.
 
-Records written by 0.3.0 and earlier have no `acquisition`, and migration refuses them with `invalid acquisition`. Remove them in the repair step above with a 0.3.1 to 0.7.x client: for a lock record, `git locks sweep` once it has expired, or `git locks release --job <job>` once its holder confirms the job is finished; for a semaphore slot record, `git locks sem release <name> --job <job>` once the slot has expired or its holder confirms it is finished. Do not delete refs by hand. A root alongside legacy refs is refused by every command, including `migrate`, and offline repair does not fix it; see the [offline recovery decision](decisions/offline-recovery.md), which also covers restoring the backup.
+Records written by 0.3.0 and earlier have no `acquisition`, and migration refuses them: exit 2, `store-read`, with the detail `legacy state is unhealthy; repair with the old client before migration:` followed by doctor's output, whose `record-decodes` (lock) or `sem-record` (slot) finding ends in `invalid acquisition`. Migration writes nothing. Remove them in the repair step above with a 0.3.1 to 0.7.x client: for a lock record, `git locks sweep` once it has expired, or `git locks release --job <job>` once its holder confirms the job is finished; for a semaphore slot record, `git locks sem release <name> --job <job>` once the slot has expired or its holder confirms it is finished. Do not delete refs by hand. A root alongside legacy refs is refused by every command, including `migrate`, and offline repair does not fix it; see the [offline recovery decision](decisions/offline-recovery.md), which also covers restoring the backup.
 
 Normal commands never silently import legacy state. Clients from 0.3.0 through
 0.7.x expect blobs at refs and reject the new tree root, but an already running
