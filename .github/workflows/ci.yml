@@ -163,6 +163,8 @@ jobs:
 
   # The required check. It runs even when a suite job failed or was cancelled, and passes only
   # when every one of them succeeded, so a failed, cancelled or skipped shard never reads as success.
+  # This is the complete tier (docs/testing.md#test-tiers), the only merge gate. The quicker subset of
+  # suites that contributors run by hand before marking a pull request ready runs in no job of this workflow.
   lint-and-test:
     needs: suite
     if: always()
