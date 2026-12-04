@@ -32,7 +32,7 @@ git locks release --job <id> [--record <oid>] [--acquisition <id>] [--job <id>..
 git locks check <path>...
 git locks list [--no-init]
 git locks sweep
-git locks store
+git locks store [--objects]
 git locks show --job <id>
 git locks ttl --job <id>
 git locks extend --job <id> --ttl <seconds> [--acquisition <id>]
@@ -40,6 +40,7 @@ git locks with --job <id> --holder <name> [--ttl <seconds>] [--wait <seconds>] [
 git locks doctor
 git locks migrate --offline
 git locks recover --offline --backup <dir>
+git locks gc --offline
 git locks sem create <name> --capacity <n> | acquire <name> --job <id> --holder <name> [--ttl <s>] [--wait <s>] | release <name> --job <id> [--record <oid>] [--acquisition <id>] | show <name> | list | delete <name>
 git locks version
 git locks schema
@@ -55,10 +56,10 @@ A valid invocation of each synopsis is accepted:
 | `release` | `F-release`, `F-release-stale-guards`, `F-release-several-jobs` |
 | `check` | `F-check` |
 | `list` | `F-list`, `F-list-no-init` |
-| `sweep`, `store` | `F-sweep`, `F-store` |
+| `sweep`, `store` | `F-sweep`, `F-store`, `F-store-objects` |
 | `show`, `ttl`, `extend` | `F-show`, `F-ttl`, `F-extend` |
 | `with` | `F-with` |
-| `doctor`, `migrate`, `recover` | `F-doctor`, `F-migrate`, `F-recover` |
+| `doctor`, `migrate`, `recover`, `gc` | `F-doctor`, `F-migrate`, `F-recover`, `F-gc` |
 | `sem` | `F-sem-create`, `F-sem-acquire`, `F-sem-release`, `F-sem-show`, `F-sem-list`, `F-sem-delete` |
 | `version`, `schema`, `help` | `F-version`, `F-version-alias`, `F-schema`, `F-help` |
 
@@ -98,8 +99,8 @@ Arguments are checked before the store is discovered, created, read or changed, 
 | Rule | Result | Fixtures |
 | --- | --- | --- |
 | An option that takes a value is the last argument. | Usage error naming the option. | `F-claim-missing-value`, `F-release-missing-value`, `F-show-missing-value`, `F-ttl-missing-value`, `F-extend-missing-value`, `F-with-missing-value`, `F-sem-create-missing-value`, `F-sem-acquire-missing-value`, `F-sem-release-missing-value` |
-| An argument before `--` that begins with `-` and is not an option of this command's synopsis is an unknown option. That includes an option another command accepts. | Usage error naming the option. | `F-claim-unknown-option`, `F-batch-unknown-option`, `F-release-unknown-option`, `F-check-unknown-option`, `F-list-unknown-option`, `F-sweep-unknown-option`, `F-store-unknown-option`, `F-show-unknown-option`, `F-ttl-unknown-option`, `F-extend-unknown-option`, `F-with-unknown-option`, `F-doctor-unknown-option`, `F-migrate-unknown-option`, `F-sem-create-unknown-option`, `F-sem-acquire-unknown-option`, `F-sem-release-unknown-option`, `F-sem-show-unknown-option`, `F-sem-list-unknown-option`, `F-sem-delete-unknown-option`, `F-version-unknown-option`, `F-schema-unknown-option`, `F-sem-create-foreign-option`, `F-sem-release-foreign-option`, `F-sem-show-foreign-option` |
-| A required option is absent: `--job` and `--holder` where the synopsis requires them, `--ttl` for `extend`, `--capacity` for `sem create`, `--offline` for `migrate`. A guard option of `release` comes after the `--job` it applies to. | Usage error naming the missing option. | `F-claim-no-holder`, `F-release-no-job`, `F-release-guard-before-job`, `F-show-no-job`, `F-ttl-no-job`, `F-extend-no-ttl`, `F-extend-no-job`, `F-with-no-holder`, `F-sem-acquire-no-holder`, `F-sem-release-no-job`, `F-sem-create-no-capacity`, `F-migrate-no-offline` |
+| An argument before `--` that begins with `-` and is not an option of this command's synopsis is an unknown option. That includes an option another command accepts. | Usage error naming the option. | `F-claim-unknown-option`, `F-batch-unknown-option`, `F-release-unknown-option`, `F-check-unknown-option`, `F-list-unknown-option`, `F-sweep-unknown-option`, `F-store-unknown-option`, `F-show-unknown-option`, `F-ttl-unknown-option`, `F-extend-unknown-option`, `F-with-unknown-option`, `F-doctor-unknown-option`, `F-migrate-unknown-option`, `F-gc-unknown-option`, `F-sem-create-unknown-option`, `F-sem-acquire-unknown-option`, `F-sem-release-unknown-option`, `F-sem-show-unknown-option`, `F-sem-list-unknown-option`, `F-sem-delete-unknown-option`, `F-version-unknown-option`, `F-schema-unknown-option`, `F-sem-create-foreign-option`, `F-sem-release-foreign-option`, `F-sem-show-foreign-option` |
+| A required option is absent: `--job` and `--holder` where the synopsis requires them, `--ttl` for `extend`, `--capacity` for `sem create`, `--offline` for `migrate` and `gc`. A guard option of `release` comes after the `--job` it applies to. | Usage error naming the missing option. | `F-claim-no-holder`, `F-release-no-job`, `F-release-guard-before-job`, `F-show-no-job`, `F-ttl-no-job`, `F-extend-no-ttl`, `F-extend-no-job`, `F-with-no-holder`, `F-sem-acquire-no-holder`, `F-sem-release-no-job`, `F-sem-create-no-capacity`, `F-migrate-no-offline`, `F-gc-no-offline` |
 | A required operand is absent: `claim` and `check` with no path, `with` with neither a path nor a `--sem`, a `sem` subcommand with no semaphore name, `batch` with no records on stdin. | Usage error naming the operand. | `F-claim-no-paths`, `F-check-no-paths`, `F-with-no-resources`, `F-sem-create-no-name`, `F-sem-show-no-name`, `F-sem-delete-no-name`, `F-batch-empty-input` |
 | A command whose synopsis has no operand gets one. | Usage error naming the operand. | `F-batch-operand`, `F-list-operand`, `F-sweep-operand`, `F-doctor-operand`, `F-version-operand`, `F-schema-operand`, `F-sem-show-operand`, `F-sem-list-operand`, `F-sem-delete-operand` |
 | `sem` without a subcommand, or with one that is not `create`, `acquire`, `release`, `show`, `list` or `delete`. This is an argument error of the known command `sem`, not an unknown command. | Usage error naming `sem` or the subcommand. | `F-sem-no-subcommand`, `F-sem-unknown-subcommand` |

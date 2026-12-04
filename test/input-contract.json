@@ -96,6 +96,7 @@
     {"id": "F-sweep-unknown-option", "args": ["sweep", "--bogus"], "contract": {"kind": "usage-error", "names": "--bogus"}, "bash": {"differences": ["D1", "D2"], "kind": "usage-object", "store": "created"}},
 
     {"id": "F-store", "args": ["store"], "contract": {"kind": "ok", "stdout_lines": 1}},
+    {"id": "F-store-objects", "args": ["store", "--objects"], "contract": {"kind": "ok", "stdout_lines": 1}},
     {"id": "F-store-unknown-option", "args": ["store", "--bogus"], "contract": {"kind": "usage-error", "names": "--bogus"}, "bash": {"differences": ["D1", "D2"], "kind": "usage-object", "store": "created"}},
 
     {"id": "F-show", "setup": [["claim", "--job", "j", "--holder", "h", "p"]], "args": ["show", "--job", "j"], "contract": {"kind": "ok", "fields": [{"job": "j", "state": "live"}]}},
@@ -149,6 +150,9 @@
 
     {"id": "F-migrate", "args": ["migrate", "--offline"], "contract": {"kind": "ok", "fields": [{"event": "migrated"}]}},
     {"id": "F-recover", "setup": [["claim", "--job", "a", "--holder", "h", "a.md"]], "args": ["recover", "--offline", "--backup", "../backup"], "contract": {"kind": "ok", "fields": [{"event": "recovery", "status": "clean"}]}},
+    {"id": "F-gc", "setup": [["claim", "--job", "a", "--holder", "h", "a.md"]], "args": ["gc", "--offline"], "contract": {"kind": "ok", "fields": [{"event": "maintained"}]}},
+    {"id": "F-gc-no-offline", "setup": [["claim", "--job", "a", "--holder", "h", "a.md"]], "args": ["gc"], "contract": {"kind": "usage-error", "names": "--offline"}},
+    {"id": "F-gc-unknown-option", "setup": [["claim", "--job", "a", "--holder", "h", "a.md"]], "args": ["gc", "--offline", "--bogus"], "contract": {"kind": "usage-error", "names": "--bogus"}},
     {"id": "F-migrate-no-offline", "args": ["migrate"], "contract": {"kind": "usage-error", "names": "--offline"}, "bash": {"differences": ["D2"], "store": "created"}},
     {"id": "F-migrate-unknown-option", "args": ["migrate", "--bogus"], "contract": {"kind": "usage-error", "names": "--bogus"}, "bash": {"differences": ["D3", "D2"], "names": "--offline", "store": "created"}},
 

@@ -31,7 +31,7 @@ def normalize(text):
 
 
 commands = ['claim', 'batch', 'release', 'check', 'list', 'sweep', 'store',
-            'show', 'ttl', 'extend', 'with', 'sem', 'doctor', 'migrate', 'recover']
+            'show', 'ttl', 'extend', 'with', 'sem', 'doctor', 'migrate', 'recover', 'gc']
 full = help_text('help')
 full_lines = [normalize(line.removeprefix('usage: ')) for line in full.split('\n\n', 1)[0].splitlines()]
 header_lines = [normalize(line[4:]) for line in (ROOT / 'bin/git-locks').read_text().splitlines()

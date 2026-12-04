@@ -45,8 +45,8 @@ ENUM_FIELDS = ('reason', 'state', 'detail')  # a value of one of these names a d
 # Every key an annotation may use: a command (a `sem` verb with its verb), `help` for an
 # explicit help request (`help`, `--help`, `-h`, `<command> --help`), and `*` for any other.
 COMMANDS = {'claim', 'batch', 'release', 'check', 'list', 'sweep', 'store', 'show', 'ttl', 'extend', 'with',
-            'doctor', 'migrate', 'recover', 'sem create', 'sem acquire', 'sem release', 'sem show', 'sem list',
-            'sem delete', 'version', 'help', '*'}
+            'doctor', 'migrate', 'recover', 'gc', 'sem create', 'sem acquire', 'sem release', 'sem show',
+            'sem list', 'sem delete', 'version', 'help', '*'}
 failures = []
 
 
@@ -154,8 +154,8 @@ def command_key(args):
     words = list(args)
     head = words[:words.index('--')] if '--' in words else words
     if not words or words[0] not in {'claim', 'batch', 'release', 'check', 'list', 'sweep', 'store', 'show', 'ttl',
-                                     'extend', 'with', 'doctor', 'migrate', 'recover', 'sem', 'version', 'schema',
-                                     'help'}:
+                                     'extend', 'with', 'doctor', 'migrate', 'recover', 'gc', 'sem', 'version',
+                                     'schema', 'help'}:
         return 'help' if words and words[0] in ('--help', '-h') else '*'
     if words[0] == 'help' or '--help' in head[1:] or '-h' in head[1:]:
         return 'help'
@@ -734,6 +734,16 @@ def recover_offline(f):
     f.run('recover', '--offline', '--backup', backup, expect=['recovery/receipt', 'recovery/receipt'], status=0)
     f.put('future/authority', 'unknown\n')
     f.run('recover', '--offline', '--backup', str(f.dir / 'second'), expect=['refused/recovery'], status=1)
+
+
+@fixture
+def gc_offline(f):
+    f.run('gc', '--offline', expect=['store-missing'], status=1)
+    f.setup('claim', '--job', 'a', '--holder', 'alice', 'src/a.md')
+    f.setup('release', '--job', 'a')
+    f.run('store', '--objects', expect=['store'], status=0)
+    f.run('gc', expect=['error/exit-2'], status=2)
+    f.run('gc', '--offline', expect=['maintained'], status=0)
 
 
 # semaphores
