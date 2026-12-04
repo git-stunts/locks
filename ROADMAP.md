@@ -167,6 +167,7 @@ The generated checklist uses deterministic topological order. An unchecked card
 is unfinished; position alone does not grant action authority.
 
 <!-- TASK CHECKLIST BEGIN -->
+- [ ] [GL-001 — Close the supported Bash reference boundary](docs/tasks/GL-001.md) · contract · short
 - [ ] [GL-003 — Guard reusable toolchain preparation end to end](docs/tasks/GL-003.md) · assurance · short
 - [ ] [GL-006 — Accept and record the acquisition identity contract](docs/tasks/GL-006.md) · contract · short
 - [ ] [GL-009 — Choose offline recovery and rollback rules](docs/tasks/GL-009.md) · operations · short
@@ -176,7 +177,6 @@ is unfinished; position alone does not grant action authority.
 - [ ] [GL-025 — Pin workflow actions without expanding permissions](docs/tasks/GL-025.md) · assurance · short
 - [ ] [GL-031 — Resolve the observed native process-group warning](docs/tasks/GL-031.md) · contract · short
 - [ ] [GL-033 — Define renewal, loss response, and deadline semantics](docs/tasks/GL-033.md) · contract · short
-- [ ] [GL-001 — Close the supported Bash reference boundary](docs/tasks/GL-001.md) · contract · short
 - [ ] [GL-002 — Verify the Git CLI capability and version matrix](docs/tasks/GL-002.md) · contract · short
 - [ ] [GL-007 — Freeze the public command and event contract](docs/tasks/GL-007.md) · contract · short
 - [ ] [GL-010 — Implement and rehearse the offline recovery procedures](docs/tasks/GL-010.md) · operations · medium

@@ -7,7 +7,7 @@ Each task has one workstream. External gates and resource conflicts are separate
 
 ## Dependency-ready candidates
 
-[GL-003](GL-003.md), [GL-006](GL-006.md), [GL-009](GL-009.md), [GL-011](GL-011.md), [GL-019](GL-019.md), [GL-023](GL-023.md), [GL-025](GL-025.md), [GL-031](GL-031.md), [GL-033](GL-033.md).
+[GL-001](GL-001.md), [GL-003](GL-003.md), [GL-006](GL-006.md), [GL-009](GL-009.md), [GL-011](GL-011.md), [GL-019](GL-019.md), [GL-023](GL-023.md), [GL-025](GL-025.md), [GL-031](GL-031.md), [GL-033](GL-033.md).
 
 These tasks have no unfinished task prerequisite. Inspect external gates before protected actions.
 A gate can permit preparation while it blocks an experiment, settings change, or final publication.
@@ -22,8 +22,8 @@ Each row has no internal dependency path. Rows do not prove simultaneous resourc
 
 | Layer | Tasks |
 | --- | --- |
-| 1 | [GL-003](GL-003.md), [GL-006](GL-006.md), [GL-009](GL-009.md), [GL-011](GL-011.md), [GL-019](GL-019.md), [GL-023](GL-023.md), [GL-025](GL-025.md), [GL-031](GL-031.md), [GL-033](GL-033.md) |
-| 2 | [GL-001](GL-001.md), [GL-002](GL-002.md), [GL-007](GL-007.md), [GL-010](GL-010.md), [GL-012](GL-012.md), [GL-021](GL-021.md), [GL-027](GL-027.md), [GL-042](GL-042.md) |
+| 1 | [GL-001](GL-001.md), [GL-003](GL-003.md), [GL-006](GL-006.md), [GL-009](GL-009.md), [GL-011](GL-011.md), [GL-019](GL-019.md), [GL-023](GL-023.md), [GL-025](GL-025.md), [GL-031](GL-031.md), [GL-033](GL-033.md) |
+| 2 | [GL-002](GL-002.md), [GL-007](GL-007.md), [GL-010](GL-010.md), [GL-012](GL-012.md), [GL-021](GL-021.md), [GL-027](GL-027.md), [GL-042](GL-042.md) |
 | 3 | [GL-008](GL-008.md), [GL-024](GL-024.md), [GL-043](GL-043.md) |
 | 4 | [GL-044](GL-044.md) |
 | 5 | [GL-045](GL-045.md) |
@@ -80,7 +80,6 @@ flowchart TD
   subgraph product["product"]
     GL_039["GL-039: Prove fencing at one selected mutation boundary"]
   end
-  GL_003 --> GL_001
   GL_003 --> GL_002
   GL_006 --> GL_007
   GL_007 --> GL_008

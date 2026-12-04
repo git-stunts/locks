@@ -69,6 +69,7 @@ For path and semaphore releases, every supplied guard must match its own field, 
 `--record` compares the current record OID. `--acquisition` compares the acquisition identifier; a record OID cannot substitute for it.
 A mismatch returns `nothing` with reason `superseded` and changes no reservation.
 An unguarded release addresses the current job. Holder names do not authenticate callers.
+`--record` and `--acquisition` guard releases only: `sem acquire` refuses either option with exit 2 before it reads the semaphore, so an acquire never refreshes a slot on the strength of a guard.
 See [time and integer boundaries](time.md).
 
 ## Command wrappers
@@ -173,7 +174,7 @@ The tables summarize syntax; the sections above explain lifetime and identity co
 | `release --job <id> [--record <oid>] [--acquisition <id>] [--job <id>...]` | Release jobs and descendants. Conditions apply to the preceding job; both must match if both are supplied. |
 | `batch < records` | Acquire the input records together, or none. |
 | `with --job <id> --holder <name> [--ttl <s>] [--wait <s>] [--sem <name[*count]>]... [--parent <id>] [--note <text>] [<path>...] -- <command>...` | Acquire, run, and attempt release. See the wrapper syntax above. |
-| `sweep` | Remove expired reservations. |
+| `sweep` | Remove expired path reservations and their descendants. Expired semaphore slots stay until a later `sem acquire` or `sem release` on that semaphore evicts them. |
 | `store` | Report the resolved store location. |
 | `doctor` | Check one snapshot without repair. Report findings and the inspected basis. |
 | `migrate --offline` | Import legacy state after all old clients stop. See the [upgrade procedure](state-protocol.md#upgrade). |
@@ -182,7 +183,7 @@ The tables summarize syntax; the sections above explain lifetime and identity co
 | Semaphore command | Result |
 | --- | --- |
 | `sem create <name> --capacity <n>` | Create a semaphore. Refuse an existing name. |
-| `sem acquire <name> --job <id> --holder <name> [--ttl <s>] [--wait <s>]` | Acquire a slot. Reuse refreshes that job's slot. |
+| `sem acquire <name> --job <id> --holder <name> [--ttl <s>] [--wait <s>]` | Acquire a slot. Reuse refreshes that job's slot. The release guards `--record` and `--acquisition` are refused with exit 2. |
 | `sem release <name> --job <id> [--record <oid>] [--acquisition <id>]` | Release a slot, subject to the supplied identity conditions. |
 | `sem show <name>`, `sem list` | Report capacity and live slots. |
 | `sem delete <name>` | Delete a semaphore with no live slots. |
