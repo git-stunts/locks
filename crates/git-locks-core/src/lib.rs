@@ -7,11 +7,14 @@
 //! reservation invariant once and checks the relations between a root's
 //! records in a mutation mode and a diagnosis mode. Its Git CLI [`Backend`]
 //! writes record blobs and publishes a successor root only while the ref still
-//! holds the expected one, with jittered [`Backoff`] for retries. It does not
-//! select a store or convert plans into edits. Nothing in `bin/git-locks`
-//! calls it.
+//! holds the expected one, with jittered [`Backoff`] for retries. Its claim
+//! planner ([`plan_claim`], [`plan_batch`]) turns a decoded root and the
+//! requested claims into a plan and a [`Decision`] per claim without running
+//! Git. It does not select a store or convert plans into edits. Nothing in
+//! `bin/git-locks` calls it.
 
 mod batch;
+mod claim;
 mod decode;
 mod git;
 mod plan;
@@ -20,6 +23,10 @@ mod publish;
 mod read;
 mod retry;
 
+pub use claim::{
+    ClaimRequest, Decision, Grant, ParentDetail, PlanError, Planned, Refusal, plan_batch,
+    plan_claim,
+};
 pub use decode::{
     Acquisition, LOCK_SCHEMA, LockRecord, RawRecord, Record, RecordClass, RecordError,
     RecordProblem, SEMAPHORE_SCHEMA, SLOT_COUNT_MAX, SLOT_SCHEMA, SemaphoreMeta, SlotRecord, State,

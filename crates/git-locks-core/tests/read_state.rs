@@ -4,7 +4,7 @@
 //! decoder's rejection table and the relationship table run through the Bash
 //! reference here.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::fs;
@@ -14,14 +14,16 @@ use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use git_locks_core::{
-    Entry, ReadError, Record, STATE_REF, Snapshot, Store, Violation, decode, diagnose_relations,
-    validate_relations,
+    After, ClaimRequest, Decision, Entry, ReadError, Record, STATE_REF, Snapshot, Store,
+    Violation, decode, diagnose_relations, plan_claim, validate_relations,
 };
 
 mod support {
+    pub mod claims;
     pub mod rejections;
     pub mod relations;
 }
+use support::claims::{CASES, Claim, Lock, NOW, TTL, rows};
 use support::rejections::REJECTIONS;
 use support::relations::{RELATIONS, expand};
 
@@ -198,15 +200,33 @@ impl Fixture {
 
     /// The Bash reference CLI's complete result, success or not.
     fn locks_output(&self, args: &[&str]) -> Output {
+        self.locks_input(args, b"")
+    }
+
+    /// The Bash reference CLI's complete result with `input` on stdin.
+    fn locks_input(&self, args: &[&str], input: &[u8]) -> Output {
+        use std::io::Write;
         let cli = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../bin/git-locks");
-        Self::command("bash", &self.base().join("subject"))
+        let mut child = Self::command("bash", &self.base().join("subject"))
             .arg(cli)
             .args(args)
             .env("GIT_LOCKS_STORE", &self.store)
             .env("GIT_LOCKS_TEST_HOOKS", "1")
             .env("GIT_LOCKS_NOW", "1000000")
-            .output()
-            .expect("run git-locks")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("run git-locks");
+        let mut stdin = child.stdin.take().expect("stdin");
+        let input = input.to_vec();
+        // A command that does not read its input may close stdin first.
+        let writer = std::thread::spawn(move || {
+            let _ = stdin.write_all(&input);
+        });
+        let output = child.wait_with_output().expect("wait for git-locks");
+        writer.join().expect("writer thread");
+        output
     }
 
     /// Point the root at a tree holding one blob at `name`, building a subtree
@@ -655,6 +675,181 @@ fn bash_and_both_rust_modes_agree_on_every_relationship_fixture() {
                 .collect();
             codes.sort_unstable();
             assert_eq!(codes, relation.codes, "{label}: the Rust diagnosis mode");
+        }
+    }
+}
+
+/// Point the root at a tree holding `locks`.
+fn store_locks(fixture: &Fixture, locks: &[Lock]) {
+    let hash = path_hash(fixture);
+    let rows: Vec<(Vec<u8>, String)> = rows(locks, &hash)
+        .into_iter()
+        .map(|(name, record)| (name.into_bytes(), fixture.blob(record.as_bytes())))
+        .collect();
+    if !rows.is_empty() {
+        let root = tree_of(fixture, &rows);
+        fixture.update_ref(STATE_REF, &root);
+    }
+}
+
+/// The Bash reference run on the claims of one command: `claim` for one,
+/// `batch` for several.
+fn bash_claims(fixture: &Fixture, claims: &[Claim]) -> Output {
+    let ttl = TTL.to_string();
+    if let [claim] = claims {
+        let mut args = vec!["claim", "--job", claim.job, "--holder", claim.holder, "--ttl", &ttl];
+        if let Some(parent) = claim.parent {
+            args.extend(["--parent", parent]);
+        }
+        args.push("--");
+        args.extend(claim.paths);
+        return fixture.locks_output(&args);
+    }
+    let mut input = String::new();
+    for claim in claims {
+        let parent = claim
+            .parent
+            .map_or_else(String::new, |parent| format!("parent: {parent}\n"));
+        write!(
+            input,
+            "job: {}\nholder: {}\nttl: {ttl}\n{parent}paths:\n{}\n\n",
+            claim.job,
+            claim.holder,
+            claim.paths.join("\n")
+        )
+        .expect("write to a String");
+    }
+    fixture.locks_input(&["batch"], input.as_bytes())
+}
+
+/// Each claim refusal fixture, stored in a real store in each format: the
+/// Bash reference refuses it with exactly the table's lines, in order, and
+/// exit status 1. `tests/claim.rs` checks the Rust decisions against the same
+/// lines.
+#[test]
+fn bash_refuses_every_claim_fixture_with_the_table_lines() {
+    for format in FORMATS {
+        for case in CASES {
+            let label = format!("{format} {}", case.label);
+            let fixture = Fixture::new(format);
+            store_locks(&fixture, case.locks);
+            let output = bash_claims(&fixture, case.claims);
+            let expected: String = case
+                .refusals
+                .iter()
+                .flat_map(|lines| lines.iter())
+                .fold(String::new(), |mut text, line| {
+                    text.push_str(line);
+                    text.push('\n');
+                    text
+                });
+            assert_eq!(
+                (
+                    output.status.code(),
+                    String::from_utf8_lossy(&output.stdout).into_owned(),
+                    String::from_utf8_lossy(&output.stderr).into_owned()
+                ),
+                (Some(1), String::new(), expected),
+                "{label}"
+            );
+        }
+    }
+}
+
+/// A prefix claim beside a stored lock: the Bash reference changes exactly the
+/// entries the Rust plan changes, with the directory generation entries of
+/// every prefix above the claim and of the claim itself among them, each
+/// pointing at the new record. Record object IDs differ because Bash draws a
+/// random acquisition identifier.
+#[test]
+fn bash_and_the_planner_change_the_same_entries_for_a_prefix_claim() {
+    for format in FORMATS {
+        let fixture = Fixture::new(format);
+        store_locks(
+            &fixture,
+            &[Lock {
+                job: "d",
+                holder: "h",
+                expires: 2_000_000,
+                parent: None,
+                note: None,
+                paths: &["docs/a.md", "src"],
+            }],
+        );
+        fixture.locks(&["claim", "--job", "old", "--holder", "h", "src/x/y.md"]);
+        fixture.locks(&["release", "--job", "old"]);
+        let before = decode(&fixture.read().expect("read")).expect("decode");
+        let request = ClaimRequest {
+            job: "j".into(),
+            holder: "h".into(),
+            expires: NOW + TTL,
+            parent: None,
+            note: None,
+            acquisition: "q".into(),
+            paths: vec!["src/x/".into()],
+        };
+        let hash = path_hash(&fixture);
+        let planned = plan_claim(&before, &request, NOW, |bytes| {
+            fixture.git_input(&["hash-object", "--stdin"], bytes)
+        })
+        .expect("plan");
+        let Some(Decision::Granted(grant)) = planned.decisions.first() else {
+            panic!("{format}: not granted: {:?}", planned.decisions);
+        };
+        let planned_changes: BTreeMap<String, Option<bool>> = planned
+            .plan
+            .transitions()
+            .filter_map(|(entry, transition)| {
+                let entry = String::from_utf8(entry.to_vec()).expect("UTF-8 entry");
+                match &transition.after {
+                    After::Verify => None,
+                    After::Delete => Some((entry, None)),
+                    After::Write(oid) => Some((entry, Some(*oid == grant.record))),
+                }
+            })
+            .collect();
+
+        fixture.locks(&["claim", "--job", "j", "--holder", "h", "--ttl", "1000", "src/x/"]);
+        let after = decode(&fixture.read().expect("read")).expect("decode");
+        let oids = |state: &git_locks_core::State| -> BTreeMap<String, String> {
+            state
+                .entries
+                .iter()
+                .map(|entry| {
+                    (
+                        String::from_utf8(entry.name.clone()).expect("UTF-8 entry"),
+                        entry.record.raw().oid().to_owned(),
+                    )
+                })
+                .collect()
+        };
+        let (old, new) = (oids(&before), oids(&after));
+        let record = &new["jobs/j"];
+        let names: BTreeSet<&String> = old.keys().chain(new.keys()).collect();
+        let bash_changes: BTreeMap<String, Option<bool>> = names
+            .into_iter()
+            .filter(|name| old.get(*name) != new.get(*name))
+            .map(|name| ((*name).clone(), new.get(name).map(|oid| oid == record)))
+            .collect();
+        assert_eq!(planned_changes, bash_changes, "{format}");
+        for (entry, transition) in planned.plan.transitions() {
+            let entry = String::from_utf8(entry.to_vec()).expect("UTF-8 entry");
+            assert_eq!(
+                transition.before.as_ref(),
+                old.get(&entry),
+                "{format}: the expectation for {entry}"
+            );
+        }
+        for prefix in ["src/", "src/x/"] {
+            // The released claim on src/x/y.md left both tokens behind, so the
+            // plan moves each from the value it read.
+            let entry = format!("dirs/{}", hash(prefix));
+            assert!(old.contains_key(&entry), "{format}: {prefix} has a token");
+            assert_eq!(
+                planned_changes.get(&entry),
+                Some(&Some(true)),
+                "{format} {entry}"
+            );
         }
     }
 }
