@@ -108,12 +108,12 @@ pub trait Backend {
     /// # Errors
     ///
     /// Returns a [`WriteError`] when Git cannot write the object, or when
-    /// `deadline` passes first.
+    /// the clock reaches `deadline` first.
     fn write_blob(&self, bytes: &[u8], deadline: Option<Instant>) -> Result<String, WriteError>;
 
     /// Publish the tree `expected` with `edits` applied, only while
     /// `refs/locks/state` holds `expected` (`None`: no root exists). Every Git
-    /// invocation is killed when `deadline` passes.
+    /// invocation is killed when the clock reaches `deadline`.
     fn publish(
         &self,
         expected: Option<&str>,

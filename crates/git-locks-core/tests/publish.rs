@@ -876,7 +876,9 @@ fn invalid_inputs_and_missing_objects_fail_without_publishing() {
         let blob_id = "invalid blob object id";
         let root_id = "invalid expected root object id";
         let name = "invalid state entry name";
-        let not_blob = "is not an existing blob";
+        let absent = "1".repeat(fixture.width());
+        let tree_row = format!("{root} is not an existing blob: {root} tree");
+        let missing_row = format!("{absent} is not an existing blob: {absent} missing");
         let cases: Vec<(Option<String>, Vec<Edit>, &str)> = vec![
             (
                 Some(root.clone()),
@@ -903,12 +905,12 @@ fn invalid_inputs_and_missing_objects_fail_without_publishing() {
             (Some(root.clone()), vec![put("jobs/a\tb", &a)], name),
             (Some(root.clone()), vec![delete("")], name),
             // An existing object that is not a blob: the root tree itself.
-            (Some(root.clone()), vec![put("jobs/b", &root)], not_blob),
+            (Some(root.clone()), vec![put("jobs/b", &root)], &tree_row),
             // Well-formed, but no such object exists.
             (
                 Some(root.clone()),
-                vec![put("jobs/b", &"1".repeat(fixture.width()))],
-                not_blob,
+                vec![put("jobs/b", &absent)],
+                &missing_row,
             ),
             (
                 Some("2".repeat(fixture.width())),

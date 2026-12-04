@@ -103,9 +103,9 @@ impl RetryPolicy {
 ///
 /// Before retry `n` (counting from zero) the pause is drawn uniformly from
 /// `[max(min, c / 2), c]` where `c = min(max, min * 2^(n + 1))`: the window
-/// doubles from `[min, 2 * min]` until it reaches `[max / 2, max]`, and it
-/// always keeps a jitter range, so losers of one contention do not retry in
-/// lockstep. A pause never ends after the policy's total bound, nor at or
+/// doubles from `[min, 2 * min]` until it reaches `[max / 2, max]`. Whenever
+/// `max` exceeds `min` it keeps a jitter range, so losers of one contention do
+/// not retry in lockstep; with `max <= min` every pause is exactly `min`. A pause never ends after the policy's total bound, nor at or
 /// after the caller's deadline; the loop stops instead.
 #[derive(Clone, Debug)]
 pub struct Backoff<R> {
@@ -279,7 +279,7 @@ mod tests {
         let mut now = start;
         while let Some(delay) = backoff.next_delay(now, Some(deadline)) {
             now += delay;
-            assert!(now <= deadline);
+            assert!(now < deadline);
         }
         let mut late = Backoff::new(POLICY, SplitMix64::new(3), start);
         assert_eq!(late.next_delay(start, Some(start)), None);
