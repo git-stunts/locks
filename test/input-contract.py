@@ -309,7 +309,8 @@ for command in ('claim', 'release', 'show', 'ttl', 'extend', 'with', 'sem'):
     check(f'catalogue has a missing value for {command}', any(
         f['id'].startswith(f'F-{command}-') and f['id'].endswith('-missing-value') for f in fixtures))
 for command in ('claim', 'batch', 'release', 'check', 'list', 'sweep', 'store', 'show', 'ttl', 'extend', 'with',
-                'doctor', 'migrate'):
+                'doctor', 'migrate', 'version', 'schema', 'sem-create', 'sem-acquire', 'sem-release', 'sem-show',
+                'sem-list', 'sem-delete'):
     check(f'catalogue has an unknown option for {command}', f'F-{command}-unknown-option' in by_id)
 
 observed = {}
@@ -320,9 +321,11 @@ for fixture in fixtures:
         print('  ' + problem)
     check(fixture['id'], not found)
 
-# A scratch copy with one expected outcome edited must fail, naming the fixture: once for a parity fixture,
-# once for a fixture whose registered difference is dropped.
-for fid, edit in (('F-extend-no-ttl', lambda f: f['contract'].update(kind='ok')),
+# A scratch copy with one expected outcome edited must fail, naming the fixture: once for a parity fixture
+# (no registered difference), once for a fixture whose registered difference is dropped.
+check('F-sem-count-zero is a parity fixture', 'bash' not in by_id['F-sem-count-zero'])
+check('F-claim-no-paths is a registered fixture', 'bash' in by_id['F-claim-no-paths'])
+for fid, edit in (('F-sem-count-zero', lambda f: f['contract'].update(kind='ok')),
                   ('F-claim-no-paths', lambda f: f.pop('bash'))):
     scratch = copy.deepcopy(by_id[fid])
     edit(scratch)
