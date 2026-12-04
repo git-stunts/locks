@@ -1,7 +1,9 @@
 # ---------------------------------------------------------------- the store
 
 STORE=''
-STORE_INDEX='' # only state_tree may select the private index used by store Git
+STORE_SOURCE=''  # the selector that chose STORE: env, config or default
+STORE_SELF=false # true when STORE is the same text as the subject's common Git directory
+STORE_INDEX=''   # only state_tree may select the private index used by store Git
 
 store_git() (store_git_exec "$@") # isolate store plumbing; subject discovery and wrapped commands keep the caller's environment
 
@@ -43,7 +45,7 @@ outside_repository() { # accept only Git's ordinary absence, never a failed repo
 
 resolve_store() { # no-init (0/1); select STORE and initialize only when allowed
   local no_init="${1:-0}"
-  local common='' sel key rc home_root
+  local common='' sel key rc home_root source=env
   # The sentinel preserves trailing newlines in paths, so they can be refused
   # instead of silently selecting a different path after command substitution.
   common="$(git rev-parse --path-format=absolute --git-common-dir 2>&1 && printf x)"
@@ -60,6 +62,7 @@ resolve_store() { # no-init (0/1); select STORE and initialize only when allowed
   fi
   sel="${GIT_LOCKS_STORE:-}"
   if [[ -z "${sel}" ]]; then
+    source=config
     sel="$(git config --get locks.store 2>&1 && printf x)"
     rc=$?
     if ((rc == 0)); then
@@ -82,6 +85,7 @@ resolve_store() { # no-init (0/1); select STORE and initialize only when allowed
   fi
   case "${sel}" in
     '')
+      source=default
       if [[ -n "${GIT_LOCKS_HOME:-}" ]]; then
         home_root="${GIT_LOCKS_HOME}"
       else
@@ -102,6 +106,9 @@ resolve_store() { # no-init (0/1); select STORE and initialize only when allowed
   valid_utf8 "${STORE}" || fail 'the store path must be valid UTF-8' 2
   # A trailing slash must not turn a missing destination into mv's directory form.
   while [[ "${STORE}" != / && "${STORE}" == */ ]]; do STORE="${STORE%/}"; done
+  STORE_SOURCE="${source}"
+  STORE_SELF=false
+  [[ -z "${common}" || "${STORE}" != "${common}" ]] || STORE_SELF=true
   if [[ ! -e "${STORE}" && ! -L "${STORE}" ]]; then
     if ((no_init)); then
       store_missing

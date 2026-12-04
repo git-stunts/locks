@@ -4,7 +4,7 @@ cmd_store() {
   local _j1
   (($# == 0)) || usage
   json_str _j1 "${STORE}"
-  printf '{"store":%s}\n' "${_j1}"
+  printf '{"store":%s,"source":"%s","self":%s}\n' "${_j1}" "${STORE_SOURCE}" "${STORE_SELF}"
 }
 
 main() {

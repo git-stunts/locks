@@ -3,10 +3,10 @@
 //! It parses every synopsis of the frozen input contract (`docs/contract.md`)
 //! and refuses a malformed invocation with one `usage` error line before it
 //! reads the environment's store selection, discovers, creates or reads a
-//! store. `help`, `version` and `schema` run; every other command parses, checks
-//! its values and the environment as the Bash reference does before store
-//! discovery, and then returns a stable "not available in this preview" error
-//! until its port merges. It is built by the guarded toolchain and not
+//! store. `help`, `version`, `schema` and `store` run; every other command
+//! parses, checks its values and the environment as the Bash reference does
+//! before store discovery, and then returns a stable "not available in this
+//! preview" error until its port merges. It is built by the guarded toolchain and not
 //! installed by `make install`.
 
 mod batch;
@@ -17,10 +17,12 @@ mod parse;
 mod text;
 
 use std::ffi::OsString;
+use std::os::unix::ffi::OsStrExt;
 use std::process::ExitCode;
 
 use decision::{Decision, Reason};
 use environment::{Clocks, Environment};
+use git_locks_core::{SelectError, select_store};
 use grammar::{INTEGER_MAX, past_range};
 use parse::{Invocation, Request, Semaphore, Usage};
 
@@ -84,8 +86,33 @@ fn store_command(
     let clocks = environment::clocks(environment)?;
     time_limits(request, &records, clocks)
         .map_err(|detail| Decision::error(Reason::Usage, &detail))?;
+    if *request == Request::Store {
+        return store(environment);
+    }
     environment::store_home(environment)?;
     Ok(Decision::not_available(request.command()))
+}
+
+/// `store`: select, create when missing and validate the store, then report
+/// it with the selector that chose it and whether it is the subject's own Git
+/// directory.
+fn store(environment: &Environment) -> Result<Decision, Decision> {
+    let cwd = std::env::current_dir()
+        .map_err(|_| Decision::error(Reason::StoreRead, "cannot resolve the working directory"))?;
+    let selected = select_store(environment.variables(), &cwd).map_err(|error| {
+        let reason = match error {
+            SelectError::Usage(_) => Reason::Usage,
+            SelectError::Read(_) => Reason::StoreRead,
+            SelectError::Write(_) => Reason::StoreWrite,
+        };
+        Decision::error(reason, &text::display(error.detail()))
+    })?;
+    Ok(Decision::output(format!(
+        "{{\"store\":{},\"source\":\"{}\",\"self\":{}}}",
+        text::json_string(&text::display(selected.path.as_os_str().as_bytes())),
+        selected.source.as_str(),
+        selected.is_self
+    )))
 }
 
 /// The clock-relative limits: a TTL's expiry and a wait's deadline must not
