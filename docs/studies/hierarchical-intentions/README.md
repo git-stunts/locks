@@ -51,6 +51,8 @@ The [launch contract](launch-contract.md) records admission, quotas, and the
 matching reused toolchain. Choose a new export name for each run; the runner
 refuses to overwrite earlier artifacts. Existing evidence remains preserved.
 
+**Historical, as recorded:** the files under [evidence](evidence/), including `source-manifest.json` and `upstream-manifest.json`, describe the run that produced them; they are not re-executed. **Current validation:** `test/observation/verify-evidence.py`, run by `make test`, checks that those six files still match [evidence/sha256.json](evidence/sha256.json) and that the directory holds nothing else.
+
 The [result](evidence/result.json) records 400 seeded updates, 34,000 comparisons
 with an independent flat overlap predicate, and 6,800 prior-snapshot query checks.
 Scenarios include overlapping stored owners, per-acquisition deletion, renewal,
