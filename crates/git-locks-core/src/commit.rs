@@ -155,11 +155,12 @@ pub trait Planner {
     ) -> Result<Pass<Self::Value>, Self::Error>;
 
     /// The path keys the writer's plans name, such as a claim's requested
-    /// paths. Each, with every prefix above it, is hashed in the one batch
-    /// that hashes the root's stored paths, so naming their `paths/` and
-    /// `dirs/` entries starts no Git process of its own. A key the plan does
-    /// not name costs nothing more; one this list misses is still hashed on
-    /// its own. The default names none.
+    /// paths. When the root lists paths, each key, with every prefix above
+    /// it, is hashed in the one batch that hashes them, so naming its
+    /// `paths/` and `dirs/` entries starts no Git process of its own. A key
+    /// the plan does not name costs nothing more; one this list misses, or
+    /// any key when the root lists no path, is hashed on its own. The
+    /// default names none.
     fn paths(&self) -> Vec<String> {
         Vec::new()
     }
@@ -212,10 +213,12 @@ impl Hasher<'_> {
         self.failure.borrow_mut().take().map_or(Ok(()), Err)
     }
 
-    /// Hash every path a lock record of `state` lists, every one of
-    /// `requested` and every prefix above one of `requested` that this hasher
-    /// has not seen, in one batch, as the snapshot validation's `hash_paths`
-    /// does for the stored paths.
+    /// Hash every path a lock record of `state` lists that this hasher has
+    /// not seen, in one batch, as the snapshot validation's `hash_paths` does.
+    /// When that batch runs, it also hashes every unseen one of `requested`
+    /// and every prefix above one. With no stored path to hash, no batch
+    /// runs, as in the reference, which then needs no `TMPDIR` storage here
+    /// and hashes each requested key on its own.
     fn stored_paths(&self, state: &State, requested: &[String]) -> Result<(), ReadError> {
         let mut todo: Vec<&str> = Vec::new();
         {
@@ -225,12 +228,19 @@ impl Hasher<'_> {
                 Record::Lock(lock) => lock.paths(),
                 _ => &[],
             });
-            let requested = requested
-                .iter()
-                .flat_map(|path| ancestors(path).chain(std::iter::once(path.as_str())));
-            for path in stored.map(String::as_str).chain(requested) {
-                if !known.contains_key(path.as_bytes()) && queued.insert(path) {
+            for path in stored {
+                if !known.contains_key(path.as_bytes()) && queued.insert(path.as_str()) {
                     todo.push(path);
+                }
+            }
+            if !todo.is_empty() {
+                let requested = requested
+                    .iter()
+                    .flat_map(|path| ancestors(path).chain(std::iter::once(path.as_str())));
+                for path in requested {
+                    if !known.contains_key(path.as_bytes()) && queued.insert(path) {
+                        todo.push(path);
+                    }
                 }
             }
         }

@@ -771,7 +771,10 @@ fn git_processes(fixture: &Fixture, program: Program, args: &[&str]) -> usize {
     path.push(std::env::var_os("PATH").expect("PATH"));
     let output = fixture.run_with(program, args, "", NOW, &[("PATH", &path)]);
     assert!(output.status.success(), "{program:?} {args:?}: {output:?}");
-    fs::read(&count).map_or(0, |bytes| bytes.len())
+    // Every claim starts Git, so a missing count means the shim never ran.
+    let started = fs::read(&count).expect("the git shim counted the claim's processes");
+    assert!(!started.is_empty(), "{program:?} {args:?}: no Git process");
+    started.len()
 }
 
 /// A 3-path claim on a store of fifty reservations starts no more Git
@@ -867,4 +870,27 @@ fn an_empty_path_is_refused_as_the_reference_refuses_it() {
         );
         assert_eq!(got.stderr, expected.stderr, "{args:?}");
     }
+}
+
+/// On a store with no root, a claim under a `TMPDIR` that does not
+/// exist fails as the reference fails: nothing needs a path batch, so the
+/// first private directory is the successor index, and the error is
+/// `store-write`, exit 2, with nothing published.
+#[test]
+fn a_missing_tmpdir_on_a_store_without_paths_is_store_write() {
+    let fixture = Fixture::new();
+    let missing = fixture.root.join("no-such-tmp");
+    let args = ["claim", "--job", "new", "--holder", "h", "src/a.md", "b.md"];
+    let env: [(&str, &OsStr); 1] = [("TMPDIR", missing.as_os_str())];
+    let expected = fixture.run_with(Program::Reference, &args, "", NOW, &env);
+    let got = fixture.run_with(Program::Preview, &args, "", NOW, &env);
+    let prefix = "{\"event\":\"error\",\"reason\":\"store-write\",";
+    for (who, output) in [("reference", &expected), ("preview", &got)] {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{who}: {output:?}");
+        assert!(output.stdout.is_empty(), "{who}: {output:?}");
+        assert!(stderr.starts_with(prefix), "{who}: {stderr}");
+        assert_eq!(stderr.lines().count(), 1, "{who}: {stderr}");
+    }
+    assert_eq!(fixture.root_oid(), None, "nothing published");
 }
