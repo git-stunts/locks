@@ -181,6 +181,7 @@ The [public input contract](contract.md) states which names, option values and a
 | `store` | Report the resolved store location, the selector that chose it (`source`), and whether it is the subject's own Git directory (`self`). |
 | `doctor` | Check one snapshot without repair. Report findings and the inspected basis. |
 | `migrate --offline` | Import legacy state after all old clients stop. See the [upgrade procedure](state-protocol.md#upgrade). |
+| `recover --offline --backup <dir>` | After every client stops, repair the damage that grants nothing (expired malformed records, the path index, stale lock files) and refuse the rest without writing. It first copies the store to the new directory `<dir>` and writes `<dir>.receipt.json`. See [offline recovery](state-integrity.md#offline-recovery). |
 | `version`, `schema`, `help` | Report version, output schema, or usage. |
 
 | Semaphore command | Result |

@@ -39,6 +39,7 @@ git locks extend --job <id> --ttl <seconds> [--acquisition <id>]
 git locks with --job <id> --holder <name> [--ttl <seconds>] [--wait <seconds>] [--sem <name[*count]>]... [--parent <id>] [--note <text>] [<path>...] -- <command>...
 git locks doctor
 git locks migrate --offline
+git locks recover --offline --backup <dir>
 git locks sem create <name> --capacity <n> | acquire <name> --job <id> --holder <name> [--ttl <s>] [--wait <s>] | release <name> --job <id> [--record <oid>] [--acquisition <id>] | show <name> | list | delete <name>
 git locks version
 git locks schema
@@ -57,7 +58,7 @@ A valid invocation of each synopsis is accepted:
 | `sweep`, `store` | `F-sweep`, `F-store` |
 | `show`, `ttl`, `extend` | `F-show`, `F-ttl`, `F-extend` |
 | `with` | `F-with` |
-| `doctor`, `migrate` | `F-doctor`, `F-migrate` |
+| `doctor`, `migrate`, `recover` | `F-doctor`, `F-migrate`, `F-recover` |
 | `sem` | `F-sem-create`, `F-sem-acquire`, `F-sem-release`, `F-sem-show`, `F-sem-list`, `F-sem-delete` |
 | `version`, `schema`, `help` | `F-version`, `F-version-alias`, `F-schema`, `F-help` |
 

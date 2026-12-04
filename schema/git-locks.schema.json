@@ -62,6 +62,9 @@
       "$ref": "#/$defs/migration_line"
     },
     {
+      "$ref": "#/$defs/recovery_line"
+    },
+    {
       "$ref": "#/$defs/lost_line"
     },
     {
@@ -713,6 +716,52 @@
             "with": [
               1
             ]
+          }
+        },
+        {
+          "title": "refused/recovery",
+          "description": "`git locks recover --offline` refused, one line per reason, and wrote nothing to the store (docs/decisions/offline-recovery.md). class names the damage class or the failed precondition: malformed-record (a record that may still be live, or one another job names as parent), missing-object, incomplete-migration (legacy refs beside the root), lock-residue (a lock file the procedure may not remove), ambiguous-ownership (two candidate owners, or an orphan path entry that may be live), other (any damage the procedure does not repair), backup (the backup could not be made or verified; a partial copy is left at the backup path), or concurrent-writer (the root or a lock file changed after the backup; the receipt says refused). subject names the state entry, job, semaphore, file or store the reason is about.",
+          "x-stream": {
+            "recover": "stderr"
+          },
+          "x-exit": {
+            "recover": [
+              1
+            ]
+          },
+          "additionalProperties": false,
+          "required": [
+            "event",
+            "reason",
+            "class",
+            "subject",
+            "detail"
+          ],
+          "properties": {
+            "event": {
+              "const": "refused"
+            },
+            "reason": {
+              "const": "recovery"
+            },
+            "class": {
+              "enum": [
+                "malformed-record",
+                "missing-object",
+                "incomplete-migration",
+                "lock-residue",
+                "ambiguous-ownership",
+                "other",
+                "backup",
+                "concurrent-writer"
+              ]
+            },
+            "subject": {
+              "type": "string"
+            },
+            "detail": {
+              "type": "string"
+            }
           }
         }
       ]
@@ -1735,6 +1784,146 @@
         }
       }
     },
+    "recovery_line": {
+      "type": "object",
+      "description": "The stdout lines of `git locks recover --offline --backup <dir>` (docs/decisions/offline-recovery.md).",
+      "oneOf": [
+        {
+          "title": "recovery/clean",
+          "description": "The store has no damage the procedure repairs and no lock residue: nothing was backed up or written. root is the state root read, or null for a store without one.",
+          "x-stream": {
+            "recover": "stdout"
+          },
+          "x-exit": {
+            "recover": [
+              0
+            ]
+          },
+          "additionalProperties": false,
+          "required": [
+            "event",
+            "status",
+            "store",
+            "root"
+          ],
+          "properties": {
+            "event": {
+              "const": "recovery"
+            },
+            "status": {
+              "const": "clean"
+            },
+            "store": {
+              "type": "string"
+            },
+            "root": {
+              "oneOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "title": "recovery/receipt",
+          "description": "The receipt, also written to the file named by receipt (<backup>.receipt.json). It is first printed with status pending once the backup is verified, before any write to the store, and again with the final status: repaired (with repaired_root), refused or failed. A receipt left at pending marks an interrupted repair and counts as failed. root is the state root read; files, bytes and manifest describe the verified backup, manifest being the object id of its manifest of paths, types, modes and contents; classes lists the repaired damage classes.",
+          "x-stream": {
+            "recover": "stdout"
+          },
+          "x-exit": {
+            "recover": [
+              0,
+              1,
+              2
+            ]
+          },
+          "additionalProperties": false,
+          "required": [
+            "event",
+            "status",
+            "store",
+            "backup",
+            "receipt",
+            "root",
+            "files",
+            "bytes",
+            "manifest",
+            "classes"
+          ],
+          "properties": {
+            "event": {
+              "const": "recovery"
+            },
+            "status": {
+              "enum": [
+                "pending",
+                "repaired",
+                "refused",
+                "failed"
+              ]
+            },
+            "store": {
+              "type": "string"
+            },
+            "backup": {
+              "type": "string"
+            },
+            "receipt": {
+              "type": "string"
+            },
+            "root": {
+              "oneOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "files": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "bytes": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "manifest": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"
+            },
+            "classes": {
+              "type": "array",
+              "items": {
+                "enum": [
+                  "malformed-record",
+                  "path-index",
+                  "lock-residue"
+                ]
+              }
+            },
+            "repaired_root": {
+              "oneOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
     "lost_line": {
       "type": "object",
       "title": "lost",
@@ -1835,12 +2024,16 @@
     "store_missing_line": {
       "type": "object",
       "title": "store-missing",
-      "description": "Reported on stderr by git locks list --no-init when the selected store is absent. Exit 1.",
+      "description": "Reported on stderr by git locks list --no-init, and by git locks recover, when the selected store is absent. Exit 1.",
       "x-stream": {
-        "list": "stderr"
+        "list": "stderr",
+        "recover": "stderr"
       },
       "x-exit": {
         "list": [
+          1
+        ],
+        "recover": [
           1
         ]
       },

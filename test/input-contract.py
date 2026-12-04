@@ -41,7 +41,7 @@ DIAGNOSTIC_LIMIT = 512  # bytes, besides any argument value the diagnostic quote
 REQUIRED = ['F-job-dotdot', 'F-job-dot-lock', 'F-job-trailing-dot', 'F-job-256-bytes', 'F-job-case-distinct',
             'F-sem-name-dot-lock', 'F-sem-name-dotdot', 'F-claim-no-paths', 'F-sem-no-subcommand', 'F-with-no-dashdash']
 COMMANDS = ['claim', 'batch', 'release', 'check', 'list', 'sweep', 'store', 'show', 'ttl', 'extend', 'with',
-            'sem', 'doctor', 'migrate', 'version', 'schema', 'help']
+            'sem', 'doctor', 'migrate', 'recover', 'version', 'schema', 'help']
 POLICY_CHANGES = ['a new optional flag', 'a new event', 'a new field on an existing event', 'removing an event',
                   'narrowing the name grammar', 'changing an exit status']
 

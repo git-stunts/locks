@@ -26,7 +26,7 @@ main() {
       printf '{"name":"git-locks","version":"%s"}\n' "${VERSION}"
       exit 0
       ;;
-    claim | batch | release | check | list | sweep | store | show | ttl | extend | with | sem | doctor | migrate) ;;
+    claim | batch | release | check | list | sweep | store | show | ttl | extend | with | sem | doctor | migrate | recover) ;;
     *) usage ;;
   esac
   for a in "$@"; do
@@ -52,8 +52,12 @@ main() {
   if [[ -n "${GIT_LOCKS_NOW+x}" ]]; then
     decimal_uint GIT_LOCKS_NOW "${GIT_LOCKS_NOW}" || fail 'GIT_LOCKS_NOW must be a decimal epoch from 0 through 9223372036854775807' 2
   fi
+  if [[ "${cmd}" == recover ]]; then
+    recover_args "$@" # the offline assertion comes before any store read, and a missing store is never created
+    no_init=1
+  fi
   [[ "${cmd}" == with ]] || resolve_store "${no_init}"
-  case "${cmd}" in store | migrate | with) ;; *) ensure_snapshot ;; esac # once, in this shell: subshells inherit it instead of re-reading
+  case "${cmd}" in store | migrate | with | recover) ;; *) ensure_snapshot ;; esac # once, in this shell: subshells inherit it instead of re-reading
   "cmd_${cmd}" "$@"
 }
 

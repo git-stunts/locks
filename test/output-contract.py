@@ -45,7 +45,7 @@ ENUM_FIELDS = ('reason', 'state', 'detail')  # a value of one of these names a d
 # Every key an annotation may use: a command (a `sem` verb with its verb), `help` for an
 # explicit help request (`help`, `--help`, `-h`, `<command> --help`), and `*` for any other.
 COMMANDS = {'claim', 'batch', 'release', 'check', 'list', 'sweep', 'store', 'show', 'ttl', 'extend', 'with',
-            'doctor', 'migrate', 'sem create', 'sem acquire', 'sem release', 'sem show', 'sem list',
+            'doctor', 'migrate', 'recover', 'sem create', 'sem acquire', 'sem release', 'sem show', 'sem list',
             'sem delete', 'version', 'help', '*'}
 failures = []
 
@@ -154,7 +154,8 @@ def command_key(args):
     words = list(args)
     head = words[:words.index('--')] if '--' in words else words
     if not words or words[0] not in {'claim', 'batch', 'release', 'check', 'list', 'sweep', 'store', 'show', 'ttl',
-                                     'extend', 'with', 'doctor', 'migrate', 'sem', 'version', 'schema', 'help'}:
+                                     'extend', 'with', 'doctor', 'migrate', 'recover', 'sem', 'version', 'schema',
+                                     'help'}:
         return 'help' if words and words[0] in ('--help', '-h') else '*'
     if words[0] == 'help' or '--help' in head[1:] or '-h' in head[1:]:
         return 'help'
@@ -714,6 +715,18 @@ def migrate_legacy(f):
         f.git('update-ref', 'refs/locks/' + name, meta.split()[2])
     f.git('update-ref', '-d', 'refs/locks/state')
     f.run('migrate', '--offline', expect=['migrated'], status=0)
+
+
+@fixture
+def recover_offline(f):
+    backup = str(f.dir / 'backup')
+    f.run('recover', '--offline', '--backup', backup, expect=['store-missing'], status=1)
+    f.setup('claim', '--job', 'a', '--holder', 'alice', 'a.md')
+    f.run('recover', '--offline', '--backup', backup, expect=['recovery/clean'], status=0)
+    (f.store / 'refs/locks/state.lock').write_text('left by a killed writer\n')
+    f.run('recover', '--offline', '--backup', backup, expect=['recovery/receipt', 'recovery/receipt'], status=0)
+    f.put('future/authority', 'unknown\n')
+    f.run('recover', '--offline', '--backup', str(f.dir / 'second'), expect=['refused/recovery'], status=1)
 
 
 # semaphores

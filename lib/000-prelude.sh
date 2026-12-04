@@ -105,6 +105,10 @@ doctor   read-only invariant check of the store: one finding line per problem, t
 schema   print the JSON Schema every output line conforms to
 migrate  import a legacy per-ref store into one immutable state tree. Stop every
          old reader and writer first; --offline asserts that this has been done.
+recover  offline repair of damage that grants nothing: expired malformed records, the path index, stale
+         lock files (docs/decisions/offline-recovery.md). Anything ambiguous is refused, writing nothing.
+         Stop every client first; --offline asserts it. Before writing, it copies the store to the new
+         --backup directory, verifies the copy and writes <dir>.receipt.json; exit 0 repaired or clean
 
 output:  JSON Lines, always: one object per result on stdout, written as each result is known;
          refusals and errors are objects on stderr; help is a usage object; schema is the schema on one
@@ -163,6 +167,7 @@ sub_usage_text() {
     with) printf 'usage: git locks with --job <id> --holder <name> [--ttl <seconds>] [--wait <seconds>] [--sem <name[*count]>]... [--parent <id>] [--note <text>] [<path>...] -- <command>...\n' ;;
     doctor) printf 'usage: git locks doctor\n' ;;
     migrate) printf 'usage: git locks migrate --offline\n' ;;
+    recover) printf 'usage: git locks recover --offline --backup <dir>\n' ;;
     sem) printf 'usage: git locks sem create <name> --capacity <n> | acquire <name> --job <id> --holder <name> [--ttl <s>] [--wait <s>] | release <name> --job <id> [--record <oid>] [--acquisition <id>] | show <name> | list | delete <name>\n' ;;
     version) printf 'usage: git locks version\n' ;;
     schema) printf 'usage: git locks schema\n' ;;
