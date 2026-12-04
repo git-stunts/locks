@@ -432,7 +432,7 @@ case('GIT_LOCKS_CLOCK and GIT_LOCKS_NOW together exit 2', exclusive)
 # Stands in for git on the CLI's PATH; every call except a state-root publication is the real git.
 # handshake: each publication announces itself on publish.ready and waits for a line on publish.go,
 # so the test can move the root or the clock in between. before, after and competitor: the first
-# publication stalls (after running the real one, for after) until a signal ends it.
+# publication stalls (after running the real one, for after and after-competitor) until a signal ends it.
 STUB_GIT = """#!/usr/bin/env bash
 if [[ " $* " == *' update-ref --no-deref --stdin'* ]]; then
   case "${STUB_MODE}" in
@@ -443,7 +443,7 @@ if [[ " $* " == *' update-ref --no-deref --stdin'* ]]; then
     *)
       if [[ ! -e "${STUB_DIR}/stalled" ]]; then
         : >"${STUB_DIR}/stalled"
-        if [[ "${STUB_MODE}" == after ]]; then
+        if [[ "${STUB_MODE}" == after* ]]; then
           "${STUB_REAL_GIT}" "$@" || exit
         fi
         printf 'stalled\\n' >"${STUB_DIR}/stall.ready"
@@ -557,6 +557,10 @@ for command in ('with', 'sem'):
          lambda base, c=command: first_pass_attempts(base, c))
 
 
+BUDGET_DETAIL = ('could not publish the state root: the Git call exceeded its 10-second budget and was terminated; '
+                 'whether it published is unknown')
+
+
 def stalled_publication(base, command, mode):
     """A publication that outlives the 10-second Git budget on the test clock is terminated and reported."""
     env, clock = fixture(base)
@@ -579,7 +583,7 @@ def stalled_publication(base, command, mode):
     rows = lines(result.stderr)
     errors = [row for row in rows if row['event'] == 'error']
     assert len(errors) == 1 and errors[0]['reason'] == 'store-write', rows
-    assert '10-second budget' in errors[0]['detail'], errors[0]
+    assert errors[0]['detail'] == BUDGET_DETAIL, errors[0]
     assert not any(row['event'] in ('claimed', 'acquired') for row in rows), rows
     assert not (base / 'ran').exists(), 'the command ran after an uncertain publication'
     if mode == 'after' and command == 'with':
@@ -602,6 +606,34 @@ for command, mode in (('with', 'before'), ('with', 'after'), ('with', 'competito
                       ('sem', 'after')):
     case(f'a {command} publication stalled {mode} its Git call ends at the 10-second budget with exit 2',
          lambda base, c=command, m=mode: stalled_publication(base, c, m))
+
+
+def uncertain_cleanup_blocked(base):
+    """The terminated call committed, then a competitor holds the ref lock: cleanup fails and leaves the lock."""
+    env, clock = fixture(base)
+    store = Path(env['GIT_LOCKS_STORE'])
+    hold(env, 'other', 'other.md')
+    args = ('with', '--job', 'w', '--holder', 'bob', 'x.md', '--', 'touch', str(base / 'ran'))
+    waiter = Run(stub_git(base, env, 'after-competitor'), *args)
+    assert waiter.ready(base / 'stall.ready') == 'stalled\n'
+    lock = store / 'refs/locks/state.lock'
+    lock.write_text('another publisher\n')  # a competitor's ref lock, which cleanup must never remove
+    set_clock(clock, T + 10)
+    result = waiter.finish()
+    assert result.returncode == 125 and not result.stdout, result
+    rows = lines(result.stderr)
+    assert [row['event'] for row in rows] == ['error', 'error', 'with-failed'], rows
+    assert rows[0]['reason'] == 'store-write' and rows[0]['detail'] == BUDGET_DETAIL, rows[0]
+    assert rows[1]['reason'] == 'store-write' and 'state.lock' in rows[1]['detail'], rows[1]
+    assert rows[2]['reason'] == 'cleanup' and rows[2]['job'] == 'w' and rows[2]['command_status'] is None, rows[2]
+    assert lock.read_text() == 'another publisher\n', "cleanup removed a competitor's ref lock"
+    assert not (base / 'ran').exists(), 'the command ran after an uncertain publication'
+    lock.unlink()  # the competitor finishes; the committed admission is still there for its TTL
+    assert run(env, 'show', '--job', 'w').returncode == 0, 'the committed admission vanished without a release'
+
+
+case('a with whose stalled publication committed fails cleanup against a competitor ref lock with exit 125',
+     uncertain_cleanup_blocked)
 
 print(f'Test clock: {checks} passed; {len(failures)} failed', flush=True)
 raise SystemExit(bool(failures))
