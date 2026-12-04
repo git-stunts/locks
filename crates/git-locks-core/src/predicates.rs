@@ -97,7 +97,7 @@ pub const fn renewed_expiry(current: u64, fresh: u64) -> Option<u64> {
     if fresh > current { Some(fresh) } else { None }
 }
 
-/// The largest TTL [`lease_expiry`] accepts at `now`:`INTEGER_MAX - now`,
+/// The largest TTL [`lease_expiry`] accepts at `now`: `INTEGER_MAX - now`,
 /// or zero for a clock past `INTEGER_MAX`. The `expiry_v` error names it.
 #[must_use]
 pub const fn lease_room(now: u64) -> u64 {

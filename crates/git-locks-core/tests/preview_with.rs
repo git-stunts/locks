@@ -1037,6 +1037,90 @@ fn a_store_that_refuses_the_renewal_stops_the_command_and_reports_renewal() {
     fixture.assert_empty();
 }
 
+/// The first `git` on the inherited `PATH`.
+fn real_git() -> PathBuf {
+    let inherited = std::env::var_os("PATH").unwrap_or_default();
+    std::env::split_paths(&inherited)
+        .map(|directory| directory.join("git"))
+        .find(|candidate| candidate.is_file())
+        .expect("git on PATH")
+}
+
+#[test]
+fn a_stalled_git_read_in_a_renewal_ends_at_its_budget_and_stops_the_command() {
+    let fixture = Fixture::new().with_clock_file();
+    let mut announced = fixture.fifo("clock.ready");
+    let mut ready = fixture.fifo("ready");
+    let mut term = fixture.fifo("term");
+    let mut stalled = fixture.fifo("stalled");
+    let marker = fixture.path("stall");
+    // A `git` on PATH that stalls the first `ls-tree` after the marker
+    // appears, and is the real Git otherwise.
+    let shim = fixture.path("shim");
+    fs::create_dir(&shim).expect("create the shim directory");
+    fs::write(
+        shim.join("git"),
+        format!(
+            "#!/bin/sh\ncase \" $* \" in *' ls-tree '*)\n  \
+             if rm '{marker}' 2>/dev/null; then echo stalled > '{stalled}'; exec sleep 300; fi;;\n\
+             esac\nexec '{git}' \"$@\"\n",
+            marker = marker.display(),
+            stalled = stalled.path.display(),
+            git = real_git().display()
+        ),
+    )
+    .expect("write the git shim");
+    fs::set_permissions(shim.join("git"), fs::Permissions::from_mode(0o755)).expect("chmod");
+    let inherited = std::env::var_os("PATH").unwrap_or_default();
+    let path = std::env::join_paths(std::iter::once(shim).chain(std::env::split_paths(&inherited)))
+        .expect("join PATH");
+    let script = format!(
+        "trap 'echo term > \"{term}\"; exit 143' TERM; echo ready > '{ready}'; \
+         while :; do sleep 300 & wait; done",
+        term = term.path.display(),
+        ready = ready.path.display()
+    );
+    // TTL 33: a cycle falls due every 11 seconds and must end within 32, so
+    // the 10-second budget, not the cycle deadline, ends the stalled read.
+    let mut command = fixture.with(&[
+        "--renew", "--ttl", "33", "--job", "w", "--holder", "alice", "x.md", "--", "sh", "-c",
+        &script,
+    ]);
+    command.env("PATH", path);
+    let running = Fixture::watch(&mut command, &[&ready, &announced, &term, &stalled]);
+    assert_eq!(ready.line(), "ready");
+    assert_eq!(announced.line(), (START + 11).to_string());
+    fs::write(&marker, "").expect("write the marker");
+    let admitted = fixture.root();
+    fixture.set_clock(START + 11);
+    assert_eq!(stalled.line(), "stalled");
+    fixture.set_clock(START + 21);
+    assert_eq!(term.line(), "term");
+    let output = running.output();
+    assert_eq!(output.status.code(), Some(125), "{output:?}");
+    let lines = stderr_lines(&output);
+    assert_eq!(lines.len(), 4, "{lines:?}");
+    assert!(
+        lines[0].starts_with(r#"{"event":"claimed","job":"w""#),
+        "{lines:?}"
+    );
+    assert!(
+        lines[1].starts_with(r#"{"event":"error","reason":"store-read""#)
+            && lines[1].contains("exceeded its 10-second budget"),
+        "{lines:?}"
+    );
+    assert!(
+        lines[2].starts_with(r#"{"event":"released","job":"w""#),
+        "{lines:?}"
+    );
+    assert_eq!(
+        lines[3],
+        r#"{"event":"with-failed","reason":"renewal","job":"w","command_status":143}"#
+    );
+    assert_ne!(fixture.root(), admitted);
+    fixture.assert_empty();
+}
+
 #[test]
 fn after_kill_9_of_the_wrapper_the_root_stays_for_two_intervals() {
     let fixture = Fixture::new().with_clock_file();

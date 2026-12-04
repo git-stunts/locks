@@ -7,9 +7,11 @@
 //! output byte-oriented and untranslated.
 
 use std::ffi::{OsStr, OsString};
+use std::fmt;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -32,12 +34,30 @@ fn inherited(name: &OsStr) -> bool {
     !name.starts_with(b"GIT_") || name.starts_with(b"GIT_LOCKS_")
 }
 
+/// The most one Git call may take, measured on a clock.
+#[derive(Clone)]
+pub struct Budget {
+    pub limit: Duration,
+    pub clock: Arc<dyn Clock>,
+}
+
+impl fmt::Debug for Budget {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Budget")
+            .field("limit", &self.limit)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Runs `git` against one store with a fixed, explicit environment.
 pub struct Runner {
     git_dir: Option<PathBuf>,
     environment: Vec<(OsString, OsString)>,
     /// Whether hooks and fsmonitor are turned off on the command line.
     overrides: bool,
+    /// The budget of each call through [`Self::run`] and
+    /// [`Self::run_with_input`]; `None` lets a call run until it ends.
+    budget: Option<Budget>,
 }
 
 impl Runner {
@@ -46,6 +66,14 @@ impl Runner {
             git_dir: Some(git_dir.to_path_buf()),
             ..Self::without_repository(environment)
         }
+    }
+
+    /// The same runner, killing each call through [`Self::run`] and
+    /// [`Self::run_with_input`] that outlasts `budget`, which then fails
+    /// with an error naming the budget.
+    pub fn with_budget(mut self, budget: Option<Budget>) -> Self {
+        self.budget = budget;
+        self
     }
 
     /// The same isolation without the hook and fsmonitor overrides, so Git
@@ -76,6 +104,7 @@ impl Runner {
             git_dir: None,
             environment: kept,
             overrides: true,
+            budget: None,
         }
     }
 
@@ -105,14 +134,21 @@ impl Runner {
         command
     }
 
-    /// Run `git ARGS` to completion with no input.
+    /// Run `git ARGS` to completion with no input, or until its budget runs out.
     pub fn run<S: AsRef<OsStr>>(&self, args: &[S]) -> io::Result<Output> {
-        self.command(args).output()
+        match &self.budget {
+            None => self.command(args).output(),
+            Some(budget) => self.within(args, &[], budget),
+        }
     }
 
     /// Run `git ARGS` with `input` on stdin, written concurrently with reading
-    /// the output so that neither pipe can fill and stall the other.
+    /// the output so that neither pipe can fill and stall the other, until it
+    /// ends or its budget runs out.
     pub fn run_with_input(&self, args: &[&str], input: Vec<u8>) -> io::Result<Output> {
+        if let Some(budget) = &self.budget {
+            return self.within(args, &input, budget);
+        }
         let mut child = self.command(args).stdin(Stdio::piped()).spawn()?;
         let mut stdin = child
             .stdin
@@ -126,9 +162,9 @@ impl Runner {
     /// Run `git ARGS` with `env` added and `input` on stdin, and kill the child
     /// once `bound`'s clock reaches its deadline. Output is read concurrently,
     /// as in [`Self::run_with_input`].
-    pub fn run_bounded(
+    pub fn run_bounded<S: AsRef<OsStr>>(
         &self,
-        args: &[&str],
+        args: &[S],
         env: &[(&str, &OsStr)],
         input: &[u8],
         bound: Option<(Instant, &dyn Clock)>,
@@ -189,6 +225,31 @@ impl Runner {
             stderr: joined(stderr).map_err(Bounded::Io)?,
         };
         finish_input(writer, output).map_err(Bounded::Io)
+    }
+
+    /// One call under `budget`, from now on its clock. A call killed at the
+    /// budget fails with the words the backend uses for a publication
+    /// step's budget.
+    fn within<S: AsRef<OsStr>>(
+        &self,
+        args: &[S],
+        input: &[u8],
+        budget: &Budget,
+    ) -> io::Result<Output> {
+        let deadline = budget.clock.now().checked_add(budget.limit);
+        self.run_bounded(
+            args,
+            &[],
+            input,
+            deadline.map(|deadline| (deadline, &*budget.clock)),
+        )
+        .map_err(|error| match error {
+            Bounded::Spawn(error) | Bounded::Io(error) => error,
+            Bounded::Deadline => io::Error::other(format!(
+                "the Git call exceeded its {}-second budget and was terminated",
+                budget.limit.as_secs()
+            )),
+        })
     }
 }
 

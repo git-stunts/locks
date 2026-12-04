@@ -17,8 +17,9 @@
 //!
 //! Every Git call of the backend should carry the 10-second budget
 //! ([`crate::GitCli::with_budget`], [`crate::GIT_BUDGET`]); the snapshot read
-//! and the planner's hashing through the [`crate::Source`] are not yet
-//! bounded. A publication killed at its budget, or whose Git process could
+//! and the planner's hashing through the [`crate::Source`] are bounded only
+//! when the source is a [`crate::Store::with_read_budget`] store, as every
+//! renewal cycle's is. A publication killed at its budget, or whose Git process could
 //! not be talked to, may have committed; [`AdmitError::Write`] says so in `uncertain`, and the
 //! caller then releases by the request's [`crate::Claimant`] instead of
 //! running anything.
@@ -430,21 +431,22 @@ impl Planner for Renewal<'_, '_> {
             plan_renewal(state, self.claimant, self.ttl, now, hash).map_err(Fault::Plan)?;
         // A loss takes precedence over a passed deadline: the root read last
         // classifies the failure.
-        if let RenewalDecision::Lost(losses) = planned.decision {
-            return Ok(Pass::Refused(Renewed::Lost(losses)));
-        }
+        let publish = match planned.decision {
+            RenewalDecision::Lost(losses) => return Ok(Pass::Refused(Renewed::Lost(losses))),
+            RenewalDecision::Renewed => true,
+            RenewalDecision::Unchanged => false,
+        };
         if self.monotonic.now() >= self.deadline {
             return Ok(Pass::Refused(Renewed::Late));
         }
-        Ok(match planned.decision {
-            RenewalDecision::Renewed => Pass::Publish {
+        Ok(if publish {
+            Pass::Publish {
                 plan: planned.plan,
                 blobs: planned.blobs,
                 value: Renewed::Renewed { root: None },
-            },
-            RenewalDecision::Unchanged | RenewalDecision::Lost(_) => {
-                Pass::Refused(Renewed::Renewed { root: None })
             }
+        } else {
+            Pass::Refused(Renewed::Renewed { root: None })
         })
     }
 

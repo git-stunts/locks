@@ -126,8 +126,9 @@ pub(crate) fn run(with: &parse::With, environment: &Environment, store: PathBuf)
     if stage.cleanup && stage.status == 0 && channel.received().is_none() {
         match reverify(&source, &*monotonic, &mut lease, &request.claimant()) {
             Ok(Reverified::Owned(owned)) => {
+                let budgeted = budgeted(&store, &monotonic);
                 let io = Io {
-                    source: &source,
+                    source: &Traced::new(&budgeted, environment),
                     backend: &backend,
                     monotonic: &*monotonic,
                 };
@@ -177,8 +178,19 @@ pub(crate) fn run(with: &parse::With, environment: &Environment, store: PathBuf)
     }
 }
 
-/// The store and the monotonic clock every step after admission uses.
+/// `store` with each read and hash under [`GIT_BUDGET`] on `monotonic`. A
+/// renewal cycle runs inside the supervisor's loop, so every Git call it
+/// makes, not only its publication, has the budget: a stalled call cannot
+/// hold the loop, and so signal forwarding and stop-on-loss, past it.
+fn budgeted(store: &Store, monotonic: &Arc<dyn Clock>) -> Store {
+    store
+        .clone()
+        .with_read_budget(GIT_BUDGET, Arc::clone(monotonic))
+}
+
+/// The store and the monotonic clock every renewal cycle uses.
 struct Io<'a> {
+    /// The store, with each read and hash under [`GIT_BUDGET`].
     source: &'a dyn Source,
     backend: &'a dyn Backend,
     monotonic: &'a dyn Clock,
