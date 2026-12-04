@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
 
 import importlib.util
+import os
 import re
 import shutil
 import tempfile
@@ -25,6 +26,13 @@ printf 'suite results: %s\\n' "${RESULTS}"
 for result in ${RESULTS}; do
   [ "${result}" = success ]
 done'''
+# The Python lint, exactly, after its Docker guard: ruff must be on PATH (the toolchain image pins it), or the
+# target fails naming ruff; it never skips, never ignores a finding and never runs on the host.
+LINT_PYTHON = [
+    ("command -v ruff >/dev/null || { echo 'lint-python: ruff is not on PATH; the guarded toolchain image"
+     " (scripts/docker/Dockerfile) pins it. The Python lint never skips and never runs on the host.' >&2; exit 1; }"),
+    'ruff check',
+]
 # Top-level test entry points that are deliberately in no shard, and where each one runs instead.
 ELSEWHERE = {
     'test/bash-compatibility.py': 'scripts/bash-compatibility.py (bash-compatibility job)',
@@ -45,6 +53,17 @@ ELSEWHERE = {
 def recipe(makefile, target):
     lines = subprocess.check_output(['make', '-f', str(makefile), '-s', '-n', target], cwd=ROOT, text=True).splitlines()
     return [line for line in lines if line != GUARD]
+
+
+def python_lint(makefile):
+    """Return an error unless lint-python is exactly the guarded ruff check and lint-container runs it first."""
+    done = subprocess.run(['make', '-f', str(makefile), '-s', '-n', 'lint-python'], cwd=ROOT, text=True,
+                          capture_output=True, check=False)
+    if done.returncode or done.stdout.splitlines() != [GUARD, *LINT_PYTHON]:
+        return ['lint-python is not the Docker guard followed by the guarded ruff check']
+    if recipe(makefile, 'lint-container')[:len(LINT_PYTHON)] != LINT_PYTHON:
+        return ['lint-container does not run lint-python first']
+    return []
 
 
 def job(workflow_text, name):
@@ -186,6 +205,7 @@ def check(makefile, workflow, tests, hooks=None):
     errors.extend(fast_tier(makefile, workflow, hooks or HOOKS, set(runs)))
     if 'python3 test/test-shards.py' not in recipe(makefile, 'lint-container'):
         errors.append('lint-container does not run test/test-shards.py')
+    errors.extend(python_lint(makefile))
 
     text = workflow.read_text()
     suite = job(text, 'suite')
@@ -365,5 +385,44 @@ with tempfile.TemporaryDirectory(prefix='git-locks-test-shards-') as tmp:
     expect(mode_errors, 'test/bare.sh starts with #! but is not executable')
     expect(mode_errors, 'scripts/module.py is executable but does not start with #!')
 
+    # A Python lint that ignores ruff's findings, skips when ruff is missing, drops its Docker guard or is not run
+    # by lint-container is reported.
+    for name, old, new, needle in (
+            ('ignored', '\truff check\n', '\truff check || true\n', 'lint-python is not the Docker guard'),
+            ('skipped', 'exit 1; }\n\truff check', 'exit 0; }\n\truff check', 'lint-python is not the Docker guard'),
+            ('unguarded', '\tnode scripts/require-docker.mjs\n\t@command -v ruff', '\t@command -v ruff',
+             'lint-python is not the Docker guard'),
+            ('unrun', 'lint-container: lint-python\n', 'lint-container:\n', 'lint-container does not run lint-python')):
+        expect(check(mutated(scratch, f'lint-python-{name}.mk', MAKEFILE, old, new), WORKFLOW, TESTS), needle)
+    # The real lint-python target, run with only bash and node on PATH: without ruff it fails naming ruff and runs
+    # nothing; a ruff that reports findings fails it; a clean ruff passes, called exactly as `ruff check`.
+    make = shutil.which('make')
+    tools = scratch / 'lint-python-bin'
+    tools.mkdir()
+    for tool in ('bash', 'node'):
+        (tools / tool).symlink_to(shutil.which(tool))
+    calls = scratch / 'ruff-calls'
+
+    def lint_python(status=None):
+        ruff = tools / 'ruff'
+        if status is None:
+            ruff.unlink(missing_ok=True)
+        else:
+            ruff.write_text(f'#!/bin/sh\nprintf "%s\\n" "$*" >>"{calls}"\nexit {status}\n')
+            ruff.chmod(0o755)
+        return subprocess.run([make, '-f', str(MAKEFILE), '-s', 'lint-python'], cwd=ROOT, env=dict(os.environ, PATH=str(tools)),
+                              text=True, capture_output=True, check=False)
+
+    missing = lint_python()
+    assert missing.returncode != 0, missing
+    assert 'lint-python: ruff is not on PATH' in missing.stderr, missing
+    assert not calls.exists(), 'a missing ruff ran something'
+    findings = lint_python(1)
+    assert findings.returncode != 0, findings
+    clean = lint_python(0)
+    assert clean.returncode == 0, clean
+    assert calls.read_text() == 'check\ncheck\n', calls.read_text()
+
 print(f'Fast tier: {len(fast)} suites, all in the complete tier and none in CI or a git hook; entry-point modes match their shebangs')
 print(f'Test shards: {len(shards)} shards cover every suite exactly once; lint-and-test requires all of them')
+print('Python lint: lint-container runs the pinned ruff check, which fails naming ruff when ruff is missing')
