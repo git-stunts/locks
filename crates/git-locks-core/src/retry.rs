@@ -134,10 +134,16 @@ impl<R: Random> Backoff<R> {
     pub fn window(&self, retry: u32) -> (Duration, Duration) {
         let min = self.policy.min;
         let max = self.policy.max.max(min);
-        let upper = 2u32
-            .checked_pow(retry.saturating_add(1))
-            .and_then(|factor| min.checked_mul(factor))
-            .map_or(max, |grown| grown.min(max));
+        // Double `min` once per step, `retry + 1` times, capped at `max`; the
+        // value stops changing once it is zero or capped, so the loop ends early.
+        let mut upper = min.min(max);
+        for _ in 0..=retry {
+            let next = upper.saturating_mul(2).min(max);
+            if next == upper {
+                break;
+            }
+            upper = next;
+        }
         ((upper / 2).max(min), upper)
     }
 
@@ -316,6 +322,35 @@ mod tests {
             assert_eq!(backoff.next_delay(start, None), Some(Duration::ZERO));
         }
         assert_eq!(backoff.next_delay(start, None), None);
+    }
+
+    /// The window follows its formula past the point where `2^(n + 1)` no
+    /// longer fits in a `u32`.
+    #[test]
+    fn the_window_formula_holds_for_late_retries() {
+        let start = Instant::now();
+        let many = RetryPolicy {
+            attempts: 40,
+            min: Duration::ZERO,
+            ..POLICY
+        };
+        let backoff = Backoff::new(many, SplitMix64::new(9), start);
+        for retry in [30, 31, 32, 38, u32::MAX] {
+            assert_eq!(backoff.window(retry), (Duration::ZERO, Duration::ZERO));
+        }
+        let tiny = RetryPolicy {
+            attempts: 40,
+            min: Duration::from_nanos(1),
+            max: Duration::from_hours(1),
+            ..POLICY
+        };
+        let backoff = Backoff::new(tiny, SplitMix64::new(9), start);
+        let grown = Duration::from_nanos(1 << 32);
+        assert_eq!(backoff.window(31), (grown / 2, grown));
+        assert_eq!(
+            backoff.window(u32::MAX),
+            (Duration::from_hours(1) / 2, Duration::from_hours(1))
+        );
     }
 
     #[test]
