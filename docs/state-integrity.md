@@ -41,12 +41,9 @@ damaged store. Its `path-overlap` finding names conflicting live prefixes.
 Diagnosis never repairs state. An expired parent is a diagnostic finding even
 though it is not structural damage and normal sweep remains permitted.
 
-Stop all users of the store before repairing it and preserve a backup. Use
-doctor's findings to identify the affected records and indexes. Restoring an
-earlier root requires determining that it does not erase reservations still in
-use; a root rollback is not an automatic safe repair. Any deliberate replacement
-must rebuild a mutually consistent set of entries and pass `doctor` before
-clients resume. There is no automatic repair command or background service.
+The [offline recovery decision](decisions/offline-recovery.md) states which damage an offline repair may fix and which it must refuse. A repair may only remove reservations that have already expired, rebuild the path index from valid job records that do not conflict, and remove stale Git lock files. It never infers an owner. Any repair requires every client to be stopped and a verified byte-preserving backup first. No repair command exists yet: git-stunts/locks#142 implements the procedure, and until it ships every command keeps refusing a damaged store as described above.
+
+Until then, and for every class the decision refuses, the operator stops all users of the store, preserves a backup, and uses doctor's findings to identify the affected records and indexes. Any deliberate replacement must rebuild a mutually consistent set of entries and pass `doctor` before clients resume. Restoring an earlier root or a backup is a manual operation, not a repair: it can erase reservations granted since the backup or bring back released ones. The decision's [restore and rollback](decisions/offline-recovery.md#restore-and-rollback) rules state how to verify a restore and what it cannot promise. There is no automatic repair command or background service.
 
 The Docker regression constructs damaged trees independently with `mktree`.
 Twelve corruption modes are checked against sixteen query/mutation entry points,
