@@ -9,8 +9,11 @@
 //! refusals the Bash reference prints, in its order. Liveness, coverage and
 //! family admissibility are decided by the predicates module. The caller
 //! supplies the clock, each claim's expiry and acquisition identifier, and the
-//! store's blob hash, so planning is deterministic. The planner names no
-//! backend item; a crate test enforces it.
+//! store's blob hash, so planning is deterministic. The planner names only
+//! items of the decode, plan and predicates modules, `std::collections`,
+//! `std::fmt`, `std::slice::from_ref` and `std::error::Error`; Rust cannot
+//! forbid one module from naming another's public items, so an allow-list test
+//! in `tests/claim.rs` enforces it.
 //!
 //! A request's paths are planned once each, in byte order, as `sort -u` under
 //! `LC_ALL=C` orders them. One order differs from Bash: a claim whose path

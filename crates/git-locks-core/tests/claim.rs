@@ -729,26 +729,150 @@ fn every_granted_plan_preserves_the_invariants_of_its_random_root() {
 
 // ---------------------------------------------------------------- purity
 
-/// The planner module names nothing that runs Git, touches files or ends the
-/// process: no backend module, type or process API.
-#[test]
-fn the_planner_module_does_not_depend_on_the_backend() {
-    let text = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/claim.rs"))
-        .expect("read claim.rs");
-    for name in [
-        "crate::git",
-        "crate::publish",
-        "crate::read",
-        "Backend",
-        "GitCli",
-        "Store",
-        "Runner",
-        "std::process",
-        "std::fs",
-        "std::env",
-        "Command",
-    ] {
-        assert!(!text.contains(name), "claim.rs names {name}");
+/// `text` without `//` comments, doc comments included.
+fn without_comments(text: &str) -> String {
+    text.lines()
+        .map(|line| line.split_once("//").map_or(line, |(code, _)| code))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The leaf paths of one use tree: `a::{b, c::{d, e}}` is `a::b`, `a::c::d`
+/// and `a::c::e`.
+fn use_leaves(tree: &str) -> Vec<String> {
+    let tree: String = tree.chars().filter(|c| !c.is_whitespace()).collect();
+    let Some(open) = tree.find('{') else {
+        return vec![tree];
+    };
+    let prefix = &tree[..open];
+    let inner = tree[open + 1..].strip_suffix('}').expect("a closed group");
+    let mut parts = Vec::new();
+    let (mut depth, mut start) = (0, 0);
+    for (at, c) in inner.char_indices() {
+        match c {
+            '{' => depth += 1,
+            '}' => depth -= 1,
+            ',' if depth == 0 => {
+                parts.push(&inner[start..at]);
+                start = at + 1;
+            }
+            _ => {}
+        }
     }
-    assert!(text.contains("clippy::exit,") && text.contains("clippy::print_stderr,"));
+    parts.push(&inner[start..]);
+    parts
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .flat_map(|part| use_leaves(&format!("{prefix}{part}")))
+        .collect()
+}
+
+#[test]
+fn use_trees_flatten_to_their_leaf_paths() {
+    assert_eq!(use_leaves("std::fmt"), ["std::fmt"]);
+    assert_eq!(
+        use_leaves("crate::{git::{Runner, Bounded}, Plan,\n    decode::lock_record}"),
+        [
+            "crate::git::Runner",
+            "crate::git::Bounded",
+            "crate::Plan",
+            "crate::decode::lock_record"
+        ]
+    );
+}
+
+/// The names `src/lib.rs` re-exports from the pure modules the planner may
+/// use: decoding, the plan and the predicates.
+fn pure_items() -> Vec<String> {
+    let lib = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/lib.rs"))
+        .expect("read lib.rs");
+    let lib = without_comments(&lib);
+    let mut items = Vec::new();
+    for statement in lib.split(';') {
+        let Some(tree) = statement.trim().strip_prefix("pub use ") else {
+            continue;
+        };
+        for leaf in use_leaves(tree) {
+            for module in ["decode::", "plan::", "predicates::"] {
+                if let Some(item) = leaf.strip_prefix(module) {
+                    items.push(format!("crate::{item}"));
+                }
+            }
+        }
+    }
+    assert!(
+        items.len() > 20,
+        "lib.rs re-exports the pure modules: {items:?}"
+    );
+    items
+}
+
+/// Rust cannot stop one module of a crate from naming another's public items,
+/// so the planner's dependencies are checked against an allow-list: every
+/// `use` names an item of the decode, plan or predicates modules,
+/// `std::collections` or `std::fmt`; every other path outside a `use` is one
+/// of two standard library items; and nothing names `super`, `self::` or an
+/// external crate. Nothing that runs Git, touches files or ends the process
+/// can be named.
+#[test]
+fn the_planner_module_names_only_pure_items() {
+    let source = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/claim.rs"))
+        .expect("read claim.rs");
+    let code = without_comments(&source);
+    let allowed = pure_items();
+    let mut body = String::new();
+    let mut uses = 0;
+    for statement in code.split_inclusive(';') {
+        // A statement runs from the previous `;`, so attributes and items
+        // without one may come before a `use` that starts its own line.
+        let start = if statement.starts_with("use ") {
+            Some(0)
+        } else {
+            statement.find("\nuse ").map(|at| at + 1)
+        };
+        let Some(start) = start else {
+            body.push_str(statement);
+            continue;
+        };
+        body.push_str(&statement[..start]);
+        let tree = &statement[start + "use ".len()..];
+        uses += 1;
+        for leaf in use_leaves(tree.trim_end_matches(';')) {
+            let pure = allowed.contains(&leaf)
+                || ["crate::decode::", "crate::plan::", "crate::predicates::"]
+                    .iter()
+                    .any(|module| leaf.starts_with(module))
+                || leaf.starts_with("std::collections::")
+                || leaf == "std::fmt";
+            assert!(pure, "claim.rs uses {leaf}, outside the pure modules");
+        }
+    }
+    assert!(uses >= 3, "the use statements were found: {uses}");
+    for forbidden in [
+        "extern crate",
+        "super::",
+        "self::",
+        "crate::",
+        "::std",
+        "core::",
+        "alloc::",
+    ] {
+        assert!(
+            !body.contains(forbidden),
+            "claim.rs names {forbidden} outside a use"
+        );
+    }
+    let mut rest = body.as_str();
+    while let Some(at) = rest.find("std::") {
+        let path: String = rest[at..]
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == ':')
+            .collect();
+        assert!(
+            ["std::slice::from_ref", "std::error::Error"].contains(&path.as_str()),
+            "claim.rs names {path}"
+        );
+        rest = &rest[at + path.len()..];
+    }
+    assert!(source.contains("clippy::exit,") && source.contains("clippy::print_stderr,"));
 }
