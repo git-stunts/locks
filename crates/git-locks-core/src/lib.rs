@@ -3,14 +3,16 @@
 //! This crate reads the entries and blob bytes of one `refs/locks/state` root
 //! through Git CLI plumbing run under the store's isolation policy, decodes
 //! them into typed records that keep their stored bytes, and models a
-//! transition plan against that root. It does not check relations between
-//! records, write objects, select a store, or publish a root. Nothing in
-//! `bin/git-locks` calls it.
+//! transition plan against that root. Its predicates module defines each
+//! reservation invariant once and checks the relations between a root's
+//! records in a mutation mode and a diagnosis mode. It does not write objects,
+//! select a store, or publish a root. Nothing in `bin/git-locks` calls it.
 
 mod batch;
 mod decode;
 mod git;
 mod plan;
+mod predicates;
 mod read;
 
 pub use decode::{
@@ -19,6 +21,11 @@ pub use decode::{
     StateEntry, WEIGHTED_SLOT_SCHEMA, decode,
 };
 pub use plan::{After, Plan, PlanConflict, Transition};
+pub use predicates::{
+    FamilyFault, Violation, ancestors, covers, diagnose_relations, family_admissible, has_children,
+    has_room, holders_agree, is_live, live_slot_count, on_parent_cycle, validate_relations,
+    within_capacity,
+};
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -76,6 +83,9 @@ pub enum ReadError {
     /// unsupported schema, or a malformed record ([`RecordError::problem`]'s
     /// [`RecordProblem::class`] tells them apart).
     Record(RecordError),
+    /// The records are each valid but break a relationship between them:
+    /// [`validate_relations`] refuses the root.
+    Relation(Violation),
 }
 
 impl ReadError {
@@ -93,6 +103,7 @@ impl fmt::Display for ReadError {
             Self::UnsupportedFormat(detail) => ("unsupported format", detail),
             Self::Corrupt(detail) => ("corrupt or missing object", detail),
             Self::Operational(detail) => ("operational failure", detail),
+            Self::Relation(violation) => return write!(f, "inconsistent state: {violation}"),
             Self::Record(error) => {
                 let kind = match error.problem.class() {
                     RecordClass::UnsupportedFormat => "unsupported format",

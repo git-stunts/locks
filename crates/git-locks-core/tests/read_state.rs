@@ -1,6 +1,8 @@
 //! Reads real stores in both hash formats. Damaged-store cases mirror
 //! `test/root-refs.py` and `test/state-coherence.py`; hostile environments and
-//! hooks mirror `test/store-environment.py` and `test/store-hooks.py`.
+//! hooks mirror `test/store-environment.py` and `test/store-hooks.py`. The
+//! decoder's rejection table and the relationship table run through the Bash
+//! reference here.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -11,12 +13,17 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use git_locks_core::{Entry, ReadError, Record, STATE_REF, Snapshot, Store, decode};
+use git_locks_core::{
+    Entry, ReadError, Record, STATE_REF, Snapshot, Store, Violation, decode, diagnose_relations,
+    validate_relations,
+};
 
 mod support {
     pub mod rejections;
+    pub mod relations;
 }
 use support::rejections::REJECTIONS;
+use support::relations::{RELATIONS, expand};
 
 const FORMATS: [&str; 2] = ["sha1", "sha256"];
 
@@ -431,6 +438,148 @@ fn bash_and_the_decoder_refuse_every_rejection_with_the_same_detail() {
                 other => panic!("{format} {entry} {shown}: {other:?}"),
             }
         }
+    }
+}
+
+/// The store's blob object ID for `path`'s bytes: its `paths/` entry name, as
+/// `path_ref` computes it with `git hash-object --stdin`.
+fn path_hash(fixture: &Fixture) -> impl Fn(&str) -> String {
+    |path: &str| fixture.git_input(&["hash-object", "--stdin"], path.as_bytes())
+}
+
+/// The codes of the Bash `doctor` findings on the fixture's store, sorted.
+fn doctor_codes(fixture: &Fixture) -> Vec<String> {
+    let output = fixture.locks_output(&["doctor"]);
+    let stdout = String::from_utf8(output.stdout).expect("UTF-8 doctor output");
+    let mut codes: Vec<String> = stdout
+        .lines()
+        .filter_map(|line| line.split_once(r#""event":"finding","check":""#))
+        .filter_map(|(_, rest)| rest.split_once('"'))
+        .map(|(code, _)| code.to_owned())
+        .collect();
+    codes.sort_unstable();
+    assert!(
+        stdout
+            .lines()
+            .any(|line| line.contains(r#""event":"doctor""#)),
+        "doctor ended without its verdict: {stdout} {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    codes
+}
+
+/// Point the root at a tree of `(entry, blob)` rows, building subtrees.
+fn tree_of(fixture: &Fixture, rows: &[(Vec<u8>, String)]) -> String {
+    let mut leaves: Vec<(&str, &str, String, Vec<u8>)> = Vec::new();
+    let mut directories: BTreeMap<Vec<u8>, Vec<(Vec<u8>, String)>> = BTreeMap::new();
+    for (name, oid) in rows {
+        match name.iter().position(|byte| *byte == b'/') {
+            None => leaves.push(("100644", "blob", oid.clone(), name.clone())),
+            Some(slash) => directories
+                .entry(name[..slash].to_vec())
+                .or_default()
+                .push((name[slash + 1..].to_vec(), oid.clone())),
+        }
+    }
+    for (directory, inner) in directories {
+        leaves.push(("040000", "tree", tree_of(fixture, &inner), directory));
+    }
+    let rows: Vec<(&str, &str, &str, &[u8])> = leaves
+        .iter()
+        .map(|(mode, kind, oid, name)| (*mode, *kind, oid.as_str(), name.as_slice()))
+        .collect();
+    fixture.tree(&rows, false)
+}
+
+/// Each relationship fixture, stored in a real store in each format: the Bash
+/// reference's `validate_relations` (through `list`) refuses it with the
+/// table's detail or accepts it, its `doctor` reports the table's codes, and
+/// the Rust mutation and diagnosis modes reach the same verdicts. Bash refuses
+/// a root exactly when its `doctor` reports a finding other than `parent-expired`.
+#[test]
+fn bash_and_both_rust_modes_agree_on_every_relationship_fixture() {
+    for format in FORMATS {
+        for relation in RELATIONS {
+            let label = format!("{format} {}", relation.label);
+            let fixture = Fixture::new(format);
+            let hash = path_hash(&fixture);
+            let rows: Vec<(Vec<u8>, String)> = relation
+                .rows
+                .iter()
+                .map(|(name, record)| {
+                    (
+                        expand(name, &hash).into_bytes(),
+                        fixture.blob(record.as_bytes()),
+                    )
+                })
+                .collect();
+            let root = tree_of(&fixture, &rows);
+            fixture.update_ref(STATE_REF, &root);
+
+            let output = fixture.locks_output(&["list"]);
+            let bash = relation.bash.map(|detail| expand(detail, &hash));
+            match &bash {
+                None => assert_eq!(
+                    output.status.code(),
+                    Some(0),
+                    "{label}: the Bash reference refused: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                ),
+                Some(detail) => assert_eq!(
+                    (
+                        output.status.code(),
+                        String::from_utf8_lossy(&output.stderr).trim_end()
+                    ),
+                    (
+                        Some(2),
+                        format!(r#"{{"event":"error","reason":"store-read","detail":"{detail}"}}"#)
+                            .as_str()
+                    ),
+                    "{label}: the Bash reference"
+                ),
+            }
+            let doctor = doctor_codes(&fixture);
+            assert_eq!(doctor, relation.codes, "{label}: the Bash doctor");
+            assert_eq!(
+                bash.is_some(),
+                doctor.iter().any(|code| code != "parent-expired"),
+                "{label}: the Bash writers and doctor disagree"
+            );
+
+            let state = decode(&fixture.read().expect("read")).expect("decode");
+            assert_eq!(
+                validate_relations(&state, 1_000_000, &hash).map_err(|error| match error {
+                    ReadError::Relation(violation) => violation.to_string(),
+                    other => panic!("{label}: not a relation error: {other:?}"),
+                }),
+                bash.map_or(Ok(()), Err),
+                "{label}: the Rust mutation mode"
+            );
+            let mut codes: Vec<&str> = diagnose_relations(&state, 1_000_000, &hash)
+                .iter()
+                .map(Violation::code)
+                .collect();
+            codes.sort_unstable();
+            assert_eq!(codes, relation.codes, "{label}: the Rust diagnosis mode");
+        }
+    }
+}
+
+/// The healthy store the Bash reference writes, with a family and two
+/// semaphores, passes both modes.
+#[test]
+fn golden_store_written_by_bash_passes_both_relationship_modes() {
+    for format in FORMATS {
+        let fixture = golden(format);
+        let state = decode(&fixture.read().expect("read")).expect("decode");
+        let hash = path_hash(&fixture);
+        assert_eq!(
+            validate_relations(&state, 1_000_000, &hash),
+            Ok(()),
+            "{format}"
+        );
+        assert_eq!(diagnose_relations(&state, 1_000_000, &hash), [], "{format}");
+        assert!(doctor_codes(&fixture).is_empty(), "{format}");
     }
 }
 

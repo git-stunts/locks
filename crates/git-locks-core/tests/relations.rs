@@ -1,0 +1,604 @@
+//! The predicates and the two relationship modes on states built in memory, in
+//! both hash formats. `tests/read_state.rs` pairs the same table with the Bash
+//! reference; the source checks at the end keep the predicates single-sourced.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::Path;
+
+use git_locks_core::{
+    FamilyFault, LockRecord, ReadError, Record, State, Violation, ancestors, covers, decode,
+    diagnose_relations, family_admissible, has_children, has_room, is_live, live_slot_count,
+    on_parent_cycle, validate_relations, within_capacity,
+};
+
+mod support {
+    pub mod objects;
+    pub mod random;
+    pub mod relations;
+}
+use support::objects::{FORMATS, blob_oid, snapshot};
+use support::random::Bytes;
+use support::relations::{RELATIONS, expand};
+
+/// The clock of every fixture: the Bash fixtures' `GIT_LOCKS_NOW`.
+const NOW: u64 = 1_000_000;
+
+/// A decoded state of `(entry, record)` rows whose `<h:PATH>` names are expanded.
+fn state(format: &str, rows: &[(String, Vec<u8>)]) -> State {
+    let rows: Vec<(&str, &[u8])> = rows
+        .iter()
+        .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
+        .collect();
+    decode(&snapshot(format, &rows)).unwrap_or_else(|error| panic!("{format}: {error}"))
+}
+
+fn rows_of(format: &str, rows: &[(&str, &str)]) -> Vec<(String, Vec<u8>)> {
+    let hash = |path: &str| blob_oid(format, path.as_bytes());
+    rows.iter()
+        .map(|(name, record)| (expand(name, &hash), record.as_bytes().to_vec()))
+        .collect()
+}
+
+fn codes(violations: &[Violation]) -> Vec<&'static str> {
+    let mut codes: Vec<&'static str> = violations.iter().map(Violation::code).collect();
+    codes.sort_unstable();
+    codes
+}
+
+/// The two modes on one state, with the shared-evaluation invariant checked:
+/// the mutation verdict is the first diagnosis finding that is not
+/// diagnosis-only, and nothing else.
+fn both_modes(format: &str, state: &State) -> (Result<(), ReadError>, Vec<Violation>) {
+    let hash = |path: &str| blob_oid(format, path.as_bytes());
+    let mutation = validate_relations(state, NOW, hash);
+    let diagnosis = diagnose_relations(state, NOW, hash);
+    let first = diagnosis
+        .iter()
+        .find(|violation| !violation.diagnosis_only())
+        .cloned();
+    match (&mutation, first) {
+        (Ok(()), None) => {}
+        (Err(ReadError::Relation(refused)), Some(first)) => assert_eq!(*refused, first),
+        (mutation, first) => panic!(
+            "{format}: the modes disagree: mutation {mutation:?}, diagnosis {diagnosis:?} (first {first:?})"
+        ),
+    }
+    (mutation, diagnosis)
+}
+
+// ---------------------------------------------------------------- predicates
+
+#[test]
+fn liveness_is_one_comparison_where_equality_is_expired() {
+    assert!(!is_live(NOW - 1, NOW), "expires = now - 1 is expired");
+    assert!(!is_live(NOW, NOW), "expires = now is expired");
+    assert!(is_live(NOW + 1, NOW), "expires = now + 1 is live");
+    assert!(!is_live(0, 0));
+    assert!(is_live(u64::MAX, u64::MAX - 1));
+}
+
+#[test]
+fn ancestors_are_the_directory_keys_above_a_path_shortest_first() {
+    let all = |path| ancestors(path).collect::<Vec<_>>();
+    assert_eq!(all("a/b/c.md"), ["a/", "a/b/"]);
+    assert_eq!(all("a/b/"), ["a/"], "a prefix of a prefix");
+    assert!(all("a/").is_empty());
+    assert!(all("c.md").is_empty());
+    assert!(all("").is_empty());
+}
+
+#[test]
+fn a_key_covers_itself_and_what_lies_under_a_directory_key() {
+    assert!(covers("src/", "src/"), "a prefix equal to a path");
+    assert!(covers("src/", "src/x/"), "a prefix of a prefix");
+    assert!(covers("src/", "src/x/y.md"));
+    assert!(covers("a.md", "a.md"));
+    assert!(!covers("src", "src/x.md"), "a file key covers only itself");
+    assert!(!covers("src/x/", "src/"));
+    assert!(!covers("src/", "srcs/x.md"));
+    assert!(!covers("Src/", "src/x.md"), "keys compare byte for byte");
+}
+
+fn lock(job: &str, holder: &str, expires: u64, parent: Option<&str>) -> LockRecord {
+    let parent = parent.map_or_else(String::new, |parent| format!("parent: {parent}\n"));
+    let text = format!(
+        "schema: git-locks/1\njob: {job}\nholder: {holder}\nclaimed: 1\nexpires: {expires}\nacquisition: a\n{parent}paths:\n{job}.md"
+    );
+    let decoded = decode(&snapshot(
+        "sha1",
+        &[(&format!("jobs/{job}"), text.as_bytes())],
+    ))
+    .expect("a valid lock");
+    match &decoded.entries[0].record {
+        Record::Lock(lock) => lock.clone(),
+        other => panic!("not a lock: {other:?}"),
+    }
+}
+
+#[test]
+fn family_admissibility_needs_a_present_live_parent_with_the_same_holder() {
+    let parent = lock("p", "h", NOW + 1, None);
+    assert_eq!(family_admissible("h", Some(&parent), NOW), Ok(()));
+    assert_eq!(family_admissible("h", None, NOW), Err(FamilyFault::Missing));
+    assert_eq!(
+        family_admissible("h", Some(&lock("p", "h", NOW, None)), NOW),
+        Err(FamilyFault::Expired)
+    );
+    assert_eq!(
+        family_admissible("H", Some(&parent), NOW),
+        Err(FamilyFault::Holder),
+        "holders compare byte for byte"
+    );
+}
+
+#[test]
+fn parent_chains_with_a_cycle_are_found_within_the_bound() {
+    let parents = BTreeMap::from([("a", "b"), ("b", "c"), ("c", "a"), ("d", "a"), ("e", "z")]);
+    let parent_of = |job: &str| parents.get(job).copied();
+    for job in ["a", "b", "c"] {
+        assert!(on_parent_cycle(job, parent_of, parents.len()), "{job}");
+    }
+    assert!(
+        !on_parent_cycle("d", parent_of, parents.len()),
+        "d leads into a cycle but is not on it"
+    );
+    assert!(
+        !on_parent_cycle("e", parent_of, parents.len()),
+        "a missing parent ends the chain"
+    );
+    assert!(
+        on_parent_cycle("s", |_| Some("s"), 0),
+        "a job that is its own parent"
+    );
+}
+
+#[test]
+fn a_parent_with_children_is_found() {
+    let locks = [
+        lock("p", "h", NOW + 1, None),
+        lock("c", "h", NOW + 1, Some("p")),
+    ];
+    assert!(has_children("p", &locks));
+    assert!(!has_children("c", &locks));
+}
+
+#[test]
+fn semaphore_room_counts_live_weighted_slots_against_capacity() {
+    assert!(within_capacity(2, 2), "capacity exactly filled");
+    assert!(!within_capacity(3, 2));
+    assert!(has_room(1, 1, 2));
+    assert!(!has_room(1, 2, 2));
+    assert!(
+        !has_room(u64::MAX, 1, u64::MAX),
+        "an overflowing request has no room"
+    );
+    let state = state(
+        "sha256",
+        &rows_of(
+            "sha256",
+            &[
+                (
+                    "sem/s/slots/w",
+                    "schema: git-locks-slot/2\nsemaphore: s\njob: w\nholder: h\nclaimed: 1\nexpires: 1000001\nacquisition: a\ncount: 3",
+                ),
+                (
+                    "sem/s/slots/x",
+                    "schema: git-locks-slot/1\nsemaphore: s\njob: x\nholder: h\nclaimed: 1\nexpires: 1000000\nacquisition: a",
+                ),
+                (
+                    "sem/s/slots/y",
+                    "schema: git-locks-slot/1\nsemaphore: s\njob: y\nholder: h\nclaimed: 1\nexpires: 2000000\nacquisition: a",
+                ),
+            ],
+        ),
+    );
+    let slots = state
+        .entries
+        .iter()
+        .filter_map(|entry| match &entry.record {
+            Record::Slot(slot) => Some(slot),
+            _ => None,
+        });
+    assert_eq!(
+        live_slot_count(slots, NOW),
+        Some(4),
+        "3 + 1; the slot expiring now is not live"
+    );
+}
+
+// ---------------------------------------------------------------- the table in both modes
+
+#[test]
+fn both_modes_reach_the_table_verdicts_in_both_formats() {
+    for format in FORMATS {
+        let hash = |path: &str| blob_oid(format, path.as_bytes());
+        for relation in RELATIONS {
+            let label = format!("{format} {}", relation.label);
+            let state = state(format, &rows_of(format, relation.rows));
+            let (mutation, diagnosis) = both_modes(format, &state);
+            match (relation.bash, &mutation) {
+                (None, Ok(())) => {}
+                (Some(bash), Err(error)) => {
+                    assert_eq!(error.reason(), "store-read", "{label}");
+                    let Some(ReadError::Relation(violation)) = mutation.as_ref().err() else {
+                        panic!("{label}: not a relation error: {error:?}");
+                    };
+                    assert_eq!(violation.to_string(), expand(bash, &hash), "{label}");
+                    assert_eq!(
+                        error.to_string(),
+                        format!("inconsistent state: {}", expand(bash, &hash)),
+                        "{label}"
+                    );
+                }
+                (bash, mutation) => panic!("{label}: expected {bash:?}, got {mutation:?}"),
+            }
+            assert_eq!(codes(&diagnosis), relation.codes, "{label}");
+        }
+    }
+}
+
+#[test]
+fn every_bash_refusal_and_doctor_code_has_a_fixture() {
+    let refusals = [
+        "missing parent",
+        "holder differs from parent",
+        "cycle through parent",
+        "missing or inconsistent path index",
+        "orphan or stray path index",
+        "overlaps",
+        "missing capacity metadata",
+        "missing generation",
+        "live slots exceed capacity",
+    ];
+    for refusal in refusals {
+        assert!(
+            RELATIONS
+                .iter()
+                .any(|relation| relation.bash.is_some_and(|bash| bash.contains(refusal))),
+            "no fixture for {refusal}"
+        );
+    }
+    let mut seen: Vec<&str> = RELATIONS
+        .iter()
+        .flat_map(|relation| relation.codes.iter().copied())
+        .collect();
+    seen.sort_unstable();
+    seen.dedup();
+    assert_eq!(
+        seen,
+        [
+            "family-cycle",
+            "parent-expired",
+            "parent-holder",
+            "parent-missing",
+            "path-overlap",
+            "path-ref-elsewhere",
+            "path-ref-missing",
+            "path-ref-orphan",
+            "path-ref-stray",
+            "sem-capacity",
+            "sem-gen",
+            "sem-meta",
+        ]
+    );
+}
+
+/// `parent-expired` is the one relationship finding that diagnosis reports and
+/// mutation accepts: sweep removes the family.
+#[test]
+fn a_child_of_an_expired_parent_is_the_one_diagnosis_only_finding() {
+    let relation = RELATIONS
+        .iter()
+        .find(|relation| relation.codes == ["parent-expired"])
+        .expect("the parent-expired fixture");
+    assert_eq!(relation.bash, None);
+    for format in FORMATS {
+        let (mutation, diagnosis) =
+            both_modes(format, &state(format, &rows_of(format, relation.rows)));
+        assert_eq!(mutation, Ok(()), "{format}");
+        assert_eq!(
+            diagnosis,
+            [Violation::ParentExpired {
+                job: "c".into(),
+                parent: "p".into(),
+                expires: NOW,
+            }],
+            "{format}"
+        );
+    }
+    for relation in RELATIONS.iter().filter(|relation| relation.bash.is_none()) {
+        assert!(
+            relation.codes.iter().all(|code| *code == "parent-expired"),
+            "{}: an accepted root has only diagnosis-only findings",
+            relation.label
+        );
+    }
+}
+
+#[test]
+fn three_independent_violations_are_all_diagnosed_and_the_first_refuses() {
+    let relation = RELATIONS
+        .iter()
+        .find(|relation| relation.codes.len() == 3)
+        .expect("the three-violation fixture");
+    for format in FORMATS {
+        let (mutation, diagnosis) =
+            both_modes(format, &state(format, &rows_of(format, relation.rows)));
+        assert_eq!(diagnosis.len(), 3, "{format}: {diagnosis:?}");
+        assert_eq!(
+            mutation,
+            Err(ReadError::Relation(diagnosis[0].clone())),
+            "{format}"
+        );
+        assert_eq!(
+            diagnosis[0],
+            Violation::ParentMissing {
+                job: "c".into(),
+                parent: "p".into()
+            },
+            "{format}"
+        );
+    }
+}
+
+#[test]
+fn every_job_on_a_cycle_is_diagnosed_and_the_first_refuses() {
+    let rows = [
+        (
+            "jobs/a",
+            "schema: git-locks/1\njob: a\nholder: h\nclaimed: 1\nexpires: 2000000\nacquisition: a\nparent: b\npaths:\na.md",
+        ),
+        (
+            "paths/<h:a.md>",
+            "schema: git-locks/1\njob: a\nholder: h\nclaimed: 1\nexpires: 2000000\nacquisition: a\nparent: b\npaths:\na.md",
+        ),
+        (
+            "jobs/b",
+            "schema: git-locks/1\njob: b\nholder: h\nclaimed: 1\nexpires: 2000000\nacquisition: a\nparent: a\npaths:\nb.md",
+        ),
+        (
+            "paths/<h:b.md>",
+            "schema: git-locks/1\njob: b\nholder: h\nclaimed: 1\nexpires: 2000000\nacquisition: a\nparent: a\npaths:\nb.md",
+        ),
+    ];
+    let (mutation, diagnosis) = both_modes("sha1", &state("sha1", &rows_of("sha1", &rows)));
+    assert_eq!(codes(&diagnosis), ["family-cycle", "family-cycle"]);
+    assert_eq!(
+        mutation.map_err(|error| error.to_string()),
+        Err("inconsistent state: job a: cycle through parent a".to_owned())
+    );
+}
+
+#[test]
+fn a_store_without_a_root_has_no_violations() {
+    let (mutation, diagnosis) = both_modes("sha1", &State::default());
+    assert_eq!(mutation, Ok(()));
+    assert!(diagnosis.is_empty());
+}
+
+// ---------------------------------------------------------------- property
+
+/// Random roots built from a small vocabulary, so that families, shared
+/// paths, prefixes, damaged path indexes and semaphores collide often.
+fn random_rows(random: &mut Bytes, format: &str) -> Vec<(String, Vec<u8>)> {
+    const JOBS: [&str; 5] = ["a", "b", "c", "A", "d"];
+    const PATHS: [&str; 6] = ["src/", "src/x.md", "src/x/", "docs/a.md", "a", "a/"];
+    const EXPIRES: [u64; 4] = [NOW - 1, NOW, NOW + 1, 2_000_000];
+    let hash = |path: &str| blob_oid(format, path.as_bytes());
+    // Half the roots are tidy: no shared path, an intact path index and a
+    // complete semaphore, so families, overlaps and capacity decide them.
+    let tidy = random.below(2) == 0;
+    let mut used: Vec<&str> = Vec::new();
+    let mut rows: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    let mut records = Vec::new();
+    for job in JOBS {
+        if random.below(4) == 0 {
+            continue;
+        }
+        let holder = ["h", "H"][random.below(2)];
+        let expires = EXPIRES[random.below(EXPIRES.len())];
+        let parent = if random.below(3) == 0 {
+            format!("parent: {}\n", JOBS[random.below(JOBS.len())])
+        } else {
+            String::new()
+        };
+        let mut paths: Vec<&str> = (0..=random.below(2))
+            .map(|_| PATHS[random.below(PATHS.len())])
+            .collect();
+        paths.dedup();
+        if tidy {
+            paths.retain(|path| !used.contains(path));
+            if paths.is_empty() {
+                continue;
+            }
+            used.extend(&paths);
+        }
+        let text = format!(
+            "schema: git-locks/1\njob: {job}\nholder: {holder}\nclaimed: 1\nexpires: {expires}\nacquisition: a\n{parent}paths:\n{}",
+            paths.join("\n")
+        );
+        rows.insert(format!("jobs/{job}"), text.clone().into_bytes());
+        records.push((paths, text));
+    }
+    for (paths, text) in &records {
+        for path in paths {
+            match if tidy { 2 } else { random.below(8) } {
+                0 => {}
+                1 => {
+                    let (_, other) = &records[random.below(records.len())];
+                    rows.insert(format!("paths/{}", hash(path)), other.clone().into_bytes());
+                }
+                _ => {
+                    rows.insert(format!("paths/{}", hash(path)), text.clone().into_bytes());
+                }
+            }
+        }
+    }
+    if !tidy && random.below(6) == 0 {
+        rows.insert(
+            format!("paths/{}", hash("ghost.md")),
+            b"schema: git-locks/1\njob: ghost\nholder: h\nclaimed: 1\nexpires: 2000000\nacquisition: a\npaths:\nghost.md".to_vec(),
+        );
+    }
+    if random.below(2) == 0 {
+        if tidy || random.below(5) != 0 {
+            let capacity = 1 + random.below(3);
+            rows.insert(
+                "sem/s/meta".into(),
+                format!("schema: git-locks-sem/1\nsemaphore: s\ncapacity: {capacity}\ncreated: 1")
+                    .into_bytes(),
+            );
+        }
+        if tidy || random.below(5) != 0 {
+            rows.insert("sem/s/gen".into(), b"generation 1 1 1".to_vec());
+        }
+        for job in JOBS.iter().take(random.below(4)) {
+            let expires = EXPIRES[random.below(EXPIRES.len())];
+            let (schema, count) = if random.below(3) == 0 {
+                (
+                    "git-locks-slot/2",
+                    format!("\ncount: {}", 2 + random.below(2)),
+                )
+            } else {
+                ("git-locks-slot/1", String::new())
+            };
+            rows.insert(
+                format!("sem/s/slots/{job}"),
+                format!("schema: {schema}\nsemaphore: s\njob: {job}\nholder: h\nclaimed: 1\nexpires: {expires}\nacquisition: a{count}").into_bytes(),
+            );
+        }
+    }
+    rows.into_iter().collect()
+}
+
+#[test]
+fn mutation_refuses_exactly_when_diagnosis_finds_more_than_parent_expired() {
+    let mut random = Bytes(0x2545_F491_4F6C_DD1D);
+    let mut refused = 0;
+    let mut accepted = 0;
+    let mut expired_only = 0;
+    for round in 0..3_000 {
+        let format = FORMATS[round % 2];
+        let state = state(format, &random_rows(&mut random, format));
+        let (mutation, diagnosis) = both_modes(format, &state);
+        let blocking = diagnosis
+            .iter()
+            .any(|violation| !violation.diagnosis_only());
+        assert_eq!(mutation.is_err(), blocking, "round {round}: {diagnosis:?}");
+        if blocking {
+            refused += 1;
+        } else {
+            accepted += 1;
+            if !diagnosis.is_empty() {
+                expired_only += 1;
+            }
+        }
+    }
+    assert!(
+        refused > 100 && accepted > 100 && expired_only > 10,
+        "the generator must reach every verdict: {refused} refused, {accepted} accepted, {expired_only} with only parent-expired"
+    );
+}
+
+// ---------------------------------------------------------------- single sourcing
+
+/// The comparison operators and ordering methods an `expires` comparison uses.
+const COMPARISONS: [&str; 10] = [
+    " > ",
+    " < ",
+    ">=",
+    "<=",
+    ".cmp(",
+    "partial_cmp",
+    ".max(",
+    ".min(",
+    ".clamp(",
+    "checked_sub",
+];
+
+/// The statements of Rust source `text`, with line comments removed and
+/// whitespace collapsed, that mention `expires` beside a comparison.
+fn expires_comparisons(text: &str) -> Vec<String> {
+    let code: String = text
+        .lines()
+        .map(|line| line.split_once("//").map_or(line, |(code, _)| code))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let code = code.split_whitespace().collect::<Vec<_>>().join(" ");
+    code.split([';', '{', '}'])
+        .filter(|statement| {
+            statement.contains("expires")
+                && COMPARISONS
+                    .iter()
+                    .any(|comparison| statement.contains(comparison))
+        })
+        .map(str::trim)
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn the_expiry_detector_finds_comparisons_spread_over_lines() {
+    assert_eq!(
+        expires_comparisons("if lock.expires()\n    > now {\n}"),
+        ["if lock.expires() > now"]
+    );
+    assert_eq!(
+        expires_comparisons("let x = rexp <= at && expires;").len(),
+        1
+    );
+    assert_eq!(expires_comparisons("a.expires().cmp(&now);").len(), 1);
+    assert!(
+        expires_comparisons("pub const fn expires(&self) -> u64 {").is_empty(),
+        "a signature is not a comparison"
+    );
+    assert!(expires_comparisons("// expires > now\n").is_empty());
+}
+
+#[test]
+fn no_module_but_predicates_compares_an_expiry() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut checked = 0;
+    for entry in fs::read_dir(&source).expect("read src") {
+        let path = entry.expect("a src entry").path();
+        let text = fs::read_to_string(&path).expect("read a source file");
+        let found = expires_comparisons(&text);
+        if path.file_name().is_some_and(|name| name == "predicates.rs") {
+            assert_eq!(found, ["expires > now"], "the one definition of liveness");
+        } else {
+            assert!(
+                found.is_empty(),
+                "{} compares an expiry outside the predicates module: {found:?}",
+                path.display()
+            );
+        }
+        checked += 1;
+    }
+    assert!(checked >= 6, "src has the crate's modules: {checked}");
+}
+
+#[test]
+fn the_predicates_module_denies_printing_exit_and_panics() {
+    let text = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/predicates.rs"))
+        .expect("read predicates.rs");
+    let attribute = text
+        .split_once("#![deny(")
+        .and_then(|(_, rest)| rest.split_once(")]"))
+        .map(|(lints, _)| lints)
+        .expect("a module-level deny attribute");
+    for lint in [
+        "clippy::print_stdout",
+        "clippy::print_stderr",
+        "clippy::dbg_macro",
+        "clippy::exit",
+        "clippy::panic",
+        "clippy::unwrap_used",
+        "clippy::expect_used",
+        "clippy::indexing_slicing",
+        "clippy::string_slice",
+        "clippy::unreachable",
+    ] {
+        assert!(attribute.contains(lint), "predicates.rs must deny {lint}");
+    }
+}
