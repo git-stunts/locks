@@ -3,7 +3,7 @@
 
 Each target is a directory, or a single file, paired with a manifest. A manifest is either a flat JSON object
 mapping paths relative to the target's directory to SHA-1 (40 hex) or SHA-256 (64 hex) digests, or an evidence
-receipt (schema/evidence-receipt.schema.json) whose source files, scripts and artifacts are such maps. A target
+receipt (schema/evidence-receipt.schema.json) whose source archive or files, scripts and artifacts are such maps. A target
 fails when a listed file is missing, is not a regular file or has other bytes, when a directory holds a regular
 file, symbolic link or other entry its manifest does not list (the manifest itself excepted), or when a listed
 path is not a normalized relative path inside the target. Nothing is read from Git: the files on disk, which
@@ -58,7 +58,8 @@ def listed_paths(manifest, document, prefix, failures):
                 where = "/".join(str(part) for part in error.absolute_path) or "(receipt)"
                 failures.append(f"{manifest}: receipt invalid at {where}: {error.message}")
             return None
-        groups = [document["source"].get("files", {}), document["scripts"], document["artifacts"]]
+        source = document["source"]
+        groups = [source.get("archive", {}), source.get("files", {}), document["scripts"], document["artifacts"]]
     elif isinstance(document, dict):
         groups = [document]
     else:
@@ -88,6 +89,8 @@ def verify(root, manifest, target):
         return 0, [f"missing manifest: {manifest}"]
     except (OSError, ValueError) as error:
         return 0, [f"unreadable manifest: {manifest}: {error}"]
+    if not os.path.lexists(target_path):
+        return 0, [f"missing target: {target}"]
     single = not target_path.is_dir() or target_path.is_symlink()
     base, prefix = (target_path.parent, PurePosixPath(target).parent) if single else (target_path, PurePosixPath(target))
     paths = listed_paths(manifest, document, prefix, failures)

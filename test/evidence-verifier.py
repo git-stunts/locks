@@ -219,6 +219,36 @@ with tempfile.TemporaryDirectory(prefix='git-locks-evidence-') as tmp:
     check(rejected(result, 'fixture_seed'), result)
     print('negative: receipt without fixture seed ->', result.stderr.strip())
 
+    # Every source binding is checked: an archive is a retained path whose bytes are hashed, never a bare digest.
+    tree = receipt_tree('receipt-archive')
+    (tree / 'evidence/source/bin/git-locks').unlink()
+    (tree / 'evidence/source/source.tar').write_bytes(b'archive bytes\n')
+    rewrite(tree / 'evidence/receipt.json', lambda r: r.__setitem__(
+        'source', {'revision': 'a' * 40, 'archive': {'source/source.tar': sha256(b'archive bytes\n')}}))
+    result = verify(*pair, root=tree)
+    check(result.returncode == 0, result)
+    (tree / 'evidence/source/source.tar').write_bytes(b'other archive\n')
+    result = verify(*pair, root=tree)
+    check(rejected(result, 'checksum differs: evidence/source/source.tar'), result)
+    (tree / 'evidence/source/source.tar').unlink()
+    result = verify(*pair, root=tree)
+    check(rejected(result, 'missing: evidence/source/source.tar'), result)
+    print('negative: receipt archive not retained ->', result.stderr.strip())
+    for name, change in (('bare-digest', lambda r: r['source'].update({'archive_sha256': 'b' * 64})),
+                         ('no-binding', lambda r: r.__setitem__('source', {'revision': 'a' * 40})),
+                         ('tool-digest', lambda r: r['tools']['git'].update({'sha256': 'c' * 64}))):
+        tree = receipt_tree('receipt-' + name)
+        rewrite(tree / 'evidence/receipt.json', change)
+        result = verify(*pair, root=tree)
+        check(rejected(result, 'receipt invalid'), (name, result))
+
+    # A missing directory target is named as missing.
+    tree = scratch / 'no-target'
+    tree.mkdir()
+    shutil.copyfile(ROOT / TARGETS[BENCHMARK], tree / 'manifest.json')
+    result = verify('--pair', 'manifest.json', 'gone', root=tree)
+    check(rejected(result, 'missing target: gone'), result)
+
     tree = receipt_tree('receipt-unlisted')
     (tree / 'evidence/artifacts/extra.json').write_text('{}\n')
     result = verify(*pair, root=tree)
