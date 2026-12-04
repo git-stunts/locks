@@ -228,9 +228,9 @@ def decimal_wait(base, value, samples, code=1):
         assert json.loads(result.stderr)['reason'] == 'clock'
 
 
-case('08 waits eight decimal seconds', lambda base: decimal_wait(base, '08', ['100', '107', '108']))
-case('010 waits ten decimal seconds', lambda base: decimal_wait(base, '010', ['100', '109', '110']))
-case('long leading-zero wait', lambda base: decimal_wait(base, '0' * 256 + '10', ['100', '109', '110']))
+case('08 waits eight decimal seconds', lambda base: decimal_wait(base, '08', ['100', '107', '108', '108']))
+case('010 waits ten decimal seconds', lambda base: decimal_wait(base, '010', ['100', '109', '110', '110']))
+case('long leading-zero wait', lambda base: decimal_wait(base, '0' * 256 + '10', ['100', '109', '110', '110']))
 case('zero wait', lambda base: decimal_wait(base, '0000', ['100', '100']))
 case('wall clock reversal fails explicitly', lambda base: decimal_wait(base, '10', ['100', '99'], code=2))
 
