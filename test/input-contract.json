@@ -119,6 +119,7 @@
     {"id": "F-with-existing-store-missing", "args": ["with", "--job", "j", "--holder", "h", "--existing-store"], "contract": {"kind": "usage-error", "names": "--existing-store"}},
     {"id": "F-with-existing-store-empty", "args": ["with", "--job", "j", "--holder", "h", "--existing-store", "", "p", "--", "true"], "contract": {"kind": "usage-error", "names": "--existing-store"}},
     {"id": "F-with-existing-store-help-value", "args": ["with", "--job", "j", "--holder", "h", "--existing-store", "--help", "p", "--", "true"], "contract": {"kind": "usage-error", "names": "--existing-store"}},
+    {"id": "F-with-existing-store-delimiter-value", "args": ["with", "--job", "j", "--holder", "h", "--existing-store", "--", "true"], "contract": {"kind": "usage-error", "names": "--existing-store"}},
     {"id": "F-with-existing-store-relative", "args": ["with", "--job", "j", "--holder", "h", "--existing-store", "relative.git", "p", "--", "true"], "contract": {"kind": "usage-error", "names": "--existing-store"}},
     {"id": "F-with-missing-value", "args": ["with", "--job", "j", "--holder", "h", "--sem"], "contract": {"kind": "usage-error", "names": "--sem"}, "bash": {"differences": ["D1"], "kind": "usage-object"}},
     {"id": "F-with-unknown-option", "args": ["with", "--job", "j", "--holder", "h", "--bogus", "p", "--", "true"], "contract": {"kind": "usage-error", "names": "--bogus"}, "bash": {"differences": ["D1"], "kind": "usage-object"}},

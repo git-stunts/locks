@@ -54,7 +54,7 @@ cmd_with() {
   W_PARENT=''
   W_NOTE=''
   W_PATHS=()
-  local wait=0 command=() seen_dashdash=0 a W_SEM_NAMES=() existing_store=''
+  local wait=0 command=() seen_dashdash=0 a W_SEM_NAMES=() existing_store='' use_existing=0
   local -A W_SEM_COUNTS=()
   while (($# > 0)); do
     a="$1"
@@ -80,8 +80,9 @@ cmd_with() {
         shift 2
         ;;
       --existing-store)
-        [[ $# -ge 2 && -n "$2" ]] || fail '--existing-store requires an absolute path' 2
+        [[ $# -ge 2 ]] || fail '--existing-store requires an absolute path' 2
         existing_store="$2"
+        use_existing=1
         shift 2
         ;;
       --wait)
@@ -115,6 +116,10 @@ cmd_with() {
         ;;
     esac
   done
+  if ((use_existing)); then
+    [[ "${existing_store}" == /* && "${existing_store}" != *$'\n'* ]] || fail '--existing-store requires an absolute path on one line' 2
+    valid_utf8 "${existing_store}" || fail '--existing-store requires a UTF-8 path' 2
+  fi
   [[ -n "${W_JOB}" && -n "${W_HOLDER}" ]] || usage
   ((${#command[@]} > 0)) || usage
   ((${#W_SEM_NAMES[@]} + ${#W_PATHS[@]} > 0)) || usage
@@ -127,7 +132,7 @@ cmd_with() {
   [[ -z "${W_PARENT}" ]] || valid_job "${W_PARENT}" || fail "parent id '${W_PARENT}' must match [A-Za-z0-9][A-Za-z0-9._-]*" 2
 
   local caller_tmpdir="${TMPDIR-}" caller_has_tmpdir="${TMPDIR+x}"
-  if [[ -z "${existing_store}" ]]; then
+  if ((!use_existing)); then
     resolve_store
   else
     bind_existing_store "${existing_store}"

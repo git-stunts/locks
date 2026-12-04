@@ -153,8 +153,6 @@ store_missing() {
 
 bind_existing_store() {
   local expected="$1"
-  [[ "${expected}" == /* && "${expected}" != *$'\n'* ]] || fail '--existing-store requires an absolute path on one line' 2
-  valid_utf8 "${expected}" || fail '--existing-store requires a UTF-8 path' 2
   STORE_EXPECTED="${expected}"
   bound_store_current
   bound_store_layout
@@ -166,6 +164,7 @@ bound_store_layout() {
   local entry
   for entry in ./HEAD ./config ./packed-refs ./refs ./refs/locks ./refs/locks/state \
     ./objects ./objects/info ./objects/pack ./objects/[0-9a-f][0-9a-f] \
+    ./logs ./logs/refs ./logs/refs/locks ./logs/refs/locks/state \
     ./reftable ./reftable/tables.list; do
     [[ ! -L "${entry}" ]] || store_error '--existing-store requires Git metadata without symbolic links'
   done

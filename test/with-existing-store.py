@@ -45,7 +45,7 @@ def setup(base):
 def successful_wrapper(base):
     store, env = setup(base)
     result = wrap(store, env, sys.executable, '-c', 'print("wrapped")',
-                  options=('--existing-store', base / 'superseded.git'))
+                  options=('--existing-store', ''))
     assert result.returncode == 0, result
     assert result.stdout == 'wrapped\n', result
     events = [json.loads(line)['event'] for line in result.stderr.splitlines()]
@@ -73,6 +73,21 @@ def refused_redirected_refs(base):
     result = wrap(store, env, sys.executable, '-c', 'print("unexpected launch")')
     assert result.returncode == 2 and not result.stdout and refs(store) == before, result
     assert 'symbolic links' in result.stderr, result
+
+
+def refused_redirected_reflog(base):
+    store, env = setup(base)
+    before = refs(store)
+    target = base / 'external-logs'
+    target.mkdir()
+    state_log = target / 'state'
+    state_log.touch()
+    ref_logs = store / 'logs' / 'refs'
+    ref_logs.mkdir(parents=True)
+    (ref_logs / 'locks').symlink_to(target, target_is_directory=True)
+    result = wrap(store, env, sys.executable, '-c', 'print("unexpected launch")')
+    assert result.returncode == 2 and not result.stdout and refs(store) == before, result
+    assert 'symbolic links' in result.stderr and state_log.read_bytes() == b'', result
 
 
 def assert_no_grant(store, env):
@@ -150,6 +165,7 @@ def main():
         ('healthy', successful_wrapper),
         ('refused-initial-path', refused_path_never_initializes_a_store),
         ('refused-redirected-refs', refused_redirected_refs),
+        ('refused-redirected-reflog', refused_redirected_reflog),
         ('moved', lambda base: changed_before_publication(base, False)),
         ('replaced', lambda base: changed_before_publication(base, True)),
         ('changed-during-command', changed_during_wrapped_command),
