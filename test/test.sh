@@ -8,7 +8,10 @@ source "${BASH_SOURCE[0]%/*}/../scripts/require-docker.sh" || exit 1
 #
 # Oracle: exit status, exact refs under refs/locks/, and substrings of the
 # messages that name a holder. Every input is constructed here; the clock is
-# fixed with GIT_LOCKS_NOW. Blind spot: the concurrency case proves exactly one
+# fixed with GIT_LOCKS_NOW, or moved by the test through a GIT_LOCKS_CLOCK file
+# for a background command. Nothing here sleeps, reads the wall clock, or bounds
+# a wait by real time: background commands are synchronized on the events they
+# announce (see open_events). Blind spot: the concurrency case proves exactly one
 # winner among N racers on one machine; it does not model a networked remote.
 set -uo pipefail
 
@@ -118,13 +121,89 @@ ERR_PRE="$(mktemp "${TMPDIR:-/tmp}/git-locks-out.XXXXXX")"
 OUT_LEAF3="$(mktemp "${TMPDIR:-/tmp}/git-locks-out.XXXXXX")"
 ERR_LEAF3="$(mktemp "${TMPDIR:-/tmp}/git-locks-out.XXXXXX")"
 
-reached() { # gate-path: wait until the paused command signals it has reached that gate (test_gate writes <gate>.ready before waiting)
-  local waited=0
-  until [[ -e "$1.ready" ]] || ((waited >= 600)); do
-    sleep 0.05
-    waited=$((waited + 1))
+# Background commands are synchronized on events, never on time. Each such case opens a fresh
+# directory EV whose one FIFO, events, the test holds open read-write on fd 9. The command's gate
+# readiness (GATE.ready) and clock announcements (CLOCK.ready) are symlinks to it, so they arrive
+# in order and never block the command; the background subshell adds "pid N" when the command
+# starts and "exit N" when it ends, so a command that exits early fails the case instead of
+# leaving a read waiting. A gate opens when the test creates GATE; time passes when the test
+# rewrites CLOCK. A command that never announces and never exits is ended by the runner's job
+# limit, not by a time bound here.
+open_events() { # epoch: a fresh EV with its GATE and CLOCK, the clock at epoch, its events on fd 9
+  EV="$(mktemp -d "${TMPDIR:-/tmp}/git-locks-events.XXXXXX")"
+  GATE="${EV}/gate"
+  CLOCK="${EV}/clock"
+  mkfifo "${EV}/events"
+  ln -s events "${EV}/gate.ready"
+  ln -s events "${EV}/clock.ready"
+  mkdir "${EV}/tmp"
+  set_clock "$1"
+  exec 9<>"${EV}/events"
+  BG_PID=''
+  BG_EXIT=''
+}
+
+set_clock() { # epoch: replace the clock file in one rename, so a command never reads a partial write
+  printf '%s\n' "$1" >"${CLOCK}.next" && mv -f "${CLOCK}.next" "${CLOCK}"
+}
+
+spawn() { # out err command...: run command in the background on the case's clock (err - joins out); BG is its subshell
+  local out="$1" err="$2"
+  shift 2
+  (
+    if [[ "${err}" == - ]]; then
+      env -u GIT_LOCKS_NOW GIT_LOCKS_CLOCK="${CLOCK}" TMPDIR="${EV}/tmp" "$@" >"${out}" 2>&1 &
+    else
+      env -u GIT_LOCKS_NOW GIT_LOCKS_CLOCK="${CLOCK}" TMPDIR="${EV}/tmp" "$@" >"${out}" 2>"${err}" &
+    fi
+    printf 'pid %s\n' "$!" >&9
+    wait "$!"
+    rc=$?
+    printf 'exit %s\n' "${rc}" >&9
+    exit "${rc}"
+  ) &
+  BG=$!
+}
+
+next_event() { # VAR: the command's next announcement, or "exit N" once it has ended; records BG_PID and BG_EXIT
+  local _line=''
+  while IFS= read -r _line <&9 && [[ "${_line}" == 'pid '* ]]; do
+    BG_PID="${_line#pid }"
   done
-  [[ -e "$1.ready" ]] || printf '  FAIL the paused command never reached %s\n' "$1"
+  [[ "${_line}" != 'exit '* ]] || BG_EXIT="${_line#exit }"
+  printf -v "$1" '%s' "${_line}"
+}
+
+signal_bg() { # signal: send it to the background command itself, not its subshell, unless it has ended
+  local _line
+  while [[ -z "${BG_PID}" && -z "${BG_EXIT}" ]]; do
+    next_event _line
+  done
+  [[ -n "${BG_EXIT}" ]] || kill "-$1" "${BG_PID}" 2>/dev/null
+}
+
+announced() { # label want: the command's next event is want; anything else fails and stops the command
+  local got
+  next_event got
+  check "$1" "${got}" "$2"
+  [[ "${got}" == "$2" ]] || signal_bg KILL
+}
+
+finish_bg() { # VAR: wait for the command to end, passing further gate passes; a clock announcement means it waits again, which fails and stops it
+  local _event
+  while [[ -z "${BG_EXIT}" ]]; do
+    next_event _event
+    case "${_event}" in
+      ready | 'exit '*) ;;
+      *)
+        check "the command ends without waiting for its clock again" "${_event}" 'exit'
+        signal_bg KILL
+        ;;
+    esac
+  done
+  wait "${BG}" 2>/dev/null
+  exec 9<&-
+  printf -v "$1" '%s' "${BG_EXIT}"
 }
 
 refs() { # subject-repo [prefix] -> refs in whatever store resolves for it; directory tokens (refs/locks/dirs/, not locks) are left out unless asked for
@@ -598,17 +677,25 @@ check "with exits 1 when the path is held and no --wait is given" "$?" "1"
 jfields "with refusal names the holder" "${err}" 'event="refused"' 'path="c.md"' 'holder="other"' 'job="holder"'
 out="$(git-locks with --job w3 --holder hw c.md -- echo never 2>/dev/null)"
 check "the command never ran" "${out}" ""
-# --wait: the holder releases after one second; with polls and then runs.
-(
-  sleep 1
-  git-locks release --job holder >/dev/null 2>&1
-) &
-out="$(git-locks with --job w4 --holder hw --wait 10 c.md -- echo finally 2>/dev/null)"
+# --wait: the waiter is refused and waits for its next clock second; the holder releases; the clock moves; with runs.
+open_events 1000000
+spawn "${EV}/out" /dev/null git-locks with --job w4 --holder hw --wait 10 c.md -- echo finally
+announced "with --wait is refused, then waits for the next second on its clock" 1000001
+git-locks release --job holder >/dev/null 2>&1
+set_clock 1000001
+finish_bg rc
+check "with --wait acquires once the holder releases and exits 0" "${rc}" "0"
+out="$(cat "${EV}/out")"
 check "with --wait acquires once the holder releases and runs the command" "${out}" "finally"
-wait
 git-locks claim --job holder2 --holder other d.md >/dev/null 2>&1
-git-locks with --job w5 --holder hw --wait 1 d.md -- echo never >/dev/null 2>&1
-check "with --wait gives up with exit 1 after the wait" "$?" "1"
+open_events 1000000
+spawn "${EV}/out" /dev/null git-locks with --job w5 --holder hw --wait 1 d.md -- echo never
+announced "with --wait 1 waits for the next second on its clock" 1000001
+set_clock 1000002 # past its wait: one more attempt, then no further wait
+finish_bg rc
+check "with --wait gives up with exit 1 after the wait" "${rc}" "1"
+out="$(cat "${EV}/out")"
+check "and its command never ran" "${out}" ""
 git-locks with --job w6 --holder hw e.md >/dev/null 2>&1
 check "with without -- and a command is a usage error" "$?" "2"
 git-locks with --job w6 --holder hw -- echo x >/dev/null 2>&1
@@ -1045,28 +1132,29 @@ valid "store-read error line" "${err}"
 
 git-locks sem create w --capacity 1 >/dev/null 2>&1
 git-locks sem acquire w --job other --holder o >/dev/null 2>&1
-(
-  sleep 1
-  git-locks sem release w --job other >/dev/null 2>&1
-) &
-out="$(git-locks sem acquire w --job waiter --holder h --wait 10 2>&1)"
-check "sem acquire --wait sees a release made during the wait (the cached read is refreshed per attempt)" "$?" "0"
-wait
+open_events 1000000
+spawn "${EV}/out" - git-locks sem acquire w --job waiter --holder h --wait 10
+announced "sem acquire --wait is refused, then waits for the next second on its clock" 1000001
+git-locks sem release w --job other >/dev/null 2>&1
+set_clock 1000001
+finish_bg rc
+check "sem acquire --wait sees a release made during the wait (the cached read is refreshed per attempt)" "${rc}" "0"
+out="$(cat "${EV}/out")"
+jfields "and its line is the waiter's acquisition" "${out}" 'event="acquired"' 'job="waiter"'
 
 # ---------------------------------------------------------------- MUST 3: membership is part of the conflict boundary
 
 R="$(mkrepo)"
 cd "${R}" || exit 2
 git-locks claim --job P --holder h p.md >/dev/null 2>&1
-GATE="$(mktemp -d "${TMPDIR:-/tmp}/git-locks-gate.XXXXXX")/go"
-GIT_LOCKS_PAUSE_BEFORE_COMMIT="${GATE}" git-locks release --job P >/dev/null 2>&1 &
-rel=$!
-reached "${GATE}" # the release has read the family (no children) and is paused before its transaction
+open_events 1000000
+spawn /dev/null /dev/null env GIT_LOCKS_PAUSE_BEFORE_COMMIT="${GATE}" git-locks release --job P
+announced "the release has read the family (no children) and is paused before its transaction" ready
 git-locks claim --job C --parent P --holder h c.md >/dev/null 2>&1
 check "a child claim while a release is paused before commit succeeds (the parent still exists)" "$?" "0"
 : >"${GATE}"
-wait "${rel}"
-check "the paused release still exits 0 (it re-reads after its stale plan is refused)" "$?" "0"
+finish_bg rc
+check "the paused release still exits 0 (it re-reads after its stale plan is refused)" "${rc}" "0"
 got="$(refs "${R}" jobs/)"
 check "no child survives its parent's release: the release took C with it or was told about it" "${got}" ""
 
@@ -1204,15 +1292,14 @@ git-locks release --job P >/dev/null 2>&1
 R="$(mkrepo)"
 cd "${R}" || exit 2
 git-locks claim --job P --holder h p.md >/dev/null 2>&1
-GATE="$(mktemp -d "${TMPDIR:-/tmp}/git-locks-gate2.XXXXXX")/go"
-GIT_LOCKS_PAUSE_BEFORE_COMMIT="${GATE}" git-locks release --job P >/dev/null 2>&1 &
-rel=$!
-reached "${GATE}"
+open_events 1000000
+spawn /dev/null /dev/null env GIT_LOCKS_PAUSE_BEFORE_COMMIT="${GATE}" git-locks release --job P
+announced "the release is paused before its transaction" ready
 git-locks extend --job P --ttl 4242 >/dev/null 2>&1
 check "a renewal while a release is paused before commit succeeds" "$?" "0"
 : >"${GATE}"
-wait "${rel}"
-check "the paused release still exits 0 after the renewal moved the record" "$?" "0"
+finish_bg rc
+check "the paused release still exits 0 after the renewal moved the record" "${rc}" "0"
 got="$(refs "${R}" jobs/)"
 check "and the renewed lock is gone: the release re-planned against the new record" "${got}" ""
 
@@ -1222,16 +1309,16 @@ R="$(mkrepo)"
 cd "${R}" || exit 2
 git-locks sem create w3 --capacity 1 >/dev/null 2>&1
 git-locks sem acquire w3 --job holder --holder o >/dev/null 2>&1
-GATE3="$(mktemp -d "${TMPDIR:-/tmp}/git-locks-gate3.XXXXXX")/go"
 TRACE3="$(mktemp "${TMPDIR:-/tmp}/git-locks-trace3.XXXXXX")"
 # The waiter reads (semaphore full), then pauses after that read. The holder releases. The gate opens.
-GIT_LOCKS_PAUSE_AFTER_READ="${GATE3}" GIT_LOCKS_TRACE="${TRACE3}" git-locks sem acquire w3 --job waiter --holder h --wait 20 >"${OUT_WAITER}" 2>&1 &
-wpid=$!
-reached "${GATE3}"
+# Its clock never moves: it must see the release by reading again, not by waiting for time to pass.
+open_events 1000000
+spawn "${OUT_WAITER}" - env GIT_LOCKS_PAUSE_AFTER_READ="${GATE}" GIT_LOCKS_TRACE="${TRACE3}" git-locks sem acquire w3 --job waiter --holder h --wait 20
+announced "the waiter has read the full semaphore and is paused" ready
 git-locks sem release w3 --job holder >/dev/null 2>&1
-: >"${GATE3}"
-wait "${wpid}"
-check "the waiter acquires after the release it could not see at first" "$?" "0"
+: >"${GATE}"
+finish_bg rc
+check "the waiter acquires after the release it could not see at first" "${rc}" "0"
 out="$(cat "${OUT_WAITER}")"
 jfields "the waiter's line is a real acquisition" "${out}" 'event="acquired"' 'job="waiter"' 'live=1' 'capacity=1'
 reads="$(grep -c '^snapshot' "${TRACE3}")"
@@ -1241,15 +1328,16 @@ jfields "the semaphore holds one live slot, the waiter's" "${out}" 'live=1' 'cap
 
 # The same gate on a path lock: with --wait sees a release made after its stale read.
 git-locks claim --job blocker --holder o p3.md >/dev/null 2>&1
-GATE4="$(mktemp -d "${TMPDIR:-/tmp}/git-locks-gate4.XXXXXX")/go"
 TRACE4="$(mktemp "${TMPDIR:-/tmp}/git-locks-trace4.XXXXXX")"
-GIT_LOCKS_PAUSE_AFTER_READ="${GATE4}" GIT_LOCKS_TRACE="${TRACE4}" git-locks with --job waiter2 --holder h --wait 20 p3.md -- sh -c "cp '${TRACE4}' '${TRACE4}.at-run'; echo ran" >"${OUT_WAITER2}" 2>/dev/null &
-wpid=$!
-reached "${GATE4}"
+open_events 1000000
+spawn "${OUT_WAITER2}" /dev/null env GIT_LOCKS_PAUSE_AFTER_READ="${GATE}" GIT_LOCKS_TRACE="${TRACE4}" git-locks with --job waiter2 --holder h --wait 20 p3.md -- sh -c "cp '${TRACE4}' '${TRACE4}.at-run'; echo ran"
+announced "the wrapper has read the held path and is paused" ready
 git-locks release --job blocker >/dev/null 2>&1
-: >"${GATE4}"
-wait "${wpid}"
-check "with --wait runs its command after a release it could not see at first" "$?" "0"
+: >"${GATE}"
+announced "the wrapper's stale plan is refused, and it waits for its next clock second" 1000001
+set_clock 1000001
+finish_bg rc
+check "with --wait runs its command after a release it could not see at first" "${rc}" "0"
 ran="$(cat "${OUT_WAITER2}")"
 check "and the command ran once" "${ran}" "ran"
 reads="$(grep -c '^snapshot' "${TRACE4}.at-run")"
@@ -1267,17 +1355,14 @@ check "the committed bin/git-locks is exactly what lib/ builds (run make build a
 libs=("${HERE}/../lib/"*.sh)
 check "lib/ has more than one module" "$((${#libs[@]} > 1))" "1"
 
-# ---------------------------------------------------------------- #24: records are parsed once; list cost is printed, not gated
+# ---------------------------------------------------------------- #24: records are parsed once
 
 R="$(mkrepo)"
 cd "${R}" || exit 2
 for i in $(seq 1 200); do git-locks claim --job "l${i}" --holder h "f${i}.md" >/dev/null 2>&1; done
-t0="$(date +%s)"
 out="$(git-locks list 2>&1)"
-t1="$(date +%s)"
 lines n "${out}"
 check "list renders all 200 locks" "${n}" "200"
-printf '  info list of 200 locks took %ds (printed for the record; #24 tracks it, no gate)\n' "$((t1 - t0))"
 TRACE5="$(mktemp "${TMPDIR:-/tmp}/git-locks-trace5.XXXXXX")"
 GIT_LOCKS_TRACE="${TRACE5}" git-locks list >/dev/null 2>&1
 parses="$(grep -c '^parse' "${TRACE5}")"
@@ -1549,11 +1634,12 @@ check "with --sem validates the semaphore name" "$?" "2"
 # A signal during an atomic path/slot wait must leave no partial slot.
 git-locks sem create w1 --capacity 1 >/dev/null 2>&1
 git-locks claim --job blocker --holder o held.md >/dev/null 2>&1
-git-locks with --job waiter --holder h --sem w1 --wait 30 held.md -- true >/dev/null 2>&1 &
-wpid=$!
-sleep 2
-kill -TERM "${wpid}" 2>/dev/null
-wait "${wpid}" 2>/dev/null
+open_events 1000000
+spawn /dev/null /dev/null git-locks with --job waiter --holder h --sem w1 --wait 30 held.md -- true
+announced "the atomic path/slot waiter is refused and waits on its clock" 1000001
+signal_bg TERM
+finish_bg rc
+check "TERM ends the atomic wait with 143" "${rc}" "143"
 out="$(git-locks sem show w1 2>&1)"
 jfields "a TERM during the atomic wait left no semaphore slot" "${out}" 'live=0'
 
@@ -1561,14 +1647,13 @@ jfields "a TERM during the atomic wait left no semaphore slot" "${out}" 'live=0'
 R="$(mkrepo)"
 cd "${R}" || exit 2
 GIT_LOCKS_NOW=1000 git-locks claim --job renew --holder h --ttl 10 r.md >/dev/null 2>&1
-GATE6="$(mktemp -d "${TMPDIR:-/tmp}/git-locks-gate6.XXXXXX")/go"
-GIT_LOCKS_NOW=2000 GIT_LOCKS_PAUSE_AFTER_READ="${GATE6}" git-locks sweep >"${OUT_SWEEP}" 2>&1 &
-spid=$!
-reached "${GATE6}"
+open_events 2000
+spawn "${OUT_SWEEP}" - env GIT_LOCKS_PAUSE_AFTER_READ="${GATE}" git-locks sweep
+announced "the sweep has read the expired acquisition and is paused" ready
 GIT_LOCKS_NOW=2000 git-locks claim --job renew --holder h --ttl 100 r.md >/dev/null 2>&1
-: >"${GATE6}"
-wait "${spid}"
-check "sweep exits 0 when the expired acquisition it saw was replaced underneath" "$?" "0"
+: >"${GATE}"
+finish_bg rc
+check "sweep exits 0 when the expired acquisition it saw was replaced underneath" "${rc}" "0"
 out="$(cat "${OUT_SWEEP}")"
 check "and sweeps nothing" "${out}" ""
 out="$(GIT_LOCKS_NOW=2000 git-locks ttl --job renew 2>&1)"
@@ -1741,30 +1826,29 @@ check "with two claim lines" "${n}" "2"
 git-locks release --job b1 --job b2 >/dev/null 2>&1
 
 # The race, forced both ways. First: a prefix claim reads, pauses before commit; a path under it lands meanwhile.
-GATE7="$(mktemp -d "${TMPDIR:-/tmp}/git-locks-gate7.XXXXXX")/go"
-GIT_LOCKS_PAUSE_BEFORE_COMMIT="${GATE7}" git-locks claim --job pre --holder alice r/ >"${OUT_PRE}" 2>"${ERR_PRE}" &
-ppid=$!
-reached "${GATE7}" # it has read, planned and is paused before its transaction; only then does the competitor run
+open_events 1000000
+spawn "${OUT_PRE}" "${ERR_PRE}" env GIT_LOCKS_PAUSE_BEFORE_COMMIT="${GATE}" git-locks claim --job pre --holder alice r/
+# Only once it has read, planned and paused before its transaction does the competitor run.
+announced "the prefix claim is paused before its transaction" ready
 git-locks claim --job leaf2 --holder bob r/f.md >/dev/null 2>&1
 check "the path claim lands while the prefix claim is paused" "$?" "0"
-: >"${GATE7}"
-wait "${ppid}"
-check "the paused prefix claim is refused: its transaction failed and the re-plan saw the path" "$?" "1"
+: >"${GATE}"
+finish_bg rc
+check "the paused prefix claim is refused: its transaction failed and the re-plan saw the path" "${rc}" "1"
 err="$(cat "${ERR_PRE}")"
 jfields "and it says via which path" "${err}" 'via="r/f.md"'
 git-locks show --job pre >/dev/null 2>&1
 check "no prefix lock landed" "$?" "1"
 git-locks release --job leaf2 >/dev/null 2>&1
 # Second: a path claim pauses before commit; a prefix over it lands meanwhile.
-GATE8="$(mktemp -d "${TMPDIR:-/tmp}/git-locks-gate8.XXXXXX")/go"
-GIT_LOCKS_PAUSE_BEFORE_COMMIT="${GATE8}" git-locks claim --job leaf3 --holder bob r2/f.md >"${OUT_LEAF3}" 2>"${ERR_LEAF3}" &
-ppid=$!
-reached "${GATE8}"
+open_events 1000000
+spawn "${OUT_LEAF3}" "${ERR_LEAF3}" env GIT_LOCKS_PAUSE_BEFORE_COMMIT="${GATE}" git-locks claim --job leaf3 --holder bob r2/f.md
+announced "the path claim is paused before its transaction" ready
 git-locks claim --job pre2 --holder alice r2/ >/dev/null 2>&1
 check "the prefix claim lands while the path claim is paused" "$?" "0"
-: >"${GATE8}"
-wait "${ppid}"
-check "the paused path claim is refused: the prefix landed first" "$?" "1"
+: >"${GATE}"
+finish_bg rc
+check "the paused path claim is refused: the prefix landed first" "${rc}" "1"
 err="$(cat "${ERR_LEAF3}")"
 jfields "via the prefix" "${err}" 'via="r2/"'
 git-locks release --job pre2 >/dev/null 2>&1

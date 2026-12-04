@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""CLI time boundaries, checked against Python integers and controlled clocks."""
+"""CLI time boundaries, checked against Python integers and controlled clocks.
+
+No case reads the wall clock, sleeps, or bounds anything by elapsed real time: the CLI's
+clock is GIT_LOCKS_NOW or a fake `date`, a publication race is forced at a FIFO gate,
+and every other wait is for process exit.
+"""
 from pathlib import Path
 import subprocess
 
@@ -8,9 +13,10 @@ subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
 
 import json
 import os
+import queue
 import signal
 import tempfile
-import time
+import threading
 
 import jsonschema
 
@@ -19,19 +25,43 @@ LIMIT = 2**63 - 1
 VALIDATOR = jsonschema.Draft202012Validator(json.loads((ROOT / 'schema/git-locks.schema.json').read_text()))
 checks = 0
 failures = []
+started = []  # every CLI process of the current case, so a failed case cannot leave one paused
+
+
+class Run:
+    """A CLI process whose exit is an event, so a readiness read cannot outlive it."""
+
+    def __init__(self, env, *args, data=None):
+        self.process = subprocess.Popen([CLI, *args], env=env, text=True, stdin=subprocess.PIPE,
+                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+        started.append(self.process)
+        self.events = queue.Queue()
+        self.result = None
+        threading.Thread(target=self._drain, args=(data,), daemon=True).start()
+
+    def _drain(self, data):
+        stdout, stderr = self.process.communicate(data)
+        self.result = subprocess.CompletedProcess(self.process.args[1:], self.process.returncode, stdout, stderr)
+        self.events.put(('exit', None))
+
+    def ready(self, fifo):
+        """Block until the CLI writes one readiness line to fifo; fail if it exits first."""
+        def read():
+            with open(fifo, encoding='utf-8') as stream:
+                self.events.put(('ready', stream.readline()))
+        threading.Thread(target=read, daemon=True).start()
+        kind, line = self.events.get()
+        assert kind == 'ready', f'exited {self.result.returncode} before writing {fifo.name}: {self.result.stderr!r}'
+        return line
+
+    def finish(self):
+        while self.events.get()[0] != 'exit':
+            pass
+        return self.result
 
 
 def invoke(env, *args, data=None):
-    process = subprocess.Popen([CLI, *args], env=env, stdin=subprocess.PIPE, text=True,
-                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
-    try:
-        stdout, stderr = process.communicate(data, timeout=15)
-    except BaseException:
-        if process.poll() is None:
-            os.killpg(process.pid, signal.SIGKILL)
-            process.wait()
-        raise
-    result = subprocess.CompletedProcess(args, process.returncode, stdout, stderr)
+    result = Run(env, *args, data=data).finish()
     for line in (result.stdout + result.stderr).splitlines():
         VALIDATOR.validate(json.loads(line))
     return result
@@ -75,6 +105,15 @@ def case(label, body):
         detail = error.message if isinstance(error, jsonschema.ValidationError) else str(error)
         failures.append((label, detail))
         print(f'FAIL {label}: {detail}', flush=True)
+    finally:
+        for process in started:  # a failed case may leave a CLI paused at a gate
+            if process.poll() is None:
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                process.wait()
+        started.clear()
 
 
 def invalid_ttl(base, kind, value):
@@ -214,37 +253,31 @@ def fresh_retry(base, kind, overflow=False):
     env = fake_clock(base, environment(base, '100'), ['100'])
     env.pop('GIT_LOCKS_NOW')
     gate = base / 'gate'
+    os.mkfifo(base / 'gate.ready')
     env['GIT_LOCKS_PAUSE_BEFORE_COMMIT'] = str(gate)
     args, data = action(kind, str(LIMIT - 100) if overflow else '10', base / 'ran')
-    racer = subprocess.Popen([CLI, *args], env=env, text=True, stdout=subprocess.PIPE,
-                             stderr=subprocess.PIPE, start_new_session=True)
-    try:
-        deadline = time.monotonic() + 10
-        while not Path(str(gate) + '.ready').exists():
-            assert racer.poll() is None, racer.communicate()
-            assert time.monotonic() < deadline, 'racer did not reach commit gate'
-            time.sleep(0.02)
-        other = dict(env, GIT_LOCKS_NOW='100')
-        other.pop('GIT_LOCKS_PAUSE_BEFORE_COMMIT')
-        assert invoke(other, 'claim', '--job', 'other', '--holder', 'other', 'other.md').returncode == 0
-        Path(env['TIME_SAMPLES']).write_text('200\n')
-        gate.touch()
-        stdout, stderr = racer.communicate(timeout=10)
-        if overflow:
-            assert racer.returncode == 2 and not stdout, (stdout, stderr)
-            assert json.loads(stderr)['reason'] == 'usage'
-            if kind == 'claim':
-                assert invoke(other, 'show', '--job', 'new').returncode == 1
-            else:
-                assert json.loads(invoke(other, 'sem', 'show', 'gpu').stdout)['live'] == 0
+    racer = Run(env, *args, data=data)
+    assert racer.ready(base / 'gate.ready') == 'ready\n', 'racer did not reach commit gate'
+    other = dict(env, GIT_LOCKS_NOW='100')
+    other.pop('GIT_LOCKS_PAUSE_BEFORE_COMMIT')
+    assert invoke(other, 'claim', '--job', 'other', '--holder', 'other', 'other.md').returncode == 0
+    Path(env['TIME_SAMPLES']).write_text('200\n')
+    # A retry passes the gate again: without the FIFO it leaves a marker file and finds the gate open.
+    (base / 'gate.ready').unlink()
+    gate.touch()
+    result = racer.finish()
+    stdout, stderr = result.stdout, result.stderr
+    if overflow:
+        assert result.returncode == 2 and not stdout, (stdout, stderr)
+        assert json.loads(stderr)['reason'] == 'usage'
+        if kind == 'claim':
+            assert invoke(other, 'show', '--job', 'new').returncode == 1
         else:
-            assert racer.returncode == 0 and not stderr, (stdout, stderr)
-            row = json.loads(stdout)
-            assert row['claimed'] == 200 and row['expires'] == 210, row
-    finally:
-        if racer.poll() is None:
-            os.killpg(racer.pid, signal.SIGKILL)
-            racer.wait()
+            assert json.loads(invoke(other, 'sem', 'show', 'gpu').stdout)['live'] == 0
+    else:
+        assert result.returncode == 0 and not stderr, (stdout, stderr)
+        row = json.loads(stdout)
+        assert row['claimed'] == 200 and row['expires'] == 210, row
 
 
 for kind in ('claim', 'sem'):

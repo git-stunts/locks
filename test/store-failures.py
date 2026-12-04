@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Real Git permission/lock faults and publication retry classification."""
+"""Real Git permission/lock faults and publication retry classification.
+
+No case reads the wall clock, sleeps, or bounds anything by elapsed real time: the Git shim
+announces a publication attempt on a FIFO and holds it until the test releases it, retries
+are counted, and every other wait is for process exit.
+"""
 from pathlib import Path
 import subprocess
 
@@ -10,10 +15,11 @@ import argparse
 from collections import Counter
 import json
 import os
+import queue
 import shutil
 import signal
 import tempfile
-import time
+import threading
 
 import jsonschema
 
@@ -24,11 +30,11 @@ failures = []
 checks = 0
 
 
-def run(env, *args, data=None, timeout=5):
+def run(env, *args, data=None):
     process = subprocess.Popen([CLI, *args], env=env, text=True, stdin=subprocess.PIPE,
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
     try:
-        out, err = process.communicate(data, timeout=timeout)
+        out, err = process.communicate(data)
     except BaseException:
         if process.poll() is None:
             os.killpg(process.pid, signal.SIGKILL)
@@ -75,6 +81,13 @@ else:
     result = subprocess.run([os.environ['REAL_GIT'], *args], input=data, text=True, capture_output=True)
 with open(os.environ['WRITES_LOG'], 'a') as log:
     log.write(json.dumps({'input': data, 'exit': result.returncode, 'stderr': result.stderr}) + '\\n')
+gate = os.environ.get('WRITE_GATE')
+if gate and len(Path(os.environ['WRITES_LOG']).read_text().splitlines()) == 1:
+    # The first publication attempt has finished: announce its status, then hold until the test opens the gate.
+    with open(gate + '.ready', 'w') as ready:
+        ready.write(f'{result.returncode}\\n')
+    with open(gate) as release:
+        release.read()
 print(result.stdout, end='')
 print(result.stderr, end='', file=sys.stderr)
 sys.exit(result.returncode)
@@ -138,31 +151,51 @@ def lockfile(base, transient=False):
     lock.write_text('owned by another writer\n')
     count = blobs(env)
     before = roots(env)
-    started = time.monotonic()
+    if transient:
+        gate = base / 'write-gate'
+        os.mkfifo(gate)
+        os.mkfifo(base / 'write-gate.ready')
+        env['WRITE_GATE'] = str(gate)
     process = subprocess.Popen([CLI, 'claim', '--job', 'new', '--holder', 'bob', 'new.md'],
-                               env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                               start_new_session=True)
+                               env=env, text=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                               stderr=subprocess.PIPE, start_new_session=True)
+    events = queue.Queue()
+    outcome = {}
+
+    def drain():
+        outcome['out'], outcome['err'] = process.communicate()
+        events.put(('exit', None))
+
+    threading.Thread(target=drain, daemon=True).start()
     try:
         if transient:
-            deadline = time.monotonic() + 2
-            while not writes(env):
-                assert time.monotonic() < deadline and process.poll() is None
-                time.sleep(0.01)
-            # Only the test, acting as the other writer, removes its lock file.
+            def announcement():
+                with open(base / 'write-gate.ready', encoding='utf-8') as ready:
+                    events.put(('ready', ready.read()))
+            # Whichever comes first: the shim's report that the first attempt ended, or the CLI's exit.
+            threading.Thread(target=announcement, daemon=True).start()
+            kind, status = events.get()
+            assert kind == 'ready', f'exited {process.returncode} before its first publication attempt: {outcome}'
+            assert status != '0\n', f'the first attempt did not fail on the lock: {status!r}'
+            # Only the test, acting as the other writer, removes its lock file, then lets the attempt return.
             lock.unlink()
-        out, err = process.communicate(timeout=5)
-        result = subprocess.CompletedProcess([], process.returncode, out, err)
+            with open(gate, 'w'):
+                pass
+        while events.get()[0] != 'exit':
+            pass
+        result = subprocess.CompletedProcess([], process.returncode, outcome['out'], outcome['err'])
         assert blobs(env) - count == 1, 'lock contention rebuilt the candidate record'
-        assert 1 <= len(writes(env)) <= 6, writes(env)
         assert len({row['input'] for row in writes(env)}) == 1, 'lock retry changed the publication candidate'
         if transient:
             assert result.returncode == 0 and not result.stderr, result
+            assert len(writes(env)) == 2, f'expected one failed attempt and one retry, got {writes(env)}'
         else:
             assert_error(result)
             assert roots(env) == before
             assert lock.read_text() == 'owned by another writer\n'
-            assert time.monotonic() - started < 2, 'abandoned lock was retried as stale state'
-        print(f'root lock: transient={transient}, attempts={len(writes(env))}, elapsed={time.monotonic() - started:.3f}s, new_blobs=1')
+            # Six attempts on the same candidate, then a store error: never replanned as stale state.
+            assert len(writes(env)) == 6, f'abandoned lock: expected 6 bounded attempts, got {len(writes(env))}'
+        print(f'root lock: transient={transient}, attempts={len(writes(env))}, new_blobs=1')
     finally:
         if process.poll() is None:
             os.killpg(process.pid, signal.SIGKILL)
