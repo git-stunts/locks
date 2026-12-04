@@ -23,6 +23,8 @@ test-container:
 	node scripts/require-docker.mjs
 	python3 test/docker-boundary.py
 	python3 test/docker-bootstrap.py
+	python3 test/docker-bootstrap-preflight.py
+	python3 test/docker-bootstrap-receipt.py
 	python3 test/docker-bootstrap-lifetime.py
 	python3 test/docker-bootstrap-cleanup.py
 	python3 test/docker-bootstrap-accounting.py
