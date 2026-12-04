@@ -3,13 +3,14 @@
 //! It parses every synopsis of the frozen input contract (`docs/contract.md`)
 //! and refuses a malformed invocation with one `usage` error line before it
 //! reads the environment's store selection, discovers, creates or reads a
-//! store. `help`, `version`, `schema` and `store` run; every other command
-//! parses, checks its values and the environment as the Bash reference does
-//! before store discovery, and then returns a stable "not available in this
-//! preview" error until its port merges. It is built by the guarded toolchain and not
-//! installed by `make install`.
+//! store. `help`, `version`, `schema`, `store`, `claim` and `batch` run;
+//! every other command parses, checks its values and the environment as the
+//! Bash reference does before store discovery, and then returns a stable "not
+//! available in this preview" error until its port merges. It is built by the
+//! guarded toolchain and not installed by `make install`.
 
 mod batch;
+mod claim;
 mod decision;
 mod environment;
 mod grammar;
@@ -22,7 +23,7 @@ use std::process::ExitCode;
 
 use decision::{Decision, Reason};
 use environment::{Clocks, Environment};
-use git_locks_core::{SelectError, select_store};
+use git_locks_core::{SelectError, SelectedStore, select_store};
 use grammar::{INTEGER_MAX, past_range};
 use parse::{Invocation, Request, Semaphore, Usage};
 
@@ -86,27 +87,45 @@ fn store_command(
     let clocks = environment::clocks(environment)?;
     time_limits(request, &records, clocks)
         .map_err(|detail| Decision::error(Reason::Usage, &detail))?;
-    if *request == Request::Store {
-        return store(environment);
+    match request {
+        Request::Store => store(environment),
+        Request::Claim(one) => Ok(claim::run(
+            std::slice::from_ref(one),
+            environment,
+            selected(environment)?.path,
+        )),
+        Request::Batch => Ok(claim::run(
+            &records,
+            environment,
+            selected(environment)?.path,
+        )),
+        _ => {
+            environment::store_home(environment)?;
+            Ok(Decision::not_available(request.command()))
+        }
     }
-    environment::store_home(environment)?;
-    Ok(Decision::not_available(request.command()))
 }
 
-/// `store`: select, create when missing and validate the store, then report
-/// it with the selector that chose it and whether it is the subject's own Git
-/// directory.
-fn store(environment: &Environment) -> Result<Decision, Decision> {
+/// Select, create when missing and validate the caller's store, as
+/// `resolve_store` does.
+fn selected(environment: &Environment) -> Result<SelectedStore, Decision> {
     let cwd = std::env::current_dir()
         .map_err(|_| Decision::error(Reason::StoreRead, "cannot resolve the working directory"))?;
-    let selected = select_store(environment.variables(), &cwd).map_err(|error| {
+    select_store(environment.variables(), &cwd).map_err(|error| {
         let reason = match error {
             SelectError::Usage(_) => Reason::Usage,
             SelectError::Read(_) => Reason::StoreRead,
             SelectError::Write(_) => Reason::StoreWrite,
         };
         Decision::error(reason, &text::display(error.detail()))
-    })?;
+    })
+}
+
+/// `store`: select, create when missing and validate the store, then report
+/// it with the selector that chose it and whether it is the subject's own Git
+/// directory.
+fn store(environment: &Environment) -> Result<Decision, Decision> {
+    let selected = selected(environment)?;
     Ok(Decision::output(format!(
         "{{\"store\":{},\"source\":\"{}\",\"self\":{}}}",
         text::json_string(&text::display(selected.path.as_os_str().as_bytes())),
@@ -163,26 +182,11 @@ mod tests {
         ("GIT_LOCKS_STORE", "/nonexistent/store"),
     ];
 
+    /// Refusals only: `claim` and `batch` past their limits discover a store
+    /// from the working directory, so the largest TTL that passes is run in a
+    /// fixture repository by `tests/preview_claim.rs`.
     #[test]
     fn clock_relative_limits_use_the_lease_clock() {
-        let at_max = decide(
-            &[
-                "claim",
-                "--job",
-                "j",
-                "--holder",
-                "h",
-                "--ttl",
-                "9223372036853775807",
-                "p",
-            ],
-            &TEST_CLOCK,
-            "",
-        );
-        assert!(
-            at_max.only_error().unwrap().1.contains("not available"),
-            "{at_max:?}"
-        );
         for args in [
             &[
                 "claim",
@@ -276,14 +280,17 @@ mod tests {
     fn batch_reads_its_records_first() {
         let (_, detail) = decide(&["batch"], &[], "").only_error().unwrap();
         assert_eq!(detail, "batch: no records on stdin");
-        let ok = decide(&["batch"], &TEST_CLOCK, "job: b1\nholder: h\npaths:\nx\n");
-        assert!(
-            ok.only_error()
-                .unwrap()
-                .1
-                .starts_with("batch is not available"),
-            "{ok:?}"
-        );
+        // Records come before the environment: a valid record reaches the
+        // test-control check, which refuses a clock without the opt-in.
+        let (reason, detail) = decide(
+            &["batch"],
+            &[("GIT_LOCKS_NOW", "1")],
+            "job: b1\nholder: h\npaths:\nx\n",
+        )
+        .only_error()
+        .unwrap();
+        assert_eq!(reason, Reason::Usage);
+        assert!(detail.contains("GIT_LOCKS_TEST_HOOKS=1"), "{detail}");
     }
 
     #[test]
