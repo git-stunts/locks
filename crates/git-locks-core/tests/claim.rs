@@ -10,7 +10,7 @@ use std::fs;
 use std::path::Path;
 
 use git_locks_core::{
-    After, ClaimRequest, Decision, Grant, PlanError, PlanConflict, Planned, Refusal, State,
+    After, ClaimRequest, Decision, Grant, PlanConflict, PlanError, Planned, Refusal, State,
     Transition, decode, plan_batch, plan_claim, validate_relations,
 };
 
@@ -123,7 +123,11 @@ fn each_bash_refusal_has_a_fixture_with_the_matching_decision_and_an_empty_plan(
                 }
             }
             assert!(!planned.granted(), "{label}: every case refuses a claim");
-            assert_eq!(planned.plan.transitions().count(), 0, "{label}: no transitions");
+            assert_eq!(
+                planned.plan.transitions().count(),
+                0,
+                "{label}: no transitions"
+            );
             assert!(planned.blobs.is_empty(), "{label}: no blobs");
             assert_eq!(planned.plan.observed_root(), state.root.as_deref());
         }
@@ -211,7 +215,11 @@ fn record(job: &str, parent: Option<&str>, family: u64, paths: &str) -> String {
     )
 }
 
-fn single(job: &'static str, parent: Option<&'static str>, paths: &'static [&'static str]) -> ClaimRequest {
+fn single(
+    job: &'static str,
+    parent: Option<&'static str>,
+    paths: &'static [&'static str],
+) -> ClaimRequest {
     request(&Claim {
         job,
         holder: "h",
@@ -230,11 +238,17 @@ fn a_free_path_is_claimed_with_its_path_and_job_entries() {
         assert_eq!(
             transitions(&planned),
             [
-                (format!("paths/{}", hash("a.md")), transition(None, write(&new))),
+                (
+                    format!("paths/{}", hash("a.md")),
+                    transition(None, write(&new))
+                ),
                 ("jobs/j".to_owned(), transition(None, write(&new))),
             ]
         );
-        assert_eq!(planned.blobs, BTreeMap::from([(new.clone(), text.into_bytes())]));
+        assert_eq!(
+            planned.blobs,
+            BTreeMap::from([(new.clone(), text.into_bytes())])
+        );
         assert_eq!(
             grant(&planned),
             &Grant {
@@ -256,23 +270,38 @@ fn a_free_path_is_claimed_with_its_path_and_job_entries() {
 fn a_prefix_claim_verifies_the_prefixes_above_and_moves_each_directory_entry() {
     for format in FORMATS {
         let hash = |text: &str| blob_oid(format, text.as_bytes());
-        let state = state(format, &[Lock {
-            job: "d",
-            holder: "h",
-            expires: 2_000_000,
-            parent: None,
-            note: None,
-            paths: &["docs/a.md", "src"],
-        }]);
+        let state = state(
+            format,
+            &[Lock {
+                job: "d",
+                holder: "h",
+                expires: 2_000_000,
+                parent: None,
+                note: None,
+                paths: &["docs/a.md", "src"],
+            }],
+        );
         let planned = plan(format, &state, &[single("j", None, &["src/x/"])]);
         let new = hash(&record("j", None, 0, "src/x/"));
         assert_eq!(
             transitions(&planned),
             [
-                (format!("paths/{}", hash("src/x/")), transition(None, write(&new))),
-                (format!("paths/{}", hash("src/")), transition(None, After::Verify)),
-                (format!("dirs/{}", hash("src/")), transition(None, write(&new))),
-                (format!("dirs/{}", hash("src/x/")), transition(None, write(&new))),
+                (
+                    format!("paths/{}", hash("src/x/")),
+                    transition(None, write(&new))
+                ),
+                (
+                    format!("paths/{}", hash("src/")),
+                    transition(None, After::Verify)
+                ),
+                (
+                    format!("dirs/{}", hash("src/")),
+                    transition(None, write(&new))
+                ),
+                (
+                    format!("dirs/{}", hash("src/x/")),
+                    transition(None, write(&new))
+                ),
                 ("jobs/j".to_owned(), transition(None, write(&new))),
             ],
             "{format}: the file key src does not cover the prefix src/x/"
@@ -293,15 +322,28 @@ fn a_same_job_reclaim_rewrites_its_entries_and_drops_paths_it_no_longer_lists() 
             paths: &["a.md", "b.md"],
         };
         let before = hash(&old.text());
-        let planned = plan(format, &state(format, &[old]), &[single("j", None, &["c.md", "a.md", "a.md"])]);
+        let planned = plan(
+            format,
+            &state(format, &[old]),
+            &[single("j", None, &["c.md", "a.md", "a.md"])],
+        );
         let new = hash(&record("j", None, 0, "a.md\nc.md"));
         assert_eq!(
             transitions(&planned),
             [
-                (format!("paths/{}", hash("a.md")), transition(Some(&before), write(&new))),
-                (format!("paths/{}", hash("c.md")), transition(None, write(&new))),
+                (
+                    format!("paths/{}", hash("a.md")),
+                    transition(Some(&before), write(&new))
+                ),
+                (
+                    format!("paths/{}", hash("c.md")),
+                    transition(None, write(&new))
+                ),
                 ("jobs/j".to_owned(), transition(Some(&before), write(&new))),
-                (format!("paths/{}", hash("b.md")), transition(Some(&before), After::Delete)),
+                (
+                    format!("paths/{}", hash("b.md")),
+                    transition(Some(&before), After::Delete)
+                ),
             ]
         );
     }
@@ -332,16 +374,26 @@ fn a_path_of_an_expired_lock_passes_to_the_new_record_through_redirect() {
             paths: &["y.md"],
         };
         let (x, y) = (hash(&expired.text()), hash(&child.text()));
-        let planned = plan(format, &state(format, &[expired, child]), &[single("j", None, &["a.md"])]);
+        let planned = plan(
+            format,
+            &state(format, &[expired, child]),
+            &[single("j", None, &["a.md"])],
+        );
         let new = hash(&record("j", None, 0, "a.md"));
         assert_eq!(
             transitions(&planned),
             [
                 ("jobs/j".to_owned(), transition(None, write(&new))),
                 ("jobs/x".to_owned(), transition(Some(&x), After::Delete)),
-                (format!("paths/{}", hash("a.md")), transition(Some(&x), write(&new))),
+                (
+                    format!("paths/{}", hash("a.md")),
+                    transition(Some(&x), write(&new))
+                ),
                 ("jobs/y".to_owned(), transition(Some(&y), After::Delete)),
-                (format!("paths/{}", hash("y.md")), transition(Some(&y), After::Delete)),
+                (
+                    format!("paths/{}", hash("y.md")),
+                    transition(Some(&y), After::Delete)
+                ),
             ]
         );
     }
@@ -366,7 +418,10 @@ fn a_child_under_a_live_parent_moves_the_parent_family_generation_once() {
         let planned = plan(
             format,
             &state(format, &[parent]),
-            &[single("c", Some("p"), &["c.md"]), single("d", Some("p"), &["d.md"])],
+            &[
+                single("c", Some("p"), &["c.md"]),
+                single("d", Some("p"), &["d.md"]),
+            ],
         );
         let (c, d) = (
             hash(&record("c", Some("p"), 0, "c.md")),
@@ -375,11 +430,23 @@ fn a_child_under_a_live_parent_moves_the_parent_family_generation_once() {
         assert_eq!(
             transitions(&planned),
             [
-                ("jobs/p".to_owned(), transition(Some(&before), write(&bumped))),
-                (format!("paths/{}", hash("p.md")), transition(Some(&before), write(&bumped))),
-                (format!("paths/{}", hash("c.md")), transition(None, write(&c))),
+                (
+                    "jobs/p".to_owned(),
+                    transition(Some(&before), write(&bumped))
+                ),
+                (
+                    format!("paths/{}", hash("p.md")),
+                    transition(Some(&before), write(&bumped))
+                ),
+                (
+                    format!("paths/{}", hash("c.md")),
+                    transition(None, write(&c))
+                ),
                 ("jobs/c".to_owned(), transition(None, write(&c))),
-                (format!("paths/{}", hash("d.md")), transition(None, write(&d))),
+                (
+                    format!("paths/{}", hash("d.md")),
+                    transition(None, write(&d))
+                ),
                 ("jobs/d".to_owned(), transition(None, write(&d))),
             ]
         );
@@ -396,13 +463,22 @@ fn a_batch_of_disjoint_claims_grants_each() {
         &[single("j1", None, &["a.md"]), single("j2", None, &["b.md"])],
     );
     assert!(planned.granted());
-    let (j1, j2) = (hash(&record("j1", None, 0, "a.md")), hash(&record("j2", None, 0, "b.md")));
+    let (j1, j2) = (
+        hash(&record("j1", None, 0, "a.md")),
+        hash(&record("j2", None, 0, "b.md")),
+    );
     assert_eq!(
         transitions(&planned),
         [
-            (format!("paths/{}", hash("a.md")), transition(None, write(&j1))),
+            (
+                format!("paths/{}", hash("a.md")),
+                transition(None, write(&j1))
+            ),
             ("jobs/j1".to_owned(), transition(None, write(&j1))),
-            (format!("paths/{}", hash("b.md")), transition(None, write(&j2))),
+            (
+                format!("paths/{}", hash("b.md")),
+                transition(None, write(&j2))
+            ),
             ("jobs/j2".to_owned(), transition(None, write(&j2))),
         ]
     );
@@ -421,10 +497,15 @@ fn unicode_and_literal_glob_characters_are_path_bytes() {
         paths: &["dócs/*.md"],
     };
     let state = state(format, &[held]);
-    let free = plan(format, &state, &[single("j", None, &["[x]?", "dócs/a.md", "docs/"])]);
+    let free = plan(
+        format,
+        &state,
+        &[single("j", None, &["[x]?", "dócs/a.md", "docs/"])],
+    );
     assert!(free.granted(), "{:?}", free.decisions);
     assert_eq!(
-        free.plan.transition(format!("paths/{}", hash("dócs/")).as_bytes()),
+        free.plan
+            .transition(format!("paths/{}", hash("dócs/")).as_bytes()),
         Some(&transition(None, After::Verify))
     );
     let refused = plan(format, &state, &[single("j", None, &["dócs/"])]);
@@ -451,7 +532,10 @@ fn a_batch_naming_one_job_twice_is_a_plan_conflict() {
         |bytes| blob_oid(format, bytes),
     )
     .unwrap_err();
-    assert_eq!(error, PlanError::Conflict(PlanConflict::TwoTransitions(b"jobs/j".to_vec())));
+    assert_eq!(
+        error,
+        PlanError::Conflict(PlanConflict::TwoTransitions(b"jobs/j".to_vec()))
+    );
 }
 
 #[test]
@@ -459,9 +543,14 @@ fn an_invalid_new_record_is_an_error_not_a_refusal() {
     let format = "sha1";
     let mut bad = single("j", None, &["a.md"]);
     bad.holder = "two\nlines".into();
-    let error = plan_claim(&state(format, &[]), &bad, NOW, |bytes| blob_oid(format, bytes))
-        .unwrap_err();
-    assert!(matches!(error, PlanError::Record { ref job, .. } if job == "j"), "{error:?}");
+    let error = plan_claim(&state(format, &[]), &bad, NOW, |bytes| {
+        blob_oid(format, bytes)
+    })
+    .unwrap_err();
+    assert!(
+        matches!(error, PlanError::Record { ref job, .. } if job == "j"),
+        "{error:?}"
+    );
 }
 
 // ---------------------------------------------------------------- property
@@ -512,7 +601,16 @@ fn random_state(random: &mut Bytes, format: &str) -> Option<State> {
 
 fn random_requests(random: &mut Bytes) -> Vec<ClaimRequest> {
     const JOBS: [&str; 5] = ["a", "b", "c", "A", "n"];
-    const PATHS: [&str; 8] = ["src/", "src/x.md", "src/x/", "src/x/y.md", "docs/a.md", "a", "a/", "b.md"];
+    const PATHS: [&str; 8] = [
+        "src/",
+        "src/x.md",
+        "src/x/",
+        "src/x/y.md",
+        "docs/a.md",
+        "a",
+        "a/",
+        "b.md",
+    ];
     let mut jobs: Vec<&str> = Vec::new();
     (0..=random.below(3))
         .filter_map(|_| {
@@ -524,7 +622,8 @@ fn random_requests(random: &mut Bytes) -> Vec<ClaimRequest> {
                     job: job.to_owned(),
                     holder: ["h", "H"][random.below(2)].to_owned(),
                     expires: NOW + 1 + u64::try_from(random.below(1000)).expect("small"),
-                    parent: (random.below(3) == 0).then(|| JOBS[random.below(JOBS.len())].to_owned()),
+                    parent: (random.below(3) == 0)
+                        .then(|| JOBS[random.below(JOBS.len())].to_owned()),
                     note: (random.below(4) == 0).then(|| "n".to_owned()),
                     acquisition: format!("q-{job}"),
                     paths: (0..=random.below(2))
@@ -544,7 +643,10 @@ fn apply(state: &State, planned: &Planned) -> Vec<(String, Vec<u8>)> {
         .iter()
         .map(|entry| {
             let raw = entry.record.raw();
-            (entry.name.clone(), (raw.oid().to_owned(), raw.bytes().to_vec()))
+            (
+                entry.name.clone(),
+                (raw.oid().to_owned(), raw.bytes().to_vec()),
+            )
         })
         .collect();
     for (entry, transition) in planned.plan.transitions() {
@@ -560,7 +662,10 @@ fn apply(state: &State, planned: &Planned) -> Vec<(String, Vec<u8>)> {
                 entries.remove(entry);
             }
             After::Write(oid) => {
-                let bytes = planned.blobs.get(oid).expect("a planned write names a planned blob");
+                let bytes = planned
+                    .blobs
+                    .get(oid)
+                    .expect("a planned write names a planned blob");
                 entries.insert(entry.to_vec(), (oid.clone(), bytes.clone()));
             }
         }

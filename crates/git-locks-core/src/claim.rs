@@ -486,7 +486,11 @@ impl<'s> Batch<'s, '_> {
 
     /// The parent rules for a parent planned earlier in this batch or stored,
     /// and the family generation move of a stored parent.
-    fn parent(&mut self, request: &ClaimRequest, parent: &str) -> Result<Option<Refusal>, PlanError> {
+    fn parent(
+        &mut self,
+        request: &ClaimRequest,
+        parent: &str,
+    ) -> Result<Option<Refusal>, PlanError> {
         let refuse = |detail| {
             Some(Refusal::Parent {
                 job: request.job.clone(),
@@ -544,7 +548,8 @@ impl<'s> Batch<'s, '_> {
         for path in parent.paths() {
             let entry = self.path_entry(path);
             if self.view.oid(&entry) == Some(old) {
-                self.plan.set(&entry, Some(old), After::Write(new.clone()))?;
+                self.plan
+                    .set(&entry, Some(old), After::Write(new.clone()))?;
             }
         }
         Ok(())
@@ -606,10 +611,7 @@ impl<'s> Batch<'s, '_> {
         // snapshot cannot show, between different jobs only.
         for path in &wanted {
             for (other, owner) in &self.paths {
-                if owner != job
-                    && other != path
-                    && (covers(other, path) || covers(path, other))
-                {
+                if owner != job && other != path && (covers(other, path) || covers(path, other)) {
                     refusals.push(Refusal::Duplicate {
                         path: path.clone(),
                         via: Some(other.clone()),

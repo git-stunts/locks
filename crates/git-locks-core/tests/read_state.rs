@@ -14,8 +14,8 @@ use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use git_locks_core::{
-    After, ClaimRequest, Decision, Entry, ReadError, Record, STATE_REF, Snapshot, Store,
-    Violation, decode, diagnose_relations, plan_claim, validate_relations,
+    After, ClaimRequest, Decision, Entry, ReadError, Record, STATE_REF, Snapshot, Store, Violation,
+    decode, diagnose_relations, plan_claim, validate_relations,
 };
 
 mod support {
@@ -697,7 +697,15 @@ fn store_locks(fixture: &Fixture, locks: &[Lock]) {
 fn bash_claims(fixture: &Fixture, claims: &[Claim]) -> Output {
     let ttl = TTL.to_string();
     if let [claim] = claims {
-        let mut args = vec!["claim", "--job", claim.job, "--holder", claim.holder, "--ttl", &ttl];
+        let mut args = vec![
+            "claim",
+            "--job",
+            claim.job,
+            "--holder",
+            claim.holder,
+            "--ttl",
+            &ttl,
+        ];
         if let Some(parent) = claim.parent {
             args.extend(["--parent", parent]);
         }
@@ -734,15 +742,14 @@ fn bash_refuses_every_claim_fixture_with_the_table_lines() {
             let fixture = Fixture::new(format);
             store_locks(&fixture, case.locks);
             let output = bash_claims(&fixture, case.claims);
-            let expected: String = case
-                .refusals
-                .iter()
-                .flat_map(|lines| lines.iter())
-                .fold(String::new(), |mut text, line| {
+            let expected: String = case.refusals.iter().flat_map(|lines| lines.iter()).fold(
+                String::new(),
+                |mut text, line| {
                     text.push_str(line);
                     text.push('\n');
                     text
-                });
+                },
+            );
             assert_eq!(
                 (
                     output.status.code(),
@@ -809,7 +816,9 @@ fn bash_and_the_planner_change_the_same_entries_for_a_prefix_claim() {
             })
             .collect();
 
-        fixture.locks(&["claim", "--job", "j", "--holder", "h", "--ttl", "1000", "src/x/"]);
+        fixture.locks(&[
+            "claim", "--job", "j", "--holder", "h", "--ttl", "1000", "src/x/",
+        ]);
         let after = decode(&fixture.read().expect("read")).expect("decode");
         let oids = |state: &git_locks_core::State| -> BTreeMap<String, String> {
             state
