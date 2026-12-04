@@ -22,7 +22,9 @@
 //! The evaluation visits invariants in the phase order of `validate_relations`
 //! (families, path index entries, path index orphans, cycles, semaphores,
 //! overlaps) and, within a phase, jobs, entries, semaphores and paths in byte
-//! order. The Bash reference visits records within its first phase in its
+//! order, except that the forward path-index check visits each job's paths in
+//! the order its record stores them: a job listing `z.md` before `a.md` with
+//! both entries missing reports `z.md` first. The Bash reference visits records within its first phase in its
 //! associative array's hash order, so on a root with several violations the
 //! two may report different ones first. Both refuse the root. Diagnosis
 //! findings come in this evaluation order, not in the Bash `doctor`'s order
@@ -96,20 +98,22 @@ pub fn holders_agree(holder: &str, parent: &LockRecord) -> bool {
     holder == parent.holder()
 }
 
-/// Whether following parents from `job` returns to `job` within `limit` steps.
-/// `parent_of` names the parent of a present job, and `None` for a job with no
-/// parent or no record, which ends the chain.
+/// Whether following at most `limit` parent edges from `job` returns to `job`:
+/// a job that is its own parent needs one edge, and a cycle through `n` jobs
+/// needs `n`, so the number of jobs is always a sufficient limit. `parent_of`
+/// names the parent of a present job, and `None` for a job with no parent or
+/// no record, which ends the chain.
 pub fn on_parent_cycle<'a>(
     job: &str,
     parent_of: impl Fn(&str) -> Option<&'a str>,
     limit: usize,
 ) -> bool {
-    let mut current = parent_of(job);
-    for _ in 0..=limit {
-        match current {
+    let mut current = job;
+    for _ in 0..limit {
+        match parent_of(current) {
             None => return false,
             Some(parent) if parent == job => return true,
-            Some(parent) => current = parent_of(parent),
+            Some(parent) => current = parent,
         }
     }
     false

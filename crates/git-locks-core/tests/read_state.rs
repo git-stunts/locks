@@ -465,7 +465,92 @@ fn doctor_codes(fixture: &Fixture) -> Vec<String> {
         "doctor ended without its verdict: {stdout} {}",
         String::from_utf8_lossy(&output.stderr)
     );
+    // Exit 0 for a healthy store and 1 with findings; a signal or any other
+    // status means the verdict cannot be trusted.
+    assert_eq!(
+        output.status.code(),
+        Some(i32::from(!codes.is_empty())),
+        "doctor's exit status disagrees with its findings: {stdout} {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     codes
+}
+
+/// The decoded `detail` of a Bash `store-read` error line: the whole of
+/// `stderr` must be one `{"event":"error","reason":"store-read","detail":...}`
+/// object, whose JSON string escapes are undone here. `None` for anything else.
+fn store_read_detail(stderr: &str) -> Option<String> {
+    let encoded = stderr
+        .trim_end_matches('\n')
+        .strip_prefix(r#"{"event":"error","reason":"store-read","detail":""#)?
+        .strip_suffix(r#""}"#)?;
+    let mut detail = String::new();
+    let mut chars = encoded.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => return None,
+            '\\' => {
+                let unit = |chars: &mut std::str::Chars<'_>| -> Option<u32> {
+                    let hex: String = chars.by_ref().take(4).collect();
+                    (hex.len() == 4).then(|| u32::from_str_radix(&hex, 16).ok())?
+                };
+                match chars.next()? {
+                    '"' => detail.push('"'),
+                    '\\' => detail.push('\\'),
+                    '/' => detail.push('/'),
+                    'b' => detail.push('\u{8}'),
+                    'f' => detail.push('\u{c}'),
+                    'n' => detail.push('\n'),
+                    'r' => detail.push('\r'),
+                    't' => detail.push('\t'),
+                    'u' => {
+                        let high = unit(&mut chars)?;
+                        let code = if (0xD800..0xDC00).contains(&high) {
+                            if chars.next()? != '\\' || chars.next()? != 'u' {
+                                return None;
+                            }
+                            let low = unit(&mut chars)?;
+                            if !(0xDC00..0xE000).contains(&low) {
+                                return None;
+                            }
+                            0x10000 + ((high - 0xD800) << 10) + (low - 0xDC00)
+                        } else {
+                            high
+                        };
+                        detail.push(char::from_u32(code)?);
+                    }
+                    _ => return None,
+                }
+            }
+            c if u32::from(c) < 0x20 => return None,
+            c => detail.push(c),
+        }
+    }
+    Some(detail)
+}
+
+#[test]
+fn store_read_details_are_decoded_from_json() {
+    let line =
+        |detail: &str| format!(r#"{{"event":"error","reason":"store-read","detail":"{detail}"}}"#);
+    assert_eq!(
+        store_read_detail(&line(r#"job q: path 'a\"b\\c.md' é 😀"#)).as_deref(),
+        Some("job q: path 'a\"b\\c.md' \u{e9} \u{1f600}")
+    );
+    assert_eq!(store_read_detail(&line("x")), Some("x".to_owned()));
+    assert_eq!(
+        store_read_detail(&format!("{}\n", line("x"))),
+        Some("x".to_owned())
+    );
+    for bad in [
+        line(r#"a"b"#),
+        line(r"a\x"),
+        line(r"\ud83d"),
+        r#"{"event":"error","reason":"usage","detail":"x"}"#.to_owned(),
+        format!("{}\n{}", line("x"), line("y")),
+    ] {
+        assert_eq!(store_read_detail(&bad), None, "{bad}");
+    }
 }
 
 /// Point the root at a tree of `(entry, blob)` rows, building subtrees.
@@ -526,18 +611,14 @@ fn bash_and_both_rust_modes_agree_on_every_relationship_fixture() {
                     "{label}: the Bash reference refused: {}",
                     String::from_utf8_lossy(&output.stderr)
                 ),
-                Some(detail) => assert_eq!(
-                    (
-                        output.status.code(),
-                        String::from_utf8_lossy(&output.stderr).trim_end()
-                    ),
-                    (
-                        Some(2),
-                        format!(r#"{{"event":"error","reason":"store-read","detail":"{detail}"}}"#)
-                            .as_str()
-                    ),
-                    "{label}: the Bash reference"
-                ),
+                Some(detail) => {
+                    let stderr = String::from_utf8_lossy(&output.stderr);
+                    assert_eq!(
+                        (output.status.code(), store_read_detail(&stderr).as_deref()),
+                        (Some(2), Some(detail.as_str())),
+                        "{label}: the Bash reference: {stderr}"
+                    );
+                }
             }
             let doctor = doctor_codes(&fixture);
             assert_eq!(

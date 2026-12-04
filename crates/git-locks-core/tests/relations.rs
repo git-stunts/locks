@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use git_locks_core::{
     FamilyFault, LockRecord, ReadError, Record, State, Violation, ancestors, covers, decode,
@@ -147,9 +147,22 @@ fn parent_chains_with_a_cycle_are_found_within_the_bound() {
         !on_parent_cycle("e", parent_of, parents.len()),
         "a missing parent ends the chain"
     );
+    // The limit counts parent edges: a self-cycle has one, `a -> b -> c -> a` three.
     assert!(
-        on_parent_cycle("s", |_| Some("s"), 0),
+        !on_parent_cycle("s", |_| Some("s"), 0),
+        "no edge is followed at limit 0"
+    );
+    assert!(
+        on_parent_cycle("s", |_| Some("s"), 1),
         "a job that is its own parent"
+    );
+    assert!(
+        !on_parent_cycle("a", parent_of, 2),
+        "a three-edge cycle at limit 2"
+    );
+    assert!(
+        on_parent_cycle("a", parent_of, 3),
+        "a three-edge cycle at limit 3"
     );
 }
 
@@ -521,73 +534,252 @@ fn mutation_refuses_exactly_when_diagnosis_finds_more_than_parent_expired() {
 
 // ---------------------------------------------------------------- single sourcing
 
-/// The comparison operators and ordering methods an `expires` comparison uses.
-/// A comparison through a variable that does not name `expires` is out of
-/// reach of a text scan; such checks are reviewed against the module.
-const COMPARISONS: [&str; 22] = [
-    " > ",
-    " < ",
-    ">=",
-    "<=",
-    "==",
-    "!=",
-    ".gt(",
-    ".lt(",
-    ".ge(",
-    ".le(",
-    ".eq(",
-    ".ne(",
-    "cmp(",
-    "max(",
-    "min(",
-    "clamp(",
+/// Binary operators whose operands the expiry detector inspects, longest first.
+const OPERATORS: [&str; 7] = ["<=", ">=", "==", "!=", "<", ">", "-"];
+
+/// Comparison, ordering and subtraction methods whose receiver or arguments the
+/// expiry detector inspects.
+const METHODS: [&str; 16] = [
+    "gt",
+    "lt",
+    "ge",
+    "le",
+    "eq",
+    "ne",
+    "cmp",
+    "partial_cmp",
+    "max",
+    "min",
+    "clamp",
     "checked_sub",
     "saturating_sub",
     "wrapping_sub",
     "overflowing_sub",
     "abs_diff",
-    " - ",
 ];
 
-/// The statements of Rust source `text`, with line comments removed and
-/// whitespace collapsed, that mention `expires` beside a comparison.
+/// Rust source with comments removed and every string and character literal
+/// emptied, so that neither can hide or fake an operator or a name.
+fn code_only(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        let next = chars.get(i + 1).copied();
+        if c == '/' && next == Some('/') {
+            while i < chars.len() && chars[i] != '\n' {
+                i += 1;
+            }
+        } else if c == '/' && next == Some('*') {
+            i += 2;
+            while i < chars.len() && !(chars[i] == '*' && chars.get(i + 1) == Some(&'/')) {
+                i += 1;
+            }
+            i += 2;
+            out.push(' ');
+        } else if c == 'r'
+            && matches!(next, Some('"' | '#'))
+            && !is_ident(chars.get(i.wrapping_sub(1)))
+        {
+            // A raw string: r"...", r#"..."#, and so on.
+            let mut hashes = 0;
+            let mut j = i + 1;
+            while chars.get(j) == Some(&'#') {
+                hashes += 1;
+                j += 1;
+            }
+            if chars.get(j) == Some(&'"') {
+                j += 1;
+                let closing: Vec<char> = std::iter::once('"')
+                    .chain(std::iter::repeat_n('#', hashes))
+                    .collect();
+                while j < chars.len() && !chars[j..].starts_with(&closing) {
+                    j += 1;
+                }
+                i = j + closing.len();
+                out.push_str("\"\"");
+            } else {
+                out.push(c);
+                i += 1;
+            }
+        } else if c == '"' {
+            i += 1;
+            while i < chars.len() && chars[i] != '"' {
+                i += if chars[i] == '\\' { 2 } else { 1 };
+            }
+            i += 1;
+            out.push_str("\"\"");
+        } else if c == '\'' && (chars.get(i + 2) == Some(&'\'') || next == Some('\\')) {
+            // A character literal; a lifetime such as 'a has no closing quote.
+            i += 1;
+            while i < chars.len() && chars[i] != '\'' {
+                i += if chars[i] == '\\' { 2 } else { 1 };
+            }
+            i += 1;
+            out.push_str("' '");
+        } else {
+            out.push(c);
+            i += 1;
+        }
+    }
+    out
+}
+
+fn is_ident(c: Option<&char>) -> bool {
+    c.is_some_and(|c| c.is_alphanumeric() || *c == '_')
+}
+
+/// Whether `operand` names `expires` as a whole identifier.
+fn names_expiry(operand: &[char]) -> bool {
+    let word: Vec<char> = "expires".chars().collect();
+    operand.windows(word.len()).enumerate().any(|(at, window)| {
+        window == word.as_slice()
+            && !is_ident(operand.get(at.wrapping_sub(1)))
+            && !is_ident(operand.get(at + word.len()))
+    })
+}
+
+/// The operand that ends just before `end`: back to an unmatched opening
+/// bracket, a comma, an assignment, `&&`, `||`, `->` or `=>`.
+fn left_operand(chars: &[char], end: usize) -> usize {
+    let mut depth = 0_usize;
+    let mut i = end;
+    while i > 0 {
+        let c = chars[i - 1];
+        let before = if i >= 2 { Some(chars[i - 2]) } else { None };
+        match c {
+            ')' | ']' => depth += 1,
+            '(' | '[' | ',' if depth == 0 => return i,
+            '(' | '[' => depth -= 1,
+            '&' | '|' if depth == 0 && before == Some(c) => return i,
+            '>' if depth == 0 && matches!(before, Some('-' | '=')) => return i,
+            '=' if depth == 0
+                && !matches!(before, Some('<' | '>' | '=' | '!'))
+                && chars.get(i) != Some(&'=') =>
+            {
+                return i;
+            }
+            _ => {}
+        }
+        i -= 1;
+    }
+    0
+}
+
+/// The operand that starts at `start`: up to an unmatched closing bracket, a
+/// comma, `&&`, `||` or `=>`.
+fn right_operand(chars: &[char], start: usize) -> usize {
+    let mut depth = 0_usize;
+    let mut i = start;
+    while i < chars.len() {
+        let c = chars[i];
+        let after = chars.get(i + 1).copied();
+        match c {
+            '(' | '[' => depth += 1,
+            ')' | ']' | ',' if depth == 0 => return i,
+            ')' | ']' => depth -= 1,
+            '&' | '|' if depth == 0 && after == Some(c) => return i,
+            '=' if depth == 0 && after == Some('>') => return i,
+            _ => {}
+        }
+        i += 1;
+    }
+    chars.len()
+}
+
+/// The operator at `i` in `chars`, if one starts there: `->`, `=>`, shifts and
+/// compound assignments other than `-=` are not comparisons.
+fn operator_at(chars: &[char], i: usize) -> Option<&'static str> {
+    let before = if i > 0 { Some(chars[i - 1]) } else { None };
+    let after = chars.get(i + 1).copied();
+    let op = OPERATORS.into_iter().find(|op| {
+        op.chars()
+            .enumerate()
+            .all(|(k, c)| chars.get(i + k) == Some(&c))
+    })?;
+    let rejected = match op {
+        "<" | ">" => {
+            matches!(before, Some('-' | '=' | '<' | '>')) || matches!(after, Some('<' | '>'))
+        }
+        "-" => after == Some('>'),
+        "==" => before == Some('='),
+        _ => matches!(before, Some('<' | '>' | '=' | '!')),
+    };
+    (!rejected).then_some(op)
+}
+
+/// The comparisons, ordering calls and subtractions in Rust source `text`
+/// whose operand, receiver or argument names `expires`, each as its
+/// whitespace-collapsed expression. Statements are split at `;`, `{` and `}`,
+/// so an operand that is a block is out of reach (git-stunts/locks#219).
 fn expires_comparisons(text: &str) -> Vec<String> {
-    let code: String = text
-        .lines()
-        .map(|line| line.split_once("//").map_or(line, |(code, _)| code))
-        .collect::<Vec<_>>()
-        .join(" ");
+    let code = code_only(text);
     let code = code.split_whitespace().collect::<Vec<_>>().join(" ");
-    code.split([';', '{', '}'])
-        .filter(|statement| {
-            statement.contains("expires")
-                && COMPARISONS
-                    .iter()
-                    .any(|comparison| statement.contains(comparison))
-        })
-        .map(str::trim)
-        .map(str::to_owned)
-        .collect()
+    let mut found = Vec::new();
+    for statement in code.split([';', '{', '}']) {
+        let chars: Vec<char> = statement.chars().collect();
+        let mut i = 0;
+        while i < chars.len() {
+            if let Some(op) = operator_at(&chars, i) {
+                let from = left_operand(&chars, i);
+                let to = right_operand(&chars, i + op.len());
+                if names_expiry(&chars[from..i]) || names_expiry(&chars[i + op.len()..to]) {
+                    found.push(chars[from..to].iter().collect::<String>().trim().to_owned());
+                }
+                i += op.len();
+                continue;
+            }
+            let method = METHODS.into_iter().find(|name| {
+                let len = name.len();
+                !is_ident(chars.get(i.wrapping_sub(1)))
+                    && name
+                        .chars()
+                        .enumerate()
+                        .all(|(k, c)| chars.get(i + k) == Some(&c))
+                    && chars.get(i + len) == Some(&'(')
+            });
+            if let Some(name) = method {
+                let open = i + name.len();
+                let from = left_operand(&chars, i);
+                let close = right_operand(&chars, open + 1);
+                if names_expiry(&chars[from..i]) || names_expiry(&chars[open + 1..close]) {
+                    let end = (close + 1).min(chars.len());
+                    found.push(
+                        chars[from..end]
+                            .iter()
+                            .collect::<String>()
+                            .trim()
+                            .to_owned(),
+                    );
+                }
+                i = open;
+                continue;
+            }
+            i += 1;
+        }
+    }
+    found
 }
 
 #[test]
-fn the_expiry_detector_finds_comparisons_spread_over_lines() {
+fn the_expiry_detector_finds_comparisons_of_an_expiry_and_nothing_else() {
     assert_eq!(
         expires_comparisons("if lock.expires()\n    > now {\n}"),
-        ["if lock.expires() > now"]
-    );
-    assert_eq!(
-        expires_comparisons("let x = rexp <= at && expires;").len(),
-        1
+        ["if lock.expires() > now"],
+        "a comparison spread over lines"
     );
     for spelling in [
         "a.expires().cmp(&now);",
         "a.expires().partial_cmp(&now);",
         "let live = expires == now;",
+        "let live = expires != now;",
         "if lock.expires() < now {",
         "if now >= lock.expires() {",
+        "let live = expires <= now;",
         "let ttl = expires - now;",
-        "let live = expires != now;",
+        "assert!(expires>now);",
+        "assert!(now<expires);",
         "expires.gt(&now);",
         "expires.lt(&now);",
         "expires.ge(&now);",
@@ -605,24 +797,46 @@ fn the_expiry_detector_finds_comparisons_spread_over_lines() {
     ] {
         assert_eq!(expires_comparisons(spelling).len(), 1, "{spelling}");
     }
-    assert!(
-        expires_comparisons("Some(expires) => expires,").is_empty(),
-        "a match arm is not a comparison"
-    );
-    assert!(
-        expires_comparisons("pub const fn expires(&self) -> u64 {").is_empty(),
-        "a signature is not a comparison"
-    );
-    assert!(expires_comparisons("// expires > now\n").is_empty());
+    for unrelated in [
+        "Some(expires) => expires,",
+        "pub const fn expires(&self) -> u64 {",
+        "pub fn expires(&self) -> Option<u64> {",
+        "// expires > now\n",
+        "/* expires > now */",
+        "let info = (lock.expires(), retries > 0);",
+        "let x = rexp <= at && expires;",
+        r#"let text = "expires > now";"#,
+        "let expires_at = deadline > now;",
+        "let width = '>' ; let e = expires;",
+    ] {
+        assert!(
+            expires_comparisons(unrelated).is_empty(),
+            "{unrelated}: {:?}",
+            expires_comparisons(unrelated)
+        );
+    }
+}
+
+/// Every `.rs` file under `directory`, at any depth.
+fn rust_files(directory: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    for entry in fs::read_dir(directory).expect("read a source directory") {
+        let path = entry.expect("a source entry").path();
+        if path.is_dir() {
+            files.extend(rust_files(&path));
+        } else if path.extension().is_some_and(|extension| extension == "rs") {
+            files.push(path);
+        }
+    }
+    files
 }
 
 #[test]
 fn no_module_but_predicates_compares_an_expiry() {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut checked = 0;
-    for entry in fs::read_dir(&source).expect("read src") {
-        let path = entry.expect("a src entry").path();
-        let text = fs::read_to_string(&path).expect("read a source file");
+    let files = rust_files(&source);
+    for path in &files {
+        let text = fs::read_to_string(path).expect("read a source file");
         let found = expires_comparisons(&text);
         if path.file_name().is_some_and(|name| name == "predicates.rs") {
             assert_eq!(found, ["expires > now"], "the one definition of liveness");
@@ -633,9 +847,8 @@ fn no_module_but_predicates_compares_an_expiry() {
                 path.display()
             );
         }
-        checked += 1;
     }
-    assert!(checked >= 6, "src has the crate's modules: {checked}");
+    assert!(files.len() >= 6, "src has the crate's modules: {files:?}");
 }
 
 #[test]
@@ -647,6 +860,11 @@ fn the_predicates_module_forbids_printing_exit_panics_and_unchecked_arithmetic()
         .and_then(|(_, rest)| rest.split_once(")]"))
         .map(|(lints, _)| lints)
         .expect("a module-level forbid attribute, which no item-level allow can override");
+    let lints: Vec<&str> = attribute
+        .split(',')
+        .map(str::trim)
+        .filter(|lint| !lint.is_empty())
+        .collect();
     for lint in [
         "clippy::print_stdout",
         "clippy::print_stderr",
@@ -660,6 +878,9 @@ fn the_predicates_module_forbids_printing_exit_panics_and_unchecked_arithmetic()
         "clippy::unreachable",
         "clippy::arithmetic_side_effects",
     ] {
-        assert!(attribute.contains(lint), "predicates.rs must forbid {lint}");
+        assert!(
+            lints.contains(&lint),
+            "predicates.rs must forbid {lint}: {lints:?}"
+        );
     }
 }

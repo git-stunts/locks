@@ -177,6 +177,13 @@ pub const RELATIONS: &[Relation] = &[
         doctor: None,
     },
     Relation {
+        label: "missing path index for a path that JSON escapes",
+        rows: &[("jobs/q", lock!("q", "h", "2000000", "", "a\"b\\c.md"))],
+        bash: Some("job q: missing or inconsistent path index for 'a\"b\\c.md'"),
+        codes: &["path-ref-missing"],
+        doctor: None,
+    },
+    Relation {
         label: "inconsistent path index",
         rows: &[
             ("jobs/j", J),
