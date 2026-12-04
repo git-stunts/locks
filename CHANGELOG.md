@@ -4,6 +4,8 @@ All notable changes to this project are recorded here. The format follows Keep a
 
 ## [Unreleased]
 
+- Add a test-controlled clock and blocking gate readiness (#178), both inert unless `GIT_LOCKS_TEST_HOOKS=1`. `GIT_LOCKS_CLOCK=<file>` makes every time read use the file's decimal epoch and makes the `with --wait` and `sem acquire --wait` retry interval and deadline wait for the file to advance; before each wait the CLI writes the instant it waits for to `<file>.ready` when the test made that a FIFO. A `GIT_LOCKS_PAUSE_*` gate writes one line to `<file>.ready` when that is a FIFO, blocking until the test reads it. `GIT_LOCKS_CLOCK` without the opt-in, an unreadable or non-decimal clock file, and `GIT_LOCKS_CLOCK` with `GIT_LOCKS_NOW` each exit 2. `test/test-clock.py` covers them without a sleep, deadline or wall-clock read. Production timing is unchanged.
+
 - Run the git hooks on the host without Docker. Pre-commit lints with shellcheck and shfmt (`make lint-host`); pre-push adds the roadmap check. The complete Docker lint and test suite now runs only in CI as the required `lint-and-test` check, so a push no longer waits about five minutes on the shared Docker worker. Fix seven shellcheck 0.11 SC2319 warnings in `test/test.sh`.
 
 - Add the Taskalisk issue templates (feature, bug, decision, research, investigation, spike, task) under `.github/ISSUE_TEMPLATE/`. Each opens with `issue-dag/2` frontmatter so `taskalisk plan` can compile the issue dependency graph; CONTRIBUTING.md describes the fields.

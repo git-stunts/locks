@@ -27,9 +27,20 @@ store. Never enable these controls on a shared production store.
 | Control | Effect in test mode |
 | --- | --- |
 | `GIT_LOCKS_NOW` | Sets lease time to a decimal Unix epoch; does not change wait time |
-| `GIT_LOCKS_PAUSE_AFTER_READ` | Writes `<value>.ready`, then waits up to 30 seconds for `<value>` to exist |
+| `GIT_LOCKS_CLOCK` | Names a file holding a decimal Unix epoch that the test moves; lease time and wait time both read it; excludes `GIT_LOCKS_NOW` |
+| `GIT_LOCKS_PAUSE_AFTER_READ` | Writes `<value>.ready` (one line when it is a FIFO), then waits up to 30 seconds for `<value>` to exist |
 | `GIT_LOCKS_PAUSE_BEFORE_COMMIT` | Uses the same gate before each publication attempt |
 | `GIT_LOCKS_TRACE` | Appends snapshot and record-parse events to a file |
+
+### Tests do not use wall clocks
+
+A test never sleeps, polls against a deadline, or asserts on elapsed real time. It moves time with `GIT_LOCKS_CLOCK` and waits for events: a readiness line, a clock announcement, or process exit.
+
+With `GIT_LOCKS_CLOCK=<file>`, every time read uses the file's value, and every wait for time to pass (the `with --wait` and `sem acquire --wait` retry interval and deadline) waits for the file to reach the next instant instead of for real seconds. Before each such wait the CLI writes that instant, one decimal line, to `<file>.ready` if the test created it as a FIFO; the write blocks until the test reads it. The test then rewrites the clock file; replace it by rename so the CLI never reads a partial write. Moving the clock past several intervals at once allows one retry, not one per interval. A clock moved backwards during a wait is refused with a `clock` error, exit 2, as for the system clock. The file must be a readable regular file holding one decimal epoch, optionally followed by one newline; otherwise the command exits 2 before store discovery (or with a `clock` error if the file changes during a wait). Setting both `GIT_LOCKS_CLOCK` and `GIT_LOCKS_NOW` is a `usage` error.
+
+A pause gate writes `ready` and a newline to `<value>.ready` on every pass when the test created that path as a FIFO; the write blocks until the test reads it, so a test blocks on the read instead of polling for a file. Read once per gate pass you expect. A gate the test never reads keeps the command paused; the suite's watchdog, not a test deadline, ends such a run. Without a FIFO, the gate creates a regular marker file as before.
+
+Retries after a lost compare-and-swap (in claim, release, extend, sweep, semaphore and wrapper cleanup) and the two-second grace before a wrapper kills its command's group still use short real-time pauses. They are bounded by attempt counts or by the command's exit, not measured by a clock a test observes. `test/test-clock.py` covers the clock, the FIFO gates and their refusals.
 
 Without the literal opt-in value `1`, any supplied control, including an empty
 value, returns a structured `usage` error and exit 2. This check runs before store

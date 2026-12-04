@@ -11,6 +11,7 @@ the same parser. Output and newly written records use canonical decimal.
 | Wait duration | 0 | `system clock + wait` must fit that range |
 | Semaphore capacity | 1 | Fits that range |
 | Test clock override | 0 | Fits that range; an explicitly empty value is invalid |
+| Test clock file contents | 0 | Fits that range; one optional trailing newline; empty is invalid |
 
 The program checks the remaining range before adding a duration. It never tries
 an overflowing addition and then checks the wrapped result. The largest valid
@@ -41,6 +42,8 @@ the same decimal parser. It fixes lease time but does not change the wait clock.
 Without that opt-in, any supplied override returns a `usage` error before store
 access. Omit the override to use the system clock; an empty value is an error.
 Use test mode only with an isolated test store. See [test controls](testing.md#test-controls).
+
+`GIT_LOCKS_CLOCK=<file>` is the moving test clock. It also requires `GIT_LOCKS_TEST_HOOKS=1`, uses the same decimal parser on the file's contents, and cannot be combined with `GIT_LOCKS_NOW`. It replaces the system clock for both lease time and wait time: the `--wait` deadline and its one-second retry interval are measured on the file's value, so a test decides when time passes. See [tests do not use wall clocks](testing.md#tests-do-not-use-wall-clocks).
 
 ## Renewal
 

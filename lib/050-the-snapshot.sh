@@ -161,7 +161,14 @@ snapshot() {
 
 test_gate() { # file-or-empty: when set, say so in <file>.ready and wait here until the file exists (at most 30 s); tests only
   test_hooks_enabled && [[ -n "$1" ]] || return 0
-  : >"$1.ready" # the test waits for this before racing us: a sleep would let the racer win before we had read and planned
+  # The test waits for this before racing us: a sleep would let the racer win before we had read and planned.
+  # A FIFO the test made gets one line per pass, and the write blocks until the test reads it; otherwise the
+  # marker is a file the test must poll for.
+  if [[ -p "$1.ready" ]]; then
+    printf 'ready\n' >"$1.ready"
+  else
+    : >"$1.ready"
+  fi
   local waited=0
   until [[ -e "$1" ]] || ((waited >= 600)); do
     sleep 0.05
