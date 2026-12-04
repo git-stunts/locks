@@ -162,9 +162,9 @@ separate correctness concerns. Cooperating callers remain responsible for
 staying within their reservation. Hostile manual edits and aggressive concurrent
 object pruning are outside the publication protocol; unreadable objects fail
 closed. Maintenance follows the [storage lifecycle decision](decisions/storage-lifecycle.md):
-any pruning (`git gc` with any prune horizon, `git prune`, or `git repack -a -d`)
-only after every client has stopped, and only non-pruning maintenance, such as
-`git repack -A -d`, beside running clients.
+any pruning (`git gc` with any prune horizon, `git prune`, `git repack -a -d`,
+or any `git maintenance run`) only after every client has stopped, and only
+non-deleting repacks (`git repack -A -d`, `git repack -a -k`) beside running clients.
 
 `test/state-coherence.py` uses real Git to check the physical single-root layout,
 structural sharing, controlled conflicting/disjoint publication races,

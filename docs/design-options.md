@@ -72,10 +72,11 @@ candidates and superseded trees can become unreachable. A reader holding an old
 OID in memory does not make its objects reachable to GC.
 
 Maintenance therefore needs a retention policy for active snapshots and candidate
-publication, plus resource limits. Preserve the normal retention grace for an
-active store; do not use immediate pruning alongside readers and writers. For a
-strict guarantee, coordinate destructive pruning with active operations or design
-explicit snapshot retention. Git documents that its concurrency mitigations
+publication, plus resource limits. Any pruning maintenance, whatever its grace
+period, runs only while no client is running; the
+[storage lifecycle decision](decisions/storage-lifecycle.md) explains why.
+Pruning beside active operations would need explicit snapshot retention, which
+is not designed. Git documents that its concurrency mitigations
 reduce risk but are not a complete solution. See
 [git-gc's concurrency notes](https://git-scm.com/docs/git-gc#_notes).
 
