@@ -1,0 +1,938 @@
+//! `git-locks-preview sem` beside the Bash reference (git-stunts/locks#149).
+//! Each case builds the same store twice through `bin/git-locks`, runs the
+//! step with the reference on one and the preview on the other, and requires
+//! the same exit status and lines, with record and acquisition IDs masked;
+//! the reference must then read the preview's store as healthy and list its
+//! semaphores as it lists its own. The semaphore name catalogue, slots
+//! released across implementations under guards, a TTL window at fixed
+//! clocks, ten mixed concurrent acquirers, damaged stores and the refused
+//! `--wait` complete it. Every clock is `GIT_LOCKS_NOW`; no test sleeps or
+//! measures time.
+
+use std::ffi::OsString;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Barrier};
+
+const PREVIEW: &str = env!("CARGO_BIN_EXE_git-locks-preview");
+
+/// The lease clock of every step unless a case sets another.
+const NOW: u64 = 1_000_000;
+
+/// Which executable runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Program {
+    Preview,
+    Reference,
+}
+
+/// A subject repository and its store under a private directory, removed
+/// when dropped.
+struct Fixture {
+    root: PathBuf,
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+/// The parent's environment minus every `GIT_*` variable and `HOME`.
+fn base_environment() -> Vec<(OsString, OsString)> {
+    let mut environment: Vec<(OsString, OsString)> = std::env::vars_os()
+        .filter(|(name, _)| !name.as_encoded_bytes().starts_with(b"GIT_") && name != "HOME")
+        .collect();
+    environment.push(("GIT_CONFIG_NOSYSTEM".into(), "1".into()));
+    environment.push(("GIT_CONFIG_GLOBAL".into(), "/dev/null".into()));
+    environment.push(("LC_ALL".into(), "C".into()));
+    environment
+}
+
+fn git(args: &[&str], cwd: &Path, index: Option<&Path>, input: Option<&[u8]>) -> Output {
+    let mut command = Command::new("git");
+    command
+        .env_clear()
+        .envs(base_environment())
+        .args(args)
+        .current_dir(cwd)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(index) = index {
+        command.env("GIT_INDEX_FILE", index);
+    }
+    command.stdin(if input.is_some() {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    });
+    let mut child = command.spawn().expect("run git");
+    if let Some(input) = input {
+        use std::io::Write as _;
+        child
+            .stdin
+            .take()
+            .expect("stdin")
+            .write_all(input)
+            .expect("write stdin");
+    }
+    child.wait_with_output().expect("wait for git")
+}
+
+impl Fixture {
+    fn new() -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let base = fs::canonicalize(std::env::temp_dir()).expect("resolve the temporary directory");
+        let root = base.join(format!(
+            "git-locks-sem-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("subject")).expect("create the subject");
+        let fixture = Self { root };
+        let init = git(
+            &["init", "-q", "-b", "main"],
+            &fixture.subject(),
+            None,
+            None,
+        );
+        assert!(init.status.success(), "{init:?}");
+        fixture
+    }
+
+    fn subject(&self) -> PathBuf {
+        self.root.join("subject")
+    }
+
+    fn store(&self) -> PathBuf {
+        self.root.join("store")
+    }
+
+    /// `program ARGS` in the subject at lease clock `now`.
+    fn run(&self, program: Program, args: &[&str], now: u64) -> Output {
+        let mut command = match program {
+            Program::Preview => Command::new(PREVIEW),
+            Program::Reference => {
+                let mut bash = Command::new("bash");
+                bash.arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../bin/git-locks"));
+                bash
+            }
+        };
+        command
+            .env_clear()
+            .envs(base_environment())
+            .env("GIT_LOCKS_TEST_HOOKS", "1")
+            .env("GIT_LOCKS_NOW", now.to_string())
+            .env("GIT_LOCKS_STORE", self.store())
+            .args(args)
+            .current_dir(self.subject())
+            .stdin(Stdio::null())
+            .output()
+            .expect("run a CLI")
+    }
+
+    /// `program ARGS` must succeed; its stdout.
+    fn ok(&self, program: Program, args: &[&str], now: u64) -> String {
+        let output = self.run(program, args, now);
+        assert!(output.status.success(), "{program:?} {args:?}: {output:?}");
+        String::from_utf8(output.stdout).expect("UTF-8")
+    }
+
+    /// The reference must succeed.
+    fn reference(&self, args: &[&str], now: u64) -> String {
+        self.ok(Program::Reference, args, now)
+    }
+
+    /// Git against the store.
+    fn store_git(&self, args: &[&str], index: Option<&Path>, input: Option<&[u8]>) -> String {
+        let store = self.store();
+        let mut full = vec!["--git-dir", store.to_str().expect("UTF-8 store")];
+        full.extend_from_slice(args);
+        let output = git(&full, &self.root, index, input);
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        String::from_utf8_lossy(&output.stdout).trim().to_owned()
+    }
+
+    /// The object ID `refs/locks/state` names, if any.
+    fn root_oid(&self) -> Option<String> {
+        let store = self.store();
+        let output = git(
+            &[
+                "--git-dir",
+                store.to_str().expect("UTF-8 store"),
+                "rev-parse",
+                "-q",
+                "--verify",
+                "refs/locks/state",
+            ],
+            &self.root,
+            None,
+            None,
+        );
+        output
+            .status
+            .success()
+            .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    }
+
+    /// The entry names of the state root; none without a root.
+    fn entries(&self) -> Vec<String> {
+        if self.root_oid().is_none() {
+            return Vec::new();
+        }
+        self.store_git(
+            &["ls-tree", "-r", "--name-only", "refs/locks/state"],
+            None,
+            None,
+        )
+        .lines()
+        .map(str::to_owned)
+        .collect()
+    }
+
+    /// Publish a successor root with `entry` holding `bytes`, or removed.
+    fn replace_entry(&self, entry: &str, bytes: Option<&[u8]>) {
+        let index = self.root.join("fixture-index");
+        let _ = fs::remove_file(&index);
+        self.store_git(&["read-tree", "refs/locks/state"], Some(&index), None);
+        // Mode 0 removes the entry; `--index-info` needs no work tree.
+        let line = match bytes {
+            Some(bytes) => {
+                let oid = self.store_git(&["hash-object", "-w", "--stdin"], None, Some(bytes));
+                format!("100644 {oid}\t{entry}\n")
+            }
+            None => format!("0 {}\t{entry}\n", "0".repeat(40)),
+        };
+        self.store_git(
+            &["update-index", "--index-info"],
+            Some(&index),
+            Some(line.as_bytes()),
+        );
+        let tree = self.store_git(&["write-tree"], Some(&index), None);
+        self.store_git(&["update-ref", "refs/locks/state", &tree], None, None);
+        let _ = fs::remove_file(&index);
+    }
+
+    /// The reference's `doctor` prints only its summary, with no findings.
+    fn assert_healthy(&self, case: &str) {
+        let doctor = self.run(Program::Reference, &["doctor"], NOW);
+        let text = String::from_utf8_lossy(&doctor.stdout);
+        assert!(
+            doctor.status.success()
+                && text.lines().count() == 1
+                && text.contains(",\"findings\":0,\"healthy\":true,")
+                && doctor.stderr.is_empty(),
+            "{case}: doctor: {doctor:?}"
+        );
+    }
+}
+
+/// `text` with the value of every `"record":"..."` and `"acquisition":"..."`
+/// replaced, since each implementation draws its own acquisition IDs.
+fn masked(text: &[u8]) -> String {
+    let mut text = String::from_utf8(text.to_vec()).expect("UTF-8 output");
+    for key in ["\"record\":\"", "\"acquisition\":\""] {
+        let mut out = String::new();
+        let mut rest = text.as_str();
+        while let Some(at) = rest.find(key) {
+            let (before, after) = rest.split_at(at + key.len());
+            out.push_str(before);
+            out.push('*');
+            rest = &after[after.find('"').expect("a closed string")..];
+        }
+        out.push_str(rest);
+        text = out;
+    }
+    text
+}
+
+/// The value of `"key":"..."` in `line`.
+fn field(line: &str, key: &str) -> String {
+    let marker = format!("\"{key}\":\"");
+    let rest = &line[line
+        .find(&marker)
+        .unwrap_or_else(|| panic!("{key} in {line}"))
+        + marker.len()..];
+    rest[..rest.find('"').expect("closed")].to_owned()
+}
+
+/// One invocation: its arguments and lease clock.
+struct Step {
+    args: &'static [&'static str],
+    now: u64,
+}
+
+const fn at(args: &'static [&'static str]) -> Step {
+    Step { args, now: NOW }
+}
+
+const fn later(args: &'static [&'static str], seconds: u64) -> Step {
+    Step {
+        args,
+        now: NOW + seconds,
+    }
+}
+
+struct Case {
+    name: &'static str,
+    setup: &'static [Step],
+    step: Step,
+    exit: i32,
+    /// Whether the step publishes a new root.
+    publishes: bool,
+}
+
+const CREATE: Step = at(&["sem", "create", "gpu", "--capacity", "2"]);
+const ACQUIRE_A: Step = at(&["sem", "acquire", "gpu", "--job", "a", "--holder", "ha"]);
+const ACQUIRE_B: Step = at(&["sem", "acquire", "gpu", "--job", "b", "--holder", "hb"]);
+const SHORT_A: Step = at(&[
+    "sem", "acquire", "gpu", "--job", "a", "--holder", "ha", "--ttl", "10",
+]);
+
+const CASES: &[Case] = &[
+    Case {
+        name: "create",
+        setup: &[],
+        step: CREATE,
+        exit: 0,
+        publishes: true,
+    },
+    Case {
+        name: "create a zero-padded capacity",
+        setup: &[],
+        step: at(&["sem", "create", "gpu", "--capacity", "010"]),
+        exit: 0,
+        publishes: true,
+    },
+    Case {
+        name: "create the largest capacity",
+        setup: &[],
+        step: at(&["sem", "create", "gpu", "--capacity", "9223372036854775807"]),
+        exit: 0,
+        publishes: true,
+    },
+    Case {
+        name: "create an existing name",
+        setup: &[CREATE],
+        step: at(&["sem", "create", "gpu", "--capacity", "5"]),
+        exit: 1,
+        publishes: false,
+    },
+    Case {
+        name: "acquire a missing semaphore",
+        setup: &[],
+        step: ACQUIRE_A,
+        exit: 1,
+        publishes: false,
+    },
+    Case {
+        name: "acquire a free slot",
+        setup: &[CREATE],
+        step: at(&[
+            "sem", "acquire", "gpu", "--job", "a", "--holder", "h é", "--ttl", "060",
+        ]),
+        exit: 0,
+        publishes: true,
+    },
+    Case {
+        name: "acquire past capacity",
+        setup: &[CREATE, ACQUIRE_A, ACQUIRE_B],
+        step: at(&["sem", "acquire", "gpu", "--job", "c", "--holder", "hc"]),
+        exit: 1,
+        publishes: false,
+    },
+    Case {
+        name: "a refresh by the same job at full capacity",
+        setup: &[CREATE, ACQUIRE_A, ACQUIRE_B],
+        step: later(
+            &[
+                "sem", "acquire", "gpu", "--job", "a", "--holder", "ha", "--ttl", "500",
+            ],
+            7,
+        ),
+        exit: 0,
+        publishes: true,
+    },
+    Case {
+        name: "an acquisition evicts a slot expiring at its clock",
+        setup: &[CREATE, SHORT_A, ACQUIRE_B],
+        step: later(
+            &["sem", "acquire", "gpu", "--job", "c", "--holder", "hc"],
+            10,
+        ),
+        exit: 0,
+        publishes: true,
+    },
+    Case {
+        name: "a slot one second before its expiry still counts",
+        setup: &[CREATE, SHORT_A, ACQUIRE_B],
+        step: later(
+            &["sem", "acquire", "gpu", "--job", "c", "--holder", "hc"],
+            9,
+        ),
+        exit: 1,
+        publishes: false,
+    },
+    Case {
+        name: "a job re-acquires its own expired slot",
+        setup: &[CREATE, SHORT_A],
+        step: later(
+            &["sem", "acquire", "gpu", "--job", "a", "--holder", "ha"],
+            20,
+        ),
+        exit: 0,
+        publishes: true,
+    },
+    Case {
+        name: "release a slot",
+        setup: &[CREATE, ACQUIRE_A, ACQUIRE_B],
+        step: at(&["sem", "release", "gpu", "--job", "a"]),
+        exit: 0,
+        publishes: true,
+    },
+    Case {
+        name: "release an expired slot, evicting the others",
+        setup: &[CREATE, SHORT_A, ACQUIRE_B],
+        step: later(&["sem", "release", "gpu", "--job", "b"], 30),
+        exit: 0,
+        publishes: true,
+    },
+    Case {
+        name: "release with no slot",
+        setup: &[CREATE, ACQUIRE_A],
+        step: at(&["sem", "release", "gpu", "--job", "zzz"]),
+        exit: 0,
+        publishes: false,
+    },
+    Case {
+        name: "release under a stale acquisition guard",
+        setup: &[CREATE, ACQUIRE_A],
+        step: at(&[
+            "sem",
+            "release",
+            "gpu",
+            "--job",
+            "a",
+            "--acquisition",
+            "stale-owner",
+        ]),
+        exit: 0,
+        publishes: false,
+    },
+    Case {
+        name: "release under a stale record guard",
+        setup: &[CREATE, ACQUIRE_A],
+        step: at(&[
+            "sem",
+            "release",
+            "gpu",
+            "--job",
+            "a",
+            "--record",
+            "0123456789abcdef0123456789abcdef01234567",
+        ]),
+        exit: 0,
+        publishes: false,
+    },
+    Case {
+        name: "release from a missing semaphore",
+        setup: &[],
+        step: at(&["sem", "release", "gpu", "--job", "a"]),
+        exit: 1,
+        publishes: false,
+    },
+    Case {
+        name: "show live slots with their remaining time",
+        setup: &[CREATE, SHORT_A, ACQUIRE_B],
+        step: later(&["sem", "show", "gpu"], 4),
+        exit: 0,
+        publishes: false,
+    },
+    Case {
+        name: "show omits a slot expiring at its clock",
+        setup: &[CREATE, SHORT_A, ACQUIRE_B],
+        step: later(&["sem", "show", "gpu"], 10),
+        exit: 0,
+        publishes: false,
+    },
+    Case {
+        name: "show a missing semaphore",
+        setup: &[],
+        step: at(&["sem", "show", "gpu"]),
+        exit: 1,
+        publishes: false,
+    },
+    Case {
+        name: "list every semaphore in entry order",
+        setup: &[
+            CREATE,
+            at(&["sem", "create", "meta", "--capacity", "1"]),
+            at(&["sem", "create", "a", "--capacity", "3"]),
+            at(&["sem", "acquire", "a", "--job", "meta", "--holder", "h"]),
+            ACQUIRE_B,
+        ],
+        step: at(&["sem", "list"]),
+        exit: 0,
+        publishes: false,
+    },
+    Case {
+        name: "list an empty store",
+        setup: &[],
+        step: at(&["sem", "list"]),
+        exit: 0,
+        publishes: false,
+    },
+    Case {
+        name: "delete with a live slot",
+        setup: &[CREATE, ACQUIRE_A],
+        step: at(&["sem", "delete", "gpu"]),
+        exit: 1,
+        publishes: false,
+    },
+    Case {
+        name: "delete with only expired slots",
+        setup: &[CREATE, SHORT_A],
+        step: later(&["sem", "delete", "gpu"], 10),
+        exit: 0,
+        publishes: true,
+    },
+    Case {
+        name: "delete a missing semaphore",
+        setup: &[],
+        step: at(&["sem", "delete", "gpu"]),
+        exit: 1,
+        publishes: false,
+    },
+];
+
+#[test]
+fn semaphore_commands_match_the_reference() {
+    for case in CASES {
+        let reference = Fixture::new();
+        let preview = Fixture::new();
+        for step in case.setup {
+            reference.reference(step.args, step.now);
+            preview.reference(step.args, step.now);
+        }
+        let before = preview.root_oid();
+        let expected = reference.run(Program::Reference, case.step.args, case.step.now);
+        let got = preview.run(Program::Preview, case.step.args, case.step.now);
+        let name = case.name;
+        assert_eq!(
+            expected.status.code(),
+            Some(case.exit),
+            "{name}: reference: {expected:?}"
+        );
+        assert_eq!(
+            got.status.code(),
+            Some(case.exit),
+            "{name}: preview: {got:?}"
+        );
+        assert_eq!(
+            masked(&got.stdout),
+            masked(&expected.stdout),
+            "{name}: stdout"
+        );
+        assert_eq!(
+            masked(&got.stderr),
+            masked(&expected.stderr),
+            "{name}: stderr"
+        );
+        if case.publishes {
+            assert_ne!(preview.root_oid(), before, "{name}: published");
+        } else {
+            assert_eq!(preview.root_oid(), before, "{name}: nothing published");
+        }
+        assert_eq!(preview.entries(), reference.entries(), "{name}: entries");
+        preview.assert_healthy(name);
+        assert_eq!(
+            masked(
+                preview
+                    .reference(&["sem", "list"], case.step.now)
+                    .as_bytes()
+            ),
+            masked(
+                reference
+                    .reference(&["sem", "list"], case.step.now)
+                    .as_bytes()
+            ),
+            "{name}: sem list"
+        );
+    }
+}
+
+/// `--capacity 010` is stored and printed as 10; the largest capacity is
+/// accepted; one past it and zero are usage errors that leave the root and
+/// the object directory unchanged.
+#[test]
+fn capacities_are_canonical_decimals_within_range() {
+    let fixture = Fixture::new();
+    let created = fixture.ok(
+        Program::Preview,
+        &["sem", "create", "ten", "--capacity", "010"],
+        NOW,
+    );
+    assert_eq!(
+        created,
+        "{\"event\":\"created\",\"semaphore\":\"ten\",\"capacity\":10}\n"
+    );
+    let meta = fixture.store_git(
+        &["cat-file", "-p", "refs/locks/state:sem/ten/meta"],
+        None,
+        None,
+    );
+    assert!(meta.lines().any(|line| line == "capacity: 10"), "{meta}");
+    assert!(
+        fixture
+            .ok(Program::Preview, &["sem", "show", "ten"], NOW)
+            .starts_with("{\"semaphore\":\"ten\",\"capacity\":10,")
+    );
+    let largest = fixture.ok(
+        Program::Preview,
+        &["sem", "create", "max", "--capacity", "9223372036854775807"],
+        NOW,
+    );
+    assert!(
+        largest.contains("\"capacity\":9223372036854775807}"),
+        "{largest}"
+    );
+    let root = fixture.root_oid();
+    for capacity in ["9223372036854775808", "0"] {
+        let output = fixture.run(
+            Program::Preview,
+            &["sem", "create", "over", "--capacity", capacity],
+            NOW,
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{capacity}: {output:?}");
+        assert!(
+            stderr.starts_with("{\"event\":\"error\",\"reason\":\"usage\""),
+            "{capacity}: {stderr}"
+        );
+        assert_eq!(stderr.lines().count(), 1, "{stderr}");
+        assert!(output.stdout.is_empty());
+        assert_eq!(fixture.root_oid(), root, "{capacity}");
+    }
+}
+
+/// The 256-byte name of the key grammar catalogue.
+const LONG: &str = "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx";
+
+/// For every semaphore name of the key grammar catalogue, `sem create` and
+/// `sem show` agree: an accepted name is shown after its creation, and a
+/// refused one is a usage error from both with no write.
+#[test]
+fn create_and_show_agree_on_every_catalogue_name() {
+    let fixture = Fixture::new();
+    for name in [
+        "a.lock", "a..b", "a.", "a-b_c.d", "Build", "build", "0", "meta", "slots", LONG,
+    ] {
+        let created = fixture.ok(
+            Program::Preview,
+            &["sem", "create", name, "--capacity", "1"],
+            NOW,
+        );
+        assert!(
+            created.starts_with("{\"event\":\"created\""),
+            "{name}: {created}"
+        );
+        for program in [Program::Preview, Program::Reference] {
+            let shown = fixture.ok(program, &["sem", "show", name], NOW);
+            assert_eq!(
+                shown,
+                format!("{{\"semaphore\":\"{name}\",\"capacity\":1,\"live\":0,\"slots\":[]}}\n"),
+                "{program:?} {name}"
+            );
+        }
+    }
+    let root = fixture.root_oid();
+    let objects = fixture.store_git(&["count-objects", "-v"], None, None);
+    for name in [".a", "a b", "a/b", "é", "", "-a", "a\nb", "a:b", "a*b"] {
+        for args in [
+            vec!["sem", "create", name, "--capacity", "1"],
+            vec!["sem", "show", name],
+        ] {
+            let output = fixture.run(Program::Preview, &args, NOW);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
+            assert!(
+                stderr.starts_with("{\"event\":\"error\",\"reason\":\"usage\""),
+                "{args:?}: {stderr}"
+            );
+            assert!(output.stdout.is_empty(), "{args:?}");
+            assert_eq!(fixture.root_oid(), root, "{args:?}");
+        }
+    }
+    assert_eq!(
+        fixture.store_git(&["count-objects", "-v"], None, None),
+        objects
+    );
+    fixture.assert_healthy("catalogue");
+}
+
+/// A slot acquired by either implementation is released by the other under
+/// its acquisition guard; a mismatched guard is `superseded` in both and
+/// leaves the slot in place.
+#[test]
+fn slots_cross_implementations_under_guards() {
+    for (acquirer, releaser) in [
+        (Program::Preview, Program::Reference),
+        (Program::Reference, Program::Preview),
+    ] {
+        let fixture = Fixture::new();
+        fixture.reference(&["sem", "create", "gpu", "--capacity", "1"], NOW);
+        let line = fixture.ok(
+            acquirer,
+            &["sem", "acquire", "gpu", "--job", "j", "--holder", "h"],
+            NOW,
+        );
+        let acquisition = field(&line, "acquisition");
+        let record = field(&line, "record");
+        let shown = fixture.ok(releaser, &["sem", "show", "gpu"], NOW);
+        assert_eq!(field(&shown, "acquisition"), acquisition, "{shown}");
+        assert_eq!(field(&shown, "record"), record, "{shown}");
+        for program in [Program::Preview, Program::Reference] {
+            let refused = fixture.ok(
+                program,
+                &[
+                    "sem",
+                    "release",
+                    "gpu",
+                    "--job",
+                    "j",
+                    "--acquisition",
+                    "someone-else",
+                    "--record",
+                    &record,
+                ],
+                NOW,
+            );
+            assert_eq!(
+                refused,
+                "{\"event\":\"nothing\",\"semaphore\":\"gpu\",\"job\":\"j\",\"reason\":\"superseded\"}\n",
+                "{program:?}"
+            );
+        }
+        let released = fixture.ok(
+            releaser,
+            &[
+                "sem",
+                "release",
+                "gpu",
+                "--job",
+                "j",
+                "--acquisition",
+                &acquisition,
+                "--record",
+                &record,
+            ],
+            NOW + 1,
+        );
+        assert_eq!(
+            released,
+            "{\"event\":\"released\",\"semaphore\":\"gpu\",\"job\":\"j\",\"live\":0,\"capacity\":1}\n",
+            "{acquirer:?} then {releaser:?}"
+        );
+        assert_eq!(
+            fixture.entries(),
+            ["sem/gpu/gen", "sem/gpu/meta"],
+            "{acquirer:?} then {releaser:?}"
+        );
+        fixture.assert_healthy("released across implementations");
+    }
+}
+
+/// At fixed clocks, slots acquired with `--ttl W` on a capacity-3 semaphore
+/// admit three acquirers, refuse a fourth inside the window, and admit a
+/// fifth at its end, evicting the expired slots in the same publication
+/// (the 0.7.0 behavior of git-stunts/locks#77).
+#[test]
+fn a_ttl_window_admits_again_once_it_ends() {
+    const W: u64 = 60;
+    let fixture = Fixture::new();
+    fixture.ok(
+        Program::Preview,
+        &["sem", "create", "rate", "--capacity", "3"],
+        NOW,
+    );
+    for (n, job) in ["r1", "r2", "r3"].into_iter().enumerate() {
+        let line = fixture.ok(
+            Program::Preview,
+            &[
+                "sem", "acquire", "rate", "--job", job, "--holder", "h", "--ttl", "60",
+            ],
+            NOW + n as u64,
+        );
+        assert!(line.contains(&format!("\"live\":{}", n + 1)), "{line}");
+    }
+    let refused = fixture.run(
+        Program::Preview,
+        &[
+            "sem", "acquire", "rate", "--job", "r4", "--holder", "h", "--ttl", "60",
+        ],
+        NOW + W - 1,
+    );
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&refused.stderr),
+        "{\"event\":\"refused\",\"reason\":\"capacity\",\"semaphore\":\"rate\",\"capacity\":3,\"live\":3}\n"
+    );
+    // r1 expires at NOW + W; r2 and r3 a second and two later.
+    let admitted = fixture.ok(
+        Program::Preview,
+        &[
+            "sem", "acquire", "rate", "--job", "r5", "--holder", "h", "--ttl", "60",
+        ],
+        NOW + W + 2,
+    );
+    assert!(admitted.contains("\"live\":1,\"capacity\":3"), "{admitted}");
+    assert_eq!(
+        fixture.entries(),
+        ["sem/rate/gen", "sem/rate/meta", "sem/rate/slots/r5"],
+        "the expired slots left in the same publication"
+    );
+    fixture.assert_healthy("after the window");
+}
+
+/// Ten concurrent acquirers of a capacity-2 semaphore, preview and reference
+/// processes mixed, leave exactly two live slots; the other eight exit 1
+/// with `capacity`. Each round shifts which acquirers run the reference.
+#[test]
+fn ten_mixed_acquirers_of_capacity_two_leave_two_slots() {
+    for round in 0..3_usize {
+        let fixture = Arc::new(Fixture::new());
+        fixture.reference(&["sem", "create", "pool", "--capacity", "2"], NOW);
+        let start = Arc::new(Barrier::new(10));
+        let workers: Vec<_> = (0..10_usize)
+            .map(|n| {
+                let fixture = Arc::clone(&fixture);
+                let start = Arc::clone(&start);
+                let program = if (n + round) % 2 == 0 {
+                    Program::Preview
+                } else {
+                    Program::Reference
+                };
+                std::thread::spawn(move || {
+                    let job = format!("job-{n}");
+                    start.wait();
+                    let output = fixture.run(
+                        program,
+                        &["sem", "acquire", "pool", "--job", &job, "--holder", "h"],
+                        NOW,
+                    );
+                    (program, output)
+                })
+            })
+            .collect();
+        let outputs: Vec<(Program, Output)> = workers
+            .into_iter()
+            .map(|worker| worker.join().expect("a worker"))
+            .collect();
+        let winners = outputs
+            .iter()
+            .filter(|(_, output)| output.status.success())
+            .count();
+        assert_eq!(winners, 2, "round {round}: {outputs:?}");
+        for (program, output) in outputs
+            .iter()
+            .filter(|(_, output)| !output.status.success())
+        {
+            assert_eq!(output.status.code(), Some(1), "{program:?}: {output:?}");
+            assert!(
+                String::from_utf8_lossy(&output.stderr).starts_with(
+                    "{\"event\":\"refused\",\"reason\":\"capacity\",\"semaphore\":\"pool\",\"capacity\":2,\"live\":2}"
+                ),
+                "{program:?}: {output:?}"
+            );
+            assert!(output.stdout.is_empty(), "{program:?}: {output:?}");
+        }
+        let shown = fixture.ok(Program::Preview, &["sem", "show", "pool"], NOW);
+        assert!(
+            shown.starts_with("{\"semaphore\":\"pool\",\"capacity\":2,\"live\":2,"),
+            "{shown}"
+        );
+        let slots = fixture
+            .entries()
+            .into_iter()
+            .filter(|entry| entry.starts_with("sem/pool/slots/"))
+            .count();
+        assert_eq!(slots, 2, "round {round}");
+        fixture.assert_healthy("after the race");
+    }
+}
+
+/// A malformed slot record and a semaphore whose metadata is missing while
+/// slots remain are `store-read`, exit 2, for every verb, and change nothing.
+#[test]
+fn damaged_semaphores_are_store_read() {
+    let malformed = Fixture::new();
+    malformed.reference(&["sem", "create", "gpu", "--capacity", "2"], NOW);
+    malformed.reference(
+        &["sem", "acquire", "gpu", "--job", "a", "--holder", "h"],
+        NOW,
+    );
+    malformed.replace_entry(
+        "sem/gpu/slots/a",
+        Some(b"schema: git-locks-slot/1\nsemaphore: gpu\njob: a\n"),
+    );
+    let orphan = Fixture::new();
+    orphan.reference(&["sem", "create", "gpu", "--capacity", "2"], NOW);
+    orphan.reference(
+        &["sem", "acquire", "gpu", "--job", "a", "--holder", "h"],
+        NOW,
+    );
+    orphan.replace_entry("sem/gpu/meta", None);
+    for fixture in [&malformed, &orphan] {
+        let root = fixture.root_oid();
+        for args in [
+            &["sem", "show", "gpu"][..],
+            &["sem", "list"],
+            &["sem", "acquire", "gpu", "--job", "b", "--holder", "h"],
+            &["sem", "release", "gpu", "--job", "a"],
+            &["sem", "delete", "gpu"],
+            &["sem", "create", "other", "--capacity", "1"],
+        ] {
+            for program in [Program::Reference, Program::Preview] {
+                let output = fixture.run(program, args, NOW);
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                assert_eq!(
+                    output.status.code(),
+                    Some(2),
+                    "{program:?} {args:?}: {output:?}"
+                );
+                assert!(
+                    stderr.starts_with("{\"event\":\"error\",\"reason\":\"store-read\""),
+                    "{program:?} {args:?}: {stderr}"
+                );
+                assert!(output.stdout.is_empty(), "{program:?} {args:?}");
+                assert_eq!(fixture.root_oid(), root, "{program:?} {args:?}");
+            }
+        }
+    }
+}
+
+/// `sem acquire --wait` belongs to git-stunts/locks#14: it is one usage error
+/// line naming `--wait`, exit 2, and the root is unchanged.
+#[test]
+fn sem_acquire_wait_is_not_available() {
+    let fixture = Fixture::new();
+    fixture.reference(&["sem", "create", "gpu", "--capacity", "1"], NOW);
+    let root = fixture.root_oid();
+    let output = fixture.run(
+        Program::Preview,
+        &[
+            "sem", "acquire", "gpu", "--job", "j", "--holder", "h", "--wait", "5",
+        ],
+        NOW,
+    );
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        "{\"event\":\"error\",\"reason\":\"usage\",\"detail\":\"sem acquire --wait is not available in this preview; use bin/git-locks\"}\n"
+    );
+    assert_eq!(fixture.root_oid(), root);
+}
