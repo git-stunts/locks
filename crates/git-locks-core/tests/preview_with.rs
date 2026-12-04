@@ -1,4 +1,4 @@
-//! `git-locks-preview with` without a terminal (git-stunts/locks#265): the
+//! `git-locks-preview with` (git-stunts/locks#265, and #266 on a terminal): the
 //! preview admits, launches, supervises and cleans up; `bin/git-locks`
 //! creates the fixtures and observes the store. Every wait is an event: a
 //! line on a FIFO the test holds open, or process exit. When the wrapper
@@ -716,42 +716,229 @@ fn a_stopped_command_stops_the_wrapper_until_it_is_continued() {
     fixture.assert_empty();
 }
 
-#[test]
-fn a_terminal_attached_invocation_is_refused_before_admission() {
-    // `script` (util-linux) runs the shell in a new session whose controlling
-    // terminal is its stdin, stdout and stderr, in the foreground. The second
-    // invocation redirects all three, and is still refused through /dev/tty.
-    let fixture = Fixture::new();
-    let marker = fixture.path("marker");
-    let errors = fixture.path("errors");
-    let line = format!(
-        "'{PREVIEW}' with --job w --holder h x.md -- touch '{marker}'; echo \"status=$?\"; \
-         '{PREVIEW}' with --job w --holder h x.md -- touch '{marker}' </dev/null >/dev/null \
-         2>'{errors}'; echo \"redirected=$?\"",
-        marker = marker.display(),
-        errors = errors.display()
-    );
-    let output = Command::new("script")
-        .args(["-q", "-e", "-c", &line, "/dev/null"])
+
+/// `/proc/<pid>/stat` fields after the command name: state, ppid, pgrp,
+/// session, `tty_nr` and tpgid (the terminal's foreground group) first.
+fn stat(pid: &str) -> Vec<String> {
+    let text = fs::read_to_string(format!("/proc/{pid}/stat")).expect("read the process status");
+    let (_, rest) = text.rsplit_once(')').expect("a stat line");
+    rest.split_whitespace().map(str::to_owned).collect()
+}
+
+/// A shell script that prints `foreground` when the process running it is
+/// in its terminal's foreground group, and `background` otherwise.
+const OWNER: &str = "set -- $(cat /proc/$$/stat)\n\
+                     if [ \"$5\" = \"$8\" ]; then echo foreground; else echo background; fi\n";
+
+/// Run `line` under `script` (util-linux), whose shell runs in a new session
+/// with the pseudo-terminal as its controlling terminal, in the foreground
+/// and without job control. `input` is typed on the terminal at once, and
+/// `exited` is written to each of `fifos` when `script` ends.
+fn in_terminal(fixture: &Fixture, line: &str, input: &[u8], fifos: &[&Fifo]) -> Running {
+    let mut child = Command::new("script")
+        .args(["-q", "-e", "-c", line, "/dev/null"])
         .env_clear()
         .envs(fixture.environment())
         .current_dir(&fixture.root)
-        .stdin(Stdio::null())
-        .output()
-        .expect("run script");
-    let text = String::from_utf8_lossy(&output.stdout);
-    let lines: Vec<&str> = text
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn script");
+    let pid = child.id();
+    let mut stdin = child.stdin.take().expect("stdin");
+    stdin.write_all(input).expect("type on the terminal");
+    let paths: Vec<PathBuf> = fifos.iter().map(|fifo| fifo.path.clone()).collect();
+    let watcher = std::thread::spawn(move || {
+        // The terminal's input stays open until the session ends.
+        let output = child.wait_with_output().expect("wait for script");
+        drop(stdin);
+        for path in paths {
+            if let Ok(mut writer) = fs::OpenOptions::new().write(true).open(path) {
+                let _ = writeln!(writer, "exited");
+            }
+        }
+        output
+    });
+    Running { pid, watcher }
+}
+
+/// The terminal's lines, without carriage returns.
+fn terminal_lines(output: &Output) -> Vec<String> {
+    String::from_utf8_lossy(&output.stdout)
         .lines()
-        .map(|line| line.trim_end_matches('\r'))
-        .collect();
-    assert!(lines.contains(&"status=2"), "{output:?}");
-    assert!(lines.contains(&"redirected=2"), "{output:?}");
-    assert!(text.contains("git-stunts/locks#266"), "{output:?}");
-    let redirected = fs::read_to_string(&errors).expect("read the redirected stderr");
-    assert!(redirected.contains("git-stunts/locks#266"), "{redirected}");
-    assert!(!marker.exists(), "a terminal-attached command ran");
-    assert!(
-        !fixture.path("store").exists(),
-        "the refusal touched the store"
+        .map(|line| line.trim_end_matches('\r').to_owned())
+        .collect()
+}
+
+/// The line after `marker`, which must be present.
+fn after<'l>(lines: &'l [String], marker: &str) -> Option<&'l str> {
+    let at = lines
+        .iter()
+        .position(|line| line == marker)
+        .unwrap_or_else(|| panic!("no {marker}: {lines:?}"));
+    lines.get(at + 1).map(String::as_str)
+}
+
+#[test]
+fn a_terminal_command_owns_the_foreground_before_it_reads() {
+    // git-stunts/locks#266. The command checks that it is in the foreground
+    // before it reads, so a missing handoff ends it (status 9) instead of
+    // stopping it on SIGTTIN; the input was typed before it started. After
+    // the wrapper, the caller's shell owns the terminal again. The second
+    // invocation redirects all three streams, so the terminal is /dev/tty.
+    let fixture = Fixture::new();
+    fs::write(fixture.path("owner.sh"), OWNER).expect("write owner.sh");
+    fs::write(
+        fixture.path("reader.sh"),
+        "set -- $(cat /proc/$$/stat)\n[ \"$5\" = \"$8\" ] || exit 9\n\
+         IFS= read -r line; echo \"read:$line\"; exit 4\n",
+    )
+    .expect("write reader.sh");
+    let redirected = fixture.path("redirected");
+    let line = format!(
+        "'{PREVIEW}' with --job w --holder h x.md -- sh reader.sh; echo \"status=$?\"; sh owner.sh; \
+         '{PREVIEW}' with --job w --holder h x.md -- sh owner.sh </dev/null >'{out}' 2>/dev/null; \
+         echo \"redirected=$?\"; sh owner.sh",
+        out = redirected.display()
     );
+    let output = in_terminal(&fixture, &line, b"typed\n", &[]).output();
+    let lines = terminal_lines(&output);
+    assert!(lines.iter().any(|line| line == "read:typed"), "{lines:?}");
+    assert_eq!(after(&lines, "status=4"), Some("foreground"), "{lines:?}");
+    assert_eq!(after(&lines, "redirected=0"), Some("foreground"), "{lines:?}");
+    assert_eq!(
+        fs::read_to_string(&redirected).expect("read the redirected output"),
+        "foreground\n"
+    );
+    assert!(
+        !lines.iter().any(|line| line.contains("with-failed")),
+        "{lines:?}"
+    );
+    fixture.assert_empty();
+}
+
+/// A terminal invocation held in its launch gate (`GIT_LOCKS_PAUSE_IN_LAUNCH`
+/// under the test hooks).
+struct Gated {
+    running: Running,
+    ready: Fifo,
+    /// The wrapper's PID, which leads its own group under `script`.
+    wrapper: String,
+    marker: PathBuf,
+}
+
+/// Start `with` on a terminal with the launch gate `gate`, and wait until
+/// the launching child announces that the gate is closed.
+fn gated(fixture: &Fixture, gate: &Fifo) -> Gated {
+    fs::write(fixture.path("owner.sh"), OWNER).expect("write owner.sh");
+    let mut ready = fixture.fifo("launch.ready");
+    let pidfile = fixture.path("wrapper.pid");
+    let marker = fixture.path("marker");
+    let line = format!(
+        "export GIT_LOCKS_PAUSE_IN_LAUNCH='{gate}'; \
+         sh -c 'echo $$ > \"{pid}\"; exec \"{PREVIEW}\" with --job w --holder h x.md -- touch \"{marker}\"'; \
+         echo \"status=$?\"; sh owner.sh",
+        gate = gate.path.display(),
+        pid = pidfile.display(),
+        marker = marker.display()
+    );
+    let running = in_terminal(fixture, &line, b"", &[&ready]);
+    assert_eq!(ready.line(), "closed", "the launch gate never closed");
+    let wrapper = fs::read_to_string(&pidfile)
+        .expect("read the wrapper PID")
+        .trim()
+        .to_owned();
+    Gated {
+        running,
+        ready,
+        wrapper,
+        marker,
+    }
+}
+
+impl Gated {
+    /// The launching child, which already leads the terminal's foreground
+    /// group although it has not executed the command.
+    fn child_owns_the_terminal(&self) -> String {
+        let wrapper = stat(&self.wrapper);
+        let foreground = wrapper[5].clone();
+        assert_ne!(foreground, wrapper[2], "the wrapper kept the terminal");
+        assert_eq!(
+            stat(&foreground)[1],
+            self.wrapper,
+            "the foreground group is not led by the wrapper's child"
+        );
+        foreground
+    }
+
+    /// Wait for the session; `status` is followed by a restored terminal,
+    /// the command never ran, the launching child is gone and nothing is
+    /// held.
+    fn finish(self, fixture: &Fixture, status: &str, child: &str) -> Vec<String> {
+        let output = self.running.output();
+        drop(self.ready);
+        let lines = terminal_lines(&output);
+        assert_eq!(
+            after(&lines, status),
+            Some("foreground"),
+            "the terminal was not restored: {lines:?}"
+        );
+        assert!(!self.marker.exists(), "the command ran");
+        assert!(!alive(child), "the launching child survived");
+        fixture.assert_empty();
+        lines
+    }
+}
+
+const LAUNCH_FAILED: &str =
+    r#"{"event":"with-failed","reason":"launch","job":"w","command_status":null}"#;
+
+#[test]
+fn a_cancellation_while_the_launch_gate_is_closed_restores_the_terminal() {
+    let fixture = Fixture::new();
+    let gate = fixture.fifo("launch");
+    let gated = gated(&fixture, &gate);
+    let child = gated.child_owns_the_terminal();
+    let sent = Command::new("kill")
+        .args(["-INT", &gated.wrapper])
+        .status()
+        .expect("run kill");
+    assert!(sent.success());
+    let lines = gated.finish(&fixture, "status=130", &child);
+    assert!(
+        !lines.iter().any(|line| line.contains("with-failed")),
+        "{lines:?}"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.starts_with(r#"{"event":"released","job":"w""#)),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn a_setup_failure_while_the_launch_gate_is_closed_restores_the_terminal() {
+    let fixture = Fixture::new();
+    let gate = fixture.fifo("launch");
+    let gated = gated(&fixture, &gate);
+    let child = gated.child_owns_the_terminal();
+    gate.send("fail");
+    let lines = gated.finish(&fixture, "status=125", &child);
+    assert!(lines.iter().any(|line| line == LAUNCH_FAILED), "{lines:?}");
+}
+
+#[test]
+fn an_abandoned_launch_handshake_fails_closed() {
+    // The test's handle is the gate's only writer. Dropping it is end of
+    // file for the waiting child, which fails the launch instead of waiting
+    // for ever: a stuck handshake ends on an event, never on a clock.
+    let fixture = Fixture::new();
+    let gate = fixture.fifo("launch");
+    let gated = gated(&fixture, &gate);
+    let child = gated.child_owns_the_terminal();
+    drop(gate);
+    let lines = gated.finish(&fixture, "status=125", &child);
+    assert!(lines.iter().any(|line| line == LAUNCH_FAILED), "{lines:?}");
 }

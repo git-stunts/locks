@@ -630,6 +630,140 @@ sys.exit(17)
         os.close(fd)
 
 
+def terminal_typed_ahead(base):
+    """git-stunts/locks#266: a command that reads the terminal at once gets the input typed before it started.
+
+    The command must own the foreground before it can read: a command left in a background group stops on SIGTTIN,
+    which stops the wrapper, and the blocking wait below then reports a stop instead of an exit.
+    """
+    env = setup(base)
+    script = base / 'terminal.py'
+    script.write_text("""import os, sys
+print('FOREGROUND' if os.tcgetpgrp(0) == os.getpgrp() else 'BACKGROUND', flush=True)
+print('TERMINAL INPUT:' + input(), flush=True)
+sys.exit(17)
+""")
+    pid, fd = pty.fork()
+    if pid == 0:
+        os.execvpe(CLI, [CLI, 'with', '--job', 'w', '--holder', 'alice', 'x.md', '--', 'python3', str(script)], env)
+    status = None
+    try:
+        os.write(fd, b'typed ahead\n')
+        _, status = os.waitpid(pid, os.WUNTRACED)
+        assert not os.WIFSTOPPED(status), 'the command stopped instead of reading the terminal'
+        output = b''
+        while True:
+            try:
+                chunk = os.read(fd, 65536)
+            except OSError:
+                break  # PTY EIO after the last slave closes.
+            if not chunk:
+                break
+            output += chunk
+        assert os.waitstatus_to_exitcode(status) == 17, (status, output)
+        assert b'FOREGROUND' in output and b'TERMINAL INPUT:typed ahead' in output, output
+        assert not invoke(env, 'list').stdout
+    finally:
+        if status is None or os.WIFSTOPPED(status):
+            try:
+                os.killpg(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            os.waitpid(pid, 0)
+        os.close(fd)
+
+
+def interactive_job(base, mode):
+    """git-stunts/locks#266: an interactive job-control Bash runs `with`, then Ctrl-Z and `fg`, or `&` and `fg`.
+
+    Either implementation: the command owns the terminal while it runs in the foreground, the caller's shell owns
+    it at every prompt, `fg` hands it back to the command, which reads it, and the wrapper exits with the command's
+    status and releases its reservation. Every wait is a marker read from the terminal or process exit.
+    """
+    env = setup(base)
+    env.update(PS1='@@P@@ ', HISTFILE=os.devnull, TERM='dumb')
+    script = base / 'terminal.py'
+    script.write_text("""import json, os, subprocess, sys
+from pathlib import Path
+child = subprocess.Popen(['sleep', '300'])
+Path(sys.argv[1]).write_text(json.dumps({'pid': os.getpid(), 'child': child.pid, 'group': os.getpgrp()}))
+print('TERMINAL READY', flush=True)
+print('TERMINAL INPUT:' + input(), flush=True)
+sys.exit(17)
+""")
+    pid, fd = pty.fork()
+    if pid == 0:
+        os.execvpe('bash', ['bash', '--norc', '--noprofile', '--noediting', '-i'], env)
+    output = b''
+
+    def expect(marker):
+        nonlocal output
+        while marker not in output:
+            try:
+                chunk = os.read(fd, 65536)
+            except OSError:
+                chunk = b''  # PTY EIO: the shell exited
+            assert chunk, ('terminal closed before', marker, output)
+            output += chunk
+        output = output.split(marker, 1)[1]
+
+    try:
+        expect(b'@@P@@ ')
+        os.write(fd, b'set -b\n')
+        expect(b'@@P@@ ')
+        line = f'{CLI} with --job w --holder alice x.md -- python3 {script} {base / "identity"}'
+        if mode == 'suspend':
+            os.write(fd, line.encode() + b'\n')
+            expect(b'TERMINAL READY')
+            identity = json.loads((base / 'identity').read_text())
+            assert os.tcgetpgrp(fd) == identity['group'], 'the foreground command does not own the terminal'
+            os.write(fd, b'\x1a')
+        else:
+            # In the background the command's read stops it with SIGTTIN, and the wrapper stops with it.
+            os.write(fd, line.encode() + b' &\n')
+            expect(b'TERMINAL READY')
+            identity = json.loads((base / 'identity').read_text())
+        expect(b'Stopped')
+        os.write(fd, b'echo ALIVE-$((2+3))\n')
+        expect(b'ALIVE-5')
+        expect(b'@@P@@ ')
+        assert os.tcgetpgrp(fd) == pid, 'the stopped wrapper kept the terminal from the caller\'s shell'
+        assert invoke(env, 'list').stdout, 'a stopped command released its reservation'
+        os.write(fd, b'fg\n')
+        os.write(fd, b'resumed\n')
+        expect(b'TERMINAL INPUT:resumed')
+        expect(b'@@P@@ ')
+        os.write(fd, b'echo RC-$?\n')
+        expect(b'RC-17')
+        expect(b'@@P@@ ')
+        assert os.tcgetpgrp(fd) == pid, 'the wrapper did not return the terminal to its caller'
+        os.write(fd, b'exit\n')
+        while True:
+            try:
+                chunk = os.read(fd, 65536)
+            except OSError:
+                break
+            if not chunk:
+                break
+        os.waitpid(pid, 0)
+        pid = None
+        assert not invoke(env, 'list').stdout, 'the reservation outlived the command'
+        path = Path(f'/proc/{identity["child"]}/stat')
+        assert not path.exists() or path.read_text().rsplit(')', 1)[1].split()[0] == 'Z', 'descendant outlived the wrapper'
+    finally:
+        if pid is not None:
+            groups = {pid}
+            if (base / 'identity').exists():
+                groups.add(json.loads((base / 'identity').read_text())['group'])
+            for group in groups - {os.getpgrp()}:
+                try:
+                    os.killpg(group, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            os.waitpid(pid, 0)
+        os.close(fd)
+
+
 def terminal_background(base):
     env = setup(base)
     pid, fd = pty.fork()
@@ -963,6 +1097,9 @@ case('denied ps still forwards INT', ps_denied_interrupt)
 case('terminal background ownership', terminal_background)
 for mode in ('input', 'interrupt', 'terminate', 'suspend', 'caller', 'redirected'):
     case(f'terminal {mode}', lambda base, m=mode: terminal(base, m))
+case('terminal input typed ahead', terminal_typed_ahead)
+case('interactive ctrl-z then fg', lambda base: interactive_job(base, 'suspend'))
+case('interactive background then fg', lambda base: interactive_job(base, 'background'))
 case('child setpgid warning: ctrl-z and fg keep the shell terminal', suspended_shell_keeps_terminal)
 case('exported SHELLOPTS monitor keeps the command in the foreground', exported_monitor)
 for mode in ('expired', 'superseded', 'cancel', 'group-cancel', 'cleanup'):
