@@ -18,6 +18,8 @@ All notable changes to this project are recorded here. The format follows Keep a
 
 ### Changed
 
+- **Breaking:** Bash 4.4 is the minimum supported interpreter (#66). Bash 4.0 to 4.3 crashed in `claim`, `release`, `with` and `doctor` with a raw `unbound variable` error and exit 1, the contention code; every command, including `help`, now refuses them at startup with one JSON error line on stderr naming the minimum and exit 2, before any store is resolved, created or touched. The refusal was plain text and admitted Bash 4.0 to 4.3. README.md, `docs/bash-compatibility.md` and the startup message name the same minimum, and a CI job runs the contract suite under real GNU Bash 4.4 and the refusal under real GNU Bash 4.3, both built from SHA-256-pinned source.
+
 - The acquisition identifier contract is accepted (#143): identifiers stay opaque, nonempty, valid UTF-8 single lines without carriage return, line feed or NUL, compared byte for byte without normalization. The decision record (`docs/decisions/acquisition-identifiers.md`) says that record object IDs are neither reservation lifetimes nor fencing tokens, cites a test for every row of its required-behavior table, and explains how wrapper and weighted semaphore admission share one acquisition. James Ross accepts it by merging this change; runtime behavior does not change.
 
 - Document a known gap (#130): `sem acquire` accepts `--acquisition` and `--record` but does not enforce them, so a refresh with a stale guard still renews the slot. `docs/usage.md` and the decision record now say so; #130 will make `sem acquire` refuse those options.
