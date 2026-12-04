@@ -915,10 +915,17 @@ fn concurrent_renewals_and_releases_never_revive_a_release() {
 /// publication sweeps nothing, exits 0, and reports the job it skipped on
 /// stderr, as the reference does. The sweep pauses at its read gate, whose
 /// `.ready` FIFO announces the pause; removing the FIFO lets the retry pass
-/// the gate again without a reader.
+/// the gate again without a reader. The replacement is live in one round and
+/// itself expired at the sweep's clock in the other: either way it is not the
+/// lock the sweep saw expire, so it is kept and only reported.
 #[test]
 fn a_sweep_reports_a_reservation_replaced_underneath() {
-    for program in [Program::Reference, Program::Preview] {
+    // (replacement clock, its TTL): live until NOW + 600, or expired at NOW + 60.
+    let rounds = [(NOW + 100, 500_u64), (NOW + 50, 10)];
+    for (program, (at, ttl)) in [Program::Reference, Program::Preview]
+        .into_iter()
+        .flat_map(|program| rounds.map(|round| (program, round)))
+    {
         let fixture = Fixture::new();
         fixture.reference(
             &[
@@ -941,12 +948,14 @@ fn a_sweep_reports_a_reservation_replaced_underneath() {
         let announced = fs::read_to_string(&ready).expect("read the gate announcement");
         assert_eq!(announced, "ready\n", "{program:?}");
         fs::remove_file(&ready).expect("remove the FIFO");
+        let ttl_text = ttl.to_string();
         fixture.reference(
             &[
-                "claim", "--job", "renew", "--holder", "h", "--ttl", "500", "r.md",
+                "claim", "--job", "renew", "--holder", "h", "--ttl", &ttl_text, "r.md",
             ],
-            NOW + 100,
+            at,
         );
+        let replacement = fixture.show("renew", at);
         fs::write(&gate, b"").expect("open the gate");
         let output = sweep.wait_with_output().expect("wait for the sweep");
         assert_eq!(output.status.code(), Some(0), "{program:?}: {output:?}");
@@ -956,11 +965,14 @@ fn a_sweep_reports_a_reservation_replaced_underneath() {
             "{\"event\":\"skipped\",\"job\":\"renew\",\"reason\":\"changed underneath\"}\n",
             "{program:?}"
         );
+        assert_eq!(
+            field(&fixture.show("renew", at), "record"),
+            field(&replacement, "record"),
+            "{program:?} {ttl}: the replacement survives"
+        );
         assert!(
-            fixture
-                .show("renew", NOW + 100)
-                .contains(&format!("\"expires\":{},", NOW + 600)),
-            "{program:?}: the replacement survives"
+            replacement.contains(&format!("\"expires\":{},", at + ttl)),
+            "{replacement}"
         );
     }
 }

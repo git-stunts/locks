@@ -8,8 +8,8 @@
 //! a positive wait does not yet (git-stunts/locks#14); every other command
 //! parses, checks its values and the environment as the Bash reference does
 //! before store discovery, and then returns a stable "not available in this
-//! preview" error until its port merges. It is built by the guarded toolchain and not installed by
-//! `make install`.
+//! preview" error until its port merges. It is built by the guarded
+//! toolchain and not installed by `make install`.
 
 mod batch;
 mod claim;

@@ -9,19 +9,20 @@
 //! publication replaces. `extend` prints `extended` on stdout, or `missing`
 //! or an `expired` or `superseded` refusal on stderr with exit 1. `release`
 //! prints a `released` line per released job, then `nothing` lines, exit 0.
-//! `sweep` removes every expired job with its descendants in one root update
-//! and prints one `swept` line per expired family, exit 0; a job that was
-//! expired at its first read and is gone or replaced in the root it finally
-//! plans against is reported `skipped` on stderr, as `cmd_sweep` reports a
-//! lock changed underneath.
+//! `sweep` lists the expired jobs of its first read once, at that clock, as
+//! `cmd_sweep` does; it removes each listed job whose record is unchanged with
+//! its descendants, all in one root update, and prints one `swept` line per
+//! swept family, exit 0. A listed job that is gone or replaced in the root it
+//! finally plans against is kept and reported `skipped` on stderr, as
+//! `cmd_sweep` reports a lock changed underneath.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use git_locks_core::{
     CommitError, Committed, ExtendDecision, ExtendRequest, Gate, GitCli, LifecycleError, Pass,
     Plan, Planner, Random, Record, ReleaseDecision, ReleaseRequest, RetryPolicy, SplitMix64, State,
-    Store, SystemClock, commit, is_live, plan_extend, plan_release, plan_sweep,
+    Store, SystemClock, commit, is_live, plan_extend, plan_release,
 };
 
 use crate::claim::test_gate;
@@ -81,10 +82,9 @@ pub(crate) fn run(command: Lifecycle<'_>, environment: &Environment, store: Path
 struct Writer<'r> {
     command: Lifecycle<'r>,
     environment: &'r Environment,
-    /// `sweep`: the expired jobs of the first attempt's root with their
-    /// record IDs, which `cmd_sweep` lists once; one gone or replaced by
-    /// the root a later attempt plans against is reported `skipped`.
-    listed: Option<Vec<(String, String)>>,
+    /// `sweep`: the expired jobs of the first attempt's root, which
+    /// `cmd_sweep` lists once at one clock; every attempt sweeps only these.
+    listed: Option<Vec<Listed>>,
 }
 
 impl Writer<'_> {
@@ -147,46 +147,89 @@ impl Writer<'_> {
                 Ok(outcome(planned.plan, lines))
             }
             Lifecycle::Sweep => {
-                let planned = plan_sweep(state, now, hash)?;
                 let listed = listed.get_or_insert_with(|| expired_jobs(state, now));
-                let mut lines: Vec<(&str, Stream, String)> = planned
-                    .swept
-                    .iter()
-                    .map(|swept| {
-                        (
-                            swept.job.as_str(),
-                            Stream::Stdout,
-                            format!(
-                                "{{\"event\":\"swept\",\"job\":{},\"holder\":{},\"expires\":{}{}}}",
-                                json_string(&swept.job),
-                                json_string(&swept.holder),
-                                swept.expires,
-                                cascaded(&swept.cascaded)
-                            ),
-                        )
-                    })
-                    .collect();
-                for (job, record) in listed.iter() {
-                    if job_record(state, job) != Some(record.as_str()) {
-                        lines.push((
-                            job,
-                            Stream::Stderr,
-                            format!(
-                                "{{\"event\":\"skipped\",\"job\":{},\"reason\":\"changed underneath\"}}",
-                                json_string(job)
-                            ),
-                        ));
-                    }
-                }
-                lines.sort_by(|left, right| left.0.cmp(right.0));
-                let lines = lines
-                    .into_iter()
-                    .map(|(_, stream, line)| (stream, line))
-                    .collect();
-                Ok(outcome(planned.plan, lines))
+                sweep(state, listed, hash)
             }
         }
     }
+}
+
+/// One job `cmd_sweep` listed as expired: its record and the fields of its
+/// `swept` line, as read once from the first attempt's root.
+struct Listed {
+    job: String,
+    record: String,
+    holder: String,
+    expires: u64,
+}
+
+/// Plan `sweep` of the listed jobs against `state`, as `cmd_sweep` does after
+/// its one listing: each listed job, in byte order, that is not a descendant
+/// of a job swept before it is terminated with its descendants when its
+/// record is still the listed one, and reported `skipped` otherwise. The
+/// termination is `plan_release` under a `--record` guard per job, so a gone
+/// or replaced record is never deleted, and no clock is read after the
+/// listing. Against the listing's own root this is the plan `plan_sweep`
+/// makes.
+fn sweep(
+    state: &State,
+    listed: &[Listed],
+    hash: &dyn Fn(&[u8]) -> String,
+) -> Result<Pass<Decision>, LifecycleError> {
+    let requests: Vec<ReleaseRequest> = listed
+        .iter()
+        .map(|item| ReleaseRequest {
+            job: item.job.clone(),
+            record: Some(item.record.clone()),
+            acquisition: None,
+        })
+        .collect();
+    let planned = plan_release(state, &requests, hash)?;
+    let released: BTreeMap<&str, &[String]> = planned
+        .decisions
+        .iter()
+        .filter_map(|decision| match decision {
+            ReleaseDecision::Released { job, cascaded, .. } => {
+                Some((job.as_str(), cascaded.as_slice()))
+            }
+            ReleaseDecision::Nothing { .. } => None,
+        })
+        .collect();
+    let mut done: BTreeSet<&str> = BTreeSet::new();
+    let mut lines = Vec::new();
+    for item in listed {
+        if done.contains(item.job.as_str()) {
+            continue;
+        }
+        let Some(descendants) = released.get(item.job.as_str()) else {
+            lines.push((
+                Stream::Stderr,
+                format!(
+                    "{{\"event\":\"skipped\",\"job\":{},\"reason\":\"changed underneath\"}}",
+                    json_string(&item.job)
+                ),
+            ));
+            continue;
+        };
+        let reported: Vec<String> = descendants
+            .iter()
+            .filter(|descendant| !done.contains(descendant.as_str()))
+            .cloned()
+            .collect();
+        done.insert(&item.job);
+        done.extend(descendants.iter().map(String::as_str));
+        lines.push((
+            Stream::Stdout,
+            format!(
+                "{{\"event\":\"swept\",\"job\":{},\"holder\":{},\"expires\":{}{}}}",
+                json_string(&item.job),
+                json_string(&item.holder),
+                item.expires,
+                cascaded(&reported)
+            ),
+        ));
+    }
+    Ok(outcome(planned.plan, lines))
 }
 
 impl Planner for Writer<'_> {
@@ -246,29 +289,21 @@ fn outcome(plan: Plan, lines: Vec<(Stream, String)>) -> Pass<Decision> {
 
 /// Every job of `state` that is not live at `now`, with its record's object
 /// ID, in entry order (byte order of job): the list `cmd_sweep` reads once.
-fn expired_jobs(state: &State, now: u64) -> Vec<(String, String)> {
+fn expired_jobs(state: &State, now: u64) -> Vec<Listed> {
     state
         .entries
         .iter()
         .filter(|entry| entry.name.starts_with(b"jobs/"))
         .filter_map(|entry| match &entry.record {
-            Record::Lock(lock) if !is_live(lock.expires(), now) => {
-                Some((lock.job().to_owned(), lock.raw().oid().to_owned()))
-            }
+            Record::Lock(lock) if !is_live(lock.expires(), now) => Some(Listed {
+                job: lock.job().to_owned(),
+                record: lock.raw().oid().to_owned(),
+                holder: lock.holder().to_owned(),
+                expires: lock.expires(),
+            }),
             _ => None,
         })
         .collect()
-}
-
-/// The object ID of `job`'s record in `state`, if it has one.
-fn job_record<'s>(state: &'s State, job: &str) -> Option<&'s str> {
-    state.entries.iter().find_map(|entry| {
-        let name = entry.name.strip_prefix(b"jobs/")?;
-        match &entry.record {
-            Record::Lock(lock) if name == job.as_bytes() => Some(lock.raw().oid()),
-            _ => None,
-        }
-    })
 }
 
 /// `,"cascaded":[...]` when `jobs` is not empty, as `json_jobs` prints it.
