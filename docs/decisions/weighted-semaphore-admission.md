@@ -20,9 +20,11 @@ James Ross made the decision on 2026-12-03 by merging [PR #126](https://github.c
 
 This record writes down a decision already in effect. It does not reopen the choice. Only the owner merges decision records, so merging this record is the owner's acceptance that it describes the decision correctly.
 
+The front matter extends the fields of `git-locks-decision/1` used by [acquisition-identifiers](acquisition-identifiers.md) with `decided` (the date of the decision), `decider`, and `accepted`. `accepted` reads "on merge" because the owner's merge of this record is its acceptance; the merge date is that date.
+
 ## What changed since the issue was written
 
-Issue #131 was filed while PR #126 was a draft at head `f6b41c4`. That draft proposed the capability for the Rust preview and changed the Bash CLI to demonstrate it. Three more commits followed (`90d7f2f`, `91cfbc7`, `c9e4f50`), and the PR merged at head `c9e4f50`. The draft head `f6b41c4` is an ancestor of `main`.
+Issue #131 was filed while PR #126 was a draft at head [`f6b41c4`](https://github.com/git-stunts/locks/commit/f6b41c41ea99c4a46a0e359e55f2222565b5e85d). That draft proposed the capability for the Rust preview and changed the Bash CLI to demonstrate it. The branch then gained the commits in the range [`f6b41c4..c9e4f50`](https://github.com/git-stunts/locks/compare/f6b41c4...c9e4f50): weighted refresh and publication-boundary tests, a merge of the 0.8.0 release (which brought in #128), the 0.9.0 release preparation, and two documentation commits. The PR merged at head `c9e4f50`. The draft head `f6b41c4` is an ancestor of `main`.
 
 The design note [`docs/multi-semaphore-admission-proposal.md`](../multi-semaphore-admission-proposal.md) is on `main`, not only on the PR branch. Its status line now reads "Implemented in the Git Locks 0.9.0 release candidate."
 
@@ -56,6 +58,8 @@ Only the Bash reference writes it, from 0.9.0 on. It writes `git-locks-slot/2` o
 Git Locks 0.8.0 is the only released client that reads the `refs/locks/state` format and supports only `git-locks-slot/1`. Releases before 0.8.0 use the earlier ref layout and must not share a 0.8.0 or later store at all; 0.8.0 introduced offline migration for that reason.
 
 A 0.8.0 client refuses the whole store, not only the affected semaphore, while the current root holds any `git-locks-slot/2` record. Every 0.8.0 snapshot validates every record, so `check`, `claim`, `sem show` and `sem acquire` on any semaphore or path exit 2 with a `store-read` error naming the weighted record. `doctor` exits 1 with a `sem-record` finding. A 0.8.0 client never counts a weighted record as one slot, so it cannot over-admit. An expired weighted record still blocks it until the record leaves the root. Once the weighted reservation is released, the record leaves the root and the 0.8.0 client reads the store again.
+
+A weighted slot whose wrapper was killed stays in the root after it expires. A 0.9.0 client does not show it: `sem show` lists only live slots, and `doctor` reports the store healthy. The 0.8.0 error names the slot ref, `sem/NAME/slots/JOB`. Running `git locks sem release NAME --job JOB` from a 0.9.0 client removes that record, and the 0.8.0 client then reads the store again.
 
 The 0.8.0 behavior was observed on 2026-12-03, not just read from the code. The check created a store with the 0.9.0 CLI built from this commit, admitted `with --sem 'pool*2'`, and ran the CLI from tag `v0.8.0` inside the wrapped command. It then ran `with` with `--sem pool --sem pool`, with `pool*0`, and with `pool*1`. The results matched this section and the behavior table above. No test in the suite runs a 0.8.0 binary, because the Docker test worker copies source without release history. Cross-implementation fixtures belong to [#149](https://github.com/git-stunts/locks/issues/149).
 
@@ -98,4 +102,4 @@ The source baseline is the commit in the front matter.
 - [`validate_record`](../../lib/055-record-validation.sh) accepts both formats and rejects a `count` on a version-one record. [State invariants](../../lib/057-state-invariants.sh) and [doctor](../../lib/175-doctor.sh) sum counts.
 - [`test/test.sh`](../../test/test.sh) covers one-publication admission and cleanup, a missing first semaphore, late capacity refusal, weighted refresh with guarded release, a malformed version-one record, and duplicate names before store creation. [`test/wrapper-lifecycle.py`](../../test/wrapper-lifecycle.py) covers weighted publication boundaries and cleanup.
 - At tag `v0.8.0`, `lib/160-with.sh` stored `--sem` in a single variable, so a repeated `--sem` replaced the earlier one, and `lib/055-record-validation.sh` accepted only `git-locks-slot/1`.
-- [README](../../README.md#quick-start), [usage](../usage.md) and the [0.9.0 changelog entry](../../CHANGELOG.md) document the syntax and the upgrade requirement.
+- The [README](../../README.md#quick-start) and the [0.9.0 changelog entry](../../CHANGELOG.md) document the syntax and the upgrade requirement. [Usage](../usage.md) documents the syntax only.
