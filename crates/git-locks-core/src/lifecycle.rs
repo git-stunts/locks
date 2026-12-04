@@ -18,8 +18,8 @@
 //! - [`plan_sweep`] plans every expired family in one plan, where `cmd_sweep`
 //!   publishes one plan per expired job. Its decisions are the `swept` lines
 //!   `cmd_sweep` prints when every publication succeeds: a job is reported
-//!   once, as an expired job or in the `cascaded` list of the first expired
-//!   job listed before it whose family holds it.
+//!   once, as an expired job or in the `cascaded` list of its first expired
+//!   ancestor visited in byte order, which may sort after it.
 //! - `cmd_sweep` also prints a `skipped` line with an empty job for each job
 //!   listed after the job whose sweep removed it, because it reads the
 //!   removed record from the refreshed snapshot. That line is a reference bug;
@@ -162,8 +162,10 @@ pub struct ReleasePlanned {
     pub plan: Plan,
     /// The decisions in the order the Bash reference prints them: each
     /// released job in request order, then each superseded job, then each
-    /// absent job. A job released earlier in the request gets no second
-    /// `Released`.
+    /// absent job. A job requested again after it was released gets no
+    /// second `Released`; a job requested after an earlier request cascaded
+    /// it gets its own, with its paths counted again, as Bash's `present`
+    /// list does.
     pub decisions: Vec<ReleaseDecision>,
 }
 

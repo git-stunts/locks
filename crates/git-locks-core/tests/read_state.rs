@@ -1092,7 +1092,8 @@ fn bash_prints_every_lifecycle_fixture_line() {
             // The empty-job `skipped` lines are a reference bug the planners
             // do not reproduce; the table counts them exactly.
             let skipped = format!("{BASH_SKIPPED}\n").repeat(case.bash_skipped);
-            if case.bash_skipped > 0 && silent == skipped {
+            if case.bash_skipped > 0 {
+                assert_eq!(silent, skipped, "{label}: the counted reference bug");
                 silent.clear();
             }
             assert_eq!(
