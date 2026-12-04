@@ -4,6 +4,8 @@ All notable changes to this project are recorded here. The format follows Keep a
 
 ## [Unreleased]
 
+- Correct the `sweep` row in `docs/usage.md`: `sweep` removes expired path reservations only; expired semaphore slots are evicted by the next `sem acquire` or `sem release` on that semaphore.
+
 - Run the git hooks on the host without Docker. Pre-commit lints with shellcheck and shfmt (`make lint-host`); pre-push adds the roadmap check. The complete Docker lint and test suite now runs only in CI as the required `lint-and-test` check, so a push no longer waits about five minutes on the shared Docker worker. Fix seven shellcheck 0.11 SC2319 warnings in `test/test.sh`.
 
 - Add the Taskalisk issue templates (feature, bug, decision, research, investigation, spike, task) under `.github/ISSUE_TEMPLATE/`. Each opens with `issue-dag/2` frontmatter so `taskalisk plan` can compile the issue dependency graph; CONTRIBUTING.md describes the fields.
