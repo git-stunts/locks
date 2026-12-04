@@ -14,7 +14,9 @@ import time
 
 import jsonschema
 
-VALIDATOR = jsonschema.Draft202012Validator(json.loads((ROOT / 'schema/git-locks.schema.json').read_text()))
+from candidate import CLI  # bin/git-locks, or LOCKS_TEST_CANDIDATE
+
+VALIDATOR =jsonschema.Draft202012Validator(json.loads((ROOT / 'schema/git-locks.schema.json').read_text()))
 
 with tempfile.TemporaryDirectory(prefix='locks-state-') as tmp:
     store = Path(tmp) / 'store.git'
@@ -22,7 +24,7 @@ with tempfile.TemporaryDirectory(prefix='locks-state-') as tmp:
     env.update(GIT_LOCKS_STORE=str(store), GIT_LOCKS_TEST_HOOKS='1', GIT_LOCKS_NOW='1000000')
 
     def locks(*args, expected=0):
-        result = subprocess.run([str(ROOT / 'bin/git-locks'), *args], cwd=tmp, env=env, text=True, capture_output=True, timeout=20)
+        result = subprocess.run([CLI, *args], cwd=tmp, env=env, text=True, capture_output=True, timeout=20)
         assert result.returncode == expected, (args, result.returncode, result.stdout, result.stderr)
         for line in (result.stdout + result.stderr).splitlines():
             VALIDATOR.validate(json.loads(line))
@@ -85,7 +87,7 @@ with tempfile.TemporaryDirectory(prefix='locks-state-') as tmp:
         racer_env = dict(env, GIT_LOCKS_PAUSE_BEFORE_COMMIT=str(gate))
         path = f'race-{index}.md'
         action = ['sem', 'create', 'new-sem', '--capacity', '1'] if mode == 'sem-create' else ['claim', '--job', f'a{index}', '--holder', 'alice', path]
-        racer = subprocess.Popen([str(ROOT / 'bin/git-locks'), *action],
+        racer = subprocess.Popen([CLI, *action],
                                  cwd=tmp, env=racer_env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         try:
             deadline = time.monotonic() + 10
@@ -145,7 +147,7 @@ with tempfile.TemporaryDirectory(prefix='locks-state-') as tmp:
 
     # An unavailable scratch directory now prevents validating path identity
     # before planning. It must emit a structured read error and preserve authority.
-    result = subprocess.run([str(ROOT / 'bin/git-locks'), 'claim', '--job', 'failed', '--holder', 'alice', 'failed.md'],
+    result = subprocess.run([CLI, 'claim', '--job', 'failed', '--holder', 'alice', 'failed.md'],
                             cwd=tmp, env=dict(env, TMPDIR=str(Path(tmp) / 'missing-dir')),
                             text=True, capture_output=True, timeout=10)
     assert result.returncode == 2 and not result.stdout, result
@@ -159,7 +161,7 @@ with tempfile.TemporaryDirectory(prefix='locks-state-') as tmp:
     scratch = Path(tmp) / 'index-scratch'
     scratch.mkdir()
     gate = Path(tmp) / 'index-gate'
-    racer = subprocess.Popen([str(ROOT / 'bin/git-locks'), 'claim', '--job', 'failed-index', '--holder', 'alice', 'failed.md'],
+    racer = subprocess.Popen([CLI, 'claim', '--job', 'failed-index', '--holder', 'alice', 'failed.md'],
                              cwd=tmp, env=dict(env, TMPDIR=str(scratch), GIT_LOCKS_PAUSE_AFTER_READ=str(gate)),
                              text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
     try:

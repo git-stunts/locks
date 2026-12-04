@@ -21,6 +21,13 @@ unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_PREFIX GIT_OBJECT_
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 export PATH="${HERE}/../bin:${PATH}"
+# LOCKS_TEST_CANDIDATE=<path> runs every case against a candidate implementation, such as the Rust
+# preview, under the name git-locks (#68). Unset or empty, the cases drive bin/git-locks as before.
+if [[ -n "${LOCKS_TEST_CANDIDATE:-}" ]]; then
+  CANDIDATE_BIN="$(mktemp -d "${TMPDIR:-/tmp}/git-locks-candidate.XXXXXX")" || exit 1
+  ln -s "${LOCKS_TEST_CANDIDATE}" "${CANDIDATE_BIN}/git-locks" || exit 1
+  export PATH="${CANDIDATE_BIN}:${PATH}"
+fi
 fixture_git() { python3 "${HERE}/store-fixture.py" "$@"; }
 PASS=0
 FAIL=0

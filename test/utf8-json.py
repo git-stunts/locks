@@ -13,7 +13,8 @@ import tempfile
 
 import jsonschema
 
-CLI = os.fsencode(ROOT / 'bin/git-locks')
+from candidate import CLI as CANDIDATE  # bin/git-locks, or LOCKS_TEST_CANDIDATE
+CLI = os.fsencode(CANDIDATE)
 BASE = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
 VALIDATOR = jsonschema.Draft202012Validator(json.loads((ROOT / 'schema/git-locks.schema.json').read_text()))
 BAD = [b'\x80', b'\xbf', b'\xc0\xaf', b'\xc2', b'\xc2A', b'\xe0\x80\x80', b'\xed\xa0\x80',

@@ -11,7 +11,9 @@ import os
 import tempfile
 import unicodedata
 
-BASE = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
+from candidate import CLI  # bin/git-locks, or LOCKS_TEST_CANDIDATE
+
+BASE ={key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
 
 
 def exercise(directory, kind, identity):
@@ -24,7 +26,7 @@ def exercise(directory, kind, identity):
                                        input=data, env=git_env, timeout=10)
 
     def locks(*args):
-        result = subprocess.run([str(ROOT / 'bin/git-locks'), *args], env=env,
+        result = subprocess.run([CLI, *args], env=env,
                                 capture_output=True, text=True, timeout=10)
         assert result.returncode == 0 and not result.stderr, (args, result)
         return [json.loads(line) for line in result.stdout.splitlines()]
@@ -68,7 +70,7 @@ def exercise(directory, kind, identity):
     if kind == 'path':
         # Renewal compares the stored identity too; a glob-shaped stored value must stay literal.
         for mismatch in mismatches:
-            refused = subprocess.run([str(ROOT / 'bin/git-locks'), 'extend', '--job', 'owner', '--acquisition',
+            refused = subprocess.run([CLI, 'extend', '--job', 'owner', '--acquisition',
                                       mismatch, '--ttl', '600'], env=env, capture_output=True, text=True, timeout=10)
             assert refused.returncode == 1 and not refused.stdout, (mismatch, refused)
             assert json.loads(refused.stderr)['reason'] == 'superseded', (mismatch, refused)
@@ -111,7 +113,7 @@ def fixture(directory, kind):
                                        input=data, env=git_env, timeout=10)
 
     def run(*args):
-        return subprocess.run([str(ROOT / 'bin/git-locks'), *args], env=env,
+        return subprocess.run([CLI, *args], env=env,
                               capture_output=True, timeout=10)
 
     if kind == 'path':
