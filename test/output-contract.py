@@ -107,7 +107,7 @@ def acquisition_problems():
     """$defs/acquisition states the accepted text rule (docs/decisions/acquisition-identifiers.md), no pattern of the generator."""
     rule = jsonschema.Draft202012Validator(dict(SCHEMA, oneOf=[{'$ref': '#/$defs/acquisition'}]))
     problems = []
-    for value in ('', 'two\nlines', 'two\rlines', 'nul\u0000byte'):
+    for value in ('', 'two\nlines', 'two\rlines', 'nul\u0000byte', 'trailing\n', 'trailing\r', '\n'):
         if rule.is_valid(value):
             problems.append(f'$defs/acquisition accepts {value!r}')
     for value in ('1000000-4242-123456789', 'stale-owner', '*', '[0-9]*', 'café', 'café', ' spaced '):
@@ -118,7 +118,7 @@ def acquisition_problems():
 
 ROUTES, ROUTE_PROBLEMS = load_routes()
 ROUTE_PROBLEMS += acquisition_problems()
-OBSERVED = []  # (route id, command, line, fixture) for every line a fixture's subject run printed
+OBSERVED = []  # (route id, command, line, fixture, exit status) for every line a fixture's subject run printed
 
 
 def route_of(line):
@@ -252,7 +252,7 @@ class Case:
                     f'{route.id}: {command!r} exited {status}; x-exit says {allowed}'
                 seen.append(route.id)
                 if subject:
-                    OBSERVED.append((route.id, command, line, self.name))
+                    OBSERVED.append((route.id, command, line, self.name, status))
         if expect is not None:
             assert seen == expect, f'{args}: printed {seen}, expected {expect}'
         return result
@@ -288,15 +288,16 @@ class Case:
         env['GIT_LOCKS_CLOCK'] = str(path)
         return env, path
 
-    def lose_every_swap(self, passing=0):
-        """A `git` on PATH that reports a lost compare-and-swap for every root update after `passing`."""
+    def lose_every_swap(self, passing=0, fault='swap'):
+        """A `git` on PATH that fails every root update after `passing`: as a lost compare-and-swap
+        (fault 'swap'), or as a write failure that is not contention (fault 'write')."""
         bindir = self.dir / 'bin'
         bindir.mkdir(exist_ok=True)
         shim = bindir / 'git'
         shim.write_text(LOSE_SWAP)
         shim.chmod(0o755)
         return dict(self.env, PATH=f'{bindir}{os.pathsep}{self.env["PATH"]}', LOCKS_REAL_GIT=REAL_GIT,
-                    LOCKS_SHIM_DIR=str(self.dir), LOCKS_SHIM_PASS=str(passing))
+                    LOCKS_SHIM_DIR=str(self.dir), LOCKS_SHIM_PASS=str(passing), LOCKS_SHIM_FAULT=fault)
 
     def failing_ps(self):
         """A `ps` on PATH that fails, so the wrapper cannot hand the command the terminal."""
@@ -319,7 +320,10 @@ if [[ " $* " == *" update-ref "* ]]; then
   if ((count > LOCKS_SHIM_PASS)); then
     input="$(cat)"
     while read -r verb ref new old; do
-      if [[ "${verb}" == update && "${ref}" == refs/locks/state ]]; then
+      if [[ "${verb}" == update && "${ref}" == refs/locks/state && "${LOCKS_SHIM_FAULT}" == write ]]; then
+        printf 'fatal: unable to write refs/locks/state: No space left on device\n' >&2
+        exit 128
+      elif [[ "${verb}" == update && "${ref}" == refs/locks/state ]]; then
         printf "fatal: cannot lock ref 'refs/locks/state': is at %s but expected %s\n" "${new}" "${old}" >&2
         exit 128
       fi
@@ -619,6 +623,15 @@ def sweep_skipped_replaced(f):
 @fixture
 def sweep_skipped_removed(f):
     sweep_after_change(f, lambda env: f.setup('release', '--job', 'a', env=env))
+
+
+@fixture
+def sweep_store_write_after_swept(f):
+    # Each expired lock is its own publication: the second fails after the first line was printed.
+    f.setup('claim', '--job', 'a', '--holder', 'alice', '--ttl', '10', 'x.md')
+    f.setup('claim', '--job', 'b', '--holder', 'alice', '--ttl', '10', 'y.md')
+    later = dict(f.lose_every_swap(passing=1, fault='write'), GIT_LOCKS_NOW=str(NOW + 20))
+    f.run('sweep', env=later, expect=['swept', 'error/exit-2'], status=2)
 
 
 @fixture
@@ -978,8 +991,10 @@ def coverage():
         for name, value in sorted(outcomes(route.schema) - values):
             problems.append(f'{route.id}: no fixture produces {name} {value!r}')
         names = sorted({o[3] for o in rows})
-        statuses = sorted({f'{route.stream.get(route.key(o[1]))}' for o in rows}) if rows else []
-        table.append((route.id, ', '.join(statuses), ', '.join(names)))
+        streams = sorted({f'{route.stream.get(route.key(o[1]))}' for o in rows}) if rows else []
+        # Observed exits: an annotated status no fixture produces is stated from the code, not observed.
+        exits = sorted({f'{o[1]} {o[4]}' for o in rows})
+        table.append((route.id, ', '.join(streams), '; '.join(exits), ', '.join(names)))
     return problems, table
 
 
@@ -1023,9 +1038,9 @@ def main():
     for problem in problems:
         failures.append(problem)
         print('FAIL coverage', problem, flush=True)
-    print('\n| Route | Stream | Fixtures |\n| --- | --- | --- |')
-    for route, streams, names in table:
-        print(f'| `{route}` | {streams} | {names} |')
+    print('\n| Route | Stream | Observed exits | Fixtures |\n| --- | --- | --- | --- |')
+    for route, streams, exits, names in table:
+        print(f'| `{route}` | {streams} | {exits} | {names} |')
     print(f'\n{checks} fixtures passed; {len(failures)} failed')
     raise SystemExit(bool(failures))
 

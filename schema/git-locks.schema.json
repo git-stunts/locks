@@ -803,12 +803,15 @@
       "oneOf": [
         {
           "title": "swept",
+          "description": "Sweep deletes each expired lock in its own publication, so a later store error (exit 2) or failed operation (exit 1) can follow lines already printed.",
           "x-stream": {
             "sweep": "stdout"
           },
           "x-exit": {
             "sweep": [
-              0
+              0,
+              1,
+              2
             ]
           },
           "required": [
@@ -842,13 +845,15 @@
         },
         {
           "title": "skipped",
-          "description": "Sweep saw this lock expired but did not delete it: by the time it tried, the lock had been removed or replaced (renewed, re-claimed, or rewritten by a child admission), or every compare-and-swap it attempted was lost to concurrent writers. Sweep still exits 0; run it again to retry.",
+          "description": "Sweep saw this lock expired but did not delete it: by the time it tried, the lock had been removed or replaced (renewed, re-claimed, or rewritten by a child admission), or every compare-and-swap it attempted was lost to concurrent writers. Sweep does not fail for it: it exits 0 unless a later lock ends the run with an error (exit 1 or 2). Run it again to retry.",
           "x-stream": {
             "sweep": "stderr"
           },
           "x-exit": {
             "sweep": [
-              0
+              0,
+              1,
+              2
             ]
           },
           "required": [
@@ -1487,7 +1492,9 @@
     "acquisition": {
       "type": "string",
       "minLength": 1,
-      "pattern": "^[^\\n\\r\\u0000]+$",
+      "not": {
+        "pattern": "[\\n\\r\\u0000]"
+      },
       "description": "The identity of one reservation lifetime: opaque text, nonempty, valid UTF-8 (as every JSON string is), one line with no carriage return, line feed or NUL. Compared byte for byte, without Unicode normalization; never a shell pattern, and no generator format is part of the contract (docs/decisions/acquisition-identifiers.md). Minted by a claim (and by a re-claim, which is a new acquisition), kept by extend and by a child admission's rewrite of the parent record, so a caller can release the acquisition it made even after renewals. One `with` writes one acquisition into every record it publishes. Distinct from record, the oid of the current version of its record. Not a fencing token."
     },
     "finding_line": {
