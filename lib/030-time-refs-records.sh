@@ -1,6 +1,37 @@
 # ---------------------------------------------------------------- time, refs, records
 
-system_now_v() { # VAR: one validated system-clock sample; errors return to the caller for cleanup
+CLOCK_PROBLEM='' # why the test clock file could not be read
+
+clock_file_v() { # VAR: the test clock file's epoch; 1 with CLOCK_PROBLEM set when it is unreadable or not one decimal epoch
+  local _cf_text=''
+  if [[ ! -f "${GIT_LOCKS_CLOCK}" || ! -r "${GIT_LOCKS_CLOCK}" ]]; then
+    CLOCK_PROBLEM="GIT_LOCKS_CLOCK must name a readable regular file: '${GIT_LOCKS_CLOCK}'"
+    return 1
+  fi
+  # One read of the whole file: tests replace it by rename, so a read never sees a partial write.
+  # read stops at a NUL and then succeeds; a NUL-free file ends at EOF, which read reports as 1.
+  if ! { IFS= read -r -d '' _cf_text <"${GIT_LOCKS_CLOCK}"; } 2>/dev/null \
+    && decimal_uint "$1" "${_cf_text%$'\n'}"; then
+    return 0
+  fi
+  CLOCK_PROBLEM='GIT_LOCKS_CLOCK must hold one decimal epoch from 0 through 9223372036854775807'
+  return 1
+}
+
+clock_backwards() { # the wait clock moved backwards between samples: a clock error naming that clock
+  if test_clock_enabled; then
+    clock_error 'test clock moved backwards while waiting'
+  else
+    clock_error 'system clock moved backwards while waiting'
+  fi
+}
+
+system_now_v() { # VAR: one validated sample of the wait clock (the system clock, or the test clock file); errors return to the caller for cleanup
+  if test_clock_enabled; then
+    clock_file_v "$1" && return 0
+    clock_error "${CLOCK_PROBLEM}"
+    return 2
+  fi
   local _sn_clock
   _sn_clock="$(date +%s 2>&1)" || {
     clock_error "could not read the system clock: ${_sn_clock}"
@@ -12,7 +43,31 @@ system_now_v() { # VAR: one validated system-clock sample; errors return to the 
   }
 }
 
-now_v() { # VAR: one validated clock value per snapshot; replanning refreshes it
+clock_pause() { # seconds: let that many seconds pass on the wait clock; 2 on a clock error
+  test_clock_enabled || {
+    sleep "$1"
+    return 0
+  }
+  # Test clock: announce the instant we wait for on <clock>.ready when the test made it a FIFO
+  # (the write blocks until the test reads it), then re-read the file until it reaches that
+  # instant. A clock moved backwards is a clock error here, before the caller attempts again.
+  local _cp_start _cp_now _cp_target
+  system_now_v _cp_start || return 2
+  time_sum_v _cp_target "${_cp_start}" "$1" || _cp_target="${INTEGER_MAX}"
+  [[ ! -p "${GIT_LOCKS_CLOCK}.ready" ]] || printf '%s\n' "${_cp_target}" >"${GIT_LOCKS_CLOCK}.ready"
+  while ((${W_SIGNAL:-0} == 0)); do # a wrapper's INT or TERM ends the pause as it ends sleep
+    system_now_v _cp_now || return 2
+    if ((_cp_now < _cp_start)); then
+      clock_backwards
+      return 2
+    fi
+    ((_cp_now < _cp_target)) || return 0
+    sleep 0.01 # a product-side poll of the file: the test, not this interval, decides when time passes
+  done
+  return 0
+}
+
+now_v() { # VAR: one validated clock value per snapshot (GIT_LOCKS_NOW, else the wait clock); replanning refreshes it
   if [[ -z "${NOW_CACHED}" ]]; then
     if test_hooks_enabled && [[ -n "${GIT_LOCKS_NOW+x}" ]]; then
       NOW_CACHED="${GIT_LOCKS_NOW}"
