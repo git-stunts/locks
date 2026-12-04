@@ -27,7 +27,7 @@ for seed in (34, 1701, 20260922):
         jobs = {}
         acquisitions = {}
 
-        def call(*args):
+        def call(*args, tmp=tmp, env=env):
             return subprocess.run([binary, *args], cwd=tmp, env=env, text=True, capture_output=True, timeout=15, check=False)
 
         def refs():

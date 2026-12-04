@@ -269,7 +269,7 @@ def maintained(fixture, label):
 
 for fmt in ('sha1', 'sha256'):
     @case(f'the churn fixture meets the growth bound in a {fmt} store')
-    def _():
+    def _(fmt=fmt):
         with tempfile.TemporaryDirectory(prefix='locks-maintenance-') as tmp:
             fixture = Store(Path(tmp), fmt)
             churn(fixture, 3)
