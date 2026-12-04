@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/git-stunts/locks/main/schema/git-locks.schema.json",
   "title": "git-locks output",
-  "description": "Every line git-locks writes, on stdout or stderr, is one JSON object matching exactly one of the definitions below. Lines are emitted as each result is known (JSON Lines); nothing is buffered into an array. There is no plain-text mode: help is a usage object, errors are error objects, and `git locks schema` prints this document as one line. The one exception: a command wrapped by `with` owns stdout, and git-locks reports around it on stderr.",
+  "description": "Every line git-locks writes, on stdout or stderr, is one JSON object matching exactly one of the definitions below. Lines are emitted as each result is known (JSON Lines); nothing is buffered into an array. There is no plain-text mode: help is a usage object, errors are error objects, and `git locks schema` prints this document as one line. The one exception: a command wrapped by `with` owns stdout, and git-locks reports around it on stderr. Each line definition below, or each branch of its oneOf, is one route and has a title. A route's `x-stream` maps every command that prints it to the stream it uses, and `x-exit` maps the same commands to the exit statuses that command can end with after printing it. A key is a command name (a `sem` verb with its verb, such as `sem acquire`), `help` for an explicit help request (`help`, `--help`, `-h`, or `<command> --help`), or `*` for every command the route does not name. In `x-exit`, `command` stands for the exit status of the command `with` wrapped. Validators ignore these keywords; `test/output-contract.py` checks them, and every route and field, against the Bash reference.",
   "oneOf": [
     {
       "$ref": "#/$defs/check_line"
@@ -92,7 +92,18 @@
     },
     "check_line": {
       "type": "object",
-      "description": "One line per path from `git locks check`, in argument order, as each is examined.",
+      "title": "check",
+      "description": "One line per path from `git locks check`, in argument order, as each is examined. Exit 1 when any path is held; exit 2 when a later path is invalid, after the lines for the paths before it.",
+      "x-stream": {
+        "check": "stdout"
+      },
+      "x-exit": {
+        "check": [
+          0,
+          1,
+          2
+        ]
+      },
       "required": [
         "path",
         "state"
@@ -188,7 +199,20 @@
     },
     "list_line": {
       "type": "object",
+      "title": "lock",
       "description": "One line per lock from `git locks list`, live or expired, in ref order; also the single line of `git locks show --job <id>`.",
+      "x-stream": {
+        "list": "stdout",
+        "show": "stdout"
+      },
+      "x-exit": {
+        "list": [
+          0
+        ],
+        "show": [
+          0
+        ]
+      },
       "required": [
         "job",
         "holder",
@@ -247,7 +271,27 @@
     },
     "claim_line": {
       "type": "object",
-      "description": "The single stdout line of a successful `git locks claim`; one per record for `git locks batch`.",
+      "title": "claimed",
+      "description": "The single stdout line of a successful `git locks claim`; one per record for `git locks batch`. `with` prints it on stderr when it admits paths, before the command starts.",
+      "x-stream": {
+        "claim": "stdout",
+        "batch": "stdout",
+        "with": "stderr"
+      },
+      "x-exit": {
+        "claim": [
+          0
+        ],
+        "batch": [
+          0
+        ],
+        "with": [
+          "command",
+          125,
+          130,
+          143
+        ]
+      },
       "required": [
         "event",
         "job",
@@ -302,6 +346,24 @@
       "description": "On stderr, one line per problem when a claim or batch is refused (exit 1): a held path naming its holder; a parent that is missing, expired or another holder's; a path named by two records of one batch; or a transaction failure with git's message. For semaphores: capacity (the request exceeds available slots), exists (create), live (delete with live slots).",
       "oneOf": [
         {
+          "title": "refused/path",
+          "description": "A wanted path is held: by a lock on the path itself, by a prefix above it (via), or by a lock under a wanted prefix (via).",
+          "x-stream": {
+            "claim": "stderr",
+            "batch": "stderr",
+            "with": "stderr"
+          },
+          "x-exit": {
+            "claim": [
+              1
+            ],
+            "batch": [
+              1
+            ],
+            "with": [
+              1
+            ]
+          },
           "required": [
             "event",
             "path",
@@ -335,6 +397,51 @@
           "additionalProperties": false
         },
         {
+          "title": "refused/transaction",
+          "description": "Every compare-and-swap of the store root was lost to concurrent writers, on each of the bounded attempts; detail is Git's message. A wrapper that loses its cleanup this way also reports with-failed.",
+          "x-stream": {
+            "claim": "stderr",
+            "batch": "stderr",
+            "release": "stderr",
+            "extend": "stderr",
+            "with": "stderr",
+            "sem create": "stderr",
+            "sem acquire": "stderr",
+            "sem release": "stderr",
+            "sem delete": "stderr"
+          },
+          "x-exit": {
+            "claim": [
+              1
+            ],
+            "batch": [
+              1
+            ],
+            "release": [
+              1
+            ],
+            "extend": [
+              1
+            ],
+            "with": [
+              1,
+              125,
+              130,
+              143
+            ],
+            "sem create": [
+              1
+            ],
+            "sem acquire": [
+              1
+            ],
+            "sem release": [
+              1
+            ],
+            "sem delete": [
+              1
+            ]
+          },
           "required": [
             "event",
             "reason",
@@ -354,6 +461,23 @@
           "additionalProperties": false
         },
         {
+          "title": "refused/parent",
+          "x-stream": {
+            "claim": "stderr",
+            "batch": "stderr",
+            "with": "stderr"
+          },
+          "x-exit": {
+            "claim": [
+              1
+            ],
+            "batch": [
+              1
+            ],
+            "with": [
+              1
+            ]
+          },
           "required": [
             "event",
             "reason",
@@ -388,6 +512,16 @@
           "additionalProperties": false
         },
         {
+          "title": "refused/duplicate",
+          "description": "Two records of one batch name the same path, or one record's path lies under another record's prefix (via).",
+          "x-stream": {
+            "batch": "stderr"
+          },
+          "x-exit": {
+            "batch": [
+              1
+            ]
+          },
           "required": [
             "event",
             "reason",
@@ -410,6 +544,19 @@
           "additionalProperties": false
         },
         {
+          "title": "refused/capacity",
+          "x-stream": {
+            "sem acquire": "stderr",
+            "with": "stderr"
+          },
+          "x-exit": {
+            "sem acquire": [
+              1
+            ],
+            "with": [
+              1
+            ]
+          },
           "required": [
             "event",
             "reason",
@@ -441,6 +588,15 @@
           "additionalProperties": false
         },
         {
+          "title": "refused/exists",
+          "x-stream": {
+            "sem create": "stderr"
+          },
+          "x-exit": {
+            "sem create": [
+              1
+            ]
+          },
           "required": [
             "event",
             "reason",
@@ -461,6 +617,15 @@
           "additionalProperties": false
         },
         {
+          "title": "refused/live",
+          "x-stream": {
+            "sem delete": "stderr"
+          },
+          "x-exit": {
+            "sem delete": [
+              1
+            ]
+          },
           "required": [
             "event",
             "reason",
@@ -507,7 +672,16 @@
             }
           },
           "additionalProperties": false,
-          "description": "Renewal refused: the acquisition expired, or --acquisition no longer names the current reservation."
+          "description": "Renewal refused: the acquisition expired, or --acquisition no longer names the current reservation.",
+          "title": "refused/renewal",
+          "x-stream": {
+            "extend": "stderr"
+          },
+          "x-exit": {
+            "extend": [
+              1
+            ]
+          }
         },
         {
           "required": [
@@ -530,7 +704,16 @@
             }
           },
           "additionalProperties": false,
-          "description": "A wrapper cannot replace a currently live job or reuse an occupied slot with that job name."
+          "description": "A wrapper cannot replace a currently live job or reuse an occupied slot with that job name.",
+          "title": "refused/active",
+          "x-stream": {
+            "with": "stderr"
+          },
+          "x-exit": {
+            "with": [
+              1
+            ]
+          }
         }
       ]
     },
@@ -539,6 +722,23 @@
       "description": "One stdout line per --job of `git locks release`: what was released (with any descendants), or that there was nothing to release.",
       "oneOf": [
         {
+          "title": "released/path",
+          "description": "`with` prints it on stderr when its cleanup releases the paths it admitted.",
+          "x-stream": {
+            "release": "stdout",
+            "with": "stderr"
+          },
+          "x-exit": {
+            "release": [
+              0
+            ],
+            "with": [
+              "command",
+              125,
+              130,
+              143
+            ]
+          },
           "required": [
             "event",
             "job",
@@ -567,6 +767,16 @@
           "additionalProperties": false
         },
         {
+          "title": "nothing/path",
+          "description": "The job holds no lock, so nothing was released; with reason superseded, the job holds a lock the guard does not name. A well-formed guard on an absent job prints the same line as no guard.",
+          "x-stream": {
+            "release": "stdout"
+          },
+          "x-exit": {
+            "release": [
+              0
+            ]
+          },
           "required": [
             "event",
             "job"
@@ -592,6 +802,18 @@
       "description": "One stdout line per expired lock `git locks sweep` deleted; on stderr, one per lock it could not delete because it changed underneath.",
       "oneOf": [
         {
+          "title": "swept",
+          "description": "Sweep deletes each expired lock in its own publication, so a later store error (exit 2) or failed operation (exit 1) can follow lines already printed.",
+          "x-stream": {
+            "sweep": "stdout"
+          },
+          "x-exit": {
+            "sweep": [
+              0,
+              1,
+              2
+            ]
+          },
           "required": [
             "event",
             "job",
@@ -622,6 +844,18 @@
           "additionalProperties": false
         },
         {
+          "title": "skipped",
+          "description": "Sweep saw this lock expired but did not delete it: by the time it tried, the lock had been removed or replaced (renewed, re-claimed, or rewritten by a child admission), or every compare-and-swap it attempted was lost to concurrent writers. Sweep does not fail for it: it exits 0 unless a later lock ends the run with an error (exit 1 or 2). Run it again to retry.",
+          "x-stream": {
+            "sweep": "stderr"
+          },
+          "x-exit": {
+            "sweep": [
+              0,
+              1,
+              2
+            ]
+          },
           "required": [
             "event",
             "job",
@@ -644,7 +878,16 @@
     },
     "store_line": {
       "type": "object",
+      "title": "store",
       "description": "The single line of `git locks store`: the absolute path of the store this repository resolves to.",
+      "x-stream": {
+        "store": "stdout"
+      },
+      "x-exit": {
+        "store": [
+          0
+        ]
+      },
       "required": [
         "store"
       ],
@@ -658,7 +901,16 @@
     },
     "version_line": {
       "type": "object",
+      "title": "version",
       "description": "The single line of `git locks version`.",
+      "x-stream": {
+        "version": "stdout"
+      },
+      "x-exit": {
+        "version": [
+          0
+        ]
+      },
       "required": [
         "name",
         "version"
@@ -682,7 +934,16 @@
     },
     "ttl_line": {
       "type": "object",
+      "title": "ttl",
       "description": "The single line of `git locks ttl --job <id>`.",
+      "x-stream": {
+        "ttl": "stdout"
+      },
+      "x-exit": {
+        "ttl": [
+          0
+        ]
+      },
       "required": [
         "job",
         "expires",
@@ -703,7 +964,16 @@
     },
     "extend_line": {
       "type": "object",
+      "title": "extended",
       "description": "The single line of `git locks extend --job <id> --ttl <seconds>`: the new expiry.",
+      "x-stream": {
+        "extend": "stdout"
+      },
+      "x-exit": {
+        "extend": [
+          0
+        ]
+      },
       "required": [
         "event",
         "job",
@@ -724,7 +994,24 @@
     },
     "missing_line": {
       "type": "object",
+      "title": "missing/job",
       "description": "On stderr, from show, ttl or extend, when no lock exists for the job (exit 1).",
+      "x-stream": {
+        "show": "stderr",
+        "ttl": "stderr",
+        "extend": "stderr"
+      },
+      "x-exit": {
+        "show": [
+          1
+        ],
+        "ttl": [
+          1
+        ],
+        "extend": [
+          1
+        ]
+      },
       "required": [
         "event",
         "job"
@@ -741,7 +1028,20 @@
     },
     "sem_line": {
       "type": "object",
+      "title": "sem",
       "description": "One line per semaphore from `git locks sem list`, and the single line of `git locks sem show <name>`: capacity, live count, and the live slots.",
+      "x-stream": {
+        "sem show": "stdout",
+        "sem list": "stdout"
+      },
+      "x-exit": {
+        "sem show": [
+          0
+        ],
+        "sem list": [
+          0
+        ]
+      },
       "required": [
         "semaphore",
         "capacity",
@@ -812,9 +1112,18 @@
     },
     "sem_event_line": {
       "type": "object",
-      "description": "Semaphore lifecycle lines: created, acquired (with the live count after), released (likewise), nothing (the job held no slot), deleted.",
+      "description": "Semaphore lifecycle lines: created, acquired (with the live count after), released (likewise), nothing (the job held no slot), deleted, missing (no such semaphore).",
       "oneOf": [
         {
+          "title": "created",
+          "x-stream": {
+            "sem create": "stdout"
+          },
+          "x-exit": {
+            "sem create": [
+              0
+            ]
+          },
           "required": [
             "event",
             "semaphore",
@@ -836,6 +1145,23 @@
           "additionalProperties": false
         },
         {
+          "title": "acquired",
+          "description": "One slot reservation, or COUNT slots when count is present. `with` prints one on stderr per --sem it admits, before the command starts.",
+          "x-stream": {
+            "sem acquire": "stdout",
+            "with": "stderr"
+          },
+          "x-exit": {
+            "sem acquire": [
+              0
+            ],
+            "with": [
+              "command",
+              125,
+              130,
+              143
+            ]
+          },
           "required": [
             "event",
             "semaphore",
@@ -893,6 +1219,23 @@
           "additionalProperties": false
         },
         {
+          "title": "released/semaphore",
+          "description": "`with` prints it on stderr when its cleanup releases a slot it admitted.",
+          "x-stream": {
+            "sem release": "stdout",
+            "with": "stderr"
+          },
+          "x-exit": {
+            "sem release": [
+              0
+            ],
+            "with": [
+              "command",
+              125,
+              130,
+              143
+            ]
+          },
           "required": [
             "event",
             "semaphore",
@@ -924,6 +1267,16 @@
           "additionalProperties": false
         },
         {
+          "title": "nothing/semaphore",
+          "description": "The job holds no slot of the semaphore, so nothing was released; with reason superseded, the job holds a slot the guard does not name. A well-formed guard on an absent slot prints the same line as no guard.",
+          "x-stream": {
+            "sem release": "stdout"
+          },
+          "x-exit": {
+            "sem release": [
+              0
+            ]
+          },
           "required": [
             "event",
             "semaphore",
@@ -947,6 +1300,15 @@
           "additionalProperties": false
         },
         {
+          "title": "deleted",
+          "x-stream": {
+            "sem delete": "stdout"
+          },
+          "x-exit": {
+            "sem delete": [
+              0
+            ]
+          },
           "required": [
             "event",
             "semaphore"
@@ -963,6 +1325,35 @@
           "additionalProperties": false
         },
         {
+          "title": "missing/semaphore",
+          "description": "No semaphore has this name. A wrapper that finds one of its semaphores missing at cleanup also reports with-failed.",
+          "x-stream": {
+            "sem acquire": "stderr",
+            "sem release": "stderr",
+            "sem show": "stderr",
+            "sem delete": "stderr",
+            "with": "stderr"
+          },
+          "x-exit": {
+            "sem acquire": [
+              1
+            ],
+            "sem release": [
+              1
+            ],
+            "sem show": [
+              1
+            ],
+            "sem delete": [
+              1
+            ],
+            "with": [
+              1,
+              125,
+              130,
+              143
+            ]
+          },
           "required": [
             "event",
             "semaphore"
@@ -983,38 +1374,107 @@
     "record": {
       "type": "string",
       "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$",
-      "description": "The object id of this acquisition's record: the identity a later release or renewal names."
+      "description": "The object id of the current stored version of a reservation's record. A guard (--record) matches only that version: renewal and a child admission's rewrite of a parent change it while the acquisition stays the same. It is neither a reservation lifetime nor a fencing token."
     },
     "error_line": {
       "type": "object",
-      "description": "On stderr: usage, store-read, store-write, or clock errors exit 2; a failed operation exits 1.",
-      "required": [
-        "event",
-        "reason",
-        "detail"
-      ],
-      "properties": {
-        "event": {
-          "const": "error"
+      "description": "On stderr: usage, store-read, store-write, or clock errors exit 2; a failed operation exits 1. Inside `with`, an error during verification or cleanup is followed by with-failed and exit 125. `detail` is for people and may be reworded; match `reason`.",
+      "oneOf": [
+        {
+          "title": "error/exit-2",
+          "description": "usage: invalid input, including a test control without GIT_LOCKS_TEST_HOOKS=1 and a Bash older than 4.4; store-read: the store cannot be read or holds a record no client may trust, and nothing is reported free or held; store-write: the store cannot be written; clock: the test clock moved backwards or became unreadable during a wait.",
+          "x-stream": {
+            "*": "stderr",
+            "with": "stderr"
+          },
+          "x-exit": {
+            "*": [
+              2
+            ],
+            "with": [
+              2,
+              125,
+              130,
+              143
+            ]
+          },
+          "required": [
+            "event",
+            "reason",
+            "detail"
+          ],
+          "properties": {
+            "event": {
+              "const": "error"
+            },
+            "reason": {
+              "enum": [
+                "usage",
+                "store-read",
+                "store-write",
+                "clock"
+              ]
+            },
+            "detail": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
         },
-        "reason": {
-          "enum": [
-            "usage",
-            "store-read",
-            "store-write",
-            "failed",
-            "clock"
-          ]
-        },
-        "detail": {
-          "type": "string"
+        {
+          "title": "error/failed",
+          "description": "An operation failed for a reason that is neither input nor the store, such as no scratch space for a temporary file.",
+          "x-stream": {
+            "*": "stderr",
+            "with": "stderr"
+          },
+          "x-exit": {
+            "*": [
+              1
+            ],
+            "with": [
+              1,
+              125,
+              130,
+              143
+            ]
+          },
+          "required": [
+            "event",
+            "reason",
+            "detail"
+          ],
+          "properties": {
+            "event": {
+              "const": "error"
+            },
+            "reason": {
+              "const": "failed"
+            },
+            "detail": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
         }
-      },
-      "additionalProperties": false
+      ]
     },
     "usage_line": {
       "type": "object",
-      "description": "`git locks help` on stdout (exit 0), `<cmd> --help`, or a usage error on stderr (exit 2): the usage text as one string.",
+      "title": "usage",
+      "description": "Explicit help (`git locks help`, `--help`, `-h`, or `<cmd> --help`) on stdout with exit 0, or a usage error on stderr with exit 2: the usage text as one string.",
+      "x-stream": {
+        "help": "stdout",
+        "*": "stderr"
+      },
+      "x-exit": {
+        "help": [
+          0
+        ],
+        "*": [
+          2
+        ]
+      },
       "required": [
         "event",
         "usage"
@@ -1032,11 +1492,23 @@
     "acquisition": {
       "type": "string",
       "minLength": 1,
-      "description": "The identity of one acquisition. Minted by a claim (and by a re-claim, which is a new acquisition), kept by extend and by a child admission's rewrite of the parent record, so a caller can release the acquisition it made even after renewals. Distinct from record, the oid of the current version of its record."
+      "not": {
+        "pattern": "[\\n\\r\\u0000]"
+      },
+      "description": "The identity of one reservation lifetime: opaque text, nonempty, valid UTF-8 (as every JSON string is), one line with no carriage return, line feed or NUL. Compared byte for byte, without Unicode normalization; never a shell pattern, and no generator format is part of the contract (docs/decisions/acquisition-identifiers.md). Minted by a claim (and by a re-claim, which is a new acquisition), kept by extend and by a child admission's rewrite of the parent record, so a caller can release the acquisition it made even after renewals. One `with` writes one acquisition into every record it publishes. Distinct from record, the oid of the current version of its record. Not a fencing token."
     },
     "finding_line": {
       "type": "object",
+      "title": "finding",
       "description": "One stdout line per invariant `git locks doctor` found broken, as it is found. `check` names the invariant, `subject` the job, ref or semaphore it failed for, `detail` what was seen.",
+      "x-stream": {
+        "doctor": "stdout"
+      },
+      "x-exit": {
+        "doctor": [
+          1
+        ]
+      },
       "required": [
         "event",
         "check",
@@ -1080,6 +1552,16 @@
     },
     "doctor_line": {
       "type": "object",
+      "title": "doctor",
+      "x-stream": {
+        "doctor": "stdout"
+      },
+      "x-exit": {
+        "doctor": [
+          0,
+          1
+        ]
+      },
       "description": "The last stdout line of `git locks doctor`: the store, the reading basis (how many refs and records one snapshot held, and the clock the liveness checks used), the checks run, the number of finding lines, and the verdict. Exit 0 when healthy, 1 with findings. An unreadable store prints an error line instead and exits 2; it is never reported healthy.",
       "required": [
         "event",
@@ -1205,6 +1687,16 @@
     },
     "migration_line": {
       "type": "object",
+      "title": "migrated",
+      "description": "The single line of `git locks migrate --offline`: the state root the legacy refs became, and how many entries it holds. A store already in the state-tree layout reports its current root.",
+      "x-stream": {
+        "migrate": "stdout"
+      },
+      "x-exit": {
+        "migrate": [
+          0
+        ]
+      },
       "additionalProperties": false,
       "required": [
         "event",
@@ -1231,7 +1723,18 @@
     },
     "lost_line": {
       "type": "object",
-      "description": "A wrapper observed loss of one of its acquisitions. Null command_status means verification failed before the wrapped command launched.",
+      "title": "lost",
+      "description": "A wrapper observed loss of one of its acquisitions: one line per lost path set or slot (semaphore names the slot). Null command_status means verification failed before the wrapped command launched. The wrapper exits 125, or 130 or 143 when cancelled.",
+      "x-stream": {
+        "with": "stderr"
+      },
+      "x-exit": {
+        "with": [
+          125,
+          130,
+          143
+        ]
+      },
       "required": [
         "event",
         "reason",
@@ -1272,7 +1775,18 @@
     },
     "with_failed_line": {
       "type": "object",
+      "title": "with-failed",
       "description": "An operational failure prevented wrapper verification, command launch, or cleanup. The lifecycle exit is 125, unless cancellation preserves exit 130 or 143.",
+      "x-stream": {
+        "with": "stderr"
+      },
+      "x-exit": {
+        "with": [
+          125,
+          130,
+          143
+        ]
+      },
       "required": [
         "event",
         "reason",
@@ -1306,7 +1820,16 @@
     },
     "store_missing_line": {
       "type": "object",
+      "title": "store-missing",
       "description": "Reported on stderr by git locks list --no-init when the selected store is absent. Exit 1.",
+      "x-stream": {
+        "list": "stderr"
+      },
+      "x-exit": {
+        "list": [
+          1
+        ]
+      },
       "required": [
         "event",
         "store"
