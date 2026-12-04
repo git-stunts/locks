@@ -4,10 +4,10 @@ Native coordination runs on 2026-10-05 printed `git-locks-supervisor: child setp
 
 ## Outcome
 
-- The warning was not reproduced. 132 native macOS attempts and 72 Linux Docker attempts covered the six conditions the issue lists, plus INT, TERM, `git locks` through Git and a lost reservation; none printed `child setpgid`.
+- The warning was not reproduced. 132 native macOS attempts (120 of them against executables that have the supervisor; 121 ran to completion or to a recorded failure, the other 11 being the installed executable's) and 72 Linux Docker attempts covered the six conditions the issue lists, plus INT, TERM, `git locks` through Git and a lost reservation; none printed `child setpgid`.
 - The static trace finds no step of the supervisor whose `setpgid` can fail with `EPERM` while the supervisor runs (see [Static trace](#static-trace)). The recorded line also lacks the `(PID to PGID)` text every Bash version studied prints with it, so it was not captured verbatim.
 - The probe found a different, harmful defect in the same function, on both platforms: after Ctrl-Z, the supervisor's wait for resumption ran each `sleep` as a job-control foreground job, which took the terminal and then left it with the stopped wrapper's process group. The caller's interactive Bash read end-of-file at its next prompt and exited in 5 of 5 native macOS attempts and 2 of 3 Linux Docker attempts, hanging up the stopped wrapper; on macOS its reservation was still held when the shell had exited. This PR fixes it (the supervisor waits with job control off) and pins it with the regression `child setpgid warning: ctrl-z and fg keep the shell terminal` in `test/wrapper-lifecycle.py`.
-- One open condition: a caller that exports `SHELLOPTS` with `monitor` set runs the command in a background group of its own; a command that reads the terminal stops and the wrapper exits 149 (both platforms, before and after the fix). It is reported as a follow-up, not repaired here.
+- One open, harmful condition: a caller that exports `SHELLOPTS` with `monitor` set runs the command in a background group of its own; a command that reads the terminal stops, receives TERM, and the wrapper exits 149 (both platforms, before and after the fix). It is not repaired here; it was reported to the coordinator for filing as its own bug with an edge into #146, the successor of #14.
 
 ## Executables and platforms
 
@@ -47,24 +47,24 @@ macOS, ad762cf (5 attempts each, [evidence/native-ad762cf-report.json](evidence/
 
 | Condition | Warning | Exit | `command_status` | Terminal | Command saw | Descendant | Released |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| foreground, interactive Bash | 0/5 | 17 | - | command's group while it ran; shell after | input | stopped | yes |
-| foreground through `git locks` | 0/5 | 17 | - | same | input | stopped | yes |
-| foreground, reservation released by the command | 0/5 | 125 | `lost` with 17 | same | input | stopped | yes |
-| Ctrl-C | 0/5 | 130 | - | same | SIGINT | stopped | yes |
-| Ctrl-C through `git locks` | 0/5 | 130 | - | same | SIGINT | stopped | yes |
-| TERM to the wrapper | 0/5 | 143 | - | same | SIGTERM | stopped | yes |
-| `&`, then `fg` | 0/5 | 17 | - | the caller's shell while the command ran in the background; the command's after `fg` | input after `fg` | stopped | yes |
-| redirected stdin | 0/5 | 17 | - | command's group; shell after | file input | stopped | yes |
-| Ctrl-Z, then `fg` | 0/5 | shell exited | - | **wrapper's group while the shell showed its prompt** | SIGTERM | stopped | **no, at the shell's exit** |
-| no controlling terminal (`setsid`, pipes) | 0/5 | 17 | - | none | piped input | stopped | yes |
-| job-control script (`bash -c 'set -m; ...'`) | 0/5 | 17 | - | command's group | input | stopped | yes |
-| job-control script exporting `SHELLOPTS` | 0/5 | **149** | - | command shell's group, not the command's | **no input; SIGTERM** | stopped | yes |
+| foreground, interactive Bash | 0/5 | 17 | - | command's group while it ran; shell after | input | ended | yes |
+| foreground through `git locks` | 0/5 | 17 | - | same | input | ended | yes |
+| foreground, reservation released by the command | 0/5 | 125 | `lost` with 17 | same | input | ended | yes |
+| Ctrl-C | 0/5 | 130 | - | same | SIGINT | ended | yes |
+| Ctrl-C through `git locks` | 0/5 | 130 | - | same | SIGINT | ended | yes |
+| TERM to the wrapper | 0/5 | 143 | - | same | SIGTERM | ended | yes |
+| `&`, then `fg` | 0/5 | 17 | - | the caller's shell while the command ran in the background; the command's after `fg` | input after `fg` | ended | yes |
+| redirected stdin | 0/5 | 17 | - | command's group; shell after | file input | ended | yes |
+| Ctrl-Z, then `fg` | 0/5 | shell exited | - | **wrapper's group while the shell showed its prompt** | SIGTERM | ended | **no, at the shell's exit** |
+| no controlling terminal (`setsid`, pipes) | 0/5 | 17 | - | none | piped input | ended | yes |
+| job-control script (`bash -c 'set -m; ...'`) | 0/5 | 17 | - | command's group | input | ended | yes |
+| job-control script exporting `SHELLOPTS` | 0/5 | **149** | - | command shell's group, not the command's | **no input; SIGTERM** | ended | yes |
 
-macOS, head (5 attempts each, [evidence/native-head-report.json](evidence/native-head-report.json)): every row as above except Ctrl-Z, then `fg`, which now exits 17 with the command reading its input after `fg`, the shell owning the terminal at its prompt and afterwards, the descendant stopped and the reservation released. The `SHELLOPTS` row is unchanged.
+macOS, head (5 attempts each, [evidence/native-head-report.json](evidence/native-head-report.json)): every row as above except Ctrl-Z, then `fg`, which now exits 17 with the command reading its input after `fg`, the shell owning the terminal at its prompt and afterwards, the descendant ended and the reservation released. The `SHELLOPTS` row is unchanged.
 
-macOS, installed (1 attempt each, [evidence/native-installed-report.json](evidence/native-installed-report.json)): no warning in 12 attempts. This executable has no supervisor; its descendant `sleep` survived the wrapper in 8 of the 11 attempts that ran, which later releases fixed. The `terminate` attempt did not run, because this executable's process tree does not have the shape the probe uses to find the wrapper.
+macOS, installed (1 attempt each, [evidence/native-installed-report.json](evidence/native-installed-report.json)): no warning in the 11 attempts that ran. This executable has no supervisor; its descendant `sleep` survived the wrapper in 8 of the 11 attempts that ran, which later releases fixed. The `terminate` attempt did not run (recorded as `StopIteration`), because this executable's process tree does not have the shape the probe uses to find the wrapper.
 
-Linux Docker, ad762cf and head (3 attempts each, [evidence/docker-ad762cf-report.json](evidence/docker-ad762cf-report.json), [evidence/docker-head-report.json](evidence/docker-head-report.json)): no warning in 72 attempts, and every row matches the macOS rows above, with two differences. On ad762cf, Ctrl-Z, then `fg` lost the caller's shell in 2 of 3 attempts (at its prompt the terminal's foreground group was 0, and Bash printed `environment: line 35: 4490 Hangup sleep 0.01`, a different prefix from macOS for the same notice); the wrapper then released its reservation. The third attempt completed with exit 17. On head all 3 completed with exit 17. Ctrl-Z on ad762cf also printed Bash's notice for the stopped command shell, `[1]+  Stopped  BASH_ENV=/dev/null "${BASH}" ...` with the command shell's whole script, on the terminal.
+Linux Docker, ad762cf and head (3 attempts each, [evidence/docker-ad762cf-report.json](evidence/docker-ad762cf-report.json), [evidence/docker-head-report.json](evidence/docker-head-report.json)): no warning in 72 attempts, and every row matches the macOS rows above, with two differences. On ad762cf, Ctrl-Z, then `fg` lost the caller's shell in 2 of 3 attempts (at its prompt the terminal's foreground group was 0, and Bash printed `environment: line 35: 4490 Hangup sleep 0.01`, a different prefix from macOS for the same notice); the wrapper then released its reservation. The third attempt completed with exit 17. On head all 3 completed with exit 17. On Linux, Ctrl-Z also printed Bash's notice for the stopped command shell, `[1]+  Stopped  BASH_ENV=/dev/null "${BASH}" ...` with the command shell's whole script, on the terminal, in every attempt on both ad762cf and head; the fix does not remove it. macOS Bash 5.3 printed no such notice in any attempt.
 
 ### The Ctrl-Z defect
 
@@ -75,7 +75,7 @@ Native process trace, ad762cf, attempt 0 (`ps` snapshots in the evidence file):
 3. The supervisor then waits for the wrapper to be resumed, running `sleep 0.01` in a loop. With job control on, each `sleep` leads a group of its own and calls `tcsetpgrp` for it (`make_child`, with `SIGTTOU` blocked, so the call succeeds from the background), and when it exits the supervisor's `wait_for` gives the terminal back to `shell_pgrp`, the stopped wrapper's group.
 4. When the caller's Bash shows its prompt, the terminal's foreground group is 54035, the wrapper's. The caller's next read fails, Bash treats it as end-of-file, warns `There are stopped jobs.`, and exits on the second read. Its exit hangs up its jobs; the supervisor prints `git-locks-supervisor: line 35: 54375 Hangup: 1 sleep 0.01`, a Bash job notice on stderr outside the JSON stream.
 
-On Linux the same steps occur: the regression observed the supervisor's first wait-loop `sleep` leading its own group in 6 of 6 runs against head before the fix and against ad762cf, holding the terminal in 2 of them. Whether the caller's shell loses the terminal depends on when its read meets one of those handoffs (5 of 5 native attempts, 2 of 3 Docker attempts), so the regression checks the mechanism (the wait-loop child is not a job-control job and does not own the terminal) as well as the effect (the shell owns the terminal at its prompt, `fg` resumes the command on the terminal, exit 17, descendant stopped, reservation released).
+On Linux the same steps occur: during development the regression observed the supervisor's first wait-loop `sleep` leading its own group in 6 of 6 Docker runs (3 against this branch before the fix, 3 against ad762cf), holding the terminal in 2 of them; those runs were not retained as files. Whether the caller's shell loses the terminal depends on when its read meets one of those handoffs (5 of 5 native attempts, 2 of 3 Docker attempts), so the regression checks the mechanism (the wait-loop child is not a job-control job and does not own the terminal) as well as the effect (the shell owns the terminal at its prompt, `fg` resumes the command on the terminal, exit 17, descendant ended, reservation released).
 
 The fix turns job control off for that wait and back on before the supervisor foregrounds the command again. `set -m` then recomputes `shell_pgrp` as the same group, so the later `fg` behaves as before.
 
@@ -86,7 +86,7 @@ The fix turns job control off for that wait and back on before the supervisor fo
 | Terminal ownership | affected by Ctrl-Z before the fix; unaffected otherwise | Ctrl-Z rows and the trace above; every other row: command's group while it runs, the caller's shell at its prompt afterwards (`shell_owns_terminal_after`) |
 | INT and TERM delivery | unaffected | Ctrl-C rows: the command's handler recorded SIGINT and the wrapper exited 130; TERM row: SIGTERM recorded, exit 143 |
 | Ctrl-Z, then `fg` | affected before the fix (macOS: caller shell exits); unaffected after | Ctrl-Z rows, ad762cf against head; regression in `test/wrapper-lifecycle.py` (Linux) |
-| Survival of ordinary descendants | unaffected | the descendant `sleep 300` was gone or a zombie after every wrapper exit on ad762cf and head |
+| Survival of ordinary descendants | unaffected | the descendant `sleep 300` had ended (gone or a zombie) after every wrapper exit on ad762cf and head |
 | `command_status` | unaffected | the lost-reservation row: `lost` carries `command_status` 17 and the wrapper exits 125; healthy rows exit with the command's 17 |
 | Reservation release | affected by Ctrl-Z before the fix (held when the caller's shell exited); unaffected otherwise | `Released` column |
 
@@ -105,7 +105,7 @@ The owner authorized this probe on 2026-12-04 (issue comment) for a dedicated ps
 
 1. Export and build `ad762cf` away from any checkout in use: `git archive ad762cf | tar -x -C /tmp/gl139-ad762cf`, then `bash scripts/build.sh` there; record `shasum -a 256 bin/git-locks` and compare it with `git show ad762cf:bin/git-locks | shasum -a 256`.
 2. Run, from this repository, without Docker: `python3 docs/studies/child-setpgid/probe.py --executable /tmp/gl139-ad762cf/bin/git-locks --out docs/studies/child-setpgid/evidence --label native-ad762cf --repeat 5`, then the same with `--executable ~/.local/bin/git-locks --label native-installed`, and with a copy of this branch's `bin/git-locks` named `git-locks` (so `git locks` finds it) and `--label native-head`.
-3. The probe opens its own pseudo-terminal with `pty.fork`, starts `bash --norc --noprofile --noediting -i` there (or a `set -m` script, or a new session without a terminal), types the wrapper command, and records for each attempt: the executable's path, SHA-256 and `git locks version`; macOS and Bash versions; the condition; the full transcript; `ps -o pid,ppid,pgid,tpgid,sess,stat,args` for the command's descendant, command, command shell, supervisor, wrapper and caller with `tcgetpgrp` at each handoff; the exit status; every JSON lifecycle line and its `command_status`; signals the command received; whether the descendant survived; whether `git locks list` is empty; and every line matching `child setpgid` or other Bash job-control text. It writes `<label>-report.json`, with the home directory, run directory and repository replaced by `~`, `<run>` and `<repo>`.
+3. The probe opens its own pseudo-terminal with `pty.fork`, starts `bash --norc --noprofile --noediting -i` there (or a `set -m` script, or a new session without a terminal), types the wrapper command, and records for each attempt: the executable's path, SHA-256 and `git locks version`; macOS and Bash versions; the condition; the full transcript (for the first attempt of each condition and for every attempt with a warning or a failure); `ps -o pid,ppid,pgid,tpgid,sess,stat,args` for the command's descendant, command, command shell, supervisor, wrapper and caller with `tcgetpgrp` at each handoff; the exit status; every JSON lifecycle line and its `command_status`; signals the command received; whether the descendant survived; whether `git locks list` is empty; and every line matching `child setpgid` or other Bash job-control text. It writes `<label>-report.json`, with the home directory, run directory and repository replaced by `~`, `<run>` and `<repo>`. In the committed reports, run-directory prefixes left by an earlier revision that shortened `args` before replacing paths were also replaced by `<run>`, and the scratch build directories by `<ad762cf-build>` and `<head-build>`.
 4. It touches no other terminal and kills only its own session and the process groups its snapshots recorded.
 
 The Linux run is `python3 scripts/docker-run.py python3 docs/studies/child-setpgid/probe.py --executable <candidate> --label docker-<name> --repeat 3`, with the report under `.test-results/artifacts/child-setpgid/`.

@@ -534,7 +534,10 @@ exec /bin/sleep "$@"
     script.write_text("""import json, os, subprocess, sys
 from pathlib import Path
 child = subprocess.Popen(['sleep', '300'])
-Path(sys.argv[1]).write_text(json.dumps({'pid': os.getpid(), 'child': child.pid, 'group': os.getpgrp(), 'supervisor': os.getppid()}))
+# The parent is the command shell; its parent, the supervisor, shares the wrapper's group.
+supervisor = int(Path(f'/proc/{os.getppid()}/stat').read_text().rsplit(')', 1)[1].split()[1])
+Path(sys.argv[1]).write_text(json.dumps({'pid': os.getpid(), 'child': child.pid, 'group': os.getpgrp(),
+                                         'wrapper_group': os.getpgid(supervisor)}))
 print('TERMINAL READY', flush=True)
 print('TERMINAL INPUT:' + input(), flush=True)
 sys.exit(17)
@@ -543,6 +546,7 @@ sys.exit(17)
     if pid == 0:
         os.execvpe('bash', ['bash', '--norc', '--noprofile', '--noediting', '-i'], env)
     output = b''
+    transcript = []  # every byte the terminal showed, for the whole session
 
     def expect(marker):
         nonlocal output
@@ -553,6 +557,7 @@ sys.exit(17)
                 chunk = b''  # PTY EIO: the shell exited
             assert chunk, ('terminal closed before', marker, output)
             output += chunk
+            transcript.append(chunk)
         output = output.split(marker, 1)[1]
         return marker
 
@@ -596,10 +601,10 @@ sys.exit(17)
                 break
             if not chunk:
                 break
-            output += chunk
+            transcript.append(chunk)
         os.waitpid(pid, 0)
         pid = None
-        assert b'setpgid' not in output, output
+        assert b'setpgid' not in b''.join(transcript), b''.join(transcript)
         assert not invoke(env, 'list').stdout, 'the reservation outlived the command'
         path = Path(f'/proc/{identity["child"]}/stat')
         assert not path.exists() or path.read_text().rsplit(')', 1)[1].split()[0] == 'Z', 'descendant outlived the wrapper'
@@ -608,11 +613,7 @@ sys.exit(17)
             groups = {pid}
             if (base / 'identity').exists():
                 data = json.loads((base / 'identity').read_text())
-                groups.add(data['group'])
-                try:
-                    groups.add(os.getpgid(data['supervisor']))
-                except ProcessLookupError:
-                    pass
+                groups.update((data['group'], data['wrapper_group']))
             for group in groups - {os.getpgrp()}:
                 try:
                     os.killpg(group, signal.SIGKILL)

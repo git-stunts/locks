@@ -5,7 +5,7 @@
     "kernel": "25.6.0",
     "bash_on_path": "GNU bash, version 5.3.20(1)-release (aarch64-apple-darwin25.6.0)",
     "env_bash": "GNU bash, version 5.3.20(1)-release (aarch64-apple-darwin25.6.0)",
-    "executable": "/tmp/gl139-ad762cf/bin/git-locks",
+    "executable": "<ad762cf-build>/bin/git-locks",
     "executable_sha256": "4ce15f402e72b27f49f71bc0b4b025ea4ece7991fd890974287e7fc2660c7b44",
     "version": "{\"name\":\"git-locks\",\"version\":\"0.7.0\"}",
     "has_supervisor": true,
@@ -37,7 +37,7 @@
               "tpgid": 25301,
               "sess": "0",
               "stat": "S+",
-              "args": "python3 <run>/command.py /private/var/folders/1h/q",
+              "args": "python3 <run>/command.py <run>",
               "role": "command"
             },
             {
@@ -67,7 +67,7 @@
               "tpgid": 25301,
               "sess": "0",
               "stat": "S",
-              "args": "bash /tmp/gl139-ad762cf/bin/git-locks with --job w --holder alice x.md -- python3 /private/var/folders/1h/qn5740kx131g0s",
+              "args": "bash <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 <run>",
               "role": "wrapper"
             },
             {
@@ -110,7 +110,7 @@
       "descendant_survived": false,
       "reservation_released": true,
       "signals_seen_by_command": [],
-      "transcript": "@@P@@ set -b\r\n@@P@@ /tmp/gl139-ad762cf/bin/git-locks with --job w --holder alice x.md -- python3 <run>/command.py <run> normal /tmp/gl139-ad762cf/bin/git-locks\r\n{\"event\":\"claimed\",\"job\":\"w\",\"holder\":\"alice\",\"claimed\":1796395284,\"expires\":1796409684,\"paths\":[\"x.md\"],\"record\":\"8fd4f5015e22e094dc1adc52b309162894c54233\",\"acquisition\":\"1796395284-25188-0959503433\"}\r\nCOMMAND-READY\r\ntyped\r\nCOMMAND-INPUT:typed\r\n{\"event\":\"released\",\"job\":\"w\",\"paths\":1}\r\n@@P@@ echo RC-$?\r\nRC-17\r\n@@P@@ echo OWN-$((6*7))\r\nOWN-42\r\n@@P@@ exit\r\nexit\r\n",
+      "transcript": "@@P@@ set -b\r\n@@P@@ <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 <run>/command.py <run> normal <ad762cf-build>/bin/git-locks\r\n{\"event\":\"claimed\",\"job\":\"w\",\"holder\":\"alice\",\"claimed\":1796395284,\"expires\":1796409684,\"paths\":[\"x.md\"],\"record\":\"8fd4f5015e22e094dc1adc52b309162894c54233\",\"acquisition\":\"1796395284-25188-0959503433\"}\r\nCOMMAND-READY\r\ntyped\r\nCOMMAND-INPUT:typed\r\n{\"event\":\"released\",\"job\":\"w\",\"paths\":1}\r\n@@P@@ echo RC-$?\r\nRC-17\r\n@@P@@ echo OWN-$((6*7))\r\nOWN-42\r\n@@P@@ exit\r\nexit\r\n",
       "attempt": 0
     },
     {
@@ -138,7 +138,7 @@
               "tpgid": 26228,
               "sess": "0",
               "stat": "S+",
-              "args": "python3 <run>/command.py /private/var/folders/1h/q",
+              "args": "python3 <run>/command.py <run>",
               "role": "command"
             },
             {
@@ -168,7 +168,7 @@
               "tpgid": 26228,
               "sess": "0",
               "stat": "S",
-              "args": "bash /tmp/gl139-ad762cf/bin/git-locks with --job w --holder alice x.md -- python3 /private/var/folders/1h/qn5740kx131g0s",
+              "args": "bash <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 <run>",
               "role": "wrapper"
             },
             {
@@ -238,7 +238,7 @@
               "tpgid": 26479,
               "sess": "0",
               "stat": "S+",
-              "args": "python3 <run>/command.py /private/var/folders/1h/q",
+              "args": "python3 <run>/command.py <run>",
               "role": "command"
             },
             {
@@ -268,7 +268,7 @@
               "tpgid": 26479,
               "sess": "0",
               "stat": "S",
-              "args": "bash /tmp/gl139-ad762cf/bin/git-locks with --job w --holder alice x.md -- python3 /private/var/folders/1h/qn5740kx131g0s",
+              "args": "bash <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 <run>",
               "role": "wrapper"
             },
             {
@@ -338,7 +338,7 @@
               "tpgid": 27628,
               "sess": "0",
               "stat": "S+",
-              "args": "python3 <run>/command.py /private/var/folders/1h/q",
+              "args": "python3 <run>/command.py <run>",
               "role": "command"
             },
             {
@@ -368,7 +368,7 @@
               "tpgid": 27628,
               "sess": "0",
               "stat": "S",
-              "args": "bash /tmp/gl139-ad762cf/bin/git-locks with --job w --holder alice x.md -- python3 /private/var/folders/1h/qn5740kx131g0s",
+              "args": "bash <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 <run>",
               "role": "wrapper"
             },
             {
@@ -438,7 +438,7 @@
               "tpgid": 28358,
               "sess": "0",
               "stat": "S+",
-              "args": "python3 <run>/command.py /private/var/folders/1h/q",
+              "args": "python3 <run>/command.py <run>",
               "role": "command"
             },
             {
@@ -468,7 +468,7 @@
               "tpgid": 28358,
               "sess": "0",
               "stat": "S",
-              "args": "bash /tmp/gl139-ad762cf/bin/git-locks with --job w --holder alice x.md -- python3 /private/var/folders/1h/qn5740kx131g0s",
+              "args": "bash <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 <run>",
               "role": "wrapper"
             },
             {
@@ -538,7 +538,7 @@
               "tpgid": 29284,
               "sess": "0",
               "stat": "S+",
-              "args": "python3 <run>/command.py /private/var/folders/1h/q",
+              "args": "python3 <run>/command.py <run>",
               "role": "command"
             },
             {
@@ -568,7 +568,7 @@
               "tpgid": 29284,
               "sess": "0",
               "stat": "S",
-              "args": "bash /tmp/gl139-ad762cf/bin/git-locks with --job w --holder alice x.md -- python3 /private/var/folders/1h/qn5740kx131g0s",
+              "args": "bash <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 <run>",
               "role": "wrapper"
             },
             {
@@ -578,7 +578,7 @@
               "tpgid": 29284,
               "sess": "0",
               "stat": "S",
-              "args": "git locks with --job w --holder alice x.md -- python3 /private/var/folders/1h/qn5740kx131g0sxvgv12vm_m0000gn/T/locks-139",
+              "args": "git locks with --job w --holder alice x.md -- python3 <run>",
               "role": "ancestor"
             },
             {
@@ -621,7 +621,7 @@
       "descendant_survived": false,
       "reservation_released": true,
       "signals_seen_by_command": [],
-      "transcript": "@@P@@ set -b\r\n@@P@@ git locks with --job w --holder alice x.md -- python3 <run>/command.py <run> normal /tmp/gl139-ad762cf/bin/git-locks\r\n{\"event\":\"claimed\",\"job\":\"w\",\"holder\":\"alice\",\"claimed\":1796395290,\"expires\":1796409690,\"paths\":[\"x.md\"],\"record\":\"d1037074b01a9d28c20c04e0a1886e703ff86ebe\",\"acquisition\":\"1796395290-28787-1576512151\"}\r\nCOMMAND-READY\r\ntyped\r\nCOMMAND-INPUT:typed\r\n{\"event\":\"released\",\"job\":\"w\",\"paths\":1}\r\n@@P@@ echo RC-$?\r\nRC-17\r\n@@P@@ echo OWN-$((6*7))\r\nOWN-42\r\n@@P@@ exit\r\nexit\r\n",
+      "transcript": "@@P@@ set -b\r\n@@P@@ git locks with --job w --holder alice x.md -- python3 <run>/command.py <run> normal <ad762cf-build>/bin/git-locks\r\n{\"event\":\"claimed\",\"job\":\"w\",\"holder\":\"alice\",\"claimed\":1796395290,\"expires\":1796409690,\"paths\":[\"x.md\"],\"record\":\"d1037074b01a9d28c20c04e0a1886e703ff86ebe\",\"acquisition\":\"1796395290-28787-1576512151\"}\r\nCOMMAND-READY\r\ntyped\r\nCOMMAND-INPUT:typed\r\n{\"event\":\"released\",\"job\":\"w\",\"paths\":1}\r\n@@P@@ echo RC-$?\r\nRC-17\r\n@@P@@ echo OWN-$((6*7))\r\nOWN-42\r\n@@P@@ exit\r\nexit\r\n",
       "attempt": 0
     },
     {
@@ -649,7 +649,7 @@
               "tpgid": 29587,
               "sess": "0",
               "stat": "S+",
-              "args": "python3 <run>/command.py /private/var/folders/1h/q",
+              "args": "python3 <run>/command.py <run>",
               "role": "command"
             },
             {
@@ -679,7 +679,7 @@
               "tpgid": 29587,
               "sess": "0",
               "stat": "S",
-              "args": "bash /tmp/gl139-ad762cf/bin/git-locks with --job w --holder alice x.md -- python3 /private/var/folders/1h/qn5740kx131g0s",
+              "args": "bash <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 <run>",
               "role": "wrapper"
             },
             {
@@ -689,7 +689,7 @@
               "tpgid": 29587,
               "sess": "0",
               "stat": "S",
-              "args": "git locks with --job w --holder alice x.md -- python3 /private/var/folders/1h/qn5740kx131g0sxvgv12vm_m0000gn/T/locks-139",
+              "args": "git locks with --job w --holder alice x.md -- python3 <run>",
               "role": "ancestor"
             },
             {
@@ -759,7 +759,7 @@
               "tpgid": 30446,
               "sess": "0",
               "stat": "S+",
-              "args": "python3 <run>/command.py /private/var/folders/1h/q",
+              "args": "python3 <run>/command.py <run>",
               "role": "command"
             },
             {
@@ -789,7 +789,7 @@
               "tpgid": 30446,
               "sess": "0",
               "stat": "S",
-              "args": "bash /tmp/gl139-ad762cf/bin/git-locks with --job w --holder alice x.md -- python3 /private/var/folders/1h/qn5740kx131g0s",
+              "args": "bash <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 <run>",
               "role": "wrapper"
             },
             {
@@ -799,7 +799,7 @@
               "tpgid": 30446,
               "sess": "0",
               "stat": "S",
-              "args": "git locks with --job w --holder alice x.md -- python3 /private/var/folders/1h/qn5740kx131g0sxvgv12vm_m0000gn/T/locks-139",
+              "args": "git locks with --job w --holder alice x.md -- python3 <run>",
               "role": "ancestor"
             },
             {
@@ -869,7 +869,7 @@
               "tpgid": 31408,
               "sess": "0",
               "stat": "S+",
-              "args": "python3 <run>/command.py /private/var/folders/1h/q",
+              "args": "python3 <run>/command.py <run>",
               "role": "command"
             },
             {
@@ -899,7 +899,7 @@
               "tpgid": 31408,
               "sess": "0",
               "stat": "S",
-              "args": "bash /tmp/gl139-ad762cf/bin/git-locks with --job w --holder alice x.md -- python3 /private/var/folders/1h/qn5740kx131g0s",
+              "args": "bash <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 <run>",
               "role": "wrapper"
             },
             {
@@ -909,7 +909,7 @@
               "tpgid": 31408,
               "sess": "0",
               "stat": "S",
-              "args": "git locks with --job w --holder alice x.md -- python3 /private/var/folders/1h/qn5740kx131g0sxvgv12vm_m0000gn/T/locks-139",
+              "args": "git locks with --job w --holder alice x.md -- python3 <run>",
               "role": "ancestor"
             },
             {
@@ -979,7 +979,7 @@
               "tpgid": 31634,
               "sess": "0",
               "stat": "S+",
-              "args": "python3 <run>/command.py /private/var/folders/1h/q",
+              "args": "python3 <run>/command.py <run>",
               "role": "command"
             },
             {
@@ -1009,7 +1009,7 @@
               "tpgid": 31634,
               "sess": "0",
               "stat": "S",
-              "args": "bash /tmp/gl139-ad762cf/bin/git-locks with --job w --holder alice x.md -- python3 /private/var/folders/1h/qn5740kx131g0s",
+              "args": "bash <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 <run>",
               "role": "wrapper"
             },
             {
@@ -1019,7 +1019,7 @@
               "tpgid": 31634,
               "sess": "0",
               "stat": "S",
-              "args": "git locks with --job w --holder alice x.md -- python3 /private/var/folders/1h/qn5740kx131g0sxvgv12vm_m0000gn/T/locks-139",
+              "args": "git locks with --job w --holder alice x.md -- python3 <run>",
               "role": "ancestor"
             },
             {
@@ -1089,7 +1089,7 @@
               "tpgid": 32565,
               "sess": "0",
               "stat": "S+",
-              "args": "python3 <run>/command.py /private/var/folders/1h/q",
+              "args": "python3 <run>/command.py <run>",
               "role": "command"
             },
             {
@@ -1119,7 +1119,7 @@
               "tpgid": 32565,
               "sess": "0",
               "stat": "S",
-              "args": "bash /tmp/gl139-ad762cf/bin/git-locks with --job w --holder alice x.md -- python3 /private/var/folders/1h/qn5740kx131g0s",
+              "args": "bash <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 <run>",
               "role": "wrapper"
             },
             {
@@ -1166,7 +1166,7 @@
       "descendant_survived": false,
       "reservation_released": true,
       "signals_seen_by_command": [],
-      "transcript": "@@P@@ set -b\r\n@@P@@ /tmp/gl139-ad762cf/bin/git-locks with --job w --holder alice x.md -- python3 <run>/command.py <run> lose /tmp/gl139-ad762cf/bin/git-locks\r\n{\"event\":\"claimed\",\"job\":\"w\",\"holder\":\"alice\",\"claimed\":1796395295,\"expires\":1796409695,\"paths\":[\"x.md\"],\"record\":\"5844ddef62adec0101143b850aa7f1d7afaf64e3\",\"acquisition\":\"1796395295-32449-1967811688\"}\r\nCOMMAND-READY\r\ntyped\r\nCOMMAND-INPUT:typed\r\n{\"event\":\"lost\",\"reason\":\"missing\",\"job\":\"w\",\"acquisition\":\"1796395295-32449-1967811688\",\"command_status\":17}\r\n@@P@@ echo RC-$?\r\nRC-125\r\n@@P@@ echo OWN-$((6*7))\r\nOWN-42\r\n@@P@@ exit\r\nexit\r\n",
+      "transcript": "@@P@@ set -b\r\n@@P@@ <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 <run>/command.py <run> lose <ad762cf-build>/bin/git-locks\r\n{\"event\":\"claimed\",\"job\":\"w\",\"holder\":\"alice\",\"claimed\":1796395295,\"expires\":1796409695,\"paths\":[\"x.md\"],\"record\":\"5844ddef62adec0101143b850aa7f1d7afaf64e3\",\"acquisition\":\"1796395295-32449-1967811688\"}\r\nCOMMAND-READY\r\ntyped\r\nCOMMAND-INPUT:typed\r\n{\"event\":\"lost\",\"reason\":\"missing\",\"job\":\"w\",\"acquisition\":\"1796395295-32449-1967811688\",\"command_status\":17}\r\n@@P@@ echo RC-$?\r\nRC-125\r\n@@P@@ echo OWN-$((6*7))\r\nOWN-42\r\n@@P@@ exit\r\nexit\r\n",
       "attempt": 0
     },
     {
@@ -1194,7 +1194,7 @@
               "tpgid": 33552,
               "sess": "0",
               "stat": "S+",
-              "args": "python3 <run>/command.py /private/var/folders/1h/q",
+              "args": "python3 <run>/command.py <run>",
               "role": "command"
             },
             {
@@ -1224,7 +1224,7 @@
               "tpgid": 33552,
               "sess": "0",
               "stat": "S",
-              "args": "bash /tmp/gl139-ad762cf/bin/git-locks with --job w --holder alice x.md -- python3 /private/var/folders/1h/qn5740kx131g0s",
+              "args": "bash <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 <run>",
               "role": "wrapper"
             },
             {
@@ -1298,7 +1298,7 @@
               "tpgid": 34122,
               "sess": "0",
               "stat": "S+",
-              "args": "python3 <run>/command.py /private/var/folders/1h/q",
+              "args": "python3 <run>/command.py <run>",
               "role": "command"
             },
             {
@@ -1328,7 +1328,7 @@
               "tpgid": 34122,
               "sess": "0",
               "stat": "S",
-              "args": "bash /tmp/gl139-ad762cf/bin/git-locks with --job w --holder alice x.md -- python3 /private/var/folders/1h/qn5740kx131g0s",
+              "args": "bash <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 <run>",
               "role": "wrapper"
             },
             {
@@ -1402,7 +1402,7 @@
               "tpgid": 34807,
               "sess": "0",
               "stat": "S+",
-              "args": "python3 <run>/command.py /private/var/folders/1h/q",
+              "args": "python3 <run>/command.py <run>",
               "role": "command"
             },
             {
@@ -1432,7 +1432,7 @@
               "tpgid": 34807,
               "sess": "0",
               "stat": "S",
-              "args": "bash /tmp/gl139-ad762cf/bin/git-locks with --job w --holder alice x.md -- python3 /private/var/folders/1h/qn5740kx131g0s",
+              "args": "bash <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 <run>",
               "role": "wrapper"
             },
             {
@@ -1506,7 +1506,7 @@
               "tpgid": 35782,
               "sess": "0",
               "stat": "S+",
-              "args": "python3 <run>/command.py /private/var/folders/1h/q",
+              "args": "python3 <run>/command.py <run>",
               "role": "command"
             },
             {
@@ -1536,7 +1536,7 @@
               "tpgid": 35782,
               "sess": "0",
               "stat": "S",
-              "args": "bash /tmp/gl139-ad762cf/bin/git-locks with --job w --holder alice x.md -- python3 /private/var/folders/1h/qn5740kx131g0s",
+              "args": "bash <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 <run>",
               "role": "wrapper"
             },
             {
@@ -1610,7 +1610,7 @@
               "tpgid": 36755,
               "sess": "0",
               "stat": "S+",
-              "args": "python3 <run>/command.py /private/var/folders/1h/q",
+              "args": "python3 <run>/command.py <run>",
               "role": "command"
             },
             {
@@ -1640,7 +1640,7 @@
               "tpgid": 36755,
               "sess": "0",
               "stat": "S",
-              "args": "bash /tmp/gl139-ad762cf/bin/git-locks with --job w --holder alice x.md -- python3 /private/var/folders/1h/qn5740kx131g0s",
+              "args": "bash <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 <run>",
               "role": "wrapper"
             },
             {
@@ -1680,7 +1680,7 @@
       "signals_seen_by_command": [
         "signal-2"
       ],
-      "transcript": "@@P@@ set -b\r\n@@P@@ /tmp/gl139-ad762cf/bin/git-locks with --job w --holder alice x.md -- python3 <run>/command.py <run> normal /tmp/gl139-ad762cf/bin/git-locks\r\n{\"event\":\"claimed\",\"job\":\"w\",\"holder\":\"alice\",\"claimed\":1796395301,\"expires\":1796409701,\"paths\":[\"x.md\"],\"record\":\"b137494487aeffe4e412613f79d2155b6f5ee055\",\"acquisition\":\"1796395301-36209-0676108857\"}\r\nCOMMAND-READY\r\n^C{\"event\":\"released\",\"job\":\"w\",\"paths\":1}\r\n@@P@@ echo RC-$?\r\nRC-130\r\n@@P@@ echo OWN-$((6*7))\r\nOWN-42\r\n@@P@@ exit\r\nexit\r\n",
+      "transcript": "@@P@@ set -b\r\n@@P@@ <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 <run>/command.py <run> normal <ad762cf-build>/bin/git-locks\r\n{\"event\":\"claimed\",\"job\":\"w\",\"holder\":\"alice\",\"claimed\":1796395301,\"expires\":1796409701,\"paths\":[\"x.md\"],\"record\":\"b137494487aeffe4e412613f79d2155b6f5ee055\",\"acquisition\":\"1796395301-36209-0676108857\"}\r\nCOMMAND-READY\r\n^C{\"event\":\"released\",\"job\":\"w\",\"paths\":1}\r\n@@P@@ echo RC-$?\r\nRC-130\r\n@@P@@ echo OWN-$((6*7))\r\nOWN-42\r\n@@P@@ exit\r\nexit\r\n",
       "attempt": 0
     },
     {
@@ -1708,7 +1708,7 @@
               "tpgid": 37126,
               "sess": "0",
               "stat": "S+",
-              "args": "python3 <run>/command.py /private/var/folders/1h/q",
+              "args": "python3 <run>/command.py <run>",
               "role": "command"
             },
             {
@@ -1738,7 +1738,7 @@
               "tpgid": 37126,
               "sess": "0",
               "stat": "S",
-              "args": "bash /tmp/gl139-ad762cf/bin/git-locks with --job w --holder alice x.md -- python3 /private/var/folders/1h/qn5740kx131g0s",
+              "args": "bash <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 <run>",
               "role": "wrapper"
             },
             {
@@ -1805,7 +1805,7 @@
               "tpgid": 37953,
               "sess": "0",
               "stat": "S+",
-              "args": "python3 <run>/command.py /private/var/folders/1h/q",
+              "args": "python3 <run>/command.py <run>",
               "role": "command"
             },
             {
@@ -1835,7 +1835,7 @@
               "tpgid": 37953,
               "sess": "0",
               "stat": "S",
-              "args": "bash /tmp/gl139-ad762cf/bin/git-locks with --job w --holder alice x.md -- python3 /private/var/folders/1h/qn5740kx131g0s",
+              "args": "bash <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 <run>",
               "role": "wrapper"
             },
             {
@@ -1902,7 +1902,7 @@
               "tpgid": 38891,
               "sess": "0",
               "stat": "S+",
-              "args": "python3 <run>/command.py /private/var/folders/1h/q",
+              "args": "python3 <run>/command.py <run>",
               "role": "command"
             },
             {
@@ -1932,7 +1932,7 @@
               "tpgid": 38891,
               "sess": "0",
               "stat": "S",
-              "args": "bash /tmp/gl139-ad762cf/bin/git-locks with --job w --holder alice x.md -- python3 /private/var/folders/1h/qn5740kx131g0s",
+              "args": "bash <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 <run>",
               "role": "wrapper"
             },
             {
@@ -1999,7 +1999,7 @@
               "tpgid": 39194,
               "sess": "0",
               "stat": "S+",
-              "args": "python3 <run>/command.py /private/var/folders/1h/q",
+              "args": "python3 <run>/command.py <run>",
               "role": "command"
             },
             {
@@ -2029,7 +2029,7 @@
               "tpgid": 39194,
               "sess": "0",
               "stat": "S",
-              "args": "bash /tmp/gl139-ad762cf/bin/git-locks with --job w --holder alice x.md -- python3 /private/var/folders/1h/qn5740kx131g0s",
+              "args": "bash <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 <run>",
               "role": "wrapper"
             },
             {
@@ -2096,7 +2096,7 @@
               "tpgid": 40064,
               "sess": "0",
               "stat": "S+",
-              "args": "python3 <run>/command.py /private/var/folders/1h/q",
+              "args": "python3 <run>/command.py <run>",
               "role": "command"
             },
             {
@@ -2126,7 +2126,7 @@
               "tpgid": 40064,
               "sess": "0",
               "stat": "S",
-              "args": "bash /tmp/gl139-ad762cf/bin/git-locks with --job w --holder alice x.md -- python3 /private/var/folders/1h/qn5740kx131g0s",
+              "args": "bash <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 <run>",
               "role": "wrapper"
             },
             {
@@ -2136,7 +2136,7 @@
               "tpgid": 40064,
               "sess": "0",
               "stat": "S",
-              "args": "git locks with --job w --holder alice x.md -- python3 /private/var/folders/1h/qn5740kx131g0sxvgv12vm_m0000gn/T/locks-139",
+              "args": "git locks with --job w --holder alice x.md -- python3 <run>",
               "role": "ancestor"
             },
             {
@@ -2176,7 +2176,7 @@
       "signals_seen_by_command": [
         "signal-2"
       ],
-      "transcript": "@@P@@ set -b\r\n@@P@@ git locks with --job w --holder alice x.md -- python3 <run>/command.py <run> normal /tmp/gl139-ad762cf/bin/git-locks\r\n{\"event\":\"claimed\",\"job\":\"w\",\"holder\":\"alice\",\"claimed\":1796395305,\"expires\":1796409705,\"paths\":[\"x.md\"],\"record\":\"050bdb70e8c2af7f4d473bc95a156d2ea7152d05\",\"acquisition\":\"1796395305-39947-1770802475\"}\r\nCOMMAND-READY\r\n^C{\"event\":\"released\",\"job\":\"w\",\"paths\":1}\r\n@@P@@ echo RC-$?\r\nRC-130\r\n@@P@@ echo OWN-$((6*7))\r\nOWN-42\r\n@@P@@ exit\r\nexit\r\n",
+      "transcript": "@@P@@ set -b\r\n@@P@@ git locks with --job w --holder alice x.md -- python3 <run>/command.py <run> normal <ad762cf-build>/bin/git-locks\r\n{\"event\":\"claimed\",\"job\":\"w\",\"holder\":\"alice\",\"claimed\":1796395305,\"expires\":1796409705,\"paths\":[\"x.md\"],\"record\":\"050bdb70e8c2af7f4d473bc95a156d2ea7152d05\",\"acquisition\":\"1796395305-39947-1770802475\"}\r\nCOMMAND-READY\r\n^C{\"event\":\"released\",\"job\":\"w\",\"paths\":1}\r\n@@P@@ echo RC-$?\r\nRC-130\r\n@@P@@ echo OWN-$((6*7))\r\nOWN-42\r\n@@P@@ exit\r\nexit\r\n",
       "attempt": 0
     },
     {
@@ -2204,7 +2204,7 @@
               "tpgid": 41011,
               "sess": "0",
               "stat": "S+",
-              "args": "python3 <run>/command.py /private/var/folders/1h/q",
+              "args": "python3 <run>/command.py <run>",
               "role": "command"
             },
             {
@@ -2234,7 +2234,7 @@
               "tpgid": 41011,
               "sess": "0",
               "stat": "S",
-              "args": "bash /tmp/gl139-ad762cf/bin/git-locks with --job w --holder alice x.md -- python3 /private/var/folders/1h/qn5740kx131g0s",
+              "args": "bash <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 <run>",
               "role": "wrapper"
             },
             {
@@ -2244,7 +2244,7 @@
               "tpgid": 41011,
               "sess": "0",
               "stat": "S",
-              "args": "git locks with --job w --holder alice x.md -- python3 /private/var/folders/1h/qn5740kx131g0sxvgv12vm_m0000gn/T/locks-139",
+              "args": "git locks with --job w --holder alice x.md -- python3 <run>",
               "role": "ancestor"
             },
             {
@@ -2311,7 +2311,7 @@
               "tpgid": 41245,
               "sess": "0",
               "stat": "S+",
-              "args": "python3 <run>/command.py /private/var/folders/1h/q",
+              "args": "python3 <run>/command.py <run>",
               "role": "command"
             },
             {
@@ -2341,7 +2341,7 @@
               "tpgid": 41245,
               "sess": "0",
               "stat": "S",
-              "args": "bash /tmp/gl139-ad762cf/bin/git-locks with --job w --holder alice x.md -- python3 /private/var/folders/1h/qn5740kx131g0s",
+              "args": "bash <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 <run>",
               "role": "wrapper"
             },
             {
@@ -2351,7 +2351,7 @@
               "tpgid": 41245,
               "sess": "0",
               "stat": "S",
-              "args": "git locks with --job w --holder alice x.md -- python3 /private/var/folders/1h/qn5740kx131g0sxvgv12vm_m0000gn/T/locks-139",
+              "args": "git locks with --job w --holder alice x.md -- python3 <run>",
               "role": "ancestor"
             },
             {
@@ -2418,7 +2418,7 @@
               "tpgid": 42170,
               "sess": "0",
               "stat": "S+",
-              "args": "python3 <run>/command.py /private/var/folders/1h/q",
+              "args": "python3 <run>/command.py <run>",
               "role": "command"
             },
             {
@@ -2448,7 +2448,7 @@
               "tpgid": 42170,
               "sess": "0",
               "stat": "S",
-              "args": "bash /tmp/gl139-ad762cf/bin/git-locks with --job w --holder alice x.md -- python3 /private/var/folders/1h/qn5740kx131g0s",
+              "args": "bash <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 <run>",
               "role": "wrapper"
             },
             {
@@ -2458,7 +2458,7 @@
               "tpgid": 42170,
               "sess": "0",
               "stat": "S",
-              "args": "git locks with --job w --holder alice x.md -- python3 /private/var/folders/1h/qn5740kx131g0sxvgv12vm_m0000gn/T/locks-139",
+              "args": "git locks with --job w --holder alice x.md -- python3 <run>",
               "role": "ancestor"
             },
             {
@@ -2525,7 +2525,7 @@
               "tpgid": 42542,
               "sess": "0",
               "stat": "S+",
-              "args": "python3 <run>/command.py /private/var/folders/1h/q",
+              "args": "python3 <run>/command.py <run>",
               "role": "command"
             },
             {
@@ -2555,7 +2555,7 @@
               "tpgid": 42542,
               "sess": "0",
               "stat": "S",
-              "args": "bash /tmp/gl139-ad762cf/bin/git-locks with --job w --holder alice x.md -- python3 /private/var/folders/1h/qn5740kx131g0s",
+              "args": "bash <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 <run>",
               "role": "wrapper"
             },
             {
@@ -2565,7 +2565,7 @@
               "tpgid": 42542,
               "sess": "0",
               "stat": "S",
-              "args": "git locks with --job w --holder alice x.md -- python3 /private/var/folders/1h/qn5740kx131g0sxvgv12vm_m0000gn/T/locks-139",
+              "args": "git locks with --job w --holder alice x.md -- python3 <run>",
               "role": "ancestor"
             },
             {
@@ -2632,7 +2632,7 @@
               "tpgid": 43329,
               "sess": "0",
               "stat": "S+",
-              "args": "python3 <run>/command.py /private/var/folders/1h/q",
+              "args": "python3 <run>/command.py <run>",
               "role": "command"
             },
             {
@@ -2662,7 +2662,7 @@
               "tpgid": 43329,
               "sess": "0",
               "stat": "S",
-              "args": "bash /tmp/gl139-ad762cf/bin/git-locks with --job w --holder alice x.md -- python3 /private/var/folders/1h/qn5740kx131g0s",
+              "args": "bash <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 <run>",
               "role": "wrapper"
             },
             {
@@ -2707,7 +2707,7 @@
       "signals_seen_by_command": [
         "signal-15"
       ],
-      "transcript": "@@P@@ set -b\r\n@@P@@ /tmp/gl139-ad762cf/bin/git-locks with --job w --holder alice x.md -- python3 <run>/command.py <run> normal /tmp/gl139-ad762cf/bin/git-locks\r\n{\"event\":\"claimed\",\"job\":\"w\",\"holder\":\"alice\",\"claimed\":1796395310,\"expires\":1796409710,\"paths\":[\"x.md\"],\"record\":\"7a8467586a033ad13c6695d9fdfe1cf0056455e2\",\"acquisition\":\"1796395310-43212-3205008167\"}\r\nCOMMAND-READY\r\n{\"event\":\"released\",\"job\":\"w\",\"paths\":1}\r\n@@P@@ echo RC-$?\r\nRC-143\r\n@@P@@ echo OWN-$((6*7))\r\nOWN-42\r\n@@P@@ exit\r\nexit\r\n",
+      "transcript": "@@P@@ set -b\r\n@@P@@ <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 <run>/command.py <run> normal <ad762cf-build>/bin/git-locks\r\n{\"event\":\"claimed\",\"job\":\"w\",\"holder\":\"alice\",\"claimed\":1796395310,\"expires\":1796409710,\"paths\":[\"x.md\"],\"record\":\"7a8467586a033ad13c6695d9fdfe1cf0056455e2\",\"acquisition\":\"1796395310-43212-3205008167\"}\r\nCOMMAND-READY\r\n{\"event\":\"released\",\"job\":\"w\",\"paths\":1}\r\n@@P@@ echo RC-$?\r\nRC-143\r\n@@P@@ echo OWN-$((6*7))\r\nOWN-42\r\n@@P@@ exit\r\nexit\r\n",
       "attempt": 0
     },
     {
@@ -2735,7 +2735,7 @@
               "tpgid": 44257,
               "sess": "0",
               "stat": "S+",
-              "args": "python3 <run>/command.py /private/var/folders/1h/q",
+              "args": "python3 <run>/command.py <run>",
               "role": "command"
             },
             {
@@ -2765,7 +2765,7 @@
               "tpgid": 44257,
               "sess": "0",
               "stat": "S",
-              "args": "bash /tmp/gl139-ad762cf/bin/git-locks with --job w --holder alice x.md -- python3 /private/var/folders/1h/qn5740kx131g0s",
+              "args": "bash <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 <run>",
               "role": "wrapper"
             },
             {
@@ -2837,7 +2837,7 @@
               "tpgid": 44558,
               "sess": "0",
               "stat": "S+",
-              "args": "python3 <run>/command.py /private/var/folders/1h/q",
+              "args": "python3 <run>/command.py <run>",
               "role": "command"
             },
             {
@@ -2867,7 +2867,7 @@
               "tpgid": 44558,
               "sess": "0",
               "stat": "S",
-              "args": "bash /tmp/gl139-ad762cf/bin/git-locks with --job w --holder alice x.md -- python3 /private/var/folders/1h/qn5740kx131g0s",
+              "args": "bash <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 <run>",
               "role": "wrapper"
             },
             {
@@ -2939,7 +2939,7 @@
               "tpgid": 45429,
               "sess": "0",
               "stat": "S+",
-              "args": "python3 <run>/command.py /private/var/folders/1h/q",
+              "args": "python3 <run>/command.py <run>",
               "role": "command"
             },
             {
@@ -2969,7 +2969,7 @@
               "tpgid": 45429,
               "sess": "0",
               "stat": "S",
-              "args": "bash /tmp/gl139-ad762cf/bin/git-locks with --job w --holder alice x.md -- python3 /private/var/folders/1h/qn5740kx131g0s",
+              "args": "bash <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 <run>",
               "role": "wrapper"
             },
             {
@@ -3041,7 +3041,7 @@
               "tpgid": 46350,
               "sess": "0",
               "stat": "S+",
-              "args": "python3 <run>/command.py /private/var/folders/1h/q",
+              "args": "python3 <run>/command.py <run>",
               "role": "command"
             },
             {
@@ -3071,7 +3071,7 @@
               "tpgid": 46350,
               "sess": "0",
               "stat": "S",
-              "args": "bash /tmp/gl139-ad762cf/bin/git-locks with --job w --holder alice x.md -- python3 /private/var/folders/1h/qn5740kx131g0s",
+              "args": "bash <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 <run>",
               "role": "wrapper"
             },
             {
@@ -3143,7 +3143,7 @@
               "tpgid": 46529,
               "sess": "0",
               "stat": "S",
-              "args": "python3 <run>/command.py /private/var/folders/1h/q",
+              "args": "python3 <run>/command.py <run>",
               "role": "command"
             },
             {
@@ -3173,7 +3173,7 @@
               "tpgid": 46529,
               "sess": "0",
               "stat": "S",
-              "args": "bash /tmp/gl139-ad762cf/bin/git-locks with --job w --holder alice x.md -- python3 /private/var/folders/1h/qn5740kx131g0s",
+              "args": "bash <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 <run>",
               "role": "wrapper"
             },
             {
@@ -3210,7 +3210,7 @@
               "tpgid": 46529,
               "sess": "0",
               "stat": "T",
-              "args": "python3 <run>/command.py /private/var/folders/1h/q",
+              "args": "python3 <run>/command.py <run>",
               "role": "command"
             },
             {
@@ -3240,7 +3240,7 @@
               "tpgid": 46529,
               "sess": "0",
               "stat": "T",
-              "args": "bash /tmp/gl139-ad762cf/bin/git-locks with --job w --holder alice x.md -- python3 /private/var/folders/1h/qn5740kx131g0s",
+              "args": "bash <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 <run>",
               "role": "wrapper"
             },
             {
@@ -3271,7 +3271,7 @@
       "descendant_survived": false,
       "reservation_released": true,
       "signals_seen_by_command": [],
-      "transcript": "@@P@@ set -b\r\n@@P@@ /tmp/gl139-ad762cf/bin/git-locks with --job w --holder alice x.md -- python3 <run>/command.py <run> normal /tmp/gl139-ad762cf/bin/git-locks &\r\n[1] 46531\r\n@@P@@ {\"event\":\"claimed\",\"job\":\"w\",\"holder\":\"alice\",\"claimed\":1796395315,\"expires\":1796409715,\"paths\":[\"x.md\"],\"record\":\"385c73645f78b513c1c5661acdcb573e136076a0\",\"acquisition\":\"1796395315-46531-0939630107\"}\r\nCOMMAND-READY\r\n\r\n[1]+  Stopped                    /tmp/gl139-ad762cf/bin/git-locks with --job w --holder alice x.md -- python3 <run>/command.py <run> normal /tmp/gl139-ad762cf/bin/git-locks\r\r\nfg\r\nforegrounded\r\n/tmp/gl139-ad762cf/bin/git-locks with --job w --holder alice x.md -- python3 <run>/command.py <run> normal /tmp/gl139-ad762cf/bin/git-locks\r\nCOMMAND-INPUT:foregrounded\r\n{\"event\":\"released\",\"job\":\"w\",\"paths\":1}\r\n@@P@@ echo RC-$?\r\nRC-17\r\n@@P@@ echo OWN-$((6*7))\r\nOWN-42\r\n@@P@@ exit\r\nexit\r\n",
+      "transcript": "@@P@@ set -b\r\n@@P@@ <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 <run>/command.py <run> normal <ad762cf-build>/bin/git-locks &\r\n[1] 46531\r\n@@P@@ {\"event\":\"claimed\",\"job\":\"w\",\"holder\":\"alice\",\"claimed\":1796395315,\"expires\":1796409715,\"paths\":[\"x.md\"],\"record\":\"385c73645f78b513c1c5661acdcb573e136076a0\",\"acquisition\":\"1796395315-46531-0939630107\"}\r\nCOMMAND-READY\r\n\r\n[1]+  Stopped                    <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 <run>/command.py <run> normal <ad762cf-build>/bin/git-locks\r\r\nfg\r\nforegrounded\r\n<ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 <run>/command.py <run> normal <ad762cf-build>/bin/git-locks\r\nCOMMAND-INPUT:foregrounded\r\n{\"event\":\"released\",\"job\":\"w\",\"paths\":1}\r\n@@P@@ echo RC-$?\r\nRC-17\r\n@@P@@ echo OWN-$((6*7))\r\nOWN-42\r\n@@P@@ exit\r\nexit\r\n",
       "attempt": 0
     },
     {
@@ -3299,7 +3299,7 @@
               "tpgid": 47480,
               "sess": "0",
               "stat": "S",
-              "args": "python3 <run>/command.py /private/var/folders/1h/q",
+              "args": "python3 <run>/command.py <run>",
               "role": "command"
             },
             {
@@ -3329,7 +3329,7 @@
               "tpgid": 47480,
               "sess": "0",
               "stat": "S",
-              "args": "bash /tmp/gl139-ad762cf/bin/git-locks with --job w --holder alice x.md -- python3 /private/var/folders/1h/qn5740kx131g0s",
+              "args": "bash <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 <run>",
               "role": "wrapper"
             },
             {
@@ -3366,7 +3366,7 @@
               "tpgid": 47480,
               "sess": "0",
               "stat": "T",
-              "args": "python3 <run>/command.py /private/var/folders/1h/q",
+              "args": "python3 <run>/command.py <run>",
               "role": "command"
             },
             {
@@ -3396,7 +3396,7 @@
               "tpgid": 47480,
               "sess": "0",
               "stat": "T",
-              "args": "bash /tmp/gl139-ad762cf/bin/git-locks with --job w --holder alice x.md -- python3 /private/var/folders/1h/qn5740kx131g0s",
+              "args": "bash <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 <run>",
               "role": "wrapper"
             },
             {
@@ -3454,7 +3454,7 @@
               "tpgid": 48058,
               "sess": "0",
               "stat": "S",
-              "args": "python3 <run>/command.py /private/var/folders/1h/q",
+              "args": "python3 <run>/command.py <run>",
               "role": "command"
             },
             {
@@ -3484,7 +3484,7 @@
               "tpgid": 48058,
               "sess": "0",
               "stat": "S",
-              "args": "bash /tmp/gl139-ad762cf/bin/git-locks with --job w --holder alice x.md -- python3 /private/var/folders/1h/qn5740kx131g0s",
+              "args": "bash <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 <run>",
               "role": "wrapper"
             },
             {
@@ -3521,7 +3521,7 @@
               "tpgid": 48058,
               "sess": "0",
               "stat": "T",
-              "args": "python3 <run>/command.py /private/var/folders/1h/q",
+              "args": "python3 <run>/command.py <run>",
               "role": "command"
             },
             {
@@ -3551,7 +3551,7 @@
               "tpgid": 48058,
               "sess": "0",
               "stat": "T",
-              "args": "bash /tmp/gl139-ad762cf/bin/git-locks with --job w --holder alice x.md -- python3 /private/var/folders/1h/qn5740kx131g0s",
+              "args": "bash <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 <run>",
               "role": "wrapper"
             },
             {
@@ -3609,7 +3609,7 @@
               "tpgid": 48747,
               "sess": "0",
               "stat": "S",
-              "args": "python3 <run>/command.py /private/var/folders/1h/q",
+              "args": "python3 <run>/command.py <run>",
               "role": "command"
             },
             {
@@ -3639,7 +3639,7 @@
               "tpgid": 48747,
               "sess": "0",
               "stat": "S",
-              "args": "bash /tmp/gl139-ad762cf/bin/git-locks with --job w --holder alice x.md -- python3 /private/var/folders/1h/qn5740kx131g0s",
+              "args": "bash <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 <run>",
               "role": "wrapper"
             },
             {
@@ -3676,7 +3676,7 @@
               "tpgid": 48747,
               "sess": "0",
               "stat": "T",
-              "args": "python3 <run>/command.py /private/var/folders/1h/q",
+              "args": "python3 <run>/command.py <run>",
               "role": "command"
             },
             {
@@ -3706,7 +3706,7 @@
               "tpgid": 48747,
               "sess": "0",
               "stat": "T",
-              "args": "bash /tmp/gl139-ad762cf/bin/git-locks with --job w --holder alice x.md -- python3 /private/var/folders/1h/qn5740kx131g0s",
+              "args": "bash <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 <run>",
               "role": "wrapper"
             },
             {
@@ -3764,7 +3764,7 @@
               "tpgid": 49709,
               "sess": "0",
               "stat": "S",
-              "args": "python3 <run>/command.py /private/var/folders/1h/q",
+              "args": "python3 <run>/command.py <run>",
               "role": "command"
             },
             {
@@ -3794,7 +3794,7 @@
               "tpgid": 49709,
               "sess": "0",
               "stat": "S",
-              "args": "bash /tmp/gl139-ad762cf/bin/git-locks with --job w --holder alice x.md -- python3 /private/var/folders/1h/qn5740kx131g0s",
+              "args": "bash <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 <run>",
               "role": "wrapper"
             },
             {
@@ -3831,7 +3831,7 @@
               "tpgid": 49709,
               "sess": "0",
               "stat": "T",
-              "args": "python3 <run>/command.py /private/var/folders/1h/q",
+              "args": "python3 <run>/command.py <run>",
               "role": "command"
             },
             {
@@ -3861,7 +3861,7 @@
               "tpgid": 49709,
               "sess": "0",
               "stat": "T",
-              "args": "bash /tmp/gl139-ad762cf/bin/git-locks with --job w --holder alice x.md -- python3 /private/var/folders/1h/qn5740kx131g0s",
+              "args": "bash <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 <run>",
               "role": "wrapper"
             },
             {
@@ -3919,7 +3919,7 @@
               "tpgid": 50809,
               "sess": "0",
               "stat": "S+",
-              "args": "python3 <run>/command.py /private/var/folders/1h/q",
+              "args": "python3 <run>/command.py <run>",
               "role": "command"
             },
             {
@@ -3949,7 +3949,7 @@
               "tpgid": 50809,
               "sess": "0",
               "stat": "S",
-              "args": "bash /tmp/gl139-ad762cf/bin/git-locks with --job w --holder alice x.md -- python3 /private/var/folders/1h/qn5740kx131g0s",
+              "args": "bash <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 <run>",
               "role": "wrapper"
             },
             {
@@ -3992,7 +3992,7 @@
       "descendant_survived": false,
       "reservation_released": true,
       "signals_seen_by_command": [],
-      "transcript": "@@P@@ set -b\r\n@@P@@ /tmp/gl139-ad762cf/bin/git-locks with --job w --holder alice x.md -- python3 <run>/command.py <run> normal /tmp/gl139-ad762cf/bin/git-locks < <run>/input\r\n{\"event\":\"claimed\",\"job\":\"w\",\"holder\":\"alice\",\"claimed\":1796395321,\"expires\":1796409721,\"paths\":[\"x.md\"],\"record\":\"69f119beed5a2abed74e1c4012eedbd4fc70c790\",\"acquisition\":\"1796395321-50663-0750626218\"}\r\nCOMMAND-READY\r\nCOMMAND-INPUT:from-file\r\n{\"event\":\"released\",\"job\":\"w\",\"paths\":1}\r\n@@P@@ echo RC-$?\r\nRC-17\r\n@@P@@ echo OWN-$((6*7))\r\nOWN-42\r\n@@P@@ exit\r\nexit\r\n",
+      "transcript": "@@P@@ set -b\r\n@@P@@ <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 <run>/command.py <run> normal <ad762cf-build>/bin/git-locks < <run>/input\r\n{\"event\":\"claimed\",\"job\":\"w\",\"holder\":\"alice\",\"claimed\":1796395321,\"expires\":1796409721,\"paths\":[\"x.md\"],\"record\":\"69f119beed5a2abed74e1c4012eedbd4fc70c790\",\"acquisition\":\"1796395321-50663-0750626218\"}\r\nCOMMAND-READY\r\nCOMMAND-INPUT:from-file\r\n{\"event\":\"released\",\"job\":\"w\",\"paths\":1}\r\n@@P@@ echo RC-$?\r\nRC-17\r\n@@P@@ echo OWN-$((6*7))\r\nOWN-42\r\n@@P@@ exit\r\nexit\r\n",
       "attempt": 0
     },
     {
@@ -4020,7 +4020,7 @@
               "tpgid": 51549,
               "sess": "0",
               "stat": "S+",
-              "args": "python3 <run>/command.py /private/var/folders/1h/q",
+              "args": "python3 <run>/command.py <run>",
               "role": "command"
             },
             {
@@ -4050,7 +4050,7 @@
               "tpgid": 51549,
               "sess": "0",
               "stat": "S",
-              "args": "bash /tmp/gl139-ad762cf/bin/git-locks with --job w --holder alice x.md -- python3 /private/var/folders/1h/qn5740kx131g0s",
+              "args": "bash <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 <run>",
               "role": "wrapper"
             },
             {
@@ -4120,7 +4120,7 @@
               "tpgid": 52084,
               "sess": "0",
               "stat": "S+",
-              "args": "python3 <run>/command.py /private/var/folders/1h/q",
+              "args": "python3 <run>/command.py <run>",
               "role": "command"
             },
             {
@@ -4150,7 +4150,7 @@
               "tpgid": 52084,
               "sess": "0",
               "stat": "S",
-              "args": "bash /tmp/gl139-ad762cf/bin/git-locks with --job w --holder alice x.md -- python3 /private/var/folders/1h/qn5740kx131g0s",
+              "args": "bash <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 <run>",
               "role": "wrapper"
             },
             {
@@ -4220,7 +4220,7 @@
               "tpgid": 52992,
               "sess": "0",
               "stat": "S+",
-              "args": "python3 <run>/command.py /private/var/folders/1h/q",
+              "args": "python3 <run>/command.py <run>",
               "role": "command"
             },
             {
@@ -4250,7 +4250,7 @@
               "tpgid": 52992,
               "sess": "0",
               "stat": "S",
-              "args": "bash /tmp/gl139-ad762cf/bin/git-locks with --job w --holder alice x.md -- python3 /private/var/folders/1h/qn5740kx131g0s",
+              "args": "bash <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 <run>",
               "role": "wrapper"
             },
             {
@@ -4320,7 +4320,7 @@
               "tpgid": 53900,
               "sess": "0",
               "stat": "S+",
-              "args": "python3 <run>/command.py /private/var/folders/1h/q",
+              "args": "python3 <run>/command.py <run>",
               "role": "command"
             },
             {
@@ -4350,7 +4350,7 @@
               "tpgid": 53900,
               "sess": "0",
               "stat": "S",
-              "args": "bash /tmp/gl139-ad762cf/bin/git-locks with --job w --holder alice x.md -- python3 /private/var/folders/1h/qn5740kx131g0s",
+              "args": "bash <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 <run>",
               "role": "wrapper"
             },
             {
@@ -4420,7 +4420,7 @@
               "tpgid": 54247,
               "sess": "0",
               "stat": "S+",
-              "args": "python3 <run>/command.py /private/var/folders/1h/q",
+              "args": "python3 <run>/command.py <run>",
               "role": "command"
             },
             {
@@ -4450,7 +4450,7 @@
               "tpgid": 54247,
               "sess": "0",
               "stat": "S",
-              "args": "bash /tmp/gl139-ad762cf/bin/git-locks with --job w --holder alice x.md -- python3 /private/var/folders/1h/qn5740kx131g0s",
+              "args": "bash <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 <run>",
               "role": "wrapper"
             },
             {
@@ -4503,7 +4503,7 @@
       "signals_seen_by_command": [
         "signal-15"
       ],
-      "transcript": "@@P@@ set -b\r\n@@P@@ /tmp/gl139-ad762cf/bin/git-locks with --job w --holder alice x.md -- python3 <run>/command.py <run> normal /tmp/gl139-ad762cf/bin/git-locks\r\n{\"event\":\"claimed\",\"job\":\"w\",\"holder\":\"alice\",\"claimed\":1796395326,\"expires\":1796409726,\"paths\":[\"x.md\"],\"record\":\"bc1a1c8d30ed779bdf266b4941693e13ba534d5d\",\"acquisition\":\"1796395326-54035-2017432050\"}\r\nCOMMAND-READY\r\n^Z\r\n[1]+  Stopped                    /tmp/gl139-ad762cf/bin/git-locks with --job w --holder alice x.md -- python3 <run>/command.py <run> normal /tmp/gl139-ad762cf/bin/git-locks\r\r\n@@P@@ exit\r\nThere are stopped jobs.\r\n@@P@@ exit\r\ngit-locks-supervisor: line 35: 54375 Hangup: 1                  sleep 0.01\r\necho ALIVE-$((2+3))\r\n",
+      "transcript": "@@P@@ set -b\r\n@@P@@ <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 <run>/command.py <run> normal <ad762cf-build>/bin/git-locks\r\n{\"event\":\"claimed\",\"job\":\"w\",\"holder\":\"alice\",\"claimed\":1796395326,\"expires\":1796409726,\"paths\":[\"x.md\"],\"record\":\"bc1a1c8d30ed779bdf266b4941693e13ba534d5d\",\"acquisition\":\"1796395326-54035-2017432050\"}\r\nCOMMAND-READY\r\n^Z\r\n[1]+  Stopped                    <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 <run>/command.py <run> normal <ad762cf-build>/bin/git-locks\r\r\n@@P@@ exit\r\nThere are stopped jobs.\r\n@@P@@ exit\r\ngit-locks-supervisor: line 35: 54375 Hangup: 1                  sleep 0.01\r\necho ALIVE-$((2+3))\r\n",
       "attempt": 0
     },
     {
@@ -4531,7 +4531,7 @@
               "tpgid": 55110,
               "sess": "0",
               "stat": "S+",
-              "args": "python3 <run>/command.py /private/var/folders/1h/q",
+              "args": "python3 <run>/command.py <run>",
               "role": "command"
             },
             {
@@ -4561,7 +4561,7 @@
               "tpgid": 55110,
               "sess": "0",
               "stat": "S",
-              "args": "bash /tmp/gl139-ad762cf/bin/git-locks with --job w --holder alice x.md -- python3 /private/var/folders/1h/qn5740kx131g0s",
+              "args": "bash <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 <run>",
               "role": "wrapper"
             },
             {
@@ -4614,7 +4614,7 @@
       "signals_seen_by_command": [
         "signal-15"
       ],
-      "transcript": "@@P@@ set -b\r\n@@P@@ /tmp/gl139-ad762cf/bin/git-locks with --job w --holder alice x.md -- python3 <run>/command.py <run> normal /tmp/gl139-ad762cf/bin/git-locks\r\n{\"event\":\"claimed\",\"job\":\"w\",\"holder\":\"alice\",\"claimed\":1796395327,\"expires\":1796409727,\"paths\":[\"x.md\"],\"record\":\"b560372e678b570293b861830f5309d6d25cd975\",\"acquisition\":\"1796395327-54981-1686316227\"}\r\nCOMMAND-READY\r\n^Z\r\n[1]+  Stopped                    /tmp/gl139-ad762cf/bin/git-locks with --job w --holder alice x.md -- python3 <run>/command.py <run> normal /tmp/gl139-ad762cf/bin/git-locks\r\r\n@@P@@ exit\r\nThere are stopped jobs.\r\n@@P@@ exit\r\ngit-locks-supervisor: line 35: 55130 Hangup: 1                  sleep 0.01\r\necho ALIVE-$((2+3))\r\n",
+      "transcript": "@@P@@ set -b\r\n@@P@@ <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 <run>/command.py <run> normal <ad762cf-build>/bin/git-locks\r\n{\"event\":\"claimed\",\"job\":\"w\",\"holder\":\"alice\",\"claimed\":1796395327,\"expires\":1796409727,\"paths\":[\"x.md\"],\"record\":\"b560372e678b570293b861830f5309d6d25cd975\",\"acquisition\":\"1796395327-54981-1686316227\"}\r\nCOMMAND-READY\r\n^Z\r\n[1]+  Stopped                    <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 <run>/command.py <run> normal <ad762cf-build>/bin/git-locks\r\r\n@@P@@ exit\r\nThere are stopped jobs.\r\n@@P@@ exit\r\ngit-locks-supervisor: line 35: 55130 Hangup: 1                  sleep 0.01\r\necho ALIVE-$((2+3))\r\n",
       "attempt": 1
     },
     {
@@ -4642,7 +4642,7 @@
               "tpgid": 56034,
               "sess": "0",
               "stat": "S+",
-              "args": "python3 <run>/command.py /private/var/folders/1h/q",
+              "args": "python3 <run>/command.py <run>",
               "role": "command"
             },
             {
@@ -4672,7 +4672,7 @@
               "tpgid": 56034,
               "sess": "0",
               "stat": "S",
-              "args": "bash /tmp/gl139-ad762cf/bin/git-locks with --job w --holder alice x.md -- python3 /private/var/folders/1h/qn5740kx131g0s",
+              "args": "bash <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 <run>",
               "role": "wrapper"
             },
             {
@@ -4725,7 +4725,7 @@
       "signals_seen_by_command": [
         "signal-15"
       ],
-      "transcript": "@@P@@ set -b\r\n@@P@@ /tmp/gl139-ad762cf/bin/git-locks with --job w --holder alice x.md -- python3 <run>/command.py <run> normal /tmp/gl139-ad762cf/bin/git-locks\r\n{\"event\":\"claimed\",\"job\":\"w\",\"holder\":\"alice\",\"claimed\":1796395328,\"expires\":1796409728,\"paths\":[\"x.md\"],\"record\":\"8d89d169840a508f47f596d66e5b90e3d8cc0a09\",\"acquisition\":\"1796395328-55252-1692219939\"}\r\nCOMMAND-READY\r\n^Z\r\n[1]+  Stopped                    /tmp/gl139-ad762cf/bin/git-locks with --job w --holder alice x.md -- python3 <run>/command.py <run> normal /tmp/gl139-ad762cf/bin/git-locks\r\r\n@@P@@ exit\r\nThere are stopped jobs.\r\n@@P@@ exit\r\ngit-locks-supervisor: line 35: 56071 Hangup: 1                  sleep 0.01\r\necho ALIVE-$((2+3))\r\n",
+      "transcript": "@@P@@ set -b\r\n@@P@@ <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 <run>/command.py <run> normal <ad762cf-build>/bin/git-locks\r\n{\"event\":\"claimed\",\"job\":\"w\",\"holder\":\"alice\",\"claimed\":1796395328,\"expires\":1796409728,\"paths\":[\"x.md\"],\"record\":\"8d89d169840a508f47f596d66e5b90e3d8cc0a09\",\"acquisition\":\"1796395328-55252-1692219939\"}\r\nCOMMAND-READY\r\n^Z\r\n[1]+  Stopped                    <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 <run>/command.py <run> normal <ad762cf-build>/bin/git-locks\r\r\n@@P@@ exit\r\nThere are stopped jobs.\r\n@@P@@ exit\r\ngit-locks-supervisor: line 35: 56071 Hangup: 1                  sleep 0.01\r\necho ALIVE-$((2+3))\r\n",
       "attempt": 2
     },
     {
@@ -4753,7 +4753,7 @@
               "tpgid": 56287,
               "sess": "0",
               "stat": "S+",
-              "args": "python3 <run>/command.py /private/var/folders/1h/q",
+              "args": "python3 <run>/command.py <run>",
               "role": "command"
             },
             {
@@ -4783,7 +4783,7 @@
               "tpgid": 56287,
               "sess": "0",
               "stat": "S",
-              "args": "bash /tmp/gl139-ad762cf/bin/git-locks with --job w --holder alice x.md -- python3 /private/var/folders/1h/qn5740kx131g0s",
+              "args": "bash <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 <run>",
               "role": "wrapper"
             },
             {
@@ -4836,7 +4836,7 @@
       "signals_seen_by_command": [
         "signal-15"
       ],
-      "transcript": "@@P@@ set -b\r\n@@P@@ /tmp/gl139-ad762cf/bin/git-locks with --job w --holder alice x.md -- python3 <run>/command.py <run> normal /tmp/gl139-ad762cf/bin/git-locks\r\n{\"event\":\"claimed\",\"job\":\"w\",\"holder\":\"alice\",\"claimed\":1796395329,\"expires\":1796409729,\"paths\":[\"x.md\"],\"record\":\"ccea67b4fb285d908c123ba0ad923a95c7f4602f\",\"acquisition\":\"1796395329-56165-2016517819\"}\r\nCOMMAND-READY\r\n^Z\r\n[1]+  Stopped                    /tmp/gl139-ad762cf/bin/git-locks with --job w --holder alice x.md -- python3 <run>/command.py <run> normal /tmp/gl139-ad762cf/bin/git-locks\r\r\n@@P@@ exit\r\nThere are stopped jobs.\r\n@@P@@ exit\r\ngit-locks-supervisor: line 35: 56429 Hangup: 1                  sleep 0.01\r\necho ALIVE-$((2+3))\r\n",
+      "transcript": "@@P@@ set -b\r\n@@P@@ <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 <run>/command.py <run> normal <ad762cf-build>/bin/git-locks\r\n{\"event\":\"claimed\",\"job\":\"w\",\"holder\":\"alice\",\"claimed\":1796395329,\"expires\":1796409729,\"paths\":[\"x.md\"],\"record\":\"ccea67b4fb285d908c123ba0ad923a95c7f4602f\",\"acquisition\":\"1796395329-56165-2016517819\"}\r\nCOMMAND-READY\r\n^Z\r\n[1]+  Stopped                    <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 <run>/command.py <run> normal <ad762cf-build>/bin/git-locks\r\r\n@@P@@ exit\r\nThere are stopped jobs.\r\n@@P@@ exit\r\ngit-locks-supervisor: line 35: 56429 Hangup: 1                  sleep 0.01\r\necho ALIVE-$((2+3))\r\n",
       "attempt": 3
     },
     {
@@ -4864,7 +4864,7 @@
               "tpgid": 57227,
               "sess": "0",
               "stat": "S+",
-              "args": "python3 <run>/command.py /private/var/folders/1h/q",
+              "args": "python3 <run>/command.py <run>",
               "role": "command"
             },
             {
@@ -4894,7 +4894,7 @@
               "tpgid": 57227,
               "sess": "0",
               "stat": "S",
-              "args": "bash /tmp/gl139-ad762cf/bin/git-locks with --job w --holder alice x.md -- python3 /private/var/folders/1h/qn5740kx131g0s",
+              "args": "bash <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 <run>",
               "role": "wrapper"
             },
             {
@@ -4947,7 +4947,7 @@
       "signals_seen_by_command": [
         "signal-15"
       ],
-      "transcript": "@@P@@ set -b\r\n@@P@@ /tmp/gl139-ad762cf/bin/git-locks with --job w --holder alice x.md -- python3 <run>/command.py <run> normal /tmp/gl139-ad762cf/bin/git-locks\r\n{\"event\":\"claimed\",\"job\":\"w\",\"holder\":\"alice\",\"claimed\":1796395330,\"expires\":1796409730,\"paths\":[\"x.md\"],\"record\":\"19e5558f8bb05dc1a49243a8b3375ffb1c9ceaa6\",\"acquisition\":\"1796395330-56876-2209916320\"}\r\nCOMMAND-READY\r\n^Z\r\n[1]+  Stopped                    /tmp/gl139-ad762cf/bin/git-locks with --job w --holder alice x.md -- python3 <run>/command.py <run> normal /tmp/gl139-ad762cf/bin/git-locks\r\r\n@@P@@ exit\r\nThere are stopped jobs.\r\n@@P@@ exit\r\ngit-locks-supervisor: line 35: 57246 Hangup: 1                  sleep 0.01\r\necho ALIVE-$((2+3))\r\n",
+      "transcript": "@@P@@ set -b\r\n@@P@@ <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 <run>/command.py <run> normal <ad762cf-build>/bin/git-locks\r\n{\"event\":\"claimed\",\"job\":\"w\",\"holder\":\"alice\",\"claimed\":1796395330,\"expires\":1796409730,\"paths\":[\"x.md\"],\"record\":\"19e5558f8bb05dc1a49243a8b3375ffb1c9ceaa6\",\"acquisition\":\"1796395330-56876-2209916320\"}\r\nCOMMAND-READY\r\n^Z\r\n[1]+  Stopped                    <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 <run>/command.py <run> normal <ad762cf-build>/bin/git-locks\r\r\n@@P@@ exit\r\nThere are stopped jobs.\r\n@@P@@ exit\r\ngit-locks-supervisor: line 35: 57246 Hangup: 1                  sleep 0.01\r\necho ALIVE-$((2+3))\r\n",
       "attempt": 4
     },
     {
@@ -4975,7 +4975,7 @@
               "tpgid": 0,
               "sess": "0",
               "stat": "S",
-              "args": "python3 <run>/command.py /private/var/folders/1h/q",
+              "args": "python3 <run>/command.py <run>",
               "role": "command"
             },
             {
@@ -5005,7 +5005,7 @@
               "tpgid": 0,
               "sess": "0",
               "stat": "Ss",
-              "args": "bash /tmp/gl139-ad762cf/bin/git-locks with --job w --holder alice x.md -- python3 /private/var/folders/1h/qn5740kx131g0s",
+              "args": "bash <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 <run>",
               "role": "wrapper"
             }
           ]
@@ -5065,7 +5065,7 @@
               "tpgid": 0,
               "sess": "0",
               "stat": "S",
-              "args": "python3 <run>/command.py /private/var/folders/1h/q",
+              "args": "python3 <run>/command.py <run>",
               "role": "command"
             },
             {
@@ -5095,7 +5095,7 @@
               "tpgid": 0,
               "sess": "0",
               "stat": "Ss",
-              "args": "bash /tmp/gl139-ad762cf/bin/git-locks with --job w --holder alice x.md -- python3 /private/var/folders/1h/qn5740kx131g0s",
+              "args": "bash <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 <run>",
               "role": "wrapper"
             }
           ]
@@ -5154,7 +5154,7 @@
               "tpgid": 0,
               "sess": "0",
               "stat": "S",
-              "args": "python3 <run>/command.py /private/var/folders/1h/q",
+              "args": "python3 <run>/command.py <run>",
               "role": "command"
             },
             {
@@ -5184,7 +5184,7 @@
               "tpgid": 0,
               "sess": "0",
               "stat": "Ss",
-              "args": "bash /tmp/gl139-ad762cf/bin/git-locks with --job w --holder alice x.md -- python3 /private/var/folders/1h/qn5740kx131g0s",
+              "args": "bash <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 <run>",
               "role": "wrapper"
             }
           ]
@@ -5243,7 +5243,7 @@
               "tpgid": 0,
               "sess": "0",
               "stat": "S",
-              "args": "python3 <run>/command.py /private/var/folders/1h/q",
+              "args": "python3 <run>/command.py <run>",
               "role": "command"
             },
             {
@@ -5273,7 +5273,7 @@
               "tpgid": 0,
               "sess": "0",
               "stat": "Ss",
-              "args": "bash /tmp/gl139-ad762cf/bin/git-locks with --job w --holder alice x.md -- python3 /private/var/folders/1h/qn5740kx131g0s",
+              "args": "bash <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 <run>",
               "role": "wrapper"
             }
           ]
@@ -5332,7 +5332,7 @@
               "tpgid": 0,
               "sess": "0",
               "stat": "S",
-              "args": "python3 <run>/command.py /private/var/folders/1h/q",
+              "args": "python3 <run>/command.py <run>",
               "role": "command"
             },
             {
@@ -5362,7 +5362,7 @@
               "tpgid": 0,
               "sess": "0",
               "stat": "Ss",
-              "args": "bash /tmp/gl139-ad762cf/bin/git-locks with --job w --holder alice x.md -- python3 /private/var/folders/1h/qn5740kx131g0s",
+              "args": "bash <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 <run>",
               "role": "wrapper"
             }
           ]
@@ -5421,7 +5421,7 @@
               "tpgid": 61409,
               "sess": "0",
               "stat": "S+",
-              "args": "python3 <run>/command.py /private/var/folders/1h/q",
+              "args": "python3 <run>/command.py <run>",
               "role": "command"
             },
             {
@@ -5451,7 +5451,7 @@
               "tpgid": 61409,
               "sess": "0",
               "stat": "S",
-              "args": "bash /tmp/gl139-ad762cf/bin/git-locks with --job w --holder alice x.md -- python3 /private/var/folders/1h/qn5740kx131g0s",
+              "args": "bash <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 <run>",
               "role": "wrapper"
             },
             {
@@ -5461,7 +5461,7 @@
               "tpgid": 61409,
               "sess": "0",
               "stat": "Ss",
-              "args": "bash --norc --noprofile -c set -m; /tmp/gl139-ad762cf/bin/git-locks with --job w --holder alice x.md -- python3 /private",
+              "args": "bash --norc --noprofile -c set -m; <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 /private",
               "role": "ancestor"
             }
           ]
@@ -5522,7 +5522,7 @@
               "tpgid": 62158,
               "sess": "0",
               "stat": "S+",
-              "args": "python3 <run>/command.py /private/var/folders/1h/q",
+              "args": "python3 <run>/command.py <run>",
               "role": "command"
             },
             {
@@ -5552,7 +5552,7 @@
               "tpgid": 62158,
               "sess": "0",
               "stat": "S",
-              "args": "bash /tmp/gl139-ad762cf/bin/git-locks with --job w --holder alice x.md -- python3 /private/var/folders/1h/qn5740kx131g0s",
+              "args": "bash <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 <run>",
               "role": "wrapper"
             },
             {
@@ -5562,7 +5562,7 @@
               "tpgid": 62158,
               "sess": "0",
               "stat": "Ss",
-              "args": "bash --norc --noprofile -c set -m; /tmp/gl139-ad762cf/bin/git-locks with --job w --holder alice x.md -- python3 /private",
+              "args": "bash --norc --noprofile -c set -m; <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 /private",
               "role": "ancestor"
             }
           ]
@@ -5622,7 +5622,7 @@
               "tpgid": 62593,
               "sess": "0",
               "stat": "S+",
-              "args": "python3 <run>/command.py /private/var/folders/1h/q",
+              "args": "python3 <run>/command.py <run>",
               "role": "command"
             },
             {
@@ -5652,7 +5652,7 @@
               "tpgid": 62593,
               "sess": "0",
               "stat": "S",
-              "args": "bash /tmp/gl139-ad762cf/bin/git-locks with --job w --holder alice x.md -- python3 /private/var/folders/1h/qn5740kx131g0s",
+              "args": "bash <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 <run>",
               "role": "wrapper"
             },
             {
@@ -5662,7 +5662,7 @@
               "tpgid": 62593,
               "sess": "0",
               "stat": "Ss",
-              "args": "bash --norc --noprofile -c set -m; /tmp/gl139-ad762cf/bin/git-locks with --job w --holder alice x.md -- python3 /private",
+              "args": "bash --norc --noprofile -c set -m; <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 /private",
               "role": "ancestor"
             }
           ]
@@ -5722,7 +5722,7 @@
               "tpgid": 63520,
               "sess": "0",
               "stat": "S+",
-              "args": "python3 <run>/command.py /private/var/folders/1h/q",
+              "args": "python3 <run>/command.py <run>",
               "role": "command"
             },
             {
@@ -5752,7 +5752,7 @@
               "tpgid": 63520,
               "sess": "0",
               "stat": "S",
-              "args": "bash /tmp/gl139-ad762cf/bin/git-locks with --job w --holder alice x.md -- python3 /private/var/folders/1h/qn5740kx131g0s",
+              "args": "bash <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 <run>",
               "role": "wrapper"
             },
             {
@@ -5762,7 +5762,7 @@
               "tpgid": 63520,
               "sess": "0",
               "stat": "Ss",
-              "args": "bash --norc --noprofile -c set -m; /tmp/gl139-ad762cf/bin/git-locks with --job w --holder alice x.md -- python3 /private",
+              "args": "bash --norc --noprofile -c set -m; <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 /private",
               "role": "ancestor"
             }
           ]
@@ -5822,7 +5822,7 @@
               "tpgid": 63745,
               "sess": "0",
               "stat": "S+",
-              "args": "python3 <run>/command.py /private/var/folders/1h/q",
+              "args": "python3 <run>/command.py <run>",
               "role": "command"
             },
             {
@@ -5852,7 +5852,7 @@
               "tpgid": 63745,
               "sess": "0",
               "stat": "S",
-              "args": "bash /tmp/gl139-ad762cf/bin/git-locks with --job w --holder alice x.md -- python3 /private/var/folders/1h/qn5740kx131g0s",
+              "args": "bash <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 <run>",
               "role": "wrapper"
             },
             {
@@ -5862,7 +5862,7 @@
               "tpgid": 63745,
               "sess": "0",
               "stat": "Ss",
-              "args": "bash --norc --noprofile -c set -m; /tmp/gl139-ad762cf/bin/git-locks with --job w --holder alice x.md -- python3 /private",
+              "args": "bash --norc --noprofile -c set -m; <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 /private",
               "role": "ancestor"
             }
           ]
@@ -5922,7 +5922,7 @@
               "tpgid": 64666,
               "sess": "0",
               "stat": "S",
-              "args": "python3 <run>/command.py /private/var/folders/1h/q",
+              "args": "python3 <run>/command.py <run>",
               "role": "command"
             },
             {
@@ -5952,7 +5952,7 @@
               "tpgid": 64666,
               "sess": "0",
               "stat": "S",
-              "args": "bash /tmp/gl139-ad762cf/bin/git-locks with --job w --holder alice x.md -- python3 /private/var/folders/1h/qn5740kx131g0s",
+              "args": "bash <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 <run>",
               "role": "wrapper"
             },
             {
@@ -5962,7 +5962,7 @@
               "tpgid": 64666,
               "sess": "0",
               "stat": "Ss",
-              "args": "bash --norc --noprofile -c set -m; export SHELLOPTS; /tmp/gl139-ad762cf/bin/git-locks with --job w --holder alice x.md -",
+              "args": "bash --norc --noprofile -c set -m; export SHELLOPTS; <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -",
               "role": "ancestor"
             }
           ]
@@ -6025,7 +6025,7 @@
               "tpgid": 64897,
               "sess": "0",
               "stat": "S",
-              "args": "python3 <run>/command.py /private/var/folders/1h/q",
+              "args": "python3 <run>/command.py <run>",
               "role": "command"
             },
             {
@@ -6055,7 +6055,7 @@
               "tpgid": 64897,
               "sess": "0",
               "stat": "S",
-              "args": "bash /tmp/gl139-ad762cf/bin/git-locks with --job w --holder alice x.md -- python3 /private/var/folders/1h/qn5740kx131g0s",
+              "args": "bash <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 <run>",
               "role": "wrapper"
             },
             {
@@ -6065,7 +6065,7 @@
               "tpgid": 64897,
               "sess": "0",
               "stat": "Ss",
-              "args": "bash --norc --noprofile -c set -m; export SHELLOPTS; /tmp/gl139-ad762cf/bin/git-locks with --job w --holder alice x.md -",
+              "args": "bash --norc --noprofile -c set -m; export SHELLOPTS; <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -",
               "role": "ancestor"
             }
           ]
@@ -6127,7 +6127,7 @@
               "tpgid": 65817,
               "sess": "0",
               "stat": "S",
-              "args": "python3 <run>/command.py /private/var/folders/1h/q",
+              "args": "python3 <run>/command.py <run>",
               "role": "command"
             },
             {
@@ -6157,7 +6157,7 @@
               "tpgid": 65817,
               "sess": "0",
               "stat": "S",
-              "args": "bash /tmp/gl139-ad762cf/bin/git-locks with --job w --holder alice x.md -- python3 /private/var/folders/1h/qn5740kx131g0s",
+              "args": "bash <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 <run>",
               "role": "wrapper"
             },
             {
@@ -6167,7 +6167,7 @@
               "tpgid": 65817,
               "sess": "0",
               "stat": "Ss",
-              "args": "bash --norc --noprofile -c set -m; export SHELLOPTS; /tmp/gl139-ad762cf/bin/git-locks with --job w --holder alice x.md -",
+              "args": "bash --norc --noprofile -c set -m; export SHELLOPTS; <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -",
               "role": "ancestor"
             }
           ]
@@ -6229,7 +6229,7 @@
               "tpgid": 66469,
               "sess": "0",
               "stat": "S",
-              "args": "python3 <run>/command.py /private/var/folders/1h/q",
+              "args": "python3 <run>/command.py <run>",
               "role": "command"
             },
             {
@@ -6259,7 +6259,7 @@
               "tpgid": 66469,
               "sess": "0",
               "stat": "S",
-              "args": "bash /tmp/gl139-ad762cf/bin/git-locks with --job w --holder alice x.md -- python3 /private/var/folders/1h/qn5740kx131g0s",
+              "args": "bash <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 <run>",
               "role": "wrapper"
             },
             {
@@ -6269,7 +6269,7 @@
               "tpgid": 66469,
               "sess": "0",
               "stat": "Ss",
-              "args": "bash --norc --noprofile -c set -m; export SHELLOPTS; /tmp/gl139-ad762cf/bin/git-locks with --job w --holder alice x.md -",
+              "args": "bash --norc --noprofile -c set -m; export SHELLOPTS; <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -",
               "role": "ancestor"
             }
           ]
@@ -6331,7 +6331,7 @@
               "tpgid": 67064,
               "sess": "0",
               "stat": "S",
-              "args": "python3 <run>/command.py /private/var/folders/1h/q",
+              "args": "python3 <run>/command.py <run>",
               "role": "command"
             },
             {
@@ -6361,7 +6361,7 @@
               "tpgid": 67064,
               "sess": "0",
               "stat": "S",
-              "args": "bash /tmp/gl139-ad762cf/bin/git-locks with --job w --holder alice x.md -- python3 /private/var/folders/1h/qn5740kx131g0s",
+              "args": "bash <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -- python3 <run>",
               "role": "wrapper"
             },
             {
@@ -6371,7 +6371,7 @@
               "tpgid": 67064,
               "sess": "0",
               "stat": "Ss",
-              "args": "bash --norc --noprofile -c set -m; export SHELLOPTS; /tmp/gl139-ad762cf/bin/git-locks with --job w --holder alice x.md -",
+              "args": "bash --norc --noprofile -c set -m; export SHELLOPTS; <ad762cf-build>/bin/git-locks with --job w --holder alice x.md -",
               "role": "ancestor"
             }
           ]

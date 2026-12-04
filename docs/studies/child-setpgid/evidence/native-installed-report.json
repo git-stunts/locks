@@ -37,7 +37,7 @@
               "tpgid": 67795,
               "sess": "0",
               "stat": "S+",
-              "args": "python3 <run>/command.py /private/var/folders/1h/q",
+              "args": "python3 <run>/command.py <run>",
               "role": "command"
             },
             {
@@ -47,7 +47,7 @@
               "tpgid": 67795,
               "sess": "0",
               "stat": "S+",
-              "args": "bash ~/.local/bin/git-locks with --job w --holder alice x.md -- python3 /private/var/folders/1h/qn5740kx131g0",
+              "args": "bash ~/.local/bin/git-locks with --job w --holder alice x.md -- python3 <run>",
               "role": "command-shell"
             },
             {
@@ -118,7 +118,7 @@
               "tpgid": 68039,
               "sess": "0",
               "stat": "S+",
-              "args": "python3 <run>/command.py /private/var/folders/1h/q",
+              "args": "python3 <run>/command.py <run>",
               "role": "command"
             },
             {
@@ -128,7 +128,7 @@
               "tpgid": 68039,
               "sess": "0",
               "stat": "S+",
-              "args": "bash ~/.local/bin/git-locks with --job w --holder alice x.md -- python3 /private/var/folders/1h/qn5740kx131g0",
+              "args": "bash ~/.local/bin/git-locks with --job w --holder alice x.md -- python3 <run>",
               "role": "command-shell"
             },
             {
@@ -138,7 +138,7 @@
               "tpgid": 68039,
               "sess": "0",
               "stat": "S+",
-              "args": "git locks with --job w --holder alice x.md -- python3 /private/var/folders/1h/qn5740kx131g0sxvgv12vm_m0000gn/T/locks-139",
+              "args": "git locks with --job w --holder alice x.md -- python3 <run>",
               "role": "supervisor"
             },
             {
@@ -209,7 +209,7 @@
               "tpgid": 68148,
               "sess": "0",
               "stat": "S+",
-              "args": "python3 <run>/command.py /private/var/folders/1h/q",
+              "args": "python3 <run>/command.py <run>",
               "role": "command"
             },
             {
@@ -219,7 +219,7 @@
               "tpgid": 68148,
               "sess": "0",
               "stat": "S+",
-              "args": "bash ~/.local/bin/git-locks with --job w --holder alice x.md -- python3 /private/var/folders/1h/qn5740kx131g0",
+              "args": "bash ~/.local/bin/git-locks with --job w --holder alice x.md -- python3 <run>",
               "role": "command-shell"
             },
             {
@@ -289,7 +289,7 @@
               "tpgid": 68412,
               "sess": "0",
               "stat": "S+",
-              "args": "python3 <run>/command.py /private/var/folders/1h/q",
+              "args": "python3 <run>/command.py <run>",
               "role": "command"
             },
             {
@@ -299,7 +299,7 @@
               "tpgid": 68412,
               "sess": "0",
               "stat": "S+",
-              "args": "bash ~/.local/bin/git-locks with --job w --holder alice x.md -- python3 /private/var/folders/1h/qn5740kx131g0",
+              "args": "bash ~/.local/bin/git-locks with --job w --holder alice x.md -- python3 <run>",
               "role": "command-shell"
             },
             {
@@ -367,7 +367,7 @@
               "tpgid": 69082,
               "sess": "0",
               "stat": "S+",
-              "args": "python3 <run>/command.py /private/var/folders/1h/q",
+              "args": "python3 <run>/command.py <run>",
               "role": "command"
             },
             {
@@ -377,7 +377,7 @@
               "tpgid": 69082,
               "sess": "0",
               "stat": "S+",
-              "args": "bash ~/.local/bin/git-locks with --job w --holder alice x.md -- python3 /private/var/folders/1h/qn5740kx131g0",
+              "args": "bash ~/.local/bin/git-locks with --job w --holder alice x.md -- python3 <run>",
               "role": "command-shell"
             },
             {
@@ -387,7 +387,7 @@
               "tpgid": 69082,
               "sess": "0",
               "stat": "S+",
-              "args": "git locks with --job w --holder alice x.md -- python3 /private/var/folders/1h/qn5740kx131g0sxvgv12vm_m0000gn/T/locks-139",
+              "args": "git locks with --job w --holder alice x.md -- python3 <run>",
               "role": "supervisor"
             },
             {
@@ -455,7 +455,7 @@
               "tpgid": 69226,
               "sess": "0",
               "stat": "S+",
-              "args": "python3 <run>/command.py /private/var/folders/1h/q",
+              "args": "python3 <run>/command.py <run>",
               "role": "command"
             },
             {
@@ -465,7 +465,7 @@
               "tpgid": 69226,
               "sess": "0",
               "stat": "S+",
-              "args": "bash ~/.local/bin/git-locks with --job w --holder alice x.md -- python3 /private/var/folders/1h/qn5740kx131g0",
+              "args": "bash ~/.local/bin/git-locks with --job w --holder alice x.md -- python3 <run>",
               "role": "command-shell"
             },
             {
@@ -530,7 +530,7 @@
               "tpgid": 69307,
               "sess": "0",
               "stat": "S",
-              "args": "python3 <run>/command.py /private/var/folders/1h/q",
+              "args": "python3 <run>/command.py <run>",
               "role": "command"
             },
             {
@@ -540,7 +540,7 @@
               "tpgid": 69307,
               "sess": "0",
               "stat": "S",
-              "args": "bash ~/.local/bin/git-locks with --job w --holder alice x.md -- python3 /private/var/folders/1h/qn5740kx131g0",
+              "args": "bash ~/.local/bin/git-locks with --job w --holder alice x.md -- python3 <run>",
               "role": "command-shell"
             },
             {
@@ -577,7 +577,7 @@
               "tpgid": 69307,
               "sess": "0",
               "stat": "T",
-              "args": "python3 <run>/command.py /private/var/folders/1h/q",
+              "args": "python3 <run>/command.py <run>",
               "role": "command"
             },
             {
@@ -587,7 +587,7 @@
               "tpgid": 69307,
               "sess": "0",
               "stat": "T",
-              "args": "bash ~/.local/bin/git-locks with --job w --holder alice x.md -- python3 /private/var/folders/1h/qn5740kx131g0",
+              "args": "bash ~/.local/bin/git-locks with --job w --holder alice x.md -- python3 <run>",
               "role": "command-shell"
             },
             {
@@ -646,7 +646,7 @@
               "tpgid": 70140,
               "sess": "0",
               "stat": "S+",
-              "args": "python3 <run>/command.py /private/var/folders/1h/q",
+              "args": "python3 <run>/command.py <run>",
               "role": "command"
             },
             {
@@ -656,7 +656,7 @@
               "tpgid": 70140,
               "sess": "0",
               "stat": "S+",
-              "args": "bash ~/.local/bin/git-locks with --job w --holder alice x.md -- python3 /private/var/folders/1h/qn5740kx131g0",
+              "args": "bash ~/.local/bin/git-locks with --job w --holder alice x.md -- python3 <run>",
               "role": "command-shell"
             },
             {
@@ -727,7 +727,7 @@
               "tpgid": 70248,
               "sess": "0",
               "stat": "S+",
-              "args": "python3 <run>/command.py /private/var/folders/1h/q",
+              "args": "python3 <run>/command.py <run>",
               "role": "command"
             },
             {
@@ -737,7 +737,7 @@
               "tpgid": 70248,
               "sess": "0",
               "stat": "S+",
-              "args": "bash ~/.local/bin/git-locks with --job w --holder alice x.md -- python3 /private/var/folders/1h/qn5740kx131g0",
+              "args": "bash ~/.local/bin/git-locks with --job w --holder alice x.md -- python3 <run>",
               "role": "command-shell"
             },
             {
@@ -774,7 +774,7 @@
               "tpgid": 70246,
               "sess": "0",
               "stat": "T",
-              "args": "python3 <run>/command.py /private/var/folders/1h/q",
+              "args": "python3 <run>/command.py <run>",
               "role": "command"
             },
             {
@@ -784,7 +784,7 @@
               "tpgid": 70246,
               "sess": "0",
               "stat": "T",
-              "args": "bash ~/.local/bin/git-locks with --job w --holder alice x.md -- python3 /private/var/folders/1h/qn5740kx131g0",
+              "args": "bash ~/.local/bin/git-locks with --job w --holder alice x.md -- python3 <run>",
               "role": "command-shell"
             },
             {
@@ -821,7 +821,7 @@
               "tpgid": 70246,
               "sess": "0",
               "stat": "T",
-              "args": "python3 <run>/command.py /private/var/folders/1h/q",
+              "args": "python3 <run>/command.py <run>",
               "role": "command"
             },
             {
@@ -831,7 +831,7 @@
               "tpgid": 70246,
               "sess": "0",
               "stat": "T",
-              "args": "bash ~/.local/bin/git-locks with --job w --holder alice x.md -- python3 /private/var/folders/1h/qn5740kx131g0",
+              "args": "bash ~/.local/bin/git-locks with --job w --holder alice x.md -- python3 <run>",
               "role": "command-shell"
             },
             {
@@ -902,7 +902,7 @@
               "tpgid": 0,
               "sess": "0",
               "stat": "S",
-              "args": "python3 <run>/command.py /private/var/folders/1h/q",
+              "args": "python3 <run>/command.py <run>",
               "role": "command"
             },
             {
@@ -912,7 +912,7 @@
               "tpgid": 0,
               "sess": "0",
               "stat": "Ss",
-              "args": "bash ~/.local/bin/git-locks with --job w --holder alice x.md -- python3 /private/var/folders/1h/qn5740kx131g0",
+              "args": "bash ~/.local/bin/git-locks with --job w --holder alice x.md -- python3 <run>",
               "role": "command-shell"
             }
           ]
@@ -972,7 +972,7 @@
               "tpgid": 30031,
               "sess": "0",
               "stat": "S+",
-              "args": "python3 <run>/command.py /private/var/folders/1h/q",
+              "args": "python3 <run>/command.py <run>",
               "role": "command"
             },
             {
@@ -982,7 +982,7 @@
               "tpgid": 30031,
               "sess": "0",
               "stat": "S+",
-              "args": "bash ~/.local/bin/git-locks with --job w --holder alice x.md -- python3 /private/var/folders/1h/qn5740kx131g0",
+              "args": "bash ~/.local/bin/git-locks with --job w --holder alice x.md -- python3 <run>",
               "role": "command-shell"
             },
             {
@@ -1053,7 +1053,7 @@
               "tpgid": 30189,
               "sess": "0",
               "stat": "S+",
-              "args": "python3 <run>/command.py /private/var/folders/1h/q",
+              "args": "python3 <run>/command.py <run>",
               "role": "command"
             },
             {
@@ -1063,7 +1063,7 @@
               "tpgid": 30189,
               "sess": "0",
               "stat": "S",
-              "args": "bash ~/.local/bin/git-locks with --job w --holder alice x.md -- python3 /private/var/folders/1h/qn5740kx131g0",
+              "args": "bash ~/.local/bin/git-locks with --job w --holder alice x.md -- python3 <run>",
               "role": "command-shell"
             },
             {

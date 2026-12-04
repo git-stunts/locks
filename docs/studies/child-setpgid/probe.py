@@ -25,7 +25,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[3]
 PROMPT = rb'@@P@@ '
 WARNING = re.compile(r'child setpgid')
-JOB_CONTROL_TEXT = re.compile(r'git-locks-(supervisor|command)|setpgid|no job control|tcsetpgrp|Stopped +BASH_ENV')
+JOB_CONTROL_TEXT = re.compile(r'git-locks-(supervisor|command)|setpgid|no job control|tcsetpgrp|Stopped +BASH_ENV|line \d+: +\d+ ')
 COMMAND = '''import json, os, signal, subprocess, sys
 from pathlib import Path
 base = Path(sys.argv[1])
@@ -55,7 +55,7 @@ def proc(pid):
         return None
     fields = result.stdout.split(None, 6)
     return {'pid': int(fields[0]), 'ppid': int(fields[1]), 'pgid': int(fields[2]), 'tpgid': int(fields[3]),
-            'sess': fields[4], 'stat': fields[5], 'args': fields[6].strip()[:120] if len(fields) > 6 else ''}
+            'sess': fields[4], 'stat': fields[5], 'args': fields[6].strip() if len(fields) > 6 else ''}
 
 
 def alive(pid):
@@ -327,10 +327,15 @@ SUMMARY = ('exit_status', 'command_status', 'warning_lines', 'descendant_survive
 
 
 def scrub(value, replacements):
+    """Replace machine-local paths, then shorten each process's argv (after, so no truncated path survives)."""
     text = json.dumps(value)
     for old, new in replacements:
         text = text.replace(json.dumps(old)[1:-1], new)
-    return json.loads(text)
+    value = json.loads(text)
+    for snap in value.get('snapshots', []) if isinstance(value, dict) else []:
+        for row in snap['processes']:
+            row['args'] = row.get('args', '')[:120]
+    return value
 
 
 def describe(executable):
