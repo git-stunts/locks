@@ -160,6 +160,18 @@ A semaphore and a path with the same name are separate resources.
 Workers must agree on one admission method for a shared resource.
 `with` can acquire both a slot and paths together when the command needs both.
 
+## Maintenance
+
+No command prunes the store by itself: every publication writes a new root tree, and the previous root and every compare-and-swap candidate that lost become unreachable objects that stay until you maintain the store. `git locks store --objects` reports the loose, packed and unreachable object counts and the size in KiB; when they grow past what you accept, maintain the store.
+
+```sh
+# Stop every client first: workers, `with` wrappers and their cleanup, and anything that retries later.
+git locks store --objects
+git locks gc --offline
+```
+
+`--offline` is your assertion that no client is running; the tool cannot detect one. Before any write, `gc` refuses self mode (it would prune the project's own objects), any `*.lock` file in the store (run `git locks recover --offline --backup <dir>` for it), a store that cannot be read or holds an entry or record schema this client does not know (`store-read`), a store `doctor` does not call healthy, and a filesystem with less free space than the objects use. It then retires each `dirs/` entry whose record no other entry of the root names, in one publication against the root it read, runs `git gc --prune=now`, checks the result with `doctor`, and prints one `maintained` line with the counts before and after. It also refuses a store that holds any ref outside `refs/locks/`, such as a project repository selected by path, because only a dedicated store is the tool's to prune. A failure, including SIGTERM, exits 2 with one error line and leaves a store `doctor` reads; run `gc --offline` again, or, if it now refuses a lock file that the interrupted `git gc` left, `recover --offline --backup <dir>` first. After it, a store the tool wrote holds exactly the objects its root reaches, at most `5 + 4S + L + D` for S semaphores, L records and D directory entries ([storage lifecycle](decisions/storage-lifecycle.md#growth-bound)).
+
 ## Command reference
 
 Reservation commands support `--help`. Use `git locks help` for the full command list. Help also uses JSON Lines.
@@ -178,10 +190,11 @@ The [public input contract](contract.md) states which names, option values and a
 | `batch < records` | Acquire the input records together, or none. |
 | `with --job <id> --holder <name> [--ttl <s>] [--wait <s>] [--sem <name[*count]>]... [--parent <id>] [--note <text>] [<path>...] -- <command>...` | Acquire, run, and attempt release. See the wrapper syntax above. |
 | `sweep` | Remove expired path reservations and their descendants. Expired semaphore slots stay until a later `sem acquire` or `sem release` on that semaphore evicts them. An expired lock that was removed or replaced before sweep could delete it, or whose deletion kept losing to concurrent writers, is reported as `skipped` on stderr; sweep still exits 0. |
-| `store` | Report the resolved store location, the selector that chose it (`source`), and whether it is the subject's own Git directory (`self`). |
+| `store [--objects]` | Report the resolved store location, the selector that chose it (`source`), and whether it is the subject's own Git directory (`self`). With `--objects`, also report its loose, packed and unreachable object counts and its size in KiB, the basis for deciding when to maintain it. |
 | `doctor` | Check one snapshot without repair. Report findings and the inspected basis. List impediments to writing the store (Git lock files, directories the caller cannot write, executable hooks) in `operational`; they do not change `healthy` or the exit status. See [diagnosis](state-integrity.md#diagnosis-and-recovery). |
 | `migrate --offline` | Import legacy state after all old clients stop. See the [upgrade procedure](state-protocol.md#upgrade). |
 | `recover --offline --backup <dir>` | After every client stops, repair the damage that grants nothing (expired malformed records, the path index, stale lock files) and refuse the rest without writing. It first copies the store to the new directory `<dir>` and writes `<dir>.receipt.json`. See [offline recovery](state-integrity.md#offline-recovery). |
+| `gc --offline` | After every client stops, reclaim the objects the [storage lifecycle](decisions/storage-lifecycle.md) does not retain in a dedicated store: retire the `dirs/` entries that alone keep a record, then run `git gc --prune=now`. Refuses self mode, a lock file, an unreadable or unhealthy store and too little free space before any write. See [maintenance](#maintenance). |
 | `version`, `schema`, `help` | Report version, output schema, or usage. |
 
 | Semaphore command | Result |

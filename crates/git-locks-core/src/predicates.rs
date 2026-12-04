@@ -406,7 +406,7 @@ struct Semaphore<'a> {
 
 /// A state root's records, keyed for the relationship checks.
 struct Index<'a> {
-    /// `jobs/` records by job.
+    /// `jobs/` records by the entry's job.
     locks: BTreeMap<&'a str, &'a LockRecord>,
     /// The object ID each `paths/` entry names, by entry name.
     paths: BTreeMap<String, &'a str>,
@@ -437,7 +437,14 @@ impl<'a> Index<'a> {
                 }
             } else if let Record::Lock(lock) = &entry.record {
                 if name.starts_with("jobs/") {
-                    index.locks.insert(lock.job(), lock);
+                    // Keyed by the entry's job, as the Bash reference keys
+                    // jobs by ref. A decoded root's records repeat it; a
+                    // diagnosed one may hold a record naming another job.
+                    let job = std::str::from_utf8(&entry.name)
+                        .ok()
+                        .and_then(|name| name.strip_prefix("jobs/"))
+                        .unwrap_or_else(|| lock.job());
+                    index.locks.insert(job, lock);
                 } else {
                     index.paths.insert(name.into_owned(), lock.raw().oid());
                 }

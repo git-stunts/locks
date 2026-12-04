@@ -44,16 +44,23 @@ jobs:
     if: needs.changes.outputs.shell == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 35
+    # The full suite through Bash 4.4 runs as the same shards as lint-and-test (test/test-shards.py).
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [test-shard-1, test-shard-2, test-shard-3, test-shard-4]
     steps:
       - uses: actions/checkout@v4
       - name: Fetch size-limited, SHA-256-pinned GNU Bash sources
         run: python3 scripts/bash-compatibility.py fetch
-      - name: Build and test actual Bash 4.3 and 4.4 inside the guarded worker
-        run: python3 scripts/docker-run.py python3 scripts/bash-compatibility.py test --full
+      - name: Build and test actual Bash 4.3 and 4.4, and run ${{ matrix.shard }} through Bash 4.4, inside the guarded worker
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: python3 scripts/docker-run.py python3 scripts/bash-compatibility.py test --full --suite-target "$SHARD"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: bash-compatibility-receipts
+          name: bash-compatibility-${{ matrix.shard }}-receipts
           path: .test-results/
           include-hidden-files: true
 
@@ -95,18 +102,44 @@ jobs:
           path: .test-results/
           include-hidden-files: true
 
-  lint-and-test:
+  # The Docker lint and each test shard of the Makefile's TEST_SHARDS run as parallel jobs.
+  # test/test-shards.py keeps this list equal to TEST_SHARDS and every suite in exactly one shard.
+  suite:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [lint-container, test-shard-1, test-shard-2, test-shard-3, test-shard-4]
     steps:
       - uses: actions/checkout@v4
-      - name: Lint and test copied inputs without host mounts or networking
-        run: python3 scripts/docker-run.py make lint-container test-container
+      - name: Run ${{ matrix.target }} on copied inputs without host mounts or networking
+        env:
+          TARGET: ${{ matrix.target }}
+        run: python3 scripts/docker-run.py make "$TARGET"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: test-docker-receipts
+          name: test-docker-receipts-${{ matrix.target }}
           path: .test-results/
           include-hidden-files: true
+
+  # The required check. It runs even when a suite job failed or was cancelled, and passes only
+  # when every one of them succeeded, so a failed, cancelled or skipped shard never reads as success.
+  lint-and-test:
+    needs: suite
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require the Docker lint and every test shard to have succeeded
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          set -euo pipefail
+          printf 'suite results: %s\n' "${RESULTS}"
+          [ -n "${RESULTS}" ]
+          for result in ${RESULTS}; do
+            [ "${result}" = success ]
+          done
 
   rust-core:
     runs-on: ubuntu-latest

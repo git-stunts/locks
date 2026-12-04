@@ -57,20 +57,37 @@ recover_backup_path() { # make RECOVER_BACKUP absolute and check it is new and o
   parent_phys="${parent_phys%x}"
   parent_phys="${parent_phys%$'\n'}"
   [[ "${parent_phys}" != *$'\n'* ]] || fail 'recover: the backup path must not contain a newline' 2
-  store_phys="$(builtin cd -P -- "${STORE}" && pwd -P && printf x)" || store_error "cannot resolve the store directory: ${STORE}"
-  store_phys="${store_phys%x}"
-  store_phys="${store_phys%$'\n'}"
-  [[ "${store_phys}" != *$'\n'* ]] || store_error 'the physical store path must not contain a newline'
-  # Every later read, copy, scan and write uses the physical directory, so moving a link that selected the
-  # store cannot make recovery back up one store and repair another.
-  RV_DIR="${store_phys}"
-  STORE="${store_phys}"
-  recover_self
+  store_physical
+  store_phys="${RV_DIR}"
   RECOVER_BACKUP="${parent_phys%/}/${name}"
   RECOVER_RECEIPT="${RECOVER_BACKUP}.receipt.json"
   [[ ! -e "${RECOVER_BACKUP}" && ! -L "${RECOVER_BACKUP}" ]] || fail "recover: the backup path already exists: ${RECOVER_BACKUP}" 2
   [[ ! -e "${RECOVER_RECEIPT}" && ! -L "${RECOVER_RECEIPT}" ]] || fail "recover: the receipt path already exists: ${RECOVER_RECEIPT}" 2
   [[ "${RECOVER_BACKUP}" != "${store_phys}" && "${RECOVER_BACKUP}" != "${store_phys}/"* ]] || fail 'recover: the backup must be outside the store' 2
+}
+
+store_physical() { # pin STORE to its physical directory (RV_DIR) and set RV_SELF
+  local store_phys
+  store_phys="$(builtin cd -P -- "${STORE}" && pwd -P && printf x)" || store_error "cannot resolve the store directory: ${STORE}"
+  store_phys="${store_phys%x}"
+  store_phys="${store_phys%$'\n'}"
+  [[ "${store_phys}" != *$'\n'* ]] || store_error 'the physical store path must not contain a newline'
+  # Every later read, copy, scan and write uses the physical directory, so moving a link that selected the
+  # store cannot make an offline command check one store and write another.
+  RV_DIR="${store_phys}"
+  STORE="${store_phys}"
+  recover_self
+}
+
+space_kib_v() { # NEED AVAIL measured-dir target-dir: KiB the first uses and KiB free where the second lives
+  # On failure (1) each variable holds what du or df printed, for the refusal to quote.
+  local _sk_need _sk_avail
+  _sk_need="$(du -sk -- "$3" 2>/dev/null)" && _sk_need="${_sk_need%%[[:space:]]*}" || _sk_need=''
+  _sk_avail="$(df -Pk -- "$4" 2>/dev/null)" && _sk_avail="${_sk_avail##*$'\n'}" && read -r _ _ _ _sk_avail _ <<<"${_sk_avail}" || _sk_avail=''
+  printf -v "$1" '%s' "${_sk_need}"
+  printf -v "$2" '%s' "${_sk_avail}"
+  # An unknown size or free space is not room enough: the caller refuses rather than write on a guess.
+  decimal_uint "$1" "${_sk_need}" && decimal_uint "$2" "${_sk_avail}"
 }
 
 recover_self() { # RV_SELF=1 when the store is physically the subject's own Git directory, whatever name selected it
@@ -433,10 +450,7 @@ recover_backup() { # copy the store, verify the copy, and set RV_FILES RV_BYTES 
     recover_refuse backup "${STORE}" 'the store holds a special file or cannot be read; nothing was copied'
     recover_refused
   }
-  need="$(du -sk -- "${RV_DIR}" 2>/dev/null)" && need="${need%%[[:space:]]*}" || need=''
-  avail="$(df -Pk -- "${RECOVER_BACKUP%/*}/" 2>/dev/null)" && avail="${avail##*$'\n'}" && read -r _ _ _ avail _ <<<"${avail}" || avail=''
-  # An unknown size or free space is not room enough: refuse rather than copy on a guess.
-  if ! decimal_uint need "${need}" || ! decimal_uint avail "${avail}"; then
+  if ! space_kib_v need avail "${RV_DIR}" "${RECOVER_BACKUP%/*}/"; then
     recover_refuse backup "${RECOVER_BACKUP}" "cannot measure the store (du: '${need}') or the free space (df: '${avail}'); nothing was copied"
     recover_refused
   fi

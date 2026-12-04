@@ -379,11 +379,6 @@
   "schema_validated_records": 30,
   "source_revision": "a3fb0ac3f9bdf9796eb7add62cba9a083107d6f2",
   "source_revision_kind": "synthetic copied-input commit, with no upstream history",
-  "source_sha256": {
-    "bin/git-locks": "e71182884259eb692ec8e6ea7682455f01019498598e6af216fcef0d2c4d1bd0",
-    "examples/cooperating-workers/demo.sh": "804ef613e06a334119e969fefa6b00312257808a7b186d64feeffb75b03b8be4",
-    "examples/cooperating-workers/worker.sh": "ea25b29e1bafb66355e549b60c198e8f492f97e520abb3e73a396ffa8cc7cc3f"
-  },
   "superseded_worker_status": 125,
   "transcript": [
     "Path set acquired before mutation; overlap refused; unrelated work completed; renewed acquisition released.",

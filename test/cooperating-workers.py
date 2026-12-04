@@ -6,7 +6,6 @@ import subprocess as _guard_subprocess
 _guard_subprocess.run(["node", str(_GuardPath(__file__).resolve().parents[1] / "scripts/require-docker.mjs")], check=True)
 
 import argparse
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -148,6 +147,8 @@ def normalized(records, run_directory):
 def verify_recorded(root, stdout):
     # The retained run must still describe what the demo emits today.
     recorded = json.loads(RECORDED.read_text())
+    # Historical at its recorded source_revision: no source hash pin that nothing checks (#70).
+    assert "source_sha256" not in recorded, "recorded run carries an unchecked source pin"
     records = recorded["cli_records"]
     assert sorted(records) == sorted(p.name for p in (root / "receipts").glob("*.jsonl")), "recorded receipt set drifted"
     for batch in records.values():
@@ -204,8 +205,6 @@ def write_recorded(root, stdout, output):
         'schema_validated_records': sum(len(batch) for batch in records.values()),
         'source_revision': (root / 'receipts/source-revision.txt').read_text().strip(),
         'source_revision_kind': 'synthetic copied-input commit, with no upstream history',
-        'source_sha256': {name: hashlib.sha256((ROOT / name).read_bytes()).hexdigest() for name in
-                          ('bin/git-locks', 'examples/cooperating-workers/demo.sh', 'examples/cooperating-workers/worker.sh')},
         'transcript': stdout.splitlines(),
         'worker_active_after_expiry': (root / 'receipts/worker-active-after-expiry.txt').read_text().strip() == 'yes',
     }

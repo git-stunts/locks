@@ -37,7 +37,9 @@ cat .test-results/artifacts/locks-workers-review/receipts/expired-while-running.
 cat .test-results/artifacts/locks-workers-review/receipts/final-doctor.jsonl
 ```
 
-Each run records CLI `version`, selected store and the copied-input fixture revision. The fixture commit has no upstream history; the recorded source SHA-256 hashes identify the actual binary and demo scripts. The [recorded example](recorded-run.json) retains one observed run's CLI records and results against its named source revision. Object IDs and acquisition IDs change on later runs; compare their relationships and the actual outcomes.
+Each run records CLI `version`, selected store and the copied-input fixture revision. The fixture commit has no upstream history. The [recorded example](recorded-run.json) retains one observed run's CLI records and results against its named source revision. Object IDs and acquisition IDs change on later runs; compare their relationships and the actual outcomes.
+
+**Historical, as recorded:** `recorded-run.json` is one run at its recorded `source_revision`, a synthetic copied-input commit. It no longer carries source SHA-256 hashes of `bin/git-locks` and the demo scripts: nothing checked them, and they went stale whenever the binary changed (#70). Regenerating the run on every build would turn retained evidence into a moving target, so it is not regenerated. **Current validation:** `test/observation/verify-evidence.py` checks the file's bytes against [recorded-run.sha256.json](recorded-run.sha256.json), and `test/cooperating-workers.py` (below) checks that today's demo still produces the recorded receipts, transcript and relationships.
 
 ## What the launcher does
 

@@ -5,8 +5,8 @@
 //! reads the environment's store selection, discovers, creates or reads a
 //! store. `help`, `version`, `schema`, `store`, `claim`, `batch`, `sem`
 //! (with `sem acquire --wait`, git-stunts/locks#14), `extend`, `release`,
-//! `sweep` and `with` (without a terminal, git-stunts/locks#265) run; every
-//! other command
+//! `sweep`, `doctor` and `with` (without a terminal, git-stunts/locks#265)
+//! run; every other command
 //! parses, checks its values and the environment as the Bash reference does
 //! before store discovery, and then returns a stable "not available in this
 //! preview" error until its port merges. It is built by the guarded
@@ -15,6 +15,7 @@
 mod batch;
 mod claim;
 mod decision;
+mod doctor;
 mod environment;
 mod grammar;
 mod lifecycle;
@@ -135,6 +136,7 @@ fn store_command(
             environment,
             selected(environment)?.path,
         )),
+        Request::Doctor => Ok(doctor::run(environment, &selected(environment)?.path)),
         // Refused before store selection, which may create a store, and
         // before admission and any launch (git-stunts/locks#265).
         Request::With(_) if unix::foreground_terminal() => Ok(with::terminal_refusal()),
