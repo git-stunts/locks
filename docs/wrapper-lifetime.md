@@ -61,6 +61,14 @@ the parent received the receipt. Filesystem delays can delay Git operations.
 SIGKILL cannot be trapped. Commands that detach into other process groups are
 outside this cancellation mechanism and must manage their own lifetime.
 
+## The Rust preview's supervisor
+
+The Rust preview (`git-locks-preview`, not installed) runs `with` under the same admission, cleanup and exit rules without any helper process ([#265](https://github.com/git-stunts/locks/issues/265)). It installs its INT and TERM handlers before admission, launches the command only after reverification finds every member owned and no signal pending, and starts it directly in a new process group of its own (`setpgid` at spawn, through Rust's `Command::process_group`). It never runs `ps`: it has no process or terminal group to look up, and a `ps` that fails or is missing changes nothing. One event loop forwards each INT and TERM to the command's group. When the command ends, or a signal has arrived, the loop tells the group to stop, INT after an INT and TERM otherwise, then sends CONT so a stopped member acts on it; when no member remains it cleans up, and after a two-second grace it sends KILL to the group first. So background work started by the command does not outlive it, as with the Bash wrapper. The command's status is its exit code, or 128 plus the signal that ended it; a command that cannot be found or executed gets 127 or 126 with a one-line diagnostic on stderr, as from a shell. The command starts with an empty signal mask and with the default disposition of every signal the wrapper handles; a signal its caller ignored stays ignored, as across any `exec`.
+
+Terminal ownership is not ported yet ([#266](https://github.com/git-stunts/locks/issues/266)). When stdin, stdout or stderr is a terminal and the wrapper's process group is that terminal's foreground group, the preview refuses before it selects a store, admits anything or launches the command, with one `usage` error naming #266, exit 2. Redirect the three streams away from the terminal, run the preview in the background, or use `bin/git-locks`. A preview started in the background of a terminal runs the command in its own background group and never takes the terminal.
+
+Like the Bash wrapper, this supervisor is not a resource fence. It reports a lost reservation when the command ends; it does not stop a command whose reservation expired or was released, and it cannot retract what the command wrote. Commands that leave its process group, or start a new session, are outside its cancellation.
+
 ## TTL remains a cooperative obligation
 
 The [reservation lifecycle decision](decisions/reservation-lifecycle.md) keeps

@@ -7,5 +7,9 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[dependencies]
+# The one Unix boundary of the `with` supervisor (git-stunts/locks#265); see docs/development.md.
+libc = "0.2"
+
 [lints]
 workspace = true

@@ -122,7 +122,13 @@ jobs:
       - uses: actions/checkout@v4
       - name: Add the lint components that flyingrobots/rust-dev adds to the same base
         run: rustup component add clippy rustfmt
-      - name: Format, lint and test the Rust core crate
+      # As devrun's fetch phase: fetch the locked dependencies with network,
+      # then build and test offline.
+      - name: Fetch the locked Rust dependencies
+        run: cargo fetch --locked
+      - name: Format, lint and test the Rust core crate offline
+        env:
+          CARGO_NET_OFFLINE: 'true'
         run: make rust-container
 
   release:

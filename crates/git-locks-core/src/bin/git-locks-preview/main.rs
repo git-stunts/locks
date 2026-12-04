@@ -4,8 +4,9 @@
 //! and refuses a malformed invocation with one `usage` error line before it
 //! reads the environment's store selection, discovers, creates or reads a
 //! store. `help`, `version`, `schema`, `store`, `claim`, `batch`, `sem`
-//! (with `sem acquire --wait`, git-stunts/locks#14), `extend`, `release` and
-//! `sweep` run; every other command
+//! (with `sem acquire --wait`, git-stunts/locks#14), `extend`, `release`,
+//! `sweep` and `with` (without a terminal, git-stunts/locks#265) run; every
+//! other command
 //! parses, checks its values and the environment as the Bash reference does
 //! before store discovery, and then returns a stable "not available in this
 //! preview" error until its port merges. It is built by the guarded
@@ -19,7 +20,10 @@ mod grammar;
 mod lifecycle;
 mod parse;
 mod sem;
+mod supervise;
 mod text;
+mod unix;
+mod with;
 
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStrExt;
@@ -131,6 +135,10 @@ fn store_command(
             environment,
             selected(environment)?.path,
         )),
+        // Refused before store selection, which may create a store, and
+        // before admission and any launch (git-stunts/locks#265).
+        Request::With(_) if unix::foreground_terminal() => Ok(with::terminal_refusal()),
+        Request::With(request) => Ok(with::run(request, environment, selected(environment)?.path)),
         _ => {
             environment::store_home(environment)?;
             Ok(Decision::not_available(request.command()))
