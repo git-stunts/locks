@@ -113,7 +113,12 @@ def verify(root, manifest, target):
             failures.append(f"not a regular file: {prefix / name}")
             continue
         algorithm = hashlib.sha1 if len(expected) == 40 else hashlib.sha256
-        if algorithm(path.read_bytes()).hexdigest() != expected:
+        try:
+            digest = algorithm(path.read_bytes()).hexdigest()
+        except OSError as error:
+            failures.append(f"unreadable: {prefix / name}: {error.strerror}")
+            continue
+        if digest != expected:
             failures.append(f"checksum differs: {prefix / name}")
     if not single:
         def unlistable(error):

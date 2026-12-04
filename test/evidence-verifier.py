@@ -142,6 +142,17 @@ with tempfile.TemporaryDirectory(prefix='git-locks-evidence-') as tmp:
         hidden.chmod(0o700)
     check(rejected(result, f'cannot list: {BENCHMARK}/hidden'), result)
 
+    # A listed file the verifier cannot read fails its target; the other targets are still checked.
+    tree = fresh('unreadable-file')
+    locked = tree / OBSERVATIONS
+    locked.chmod(0)
+    try:
+        result = verify(root=tree)
+    finally:
+        locked.chmod(0o600)
+    check(rejected(result, f'unreadable: {OBSERVATIONS}'), result)
+    check('Verified 1 paths in examples/cooperating-workers/recorded-run.json' in result.stdout.splitlines(), result)
+
     # A missing manifest names the manifest instead of raising.
     tree = fresh('no-manifest')
     (tree / TARGETS[BENCHMARK]).unlink()
