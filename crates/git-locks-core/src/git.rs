@@ -36,6 +36,8 @@ fn inherited(name: &OsStr) -> bool {
 pub struct Runner {
     git_dir: Option<PathBuf>,
     environment: Vec<(OsString, OsString)>,
+    /// Whether hooks and fsmonitor are turned off on the command line.
+    overrides: bool,
 }
 
 impl Runner {
@@ -43,6 +45,16 @@ impl Runner {
         Self {
             git_dir: Some(git_dir.to_path_buf()),
             ..Self::without_repository(environment)
+        }
+    }
+
+    /// The same isolation without the hook and fsmonitor overrides, so Git
+    /// reports the store's own configuration, as `doctor_hook_policy` runs
+    /// `store_git` for its read-only configuration queries.
+    pub fn configuration(git_dir: &Path, environment: &[(OsString, OsString)]) -> Self {
+        Self {
+            overrides: false,
+            ..Self::new(git_dir, environment)
         }
     }
 
@@ -63,6 +75,7 @@ impl Runner {
         Self {
             git_dir: None,
             environment: kept,
+            overrides: true,
         }
     }
 
@@ -70,13 +83,15 @@ impl Runner {
         let mut command = Command::new("git");
         command
             .env_clear()
-            .envs(self.environment.iter().map(|(name, value)| (name, value)))
-            .args([
+            .envs(self.environment.iter().map(|(name, value)| (name, value)));
+        if self.overrides {
+            command.args([
                 "-c",
                 "core.hooksPath=/dev/null",
                 "-c",
                 "core.fsmonitor=false",
             ]);
+        }
         if let Some(path) = &self.git_dir {
             let mut git_dir = OsString::from("--git-dir=");
             git_dir.push(path);
@@ -303,5 +318,26 @@ mod invocation_tests {
             ]
         );
         assert_eq!(command.get_program(), "git");
+    }
+
+    /// A configuration query keeps the isolated environment but drops the
+    /// hook and fsmonitor overrides, which would hide the store's own values.
+    #[test]
+    fn configuration_queries_keep_isolation_without_overrides() {
+        let environment = [(OsString::from("GIT_DIR"), OsString::from("/elsewhere"))];
+        let command = Runner::configuration(Path::new("/store"), &environment).command(&[
+            "config",
+            "--get",
+            "core.hooksPath",
+        ]);
+        let args: Vec<&OsStr> = command.get_args().collect();
+        assert_eq!(
+            args,
+            ["--git-dir=/store", "config", "--get", "core.hooksPath"]
+        );
+        assert!(
+            command.get_envs().all(|(name, _)| name != "GIT_DIR"),
+            "inherited Git variables are removed"
+        );
     }
 }

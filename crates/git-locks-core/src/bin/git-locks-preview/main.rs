@@ -4,8 +4,8 @@
 //! and refuses a malformed invocation with one `usage` error line before it
 //! reads the environment's store selection, discovers, creates or reads a
 //! store. `help`, `version`, `schema`, `store`, `claim`, `batch`, `sem`
-//! (with `sem acquire --wait`, git-stunts/locks#14), `extend`, `release` and
-//! `sweep` run; every other command
+//! (with `sem acquire --wait`, git-stunts/locks#14), `extend`, `release`,
+//! `sweep` and `doctor` run; every other command
 //! parses, checks its values and the environment as the Bash reference does
 //! before store discovery, and then returns a stable "not available in this
 //! preview" error until its port merges. It is built by the guarded
@@ -14,6 +14,7 @@
 mod batch;
 mod claim;
 mod decision;
+mod doctor;
 mod environment;
 mod grammar;
 mod lifecycle;
@@ -131,6 +132,7 @@ fn store_command(
             environment,
             selected(environment)?.path,
         )),
+        Request::Doctor => Ok(doctor::run(environment, &selected(environment)?.path)),
         _ => {
             environment::store_home(environment)?;
             Ok(Decision::not_available(request.command()))
