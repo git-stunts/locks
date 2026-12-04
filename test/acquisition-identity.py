@@ -255,7 +255,7 @@ def root_migration(directory, kind):
     assert error['event'] == 'error' and error['reason'] == 'store-read', error
     # Clients 0.3.0 to 0.7.x reject a root store, so the old-client route does not apply.
     assert 'old client' not in error['detail'], error
-    hint = 'state is unhealthy; run git locks doctor, then repair or restore the store (offline repair: git-stunts/locks#142): '
+    hint = 'state is unhealthy; run git locks doctor, then git locks recover --offline --backup <dir>, or restore the store: '
     assert error['detail'].startswith(hint), error
     findings = [json.loads(line) for line in error['detail'][len(hint):].splitlines()]
     check = 'record-decodes' if kind == 'path' else 'sem-record'

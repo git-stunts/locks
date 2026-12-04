@@ -39,6 +39,7 @@ git locks extend --job <id> --ttl <seconds> [--acquisition <id>]
 git locks with --job <id> --holder <name> [--ttl <seconds>] [--wait <seconds>] [--sem <name[*count]>]... [--parent <id>] [--note <text>] [<path>...] -- <command>...
 git locks doctor
 git locks migrate --offline
+git locks recover --offline --backup <dir>
 git locks sem create <name> --capacity <n> | acquire <name> --job <id> --holder <name> [--ttl <s>] [--wait <s>] | release <name> --job <id> [--record <oid>] [--acquisition <id>] | show <name> | list | delete <name>
 git locks version
 git locks schema
@@ -57,7 +58,7 @@ A valid invocation of each synopsis is accepted:
 | `sweep`, `store` | `F-sweep`, `F-store` |
 | `show`, `ttl`, `extend` | `F-show`, `F-ttl`, `F-extend` |
 | `with` | `F-with` |
-| `doctor`, `migrate` | `F-doctor`, `F-migrate` |
+| `doctor`, `migrate`, `recover` | `F-doctor`, `F-migrate`, `F-recover` |
 | `sem` | `F-sem-create`, `F-sem-acquire`, `F-sem-release`, `F-sem-show`, `F-sem-list`, `F-sem-delete` |
 | `version`, `schema`, `help` | `F-version`, `F-version-alias`, `F-schema`, `F-help` |
 
@@ -105,7 +106,7 @@ Arguments are checked before the store is discovered, created, read or changed, 
 | An option value outside the grammar, including the release-only guards `--record` and `--acquisition` given to `sem acquire`, a TTL or wait whose deadline would pass the integer range at the current clock, and an invalid path operand. | Usage error naming the option or value. | `F-with-ttl-past-expiry-range`, `F-with-wait-past-range`, `F-with-path-dotdot`, `F-claim-ttl-zero`, `F-claim-holder-two-lines`, `F-release-record-not-oid`, `F-release-acquisition-empty`, `F-sem-acquire-release-guard`, `F-job-leading-dot` |
 | `with` needs `--` followed by at least one word of the command. Everything after the first `--` belongs to the wrapped command, including `--help`. | Usage error naming `--` or `<command>`; after `--`, `--help` is passed to the command. | `F-with-no-dashdash`, `F-with-empty-command`, `F-with-help-after-dashdash` |
 | In `claim` and `check`, `--` ends the options; every later argument is a path. | The operand after `--` is a path, and `--` itself is not. | `F-claim-dashdash-path`, `F-check-dashdash` |
-| An option that takes one value and is given twice keeps the last value. `release` is the exception: each `--job` adds a job, and each guard applies to the `--job` before it. | Accepted. | `F-claim-repeated-option`, `F-release-several-jobs` |
+| An option that takes one value and is given twice keeps the last value. `release` is the exception: each `--job` adds a job, and each guard applies to the `--job` before it. `recover` is the other exception: a second `--backup` is a usage error (exit 2), so the backup directory is never ambiguous. | Accepted. | `F-claim-repeated-option`, `F-release-several-jobs` |
 | Explicit help: `git locks help`, `git locks --help` and `git locks -h` print the full usage object on stdout and exit 0; `help` ignores operands, `--help` included, because asking for help never fails. `git locks <command> --help` or `-h`, in an option position anywhere before `--` (not as another option's value), prints that command's synopsis as a usage object on stdout and exits 0, whatever else is on the line; that includes `version` and `schema`. Help never touches a store. | A usage object on stdout, exit 0. | `F-help`, `F-help-operands`, `F-help-help`, `F-help-long`, `F-help-short`, `F-claim-help`, `F-claim-help-short`, `F-claim-help-after-options`, `F-sem-help`, `F-version-help`, `F-schema-help` |
 | The whole usage object as an error is reserved for a missing or unknown top-level command. | The usage object on stderr, exit 2, no store. | `F-no-command`, `F-unknown-command` |
 

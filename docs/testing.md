@@ -39,6 +39,7 @@ store. Never enable these controls on a shared production store.
 | `GIT_LOCKS_PAUSE_AFTER_READ` | Writes `<value>.ready` (one line when it is a FIFO), then waits for `<value>` to exist: with no cap after a FIFO line, otherwise up to 30 seconds |
 | `GIT_LOCKS_PAUSE_BEFORE_COMMIT` | Uses the same gate before each publication attempt |
 | `GIT_LOCKS_TRACE` | Appends snapshot and record-parse events to a file |
+| `GIT_LOCKS_DOCTOR_APPEND` | Names a file whose lines `recover` reads after doctor's own output when it classifies a store, so a test can show that an unreadable finding, or a finding no repair addresses, is refused |
 
 Without the literal opt-in value `1`, any supplied control, including an empty
 value, returns a structured `usage` error and exit 2. This check runs before store

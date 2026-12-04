@@ -49,6 +49,7 @@ test-container:
 	python3 scripts/roadmap.py --check
 	python3 test/planning-graph.py
 	python3 test/store-integrity.py
+	python3 test/store-recovery.py
 	python3 test/doctor-findings.py
 	python3 test/renewal.py
 	python3 test/release-guards.py

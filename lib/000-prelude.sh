@@ -42,7 +42,8 @@
 # one line when the test made it a FIFO (blocking until the test reads it);
 # a FIFO gate then waits for its release with no cap, otherwise up to 30 s.
 # GIT_LOCKS_TRACE=<file> appends one line per store read. Tests force
-# interleavings and count reads with them.
+# interleavings and count reads with them. GIT_LOCKS_DOCTOR_APPEND=<file> adds
+# its lines to the doctor output recover classifies.
 set -uo pipefail
 if ((BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4))); then
   # Older Bash treats empty arrays as unset under nounset. Reject before any
@@ -105,6 +106,12 @@ doctor   read-only invariant check of the store: one finding line per problem, t
 schema   print the JSON Schema every output line conforms to
 migrate  import a legacy per-ref store into one immutable state tree. Stop every
          old reader and writer first; --offline asserts that this has been done.
+recover  offline repair of damage that grants nothing: expired malformed records, the path index, stale
+         lock files (docs/decisions/offline-recovery.md). Damage that is ambiguous is refused before the
+         backup, writing nothing; a concurrent-writer refusal after the backup may already have removed
+         lock files and written objects, but publishes no root.
+         Stop every client first; --offline asserts it. Before writing, it copies the store to the new
+         --backup directory, verifies the copy and writes <dir>.receipt.json; exit 0 repaired or clean
 
 output:  JSON Lines, always: one object per result on stdout, written as each result is known;
          refusals and errors are objects on stderr; help is a usage object; schema is the schema on one
@@ -112,7 +119,8 @@ output:  JSON Lines, always: one object per result on stdout, written as each re
 store:   GIT_LOCKS_STORE=<path|self>, else `git config locks.store`,
          else ${GIT_LOCKS_HOME:-~/.git-stunts}/locks/<main repo path>
          Relative paths use the shared main-repository anchor, not the current subdirectory.
-tests:   GIT_LOCKS_TEST_HOOKS=1 enables GIT_LOCKS_NOW, GIT_LOCKS_CLOCK, GIT_LOCKS_TRACE, and GIT_LOCKS_PAUSE_*.
+tests:   GIT_LOCKS_TEST_HOOKS=1 enables GIT_LOCKS_NOW, GIT_LOCKS_CLOCK, GIT_LOCKS_TRACE, GIT_LOCKS_PAUSE_* and
+         GIT_LOCKS_DOCTOR_APPEND (a file of lines recover reads as extra doctor output).
          Test controls without this opt-in are errors; use only with isolated test stores.
          A GIT_LOCKS_PAUSE_* gate writes one line to <file>.ready when that is a FIFO.
 clock:   GIT_LOCKS_NOW=<nonnegative decimal epoch> (test mode only; empty is invalid)
@@ -163,6 +171,7 @@ sub_usage_text() {
     with) printf 'usage: git locks with --job <id> --holder <name> [--ttl <seconds>] [--wait <seconds>] [--sem <name[*count]>]... [--parent <id>] [--note <text>] [<path>...] -- <command>...\n' ;;
     doctor) printf 'usage: git locks doctor\n' ;;
     migrate) printf 'usage: git locks migrate --offline\n' ;;
+    recover) printf 'usage: git locks recover --offline --backup <dir>\n' ;;
     sem) printf 'usage: git locks sem create <name> --capacity <n> | acquire <name> --job <id> --holder <name> [--ttl <s>] [--wait <s>] | release <name> --job <id> [--record <oid>] [--acquisition <id>] | show <name> | list | delete <name>\n' ;;
     version) printf 'usage: git locks version\n' ;;
     schema) printf 'usage: git locks schema\n' ;;
