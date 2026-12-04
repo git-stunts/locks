@@ -100,13 +100,13 @@ impl RetryPolicy {
 
     /// The replan loop of every writer ([`crate::commit`]): 200 attempts, as
     /// `RETRIES` in the Bash reference's `commit_claims`, with jittered pauses
-    /// of 5 to 20 ms in place of its flat 10 ms. The total bound of one minute
-    /// is far above 200 such pauses, so the attempts bound the loop.
+    /// of 5 to 20 ms in place of its flat 10 ms. Like `commit_claims`, it has
+    /// no time bound: the total is unbounded, so only the attempts end it.
     pub const REPLAN: Self = Self {
         attempts: 200,
         min: Duration::from_millis(5),
         max: Duration::from_millis(20),
-        total: Duration::from_mins(1),
+        total: Duration::MAX,
     };
 }
 
