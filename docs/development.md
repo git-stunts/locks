@@ -33,7 +33,7 @@ It checks JSON stdout separately from shell diagnostics.
 If no suitable locale exists, it reports a skip with the prerequisite.
 `GIT_LOCKS_TEST_REQUIRE_UTF8=1` makes that skip a failure; CI requires it.
 
-Optional repository hooks run lint before commit and tests before push:
+Optional repository hooks run host lint (shellcheck and shfmt, no Docker) before commit, and host lint plus the roadmap check before push. The complete Docker lint and test suite runs only in CI, as the required `lint-and-test` check:
 
 ```sh
 git config --local core.hooksPath scripts/hooks

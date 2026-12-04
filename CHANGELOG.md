@@ -8,6 +8,16 @@ All notable changes to this project are recorded here. The format follows Keep a
 
 - Record the lock store's storage lifecycle contract in `docs/decisions/storage-lifecycle.md`: retention and the two-week grace, quiescent destructive maintenance, the process-crash durability model, format identification and rollback, and a testable growth bound (#69). Link it from the README, `docs/design-options.md`, and `docs/state-protocol.md`.
 
+- Run the git hooks on the host without Docker. Pre-commit lints with shellcheck and shfmt (`make lint-host`); pre-push adds the roadmap check. The complete Docker lint and test suite now runs only in CI as the required `lint-and-test` check, so a push no longer waits about five minutes on the shared Docker worker. Fix seven shellcheck 0.11 SC2319 warnings in `test/test.sh`.
+
+- Add the Taskalisk issue templates (feature, bug, decision, research, investigation, spike, task) under `.github/ISSUE_TEMPLATE/`. Each opens with `issue-dag/2` frontmatter so `taskalisk plan` can compile the issue dependency graph; CONTRIBUTING.md describes the fields.
+
+- Make the GitHub issues the task records. Every open issue now carries `issue-dag/2` frontmatter and follows its template; the roadmap cards that had no issue, and the pieces of cards that bundled several outcomes, became issues. ROADMAP.md states that the issue graph is authoritative for scheduling and keeps the cards as the 2026-10-05.3 planning record; `docs/planning/issue-map.md` maps every card and pre-existing issue to its current issue.
+
+- Group the issues into seven milestones (Hardened Bash release, Contracts and operations, Rust core, Rust preview, Rust cutover and release, Gated extensions, Deferred ideas), each with an umbrella issue that Taskalisk reads as a container. ROADMAP.md lists them.
+
+- Split every issue sized above eight hours into issues of eight hours or less, and remove the `.blocked_by` edges another path already implies, so `taskalisk doctor` and `taskalisk plan` report no warnings. Each Prerequisites section keeps the reason for a removed edge.
+
 ## [0.9.0] - 2026-12-03
 
 ### Added
