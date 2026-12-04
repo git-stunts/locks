@@ -225,6 +225,19 @@ const ARGUMENT_ERRORS: &[(&[&str], &str)] = &[
     (&["doctor", "extra"], "extra"),
     (&["migrate"], "--offline"),
     (&["migrate", "--bogus"], "--bogus"),
+    (&["store", "--bogus"], "--bogus"),
+    (&["gc"], "--offline"),
+    (&["gc", "--offline", "--now"], "--now"),
+    (&["gc", "extra"], "extra"),
+    (&["recover", "--backup", "b"], "--offline"),
+    (&["recover", "--offline"], "--backup"),
+    (&["recover", "--offline", "--backup"], "--backup"),
+    (&["recover", "--offline", "--backup", ""], "--backup"),
+    (
+        &["recover", "--offline", "--backup", "b", "--backup", "c"],
+        "--backup",
+    ),
+    (&["recover", "--offline", "--bogus"], "--bogus"),
     (&["sem"], "sem"),
     (&["sem", "bogus"], "bogus"),
     (&["sem", "create", "s"], "--capacity"),
@@ -252,9 +265,14 @@ const ARGUMENT_ERRORS: &[(&[&str], &str)] = &[
 /// and `batch` are ported; `tests/preview_claim.rs` runs them,
 /// `tests/preview_lifecycle.rs` runs `extend`, `release` and `sweep`,
 /// `tests/preview_doctor.rs` runs `doctor`, `tests/preview_with.rs` runs
-/// `with` (git-stunts/locks#265), and `tests/preview_read.rs` runs `check`,
-/// `list`, `show` and `ttl`; `list --no-init` is not ported.
-const UNPORTED: &[&[&str]] = &[&["list", "--no-init"], &["migrate", "--offline"]];
+/// `with` (git-stunts/locks#265), `tests/preview_read.rs` runs `check`,
+/// `list`, `show` and `ttl`, and `tests/preview_maintenance.rs` runs
+/// `migrate`, `store --objects` and `gc` (git-stunts/locks#148);
+/// `list --no-init` and `recover` are not ported.
+const UNPORTED: &[&[&str]] = &[
+    &["list", "--no-init"],
+    &["recover", "--offline", "--backup", "backup"],
+];
 
 #[test]
 fn help_version_and_schema_match_the_reference() {
@@ -270,7 +288,7 @@ fn help_version_and_schema_match_the_reference() {
     ];
     for command in [
         "claim", "batch", "release", "check", "list", "sweep", "store", "show", "ttl", "extend",
-        "with", "doctor", "migrate", "sem",
+        "with", "doctor", "migrate", "recover", "gc", "sem",
     ] {
         cases.push(vec![command, "--help"]);
         cases.push(vec![command, "-h"]);

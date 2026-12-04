@@ -1,0 +1,1057 @@
+//! The preview's store-changing operational commands beside the Bash
+//! reference (git-stunts/locks#148): `migrate --offline`, `store --objects`
+//! and `gc --offline`.
+//!
+//! Each case builds a store through `bin/git-locks` (and plain Git for legacy
+//! layouts and damage), copies it, runs the reference on the store, restores
+//! the copy at the same path, and runs the preview. Both runs must print the
+//! same lines with the same exit status and leave the same refs and objects;
+//! the one masked value is the packed size in KiB after `git gc`, which
+//! depends on Git's delta search, not on either implementation. A
+//! `store-read` refusal compares its reason and exit status, because the
+//! contract leaves the detail of an unreadable store to the implementation.
+//! Every clock is `GIT_LOCKS_NOW`; races and interruptions synchronize on the
+//! commit gate's readiness FIFO, a Git shim's FIFO and process exit. No test
+//! sleeps or measures time.
+
+use std::collections::BTreeMap;
+use std::ffi::{OsStr, OsString};
+use std::fs;
+use std::io::Read as _;
+use std::os::unix::fs::PermissionsExt as _;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc;
+
+const PREVIEW: &str = env!("CARGO_BIN_EXE_git-locks-preview");
+const NOW: u64 = 1_000_000;
+
+/// Which executable runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Program {
+    Reference,
+    Preview,
+}
+
+const BOTH: [Program; 2] = [Program::Reference, Program::Preview];
+
+/// The parent's environment minus every `GIT_*` variable and `HOME`.
+fn base_environment() -> Vec<(OsString, OsString)> {
+    let mut environment: Vec<(OsString, OsString)> = std::env::vars_os()
+        .filter(|(name, _)| !name.as_encoded_bytes().starts_with(b"GIT_") && name != "HOME")
+        .collect();
+    environment.push(("GIT_CONFIG_NOSYSTEM".into(), "1".into()));
+    environment.push(("GIT_CONFIG_GLOBAL".into(), "/dev/null".into()));
+    environment.push(("LC_ALL".into(), "C".into()));
+    environment
+}
+
+/// The `git` the tests themselves run, found on `PATH`.
+fn real_git() -> PathBuf {
+    let path = std::env::var_os("PATH").expect("PATH");
+    std::env::split_paths(&path)
+        .map(|directory| directory.join("git"))
+        .find(|candidate| candidate.is_file())
+        .expect("git on PATH")
+}
+
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+/// A plain command that must succeed.
+fn must(program: &str, args: &[&OsStr]) {
+    let output = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .expect("run a helper");
+    assert!(output.status.success(), "{program} {args:?}: {output:?}");
+}
+
+/// What one run printed and how it exited.
+#[derive(Debug, PartialEq, Eq)]
+struct Run {
+    exit: Option<i32>,
+    stdout: String,
+    stderr: String,
+}
+
+impl From<Output> for Run {
+    fn from(output: Output) -> Self {
+        Self {
+            exit: output.status.code(),
+            stdout: text(&output.stdout),
+            stderr: text(&output.stderr),
+        }
+    }
+}
+
+impl Run {
+    /// The `reason` of a single error line on stderr.
+    fn reason(&self) -> String {
+        let line = self.stderr.trim_end();
+        assert!(!line.contains('\n'), "one error line: {self:?}");
+        let rest = line
+            .strip_prefix("{\"event\":\"error\",\"reason\":\"")
+            .unwrap_or_else(|| panic!("an error line: {self:?}"));
+        rest[..rest.find('"').expect("a reason")].to_owned()
+    }
+}
+
+/// The refs and objects of a store: what two runs must leave alike.
+#[derive(Debug, PartialEq, Eq)]
+struct Stored {
+    refs: String,
+    objects: String,
+}
+
+/// A subject repository and its store under a private directory, removed
+/// when dropped.
+struct Fixture {
+    root: PathBuf,
+    self_mode: bool,
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+impl Fixture {
+    /// A subject repository and a missing dedicated store, or (`self_mode`)
+    /// the subject's own Git directory as the store.
+    fn new(self_mode: bool) -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let base = fs::canonicalize(std::env::temp_dir()).expect("resolve the temporary directory");
+        let root = base.join(format!(
+            "git-locks-maintenance-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("subject")).expect("create the subject");
+        fs::create_dir_all(root.join("shims")).expect("create the shim directory");
+        let fixture = Self { root, self_mode };
+        fixture.plain_git(&["init", "-q", "-b", "main"], &fixture.subject());
+        fixture
+    }
+
+    /// A dedicated store created by `git init --bare` in `format`.
+    fn with_format(format: &str) -> Self {
+        let fixture = Self::new(false);
+        let store = fixture.store();
+        fixture.plain_git(
+            &[
+                "init",
+                "-q",
+                "--bare",
+                &format!("--object-format={format}"),
+                store.to_str().expect("UTF-8"),
+            ],
+            &fixture.root,
+        );
+        fixture
+    }
+
+    fn subject(&self) -> PathBuf {
+        self.root.join("subject")
+    }
+
+    fn store(&self) -> PathBuf {
+        if self.self_mode {
+            self.subject().join(".git")
+        } else {
+            self.root.join("store.git")
+        }
+    }
+
+    fn pristine(&self) -> PathBuf {
+        self.root.join("pristine")
+    }
+
+    fn plain_git(&self, args: &[&str], cwd: &Path) -> String {
+        let output = Command::new(real_git())
+            .env_clear()
+            .envs(base_environment())
+            .args(args)
+            .current_dir(cwd)
+            .stdin(Stdio::null())
+            .output()
+            .expect("run git");
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        text(&output.stdout).trim_end().to_owned()
+    }
+
+    /// Git against the store; it must succeed.
+    fn git(&self, args: &[&str]) -> String {
+        let store = format!("--git-dir={}", self.store().display());
+        let mut full = vec![store.as_str()];
+        full.extend_from_slice(args);
+        self.plain_git(&full, &self.root)
+    }
+
+    /// Git against the store with `input` on stdin; it must succeed.
+    fn git_input(&self, args: &[&str], input: &str) -> String {
+        use std::io::Write as _;
+        let mut child = Command::new(real_git())
+            .env_clear()
+            .envs(base_environment())
+            .arg(format!("--git-dir={}", self.store().display()))
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("run git");
+        child
+            .stdin
+            .take()
+            .expect("stdin")
+            .write_all(input.as_bytes())
+            .expect("write stdin");
+        let output = child.wait_with_output().expect("wait for git");
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        text(&output.stdout).trim_end().to_owned()
+    }
+
+    /// `program ARGS` in the subject at `now`, with `extra` variables.
+    fn command(&self, program: Program, args: &[&str], extra: &[(&str, &OsStr)]) -> Command {
+        let mut command = match program {
+            Program::Preview => Command::new(PREVIEW),
+            Program::Reference => {
+                let mut bash = Command::new("bash");
+                bash.arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../bin/git-locks"));
+                bash
+            }
+        };
+        let selector = if self.self_mode {
+            OsString::from("self")
+        } else {
+            self.store().into_os_string()
+        };
+        command
+            .env_clear()
+            .envs(base_environment())
+            .env("GIT_LOCKS_TEST_HOOKS", "1")
+            .env("GIT_LOCKS_NOW", NOW.to_string())
+            .env("GIT_LOCKS_STORE", selector)
+            .env("TMPDIR", &self.root)
+            .envs(extra.iter().map(|(name, value)| (name, value)))
+            .args(args)
+            .current_dir(self.subject())
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        command
+    }
+
+    fn run(&self, program: Program, args: &[&str], extra: &[(&str, &OsStr)]) -> Run {
+        self.command(program, args, extra)
+            .output()
+            .expect("run a CLI")
+            .into()
+    }
+
+    /// The reference must succeed at `now`.
+    fn ok(&self, args: &[&str], now: u64) {
+        let now = now.to_string();
+        let output = self.run(
+            Program::Reference,
+            args,
+            &[("GIT_LOCKS_NOW", OsStr::new(&now))],
+        );
+        assert_eq!(output.exit, Some(0), "{args:?}: {output:?}");
+    }
+
+    fn stored(&self) -> Stored {
+        let mut objects: Vec<String> = self
+            .git(&[
+                "cat-file",
+                "--batch-all-objects",
+                "--batch-check=%(objectname)",
+            ])
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        objects.sort();
+        Stored {
+            refs: self.git(&["for-each-ref", "--format=%(refname) %(objectname)"]),
+            objects: objects.join("\n"),
+        }
+    }
+
+    /// The root's entries: object ID by entry name.
+    fn entries(&self) -> BTreeMap<String, String> {
+        self.git(&["ls-tree", "-r", "refs/locks/state"])
+            .lines()
+            .map(|line| {
+                let (meta, name) = line.split_once('\t').expect("an ls-tree row");
+                let oid = meta.rsplit(' ').next().expect("an object ID");
+                (name.to_owned(), oid.to_owned())
+            })
+            .collect()
+    }
+
+    /// Copy the store aside, so both implementations start from it.
+    fn save(&self) {
+        let _ = fs::remove_dir_all(self.pristine());
+        must(
+            "cp",
+            &[
+                OsStr::new("-Rp"),
+                self.store().as_os_str(),
+                self.pristine().as_os_str(),
+            ],
+        );
+    }
+
+    /// Put the saved copy back at the store's path.
+    fn restore(&self) {
+        let _ = fs::remove_dir_all(self.store());
+        if self.pristine().exists() {
+            must(
+                "cp",
+                &[
+                    OsStr::new("-Rp"),
+                    self.pristine().as_os_str(),
+                    self.store().as_os_str(),
+                ],
+            );
+        }
+    }
+
+    /// Run `args` with the reference, then with the preview on a restored
+    /// copy of the same store; each run with what it left.
+    fn both(&self, args: &[&str], extra: &[(&str, &OsStr)]) -> [(Run, Option<Stored>); 2] {
+        if self.store().exists() {
+            self.save();
+        } else {
+            let _ = fs::remove_dir_all(self.pristine());
+        }
+        BOTH.map(|program| {
+            self.restore();
+            let run = self.run(program, args, extra);
+            let stored = self.store().exists().then(|| self.stored());
+            (run, stored)
+        })
+    }
+
+    /// Turn the root into the legacy per-entry layout: one ref per entry,
+    /// and no root.
+    fn to_legacy(&self) {
+        for (name, oid) in self.entries() {
+            self.git(&["update-ref", &format!("refs/locks/{name}"), &oid]);
+        }
+        self.git(&["update-ref", "-d", "refs/locks/state"]);
+    }
+
+    /// A shim on `PATH` ahead of the real one, as `extra` variables.
+    fn shim(&self, name: &str, script: &str) -> OsString {
+        let file = self.root.join("shims").join(name);
+        fs::write(&file, script).expect("write a shim");
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).expect("chmod a shim");
+        let mut path = self.root.join("shims").into_os_string();
+        path.push(":");
+        path.push(std::env::var_os("PATH").expect("PATH"));
+        path
+    }
+
+    fn fifo(&self, name: &str) -> PathBuf {
+        let path = self.root.join(name);
+        must("mkfifo", &[path.as_os_str()]);
+        path
+    }
+}
+
+/// The same lines, exit status and stored result from both runs.
+fn same(runs: &[(Run, Option<Stored>); 2], what: &str) {
+    assert_eq!(runs[0], runs[1], "{what}");
+}
+
+/// The same `store-read` refusal from both runs, with nothing printed on
+/// stdout and the store left as it was.
+fn same_unreadable(runs: &[(Run, Option<Stored>); 2], before: Option<&Stored>, what: &str) {
+    for (run, stored) in runs {
+        assert_eq!(
+            (run.exit, run.stdout.as_str(), run.reason().as_str()),
+            (Some(2), "", "store-read"),
+            "{what}: {run:?}"
+        );
+        assert_eq!(stored.as_ref(), before, "{what}: the store changed");
+    }
+}
+
+/// The reference's `doctor` reports a healthy store.
+fn healthy(fixture: &Fixture) {
+    let doctor = fixture.run(Program::Reference, &["doctor"], &[]);
+    assert_eq!(doctor.exit, Some(0), "{doctor:?}");
+    assert!(doctor.stdout.contains("\"healthy\":true"), "{doctor:?}");
+}
+
+// ------------------------------------------------------------------ migrate
+
+/// A store with every kind of entry: a live reservation with a note, a
+/// parent and child, a prefix, an expired reservation, released records
+/// whose directory tokens remain, and a semaphore with a slot.
+fn populated(fixture: &Fixture) {
+    fixture.ok(
+        &[
+            "claim",
+            "--job",
+            "live",
+            "--holder",
+            "alice",
+            "--ttl",
+            "500",
+            "--note",
+            "tab\there \"quoted\"",
+            "src/a.md",
+        ],
+        NOW,
+    );
+    fixture.ok(
+        &[
+            "claim", "--job", "kid", "--holder", "alice", "--parent", "live", "src/b.md",
+        ],
+        NOW,
+    );
+    fixture.ok(&["claim", "--job", "pre", "--holder", "bob", "dist/"], NOW);
+    fixture.ok(
+        &[
+            "claim",
+            "--job",
+            "old",
+            "--holder",
+            "carol",
+            "--ttl",
+            "10",
+            "tmp/old.md",
+        ],
+        NOW - 100,
+    );
+    fixture.ok(
+        &["claim", "--job", "gone", "--holder", "dan", "deep/x/y.md"],
+        NOW,
+    );
+    fixture.ok(&["release", "--job", "gone"], NOW);
+    fixture.ok(&["sem", "create", "pool", "--capacity", "2"], NOW);
+    fixture.ok(
+        &["sem", "acquire", "pool", "--job", "s1", "--holder", "erin"],
+        NOW,
+    );
+}
+
+/// A migrated root: no legacy ref remains, the reference's `doctor` is
+/// healthy, and the root holds every legacy entry.
+fn migrated(fixture: &Fixture, legacy: &BTreeMap<String, String>) {
+    let refs = fixture.git(&["for-each-ref", "--format=%(refname)", "refs/locks/"]);
+    assert_eq!(refs, "refs/locks/state", "a legacy ref remains");
+    assert_eq!(&fixture.entries(), legacy);
+    healthy(fixture);
+}
+
+#[test]
+fn migrate_imports_each_legacy_fixture_as_the_reference_does() {
+    for name in ["populated", "expired only", "semaphore only"] {
+        let fixture = Fixture::new(false);
+        match name {
+            "populated" => populated(&fixture),
+            "expired only" => {
+                for job in ["e1", "e2"] {
+                    fixture.ok(
+                        &[
+                            "claim", "--job", job, "--holder", "h", "--ttl", "5", "x/y.md",
+                        ],
+                        NOW - 1000,
+                    );
+                    fixture.ok(&["release", "--job", job], NOW - 1000);
+                }
+                fixture.ok(
+                    &[
+                        "claim", "--job", "e3", "--holder", "h", "--ttl", "5", "z.md",
+                    ],
+                    NOW - 1000,
+                );
+            }
+            _ => {
+                fixture.ok(&["sem", "create", "only", "--capacity", "1"], NOW);
+                fixture.ok(
+                    &["sem", "acquire", "only", "--job", "j", "--holder", "h"],
+                    NOW,
+                );
+            }
+        }
+        let legacy = fixture.entries();
+        fixture.to_legacy();
+        let runs = fixture.both(&["migrate", "--offline"], &[]);
+        same(&runs, name);
+        let run = &runs[1].0;
+        assert_eq!(run.exit, Some(0), "{name}: {run:?}");
+        assert!(
+            run.stdout.starts_with(
+                "{\"event\":\"migrated\",\"format\":\"git-locks-state/1\",\"root\":\""
+            ),
+            "{name}: {run:?}"
+        );
+        assert!(
+            run.stdout
+                .ends_with(&format!(",\"entries\":{}}}\n", legacy.len())),
+            "{name}: {run:?}"
+        );
+        migrated(&fixture, &legacy);
+    }
+}
+
+#[test]
+fn migrate_of_an_empty_or_missing_store_publishes_an_empty_root() {
+    // The store is created first, as `resolve_store` creates it, and an
+    // empty legacy layout becomes an empty root.
+    let fixture = Fixture::new(false);
+    let runs = fixture.both(&["migrate", "--offline"], &[]);
+    same(&runs, "missing store");
+    assert_eq!(runs[1].0.exit, Some(0), "{:?}", runs[1].0);
+    assert!(runs[1].0.stdout.ends_with(",\"entries\":0}\n"));
+    migrated(&fixture, &BTreeMap::new());
+    let again = fixture.both(&["migrate", "--offline"], &[]);
+    same(&again, "already migrated empty store");
+}
+
+#[test]
+fn migrate_of_a_migrated_store_reports_its_root_and_changes_nothing() {
+    let fixture = Fixture::new(false);
+    populated(&fixture);
+    let root = fixture.git(&["rev-parse", "refs/locks/state"]);
+    let before = fixture.stored();
+    let runs = fixture.both(&["migrate", "--offline"], &[]);
+    same(&runs, "migrated store");
+    assert!(runs[1].0.stdout.contains(&format!("\"root\":\"{root}\"")));
+    assert_eq!(runs[1].1.as_ref(), Some(&before));
+}
+
+#[test]
+fn migrate_without_the_offline_assertion_is_usage_and_writes_nothing() {
+    let fixture = Fixture::new(false);
+    populated(&fixture);
+    fixture.to_legacy();
+    let before = fixture.stored();
+    let runs = fixture.both(&["migrate"], &[]);
+    same(&runs, "migrate without --offline");
+    assert_eq!(runs[1].0.exit, Some(2));
+    assert_eq!(runs[1].0.reason(), "usage");
+    assert!(runs[1].0.stderr.contains("--offline"));
+    assert_eq!(runs[1].1.as_ref(), Some(&before));
+}
+
+#[test]
+fn migrate_refuses_an_unhealthy_legacy_store_with_the_reference_line() {
+    // A legacy record without an acquisition (0.3.0) and a job ref naming
+    // another job's record: doctor findings, so nothing is migrated.
+    for damage in ["no acquisition", "wrong job"] {
+        let fixture = Fixture::new(false);
+        fixture.ok(&["claim", "--job", "a", "--holder", "h", "a.md"], NOW);
+        fixture.ok(&["claim", "--job", "b", "--holder", "h", "b.md"], NOW);
+        fixture.to_legacy();
+        let a = fixture.git(&["rev-parse", "refs/locks/jobs/a"]);
+        if damage == "no acquisition" {
+            let record = fixture.git(&["cat-file", "blob", &a]);
+            let old: String = record
+                .lines()
+                .filter(|line| !line.starts_with("acquisition: "))
+                .map(|line| format!("{line}\n"))
+                .collect();
+            let oid = fixture.git_input(&["hash-object", "-w", "--stdin"], &old);
+            fixture.git(&["update-ref", "refs/locks/jobs/a", &oid]);
+        } else {
+            fixture.git(&["update-ref", "refs/locks/jobs/b", &a]);
+        }
+        let before = fixture.stored();
+        let runs = fixture.both(&["migrate", "--offline"], &[]);
+        same(&runs, damage);
+        let run = &runs[1].0;
+        assert_eq!((run.exit, run.reason().as_str()), (Some(2), "store-read"));
+        assert!(
+            run.stderr
+                .contains("legacy state is unhealthy; repair with the old client before migration"),
+            "{damage}: {run:?}"
+        );
+        assert_eq!(runs[1].1.as_ref(), Some(&before), "{damage}");
+    }
+}
+
+#[test]
+fn migrate_refuses_a_root_beside_legacy_refs() {
+    let fixture = Fixture::new(false);
+    populated(&fixture);
+    let a = fixture.entries()["jobs/live"].clone();
+    fixture.git(&["update-ref", "refs/locks/jobs/live", &a]);
+    let before = fixture.stored();
+    let runs = fixture.both(&["migrate", "--offline"], &[]);
+    same_unreadable(&runs, Some(&before), "root beside legacy refs");
+}
+
+// ----------------------------------------------------------- store --objects
+
+#[test]
+fn store_objects_counts_as_the_reference_does() {
+    for self_mode in [false, true] {
+        let fixture = Fixture::new(self_mode);
+        populated(&fixture);
+        fixture.git_input(&["hash-object", "-w", "--stdin"], "garbage\n");
+        let runs = fixture.both(&["store", "--objects"], &[]);
+        same(&runs, "store --objects");
+        let run = &runs[1].0;
+        assert_eq!(run.exit, Some(0), "{run:?}");
+        assert!(run.stdout.contains(",\"objects\":{\"loose\":"), "{run:?}");
+        assert!(!run.stdout.contains("\"unreachable\":0,"), "{run:?}");
+    }
+}
+
+#[test]
+fn store_objects_on_a_store_missing_a_reachable_object_is_store_read() {
+    let fixture = Fixture::new(false);
+    fixture.ok(&["claim", "--job", "a", "--holder", "h", "a.md"], NOW);
+    let record = fixture.entries()["jobs/a"].clone();
+    fs::remove_file(
+        fixture
+            .store()
+            .join("objects")
+            .join(&record[..2])
+            .join(&record[2..]),
+    )
+    .expect("remove a reachable object");
+    let runs = fixture.both(&["store", "--objects"], &[]);
+    same(&runs, "store --objects, missing object");
+    let run = &runs[1].0;
+    assert_eq!((run.exit, run.reason().as_str()), (Some(2), "store-read"));
+    assert!(run.stderr.contains("git rev-list"), "{run:?}");
+}
+
+// ----------------------------------------------------------------------- gc
+
+/// A maintained line with the packed size after `git gc` masked.
+fn masked(line: &str) -> String {
+    let Some(after) = line.find("\"after\":") else {
+        return line.to_owned();
+    };
+    let kib = after + line[after..].find("\"kib\":").expect("kib") + "\"kib\":".len();
+    let end = kib
+        + line[kib..]
+            .find(|character: char| !character.is_ascii_digit())
+            .expect("the end of kib");
+    format!("{}N{}", &line[..kib], &line[end..])
+}
+
+/// Both implementations' `gc --offline`: the same masked lines, exit status,
+/// refs and objects.
+fn same_gc(fixture: &Fixture, extra: &[(&str, &OsStr)], what: &str) -> [(Run, Option<Stored>); 2] {
+    let mut runs = fixture.both(&["gc", "--offline"], extra);
+    for (run, _) in &mut runs {
+        run.stdout = masked(&run.stdout);
+    }
+    same(&runs, what);
+    runs
+}
+
+/// Claims, releases, sweeps and a semaphore cycle: records only directory
+/// tokens keep, and unreachable objects.
+fn churned(fixture: &Fixture) {
+    fixture.ok(&["sem", "create", "pool", "--capacity", "2"], NOW);
+    for round in 0..2 {
+        fixture.ok(
+            &["claim", "--job", "a", "--holder", "alice", "src/a/x.md"],
+            NOW,
+        );
+        fixture.ok(&["claim", "--job", "b", "--holder", "bob", "docs/"], NOW);
+        fixture.ok(
+            &["sem", "acquire", "pool", "--job", "s1", "--holder", "alice"],
+            NOW,
+        );
+        fixture.ok(&["extend", "--job", "a", "--ttl", "200"], NOW);
+        fixture.ok(&["release", "--job", "a", "--job", "b"], NOW);
+        fixture.ok(&["sem", "release", "pool", "--job", "s1"], NOW);
+        fixture.ok(
+            &[
+                "claim",
+                "--job",
+                &format!("e{round}"),
+                "--holder",
+                "erin",
+                "--ttl",
+                "10",
+                "tmp/e.md",
+            ],
+            NOW,
+        );
+        fixture.ok(&["sweep"], NOW + 20);
+    }
+    fixture.ok(
+        &["claim", "--job", "keep", "--holder", "kim", "lib/k.md"],
+        NOW,
+    );
+}
+
+#[test]
+fn gc_maintains_a_churned_store_as_the_reference_does() {
+    for format in ["sha1", "sha256"] {
+        let fixture = Fixture::with_format(format);
+        churned(&fixture);
+        let kept: BTreeMap<String, String> = fixture
+            .entries()
+            .into_iter()
+            .filter(|(name, _)| !name.starts_with("dirs/"))
+            .collect();
+        let runs = same_gc(&fixture, &[], format);
+        let run = &runs[1].0;
+        assert_eq!(run.exit, Some(0), "{format}: {run:?}");
+        assert!(
+            run.stdout.starts_with("{\"event\":\"maintained\""),
+            "{run:?}"
+        );
+        assert!(!run.stdout.contains("\"retired\":0,"), "{format}: {run:?}");
+        assert!(
+            run.stdout.contains(",\"after\":{\"loose\":0,"),
+            "{format}: {run:?}"
+        );
+        let after: BTreeMap<String, String> = fixture
+            .entries()
+            .into_iter()
+            .filter(|(name, _)| !name.starts_with("dirs/"))
+            .collect();
+        assert_eq!(after, kept, "{format}: an authority entry changed");
+        healthy(&fixture);
+        // Maintained again: nothing to retire, and the same root.
+        let again = same_gc(&fixture, &[], "second run");
+        assert!(again[1].0.stdout.contains("\"retired\":0,"), "{again:?}");
+    }
+}
+
+#[test]
+fn gc_of_an_empty_store_prunes_its_garbage() {
+    let fixture = Fixture::new(false);
+    fixture.ok(&["list"], NOW);
+    fixture.git_input(&["hash-object", "-w", "--stdin"], "garbage\n");
+    let runs = same_gc(&fixture, &[], "empty store");
+    assert!(
+        runs[1].0.stdout.contains("\"root\":null,\"retired\":0,"),
+        "{runs:?}"
+    );
+}
+
+#[test]
+fn gc_refuses_before_any_write_as_the_reference_does() {
+    // Each case: what it builds, then the reason both must refuse with.
+    let cases: [(&str, &str); 6] = [
+        ("no offline", "usage"),
+        ("self mode", "usage"),
+        ("foreign ref", "usage"),
+        ("lock file", "store-write"),
+        ("too little space", "store-write"),
+        ("unsupported entry", "store-read"),
+    ];
+    for (case, reason) in cases {
+        let fixture = Fixture::new(case == "self mode");
+        churned(&fixture);
+        let mut extra: Vec<(&str, OsString)> = Vec::new();
+        let mut args = vec!["gc", "--offline"];
+        match case {
+            "no offline" => args = vec!["gc", "--offline", "--now"],
+            "foreign ref" => {
+                let tree = fixture.git(&["write-tree"]);
+                let commit = fixture.git(&[
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@t",
+                    "commit-tree",
+                    &tree,
+                    "-m",
+                    "project",
+                ]);
+                fixture.git(&["update-ref", "refs/heads/main", &commit]);
+            }
+            "lock file" => fs::write(
+                fixture.store().join("refs/locks/state.lock"),
+                "left by a killed writer\n",
+            )
+            .expect("write a lock file"),
+            "too little space" => extra.push((
+                "PATH",
+                fixture.shim(
+                    "df",
+                    "#!/bin/sh\necho 'Filesystem 1024-blocks Used Available Capacity Mounted'\necho 'full 100 100 0 100% /'\n",
+                ),
+            )),
+            "unsupported entry" => {
+                // A layout a later version could write: an entry this client
+                // does not know.
+                let blob = fixture.git_input(&["hash-object", "-w", "--stdin"], "x\n");
+                let index = fixture.root.join("edit.index");
+                let cacheinfo = format!("100644,{blob},format");
+                let indexed = |args: &[&str]| {
+                    let output = Command::new(real_git())
+                        .env_clear()
+                        .envs(base_environment())
+                        .env("GIT_INDEX_FILE", &index)
+                        .arg(format!("--git-dir={}", fixture.store().display()))
+                        .args(args)
+                        .output()
+                        .expect("run git");
+                    assert!(output.status.success(), "{args:?}: {output:?}");
+                    text(&output.stdout).trim_end().to_owned()
+                };
+                indexed(&["read-tree", "refs/locks/state"]);
+                indexed(&["update-index", "--add", "--cacheinfo", &cacheinfo]);
+                let tree = indexed(&["write-tree"]);
+                fixture.git(&["update-ref", "refs/locks/state", &tree]);
+            }
+            _ => {}
+        }
+        let before = fixture.stored();
+        let extra: Vec<(&str, &OsStr)> = extra
+            .iter()
+            .map(|(name, value)| (*name, value.as_os_str()))
+            .collect();
+        let runs = fixture.both(&args, &extra);
+        if reason == "store-read" {
+            same_unreadable(&runs, Some(&before), case);
+            continue;
+        }
+        same(&runs, case);
+        let run = &runs[1].0;
+        assert_eq!(
+            (run.exit, run.stdout.as_str(), run.reason().as_str()),
+            (Some(2), "", reason),
+            "{case}: {run:?}"
+        );
+        assert_eq!(
+            runs[1].1.as_ref(),
+            Some(&before),
+            "{case}: the store changed"
+        );
+    }
+}
+
+#[test]
+fn gc_of_a_missing_store_creates_nothing() {
+    let fixture = Fixture::new(false);
+    let runs = fixture.both(&["gc", "--offline"], &[]);
+    same(&runs, "missing store");
+    let run = &runs[1].0;
+    assert_eq!(run.exit, Some(1), "{run:?}");
+    assert_eq!(
+        run.stderr,
+        format!(
+            "{{\"event\":\"store-missing\",\"store\":\"{}\"}}\n",
+            fixture.store().display()
+        )
+    );
+    assert!(runs[1].1.is_none(), "gc created a store");
+}
+
+#[test]
+fn a_failing_git_gc_is_store_write_and_keeps_a_healthy_store() {
+    let fixture = Fixture::new(false);
+    churned(&fixture);
+    let path = fixture.shim(
+        "git",
+        &format!(
+            "#!/bin/sh\ncase \" $* \" in *\" gc \"*) echo 'fatal: gc failed' >&2; exit 128;; esac\nexec '{}' \"$@\"\n",
+            real_git().display()
+        ),
+    );
+    let runs = same_gc(&fixture, &[("PATH", &path)], "failing git gc");
+    let run = &runs[1].0;
+    assert_eq!(run.reason(), "store-write");
+    assert!(run.stderr.contains("gc failed"), "{run:?}");
+    healthy(&fixture);
+}
+
+/// What a background run sent first: its readiness line, or its exit.
+enum Event {
+    Ready,
+    Exit(Output),
+}
+
+/// Start `program` with a FIFO `ready`; return once it is ready, or panic
+/// with its output if it exits first. The returned receiver gets the exit.
+fn until_ready(
+    fixture: &Fixture,
+    program: Program,
+    args: &[&str],
+    extra: &[(&str, &OsStr)],
+    ready: &Path,
+) -> (u32, mpsc::Receiver<Event>) {
+    let mut command = fixture.command(program, args, extra);
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    let child = command.spawn().expect("start a CLI");
+    let pid = child.id();
+    let (sender, events) = mpsc::channel();
+    let ready = ready.to_path_buf();
+    let reader = sender.clone();
+    std::thread::spawn(move || {
+        let mut line = String::new();
+        if fs::File::open(&ready)
+            .and_then(|mut pipe| pipe.read_to_string(&mut line))
+            .is_ok()
+        {
+            let _ = reader.send(Event::Ready);
+        }
+    });
+    std::thread::spawn(move || {
+        let _ = sender.send(Event::Exit(child.wait_with_output().expect("wait")));
+    });
+    match events.recv().expect("an event") {
+        Event::Ready => (pid, events),
+        Event::Exit(output) => panic!("exited before it was ready: {output:?}"),
+    }
+}
+
+fn exited(events: &mpsc::Receiver<Event>) -> Run {
+    loop {
+        if let Event::Exit(output) = events.recv().expect("an exit") {
+            return output.into();
+        }
+    }
+}
+
+fn signal(name: &str, pid: u32) {
+    must(
+        "kill",
+        &[
+            OsStr::new(&format!("-{name}")),
+            OsStr::new(&pid.to_string()),
+        ],
+    );
+}
+
+#[test]
+fn sigterm_during_git_gc_is_store_write_and_keeps_a_healthy_store() {
+    let mut runs = Vec::new();
+    for program in BOTH {
+        let fixture = Fixture::new(false);
+        churned(&fixture);
+        let listed = fixture.run(Program::Reference, &["list"], &[]);
+        let ready = fixture.fifo("gc.ready");
+        let release = fixture.fifo("gc.release");
+        let path = fixture.shim(
+            "git",
+            &format!(
+                "#!/bin/sh\ncase \" $* \" in *\" gc \"*) echo gc > '{}'; read x < '{}'; exit 1;; esac\nexec '{}' \"$@\"\n",
+                ready.display(),
+                release.display(),
+                real_git().display()
+            ),
+        );
+        let (pid, events) = until_ready(
+            &fixture,
+            program,
+            &["gc", "--offline"],
+            &[("PATH", &path)],
+            &ready,
+        );
+        signal("TERM", pid);
+        let run = exited(&events);
+        assert_eq!(run.reason(), "store-write", "{program:?}: {run:?}");
+        assert!(run.stderr.contains("cancelled"), "{program:?}: {run:?}");
+        healthy(&fixture);
+        assert_eq!(fixture.run(Program::Reference, &["list"], &[]), listed);
+        runs.push(run);
+    }
+    assert_eq!(runs[0], runs[1]);
+}
+
+#[test]
+fn a_root_moved_before_publication_stops_gc_before_any_pruning() {
+    let mut runs = Vec::new();
+    for program in BOTH {
+        let fixture = Fixture::new(false);
+        churned(&fixture);
+        let gate = fixture.root.join("gate");
+        let ready = fixture.fifo("gate.ready");
+        let (_, events) = until_ready(
+            &fixture,
+            program,
+            &["gc", "--offline"],
+            &[("GIT_LOCKS_PAUSE_BEFORE_COMMIT", gate.as_os_str())],
+            &ready,
+        );
+        fixture.ok(
+            &["claim", "--job", "late", "--holder", "lee", "late.md"],
+            NOW,
+        );
+        let moved = fixture.git(&["rev-parse", "refs/locks/state"]);
+        let objects = fixture.stored().objects;
+        fs::write(&gate, "").expect("open the gate");
+        let run = exited(&events);
+        assert_eq!(run.reason(), "store-write", "{program:?}: {run:?}");
+        assert!(run.stderr.contains("root moved"), "{program:?}: {run:?}");
+        assert_eq!(fixture.git(&["rev-parse", "refs/locks/state"]), moved);
+        assert_eq!(fixture.stored().objects, objects, "{program:?}: pruned");
+        runs.push(run);
+    }
+    assert_eq!(runs[0].exit, runs[1].exit);
+    assert_eq!(runs[0].reason(), runs[1].reason());
+}
+
+/// Interrupted maintenance: the preview's `gc` killed or terminated at each
+/// point where it pauses (after its read, before its publication, and
+/// inside `git gc`) leaves a store that both implementations' `doctor`
+/// reads alike and finds healthy.
+#[test]
+fn interrupted_gc_leaves_a_store_both_doctors_find_healthy() {
+    for point in ["after read", "before commit", "inside git gc"] {
+        for name in ["KILL", "TERM"] {
+            let fixture = Fixture::new(false);
+            churned(&fixture);
+            let gate = fixture.root.join("gate");
+            let release = fixture.root.join("gc.release");
+            let (variable, ready, value) = match point {
+                "after read" => (
+                    "GIT_LOCKS_PAUSE_AFTER_READ",
+                    fixture.fifo("gate.ready"),
+                    gate.clone().into_os_string(),
+                ),
+                "before commit" => (
+                    "GIT_LOCKS_PAUSE_BEFORE_COMMIT",
+                    fixture.fifo("gate.ready"),
+                    gate.clone().into_os_string(),
+                ),
+                _ => {
+                    let ready = fixture.fifo("gc.ready");
+                    must("mkfifo", &[release.as_os_str()]);
+                    let path = fixture.shim(
+                        "git",
+                        &format!(
+                            "#!/bin/sh\ncase \" $* \" in *\" gc \"*) echo gc > '{}'; read x < '{}'; exit 1;; esac\nexec '{}' \"$@\"\n",
+                            ready.display(),
+                            release.display(),
+                            real_git().display()
+                        ),
+                    );
+                    ("PATH", ready, path)
+                }
+            };
+            let (pid, events) = until_ready(
+                &fixture,
+                Program::Preview,
+                &["gc", "--offline"],
+                &[(variable, &value)],
+                &ready,
+            );
+            signal(name, pid);
+            let run = exited(&events);
+            assert_ne!(run.exit, Some(0), "{point} {name}: {run:?}");
+            if point == "inside git gc" && name == "KILL" {
+                // The shim outlived the preview; release it, and it exits
+                // without touching the store.
+                fs::write(&release, "go\n").expect("release the shim");
+            }
+            let doctors = BOTH.map(|program| fixture.run(program, &["doctor"], &[]));
+            assert_eq!(doctors[0], doctors[1], "{point} {name}");
+            healthy(&fixture);
+        }
+    }
+}
