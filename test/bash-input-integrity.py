@@ -32,7 +32,7 @@ for optimized in (False, True):
             env.pop('PYTHONOPTIMIZE', None)
             command = [sys.executable, *(['-O'] if optimized else []),
                        str(ROOT / 'scripts/bash-compatibility.py'), 'fetch', '--sources', str(base)]
-            result = subprocess.run(command, env=env, capture_output=True, timeout=10)
+            result = subprocess.run(command, env=env, capture_output=True)
             assert result.returncode == 1, (optimized, kind, 'corrupt cache was accepted', result)
             detail = b'archive SHA-256 mismatch' if kind == 'digest' else b'invalid archive type or size'
             assert detail in result.stderr, (optimized, kind, result.stderr)

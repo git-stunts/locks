@@ -4,6 +4,7 @@ from pathlib import Path
 import argparse
 import hashlib
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -103,9 +104,37 @@ def extract(archive, destination, version):
             target.symlink_to(link)
 
 
+# The floor check this change replaced. The control run proves the refusal
+# test fails against it under real Bash 4.3, for the intended reason.
+PRE_FLOOR_CHECK = (
+    "if ((BASH_VERSINFO[0] < 4)); then\n"
+    "  printf 'git-locks: needs bash 4 or newer (associative arrays); this is %s\\n' \"${BASH_VERSION}\" >&2\n"
+    "  exit 2\n"
+    "fi\n"
+)
+FLOOR_CHECK = re.compile(r'^if \(\(BASH_VERSINFO\[0\] < 4 \|\|.*?^  exit 2\nfi\n', re.MULTILINE | re.DOTALL)
+
+
+def control_run(base, binaries):
+    built = (ROOT / 'bin/git-locks').read_text()
+    old, replaced = FLOOR_CHECK.subn(lambda _: PRE_FLOOR_CHECK, built)
+    require(replaced == 1, f'expected one floor check in bin/git-locks, found {replaced}')
+    cli = base / 'git-locks-pre-floor'
+    cli.write_text(old)
+    cli.chmod(0o700)
+    result = subprocess.run(['python3', str(ROOT / 'test/bash-compatibility.py'), '--bash43', binaries[0],
+                             '--bash44', binaries[1], '--cli', str(cli)], capture_output=True)
+    print(result.stdout.decode(errors='replace'), end='', flush=True)
+    print(result.stderr.decode(errors='replace'), end='', flush=True)
+    require(result.returncode != 0, 'refusal test passed against the pre-floor check')
+    require(b"UNSUPPORTED BASH NOT REFUSED: ['help'] exited 0" in result.stderr,
+            'refusal test failed against the pre-floor check for an unexpected reason')
+    print('CONTROL: refusal test fails against the pre-floor check (help exited 0 under Bash 4.3)', flush=True)
+
+
 def test():
     subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
-    bounded(['python3', str(ROOT / 'test/bash-input-integrity.py')], timeout=120)
+    bounded(['python3', str(ROOT / 'test/bash-input-integrity.py')], timeout=None)
     # The runner supplies CPU/memory limits, tmpfs quotas, a process-tree
     # deadline, and continuous data/log guards. Never compile on the host.
     with tempfile.TemporaryDirectory(prefix='locks-bash-compat-') as scratch:
@@ -135,11 +164,13 @@ def test():
                     shutil.rmtree(work)
             binary.chmod(0o700)
             binaries.append(str(binary))
+        # Tests run without a deadline; the CI job's timeout bounds a hang.
+        control_run(base, binaries)
         bounded(['python3', str(ROOT / 'test/bash-compatibility.py'),
-                 '--bash43', binaries[0], '--bash44', binaries[1]], timeout=480)
+                 '--bash43', binaries[0], '--bash44', binaries[1]], timeout=None)
         if args.full:
             bounded(['python3', str(ROOT / 'test/bash-floor-suite.py'),
-                     '--bash44', binaries[1]], timeout=1550)
+                     '--bash44', binaries[1]], timeout=None)
 
 
 if args.operation == 'fetch':

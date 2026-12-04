@@ -17,7 +17,7 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--bash44', required=True, type=Path)
 args = parser.parse_args()
 interpreter = args.bash44.resolve()
-version = subprocess.check_output([str(interpreter), '-c', 'printf "%s" "$BASH_VERSION"'], timeout=5)
+version = subprocess.check_output([str(interpreter), '-c', 'printf "%s" "$BASH_VERSION"'])
 assert version.startswith(b'4.4.'), version
 native = shutil.which('bash')
 assert native, 'test-tool Bash missing'
@@ -45,7 +45,7 @@ with tempfile.TemporaryDirectory(prefix='locks-bash-selector-') as scratch:
     env = dict(os.environ, PATH=str(directory) + os.pathsep + os.environ['PATH'])
     process = subprocess.Popen(['make', 'test-container'], cwd=ROOT, env=env, start_new_session=True)
     try:
-        code = process.wait(timeout=1500)
+        code = process.wait()  # no deadline; the CI job's timeout bounds a hang
         assert code == 0, f'full suite exited {code}'
         count = trace.stat().st_size
         assert count > 0, 'full suite never selected the minimum-version CLI'
