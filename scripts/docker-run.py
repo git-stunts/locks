@@ -207,8 +207,10 @@ def main():
         fingerprint = hashlib.sha256(recipe.read_bytes()).hexdigest()
         image = inspect("image", IMAGE)
         if not image or (image["Config"].get("Labels") or {}).get(OWNER) != fingerprint:
-            raise RuntimeError("toolchain image is missing or stale; refusing unguarded Docker bootstrap. "
-                               "Provision a matching image with resource-enforced setup before retrying")
+            # An ordinary, unguarded build until git-stunts/locks#93 switches
+            # missing or stale images to the private bootstrap provider.
+            run("docker", "build", "--label", f"{OWNER}={fingerprint}", "--tag", IMAGE, str(recipe.parent))
+            image = inspect("image", IMAGE)
         worker = inspect("container", WORKER)
         if worker:
             if (worker["Config"].get("Labels") or {}).get(OWNER) != "1":

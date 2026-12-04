@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """Private Docker provisioning for disposable hosted Linux runners.
 
-This provider is not enabled in CI until its fault tests and real setup receipt
-pass. The ordinary runner remains fail-closed when its image is unavailable.
+The provider builds a fresh toolchain image inside a private daemon, a quota
+filesystem and an owned cgroup slice, then writes a receipt. It is not wired
+into CI. Without `--evidence-run` it refuses after its host preflight; the
+refusal stays until a privileged evidence run has produced passing receipts
+(git-stunts/locks#172). Every refusal happens before anything is created.
 """
 from pathlib import Path
 import fcntl
@@ -24,14 +27,172 @@ ROOT = Path(__file__).resolve().parents[1]
 CONTROL = Path('/tmp/git-locks-ci')
 DATA = CONTROL / 'data'
 SLICE = 'gitlocksci.slice'
-CGROUP = Path('/sys/fs/cgroup') / SLICE
+CGROUP_ROOT = Path('/sys/fs/cgroup')
+CGROUP = CGROUP_ROOT / SLICE
+PROC = Path('/proc')
+DEV = Path('/dev')
+UNIT_DIRECTORY = Path('/run/systemd/system')
+HOST_SOCKET = Path('/var/run/docker.sock')
 DAEMON = 'gitlockscidaemon.service'
 COMMAND = 'gitlockscicommand.service'
+IMAGE = 'git-locks-tests:local'
 BUILD_BYTES = 19 * 1024**3  # Leave headroom within the aggregate 20 GiB budget.
 MEMORY_BYTES = 4 * 1024**3
 LOG_BYTES = 128 * 1024**2
 FREE_BYTES = 50 * 1024**3
 DEADLINE_SECONDS = 1800
+TOOLS = ('systemd-run', 'systemctl', 'docker', 'dockerd', 'mkfs.ext4', 'mount', 'umount')
+# Directories on the quota filesystem that the unprivileged command owns.
+# Cargo's dependency cache and target directory live here so a Rust build
+# (git-stunts/locks#134) is charged to the same build budget.
+USER_DIRECTORIES = ('client', 'tmp', 'home', 'cache', 'cargo', 'cargo-target')
+# The budgets the acceptance names; the receipt records them beside the peaks.
+LIMITS = {'build_bytes': 20 * 1024**3, 'runtime_bytes': 4 * 1024**3, 'log_bytes': LOG_BYTES,
+          'cpus': 2, 'memory_bytes': MEMORY_BYTES, 'swap_bytes': 0,
+          'minimum_free_bytes': FREE_BYTES, 'timeout_seconds': DEADLINE_SECONDS}
+DISABLED = ('provider disabled until a privileged evidence run passes (git-stunts/locks#172); '
+            'on an authorized disposable host pass --evidence-run COMMAND')
+
+
+class MissingFeature(RuntimeError):
+    """A host fact the provider requires is absent; nothing was created."""
+
+
+class GuardStop(RuntimeError):
+    """A budget or lifetime guard stopped owned work; `reason` names which."""
+    def __init__(self, reason, detail):
+        super().__init__(detail)
+        self.reason = reason
+
+
+def classify(error):
+    """The failure recorded in the receipt for an exception that ended a run."""
+    if isinstance(error, GuardStop):
+        reason = error.reason
+    elif isinstance(error, KeyboardInterrupt):
+        reason = 'interrupted'
+    elif isinstance(error, subprocess.TimeoutExpired):
+        reason = 'timeout'
+    elif isinstance(error, subprocess.CalledProcessError):
+        reason = 'command-failed'
+    elif isinstance(error, RuntimeError) and str(error).startswith('bootstrap watchdog'):
+        reason = 'monitor-failure'
+    else:
+        reason = 'error'
+    return {'reason': reason, 'detail': str(error) or type(error).__name__}
+
+
+def install_signal_handlers():
+    """Turn INT and TERM into a guarded stop so cleanup still runs."""
+    def stop(number, _frame):
+        raise GuardStop('interrupted', 'received ' + signal.Signals(number).name)
+    return {number: signal.signal(number, stop) for number in (signal.SIGINT, signal.SIGTERM)}
+
+
+def command_environment(mounted=True):
+    """Environment for owned commands; every writable path is budgeted."""
+    if mounted:
+        paths = {'HOME': DATA / 'client', 'DOCKER_CONFIG': DATA / 'client',
+                 'TMPDIR': DATA / 'tmp', 'DOCKER_TMPDIR': DATA / 'tmp',
+                 'XDG_CACHE_HOME': DATA / 'cache', 'CARGO_HOME': DATA / 'cargo',
+                 'CARGO_TARGET_DIR': DATA / 'cargo-target'}
+    else:
+        # Before the quota mount exists only root formatting and mounting run;
+        # their scratch stays in the bounded control directory.
+        paths = dict.fromkeys(('HOME', 'DOCKER_CONFIG', 'TMPDIR', 'DOCKER_TMPDIR', 'XDG_CACHE_HOME',
+                               'CARGO_HOME', 'CARGO_TARGET_DIR'), CONTROL / 'tmp')
+    environment = {key: str(value) for key, value in paths.items()}
+    environment.update(PATH=os.environ.get('PATH', '/usr/sbin:/usr/bin:/sbin:/bin'),
+                       DOCKER_HOST='unix://' + str(CONTROL / 'docker.sock'), CARGO_INCREMENTAL='0')
+    return environment
+
+
+def write_budgets():
+    """Every path the provider, its daemon or its commands write, by budget.
+
+    `build` paths sit on the quota filesystem (or are its backing image);
+    `control` paths count against the 64 MiB control reserve; `logs` paths
+    count against the 128 MiB aggregate log budget.
+    """
+    budgets = {CONTROL / 'storage.ext4': 'build', DATA: 'build'}
+    for name in ('docker', 'run', 'dockerd.pid', *USER_DIRECTORIES):
+        budgets[DATA / name] = 'build'
+    for name in ('tmp', 'docker.sock', 'daemon.json', 'launch.json', 'health.json', 'health.pending'):
+        budgets[CONTROL / name] = 'control'
+    for path in (CONTROL / 'daemon.log', CONTROL / 'command.log', ROOT / '.test-results'):
+        budgets[path] = 'logs'
+    return budgets
+
+
+def host_inventory():
+    """The host daemon's containers, volumes and images; never modified here."""
+    docker = shutil.which('docker')
+    if docker is None or not HOST_SOCKET.exists():
+        return {'daemon': 'absent'}
+    inventory = {}
+    for key, arguments in (('containers', ('ps', '--all', '--quiet', '--no-trunc')),
+                           ('volumes', ('volume', 'ls', '--quiet')),
+                           ('images', ('image', 'ls', '--all', '--quiet', '--no-trunc'))):
+        result = subprocess.run([docker, '--host', 'unix://' + str(HOST_SOCKET), *arguments],
+                                check=True, capture_output=True, text=True, timeout=30)
+        inventory[key] = sorted(set(result.stdout.split()))
+    return inventory
+
+
+def preflight():
+    """Refuse an unqualified host by naming what is missing; create nothing."""
+    if platform.system() != 'Linux':
+        raise MissingFeature('missing kernel feature: native Linux kernel (found ' + platform.system() + ')')
+    if os.geteuid() != 0:
+        raise MissingFeature('missing privilege: root privileges are required')
+    if os.environ.get('GITHUB_ACTIONS') != 'true' or os.environ.get('RUNNER_ENVIRONMENT') != 'github-hosted':
+        raise MissingFeature('host is not a disposable GitHub-hosted runner')
+    try:
+        owner = int(os.environ['SUDO_UID']), int(os.environ['SUDO_GID'])
+    except (KeyError, ValueError):
+        owner = (0, 0)
+    if owner[0] == 0:
+        raise MissingFeature('non-root command owner required: run the provider through sudo')
+    controllers = CGROUP_ROOT / 'cgroup.controllers'
+    if not controllers.is_file():
+        raise MissingFeature('missing kernel feature: cgroup v2 unified hierarchy')
+    available = controllers.read_text().split()
+    for controller in ('cpu', 'memory', 'pids'):
+        if controller not in available:
+            raise MissingFeature('missing kernel feature: cgroup v2 controller: ' + controller)
+    rows = [row[3:] for row in (PROC / 'self/cgroup').read_text().splitlines() if row.startswith('0::')]
+    if len(rows) != 1:
+        raise MissingFeature('missing kernel feature: cgroup v2 unified hierarchy')
+    own = CGROUP_ROOT / rows[0].lstrip('/')
+    if not (own / 'cgroup.kill').exists():
+        raise MissingFeature('missing kernel feature: cgroup.kill (Linux 5.14 or later)')
+    if not (own / 'memory.swap.max').exists():
+        raise MissingFeature('missing kernel feature: cgroup v2 swap control (memory.swap.max)')
+    filesystems = {row.split()[-1] for row in (PROC / 'filesystems').read_text().splitlines() if row.split()}
+    for filesystem in ('ext4', 'overlay'):
+        if filesystem not in filesystems:
+            raise MissingFeature('missing kernel feature: filesystem: ' + filesystem)
+    if not (DEV / 'loop-control').exists():
+        raise MissingFeature('missing kernel feature: loop device support (/dev/loop-control)')
+    for tool in TOOLS:
+        if not shutil.which(tool):
+            raise MissingFeature('missing bootstrap tool: ' + tool)
+    free = min(shutil.disk_usage(ROOT).free, shutil.disk_usage(CONTROL.parent).free)
+    if free < FREE_BYTES:
+        raise MissingFeature('less than 50 GiB backing free space; refusing before work')
+    if CONTROL.exists() or (UNIT_DIRECTORY / SLICE).exists() or CGROUP.exists():
+        raise MissingFeature('prior bootstrap resources exist; inspect their owner before reuse or cleanup')
+    receipt = ROOT / '.test-results/bootstrap.json'
+    if os.path.lexists(receipt):
+        try:
+            status = json.loads(receipt.read_text()).get('status')
+        except (OSError, ValueError, AttributeError):
+            status = 'unreadable'
+        if status != 'passed' and status != 'failed':
+            raise MissingFeature('previous bootstrap cleanup failed (' + str(status) + '); '
+                                 'recover its retained mounted data and archive the receipt first')
+        raise MissingFeature('an earlier bootstrap receipt would be overwritten; archive it first')
+    return {'owner': owner, 'free_bytes': free}
 
 
 class LifetimeGuard:
@@ -137,7 +298,8 @@ def quota_filesystem(data, image):
     if device == os.stat(image).st_dev:
         raise RuntimeError('quota filesystem shares its backing device')
     backing = Path('/sys/dev/block') / f'{os.major(device)}:{os.minor(device)}' / 'loop/backing_file'
-    if backing.read_text().rstrip('\n') != str(image):
+    backing_file = backing.read_text().rstrip('\n')
+    if backing_file != str(image):
         raise RuntimeError('quota loop device does not use the owned backing image')
     fs = os.statvfs(data)
     if fs.f_frsize <= 0 or fs.f_blocks <= 0 or fs.f_blocks * fs.f_frsize > BUILD_BYTES:
@@ -145,7 +307,8 @@ def quota_filesystem(data, image):
     available = fs.f_bavail * fs.f_frsize
     if available < 64 * 1024**2:
         raise RuntimeError('build filesystem reserve exhausted')
-    return {'device': device, 'capacity_bytes': fs.f_blocks * fs.f_frsize, 'free_bytes': available}
+    return {'device': device, 'capacity_bytes': fs.f_blocks * fs.f_frsize, 'free_bytes': available,
+            'backing_file': backing_file}
 
 
 def process_identity(pid, require_root=True):
@@ -269,8 +432,9 @@ def collected_unit(unit):
 
 
 class Provider:
-    def __init__(self, uid, gid):
+    def __init__(self, uid, gid, command=None):
         self.uid, self.gid = uid, gid
+        self.command_line = list(command or [])
         self.started = time.monotonic()
         self.mounted = False
         self.slice_owned = False
@@ -279,23 +443,66 @@ class Provider:
         self.watchdog = None
         self.minimum_free = shutil.disk_usage(ROOT).free
         self.peak_logs = 0
-        self.unit_file = Path('/run/systemd/system') / SLICE
+        self.phase = 'setup'
+        self.failure = None
+        self.inventory_before = None
+        # Facts the privileged acceptance requires; None until observed.
+        self.evidence = {'image_id': None, 'quota_backing_file': None, 'daemon_storage_driver': None,
+                         'daemon_root': None, 'owned_cgroups': {}, 'peak_memory_bytes': None,
+                         'cpu_usage_usec': None, 'peak_build_bytes': None}
+        self.unit_file = UNIT_DIRECTORY / SLICE
         self.receipt = ROOT / '.test-results/bootstrap.json'
         self.docker = [shutil.which('docker'), '--host', 'unix://' + str(CONTROL / 'docker.sock'),
                        '--config', str(DATA / 'client')]
 
+    def record_failure(self, error):
+        if self.failure is None:
+            self.failure = classify(error)
+
+    def observe(self):
+        """Record which owned cgroups hold processes in this phase, and peaks."""
+        if not self.slice_owned or not CGROUP.is_dir():
+            return
+        owned = self.evidence['owned_cgroups'].setdefault(self.phase, {})
+        for procs in sorted(CGROUP.rglob('cgroup.procs')):
+            relative = procs.parent.relative_to(CGROUP)
+            if not relative.parts or relative.parts[0] in (DAEMON, COMMAND):
+                continue  # The daemon and the client are not build or test work.
+            try:
+                count = len(procs.read_text().split())
+            except FileNotFoundError:
+                continue  # The container exited after discovery.
+            if count:
+                owned[str(relative)] = max(owned.get(str(relative), 0), count)
+        for name, key in (('memory.peak', 'peak_memory_bytes'), ('memory.current', 'peak_memory_bytes')):
+            path = CGROUP / name
+            if path.is_file():
+                value = int(path.read_text().split()[0])
+                self.evidence[key] = max(self.evidence[key] or 0, value)
+                break
+        stat_path = CGROUP / 'cpu.stat'
+        if stat_path.is_file():
+            for row in stat_path.read_text().splitlines():
+                fields = row.split()
+                if fields[:1] == ['usage_usec']:
+                    self.evidence['cpu_usage_usec'] = max(self.evidence['cpu_usage_usec'] or 0, int(fields[1]))
+
     def guard(self):
         if self.watchdog is not None:
-            self.watchdog.pulse()
+            try:
+                self.watchdog.pulse()
+            except RuntimeError as error:
+                raise GuardStop('monitor-failure', str(error)) from None
+        self.observe()
         free = min(shutil.disk_usage(ROOT).free, shutil.disk_usage(CONTROL).free)
         self.minimum_free = min(self.minimum_free, free)
         if free < FREE_BYTES:
-            raise RuntimeError('host/Docker backing free space below 50 GiB')
+            raise GuardStop('low-free-space', 'host/Docker backing free space below 50 GiB')
         if time.monotonic() - self.started >= DEADLINE_SECONDS:
-            raise RuntimeError('bootstrap and test deadline exceeded')
+            raise GuardStop('timeout', 'bootstrap and test deadline exceeded')
         image = CONTROL / 'storage.ext4'
         if image.exists() and image.stat().st_size != BUILD_BYTES:
-            raise RuntimeError('bootstrap image size changed')
+            raise GuardStop('quota-breach', 'bootstrap image size changed')
         control_bytes = 0
         if CONTROL.exists():
             for path in CONTROL.iterdir():
@@ -309,18 +516,27 @@ class Provider:
                 except FileNotFoundError:
                     continue  # The entry was removed after directory discovery.
         if control_bytes > 64 * 1024**2:
-            raise RuntimeError('bootstrap control/output reserve exhausted')
+            raise GuardStop('quota-breach', 'bootstrap control/output reserve exhausted')
         if self.slice_owned:
-            cgroup_limits()
+            try:
+                cgroup_limits()
+            except RuntimeError as error:
+                raise GuardStop('limit-changed', str(error)) from None
         if self.mounted:
-            quota_filesystem(DATA, CONTROL / 'storage.ext4')
+            try:
+                quota = quota_filesystem(DATA, CONTROL / 'storage.ext4')
+            except RuntimeError as error:
+                raise GuardStop('quota-breach', str(error)) from None
+            self.evidence['quota_backing_file'] = quota['backing_file']
+            used = quota['capacity_bytes'] - quota['free_bytes']
+            self.evidence['peak_build_bytes'] = max(self.evidence['peak_build_bytes'] or 0, used)
         logs = allocated(ROOT / '.test-results')
         for path in (CONTROL / 'daemon.log', CONTROL / 'command.log'):
             try:
                 if path.exists():
                     size = path.stat().st_size
                     if size > 16 * 1024**2:
-                        raise RuntimeError('bootstrap log exceeded 16 MiB')
+                        raise GuardStop('quota-breach', 'bootstrap log exceeded 16 MiB')
                     logs += 2 * size  # Reserve the receipt copy before exporting it.
             except FileNotFoundError:
                 continue  # The entry was removed after directory discovery.
@@ -332,7 +548,7 @@ class Provider:
         self.peak_logs = max(self.peak_logs, logs)
         # Reserve space for the ordinary worker's 16 MiB live log/evidence tmpfs.
         if logs > LOG_BYTES - 20 * 1024**2:
-            raise RuntimeError('aggregate log reserve exhausted')
+            raise GuardStop('quota-breach', 'aggregate log reserve exhausted')
         if self.mounted and self.watchdog is not None:
             # Publish only after every resource check and watchdog acknowledgement.
             # Readers must still verify quota identity and physical backing space.
@@ -353,11 +569,7 @@ class Provider:
                       '--property=RuntimeMaxSec=1800', '--working-directory', str(ROOT)]
         if user:
             invocation += ['--uid', str(self.uid), '--gid', str(self.gid)]
-        temporary = DATA / 'tmp' if self.mounted else CONTROL / 'tmp'
-        environment = {'PATH': os.environ['PATH'], 'HOME': str(DATA / 'client'),
-                       'TMPDIR': str(temporary), 'DOCKER_TMPDIR': str(temporary),
-                       'DOCKER_HOST': 'unix://' + str(CONTROL / 'docker.sock'),
-                       'DOCKER_CONFIG': str(DATA / 'client')}
+        environment = command_environment(self.mounted)
         invocation += ['--setenv=' + key + '=' + value for key, value in environment.items()]
         invocation += ['--', *command]
         with (CONTROL / 'command.log').open('ab') as output:
@@ -406,7 +618,7 @@ class Provider:
             'runtime_bytes_limit': 4 * 1024**3, 'logs_bytes_limit': LOG_BYTES,
             'timeout_seconds': DEADLINE_SECONDS, 'backing_free_bytes': self.minimum_free,
             'cancellation': 'independent pipe watchdog, then cgroup.kill for all owned descendants',
-            'status': 'prototype disabled; this contract is not execution evidence',
+            'status': 'evidence run; this contract is not execution evidence until the receipt passes',
         }, indent=2) + '\n')
         self.watchdog = LifetimeGuard(self.kill_owned)
         self.guard()
@@ -421,7 +633,7 @@ class Provider:
             # A mount can complete before a later command/monitor failure.
             self.mounted = os.path.ismount(DATA)
         self.guard()
-        for name in ('client', 'tmp', 'home'):
+        for name in USER_DIRECTORIES:
             path = DATA / name
             path.mkdir(mode=0o700)
             os.chown(path, self.uid, self.gid)
@@ -442,6 +654,7 @@ class Provider:
                                     capture_output=True, timeout=5)
             if result.returncode == 0:
                 info = json.loads(result.stdout)
+                self.evidence.update(daemon_storage_driver=info.get('Driver'), daemon_root=info.get('DockerRootDir'))
                 if info['DockerRootDir'] != str(DATA / 'docker') or info['Driver'] != 'overlay2':
                     raise RuntimeError('Docker storage escaped the owned quota boundary')
                 if info['CgroupDriver'] != 'cgroupfs' or info['CgroupVersion'] != '2':
@@ -492,14 +705,26 @@ class Provider:
             except (OSError, RuntimeError) as error:
                 errors.append('process verification: ' + str(error))
                 safe_to_unmount = False
+        inventory_after = None
+        if self.inventory_before is not None:
+            # The provider only uses its private daemon. A change in the host
+            # daemon's containers, volumes or images fails the run.
+            try:
+                inventory_after = host_inventory()
+                if inventory_after != self.inventory_before:
+                    errors.append('host inventory changed during the bootstrap run')
+            except (OSError, subprocess.SubprocessError) as error:
+                errors.append('host inventory: ' + str(error))
         exported = False
         receipt_owned = False
         cleanup_complete = False
         report = {
-            'build_filesystem_bytes': BUILD_BYTES, 'memory_bytes': MEMORY_BYTES,
+            'protocol': 1, 'status': 'cleanup-pending', 'command': self.command_line,
+            'limits': LIMITS, 'build_filesystem_bytes': BUILD_BYTES, 'memory_bytes': MEMORY_BYTES,
             'cpus': 2, 'timeout_seconds': DEADLINE_SECONDS,
             'minimum_backing_free_bytes': self.minimum_free, 'peak_counted_log_bytes': self.peak_logs,
-            'command': sys.argv[1:], 'status': 'cleanup-pending',
+            'evidence': self.evidence, 'failure': self.failure,
+            'host_inventory_before': self.inventory_before, 'host_inventory_after': inventory_after,
             'cleanup_errors': errors, 'processes_stopped': safe_to_unmount,
             'collected_units': collected, 'cleanup_complete': False,
         }
@@ -542,7 +767,12 @@ class Provider:
                 raise
             finally:
                 if receipt_owned:
-                    report.update(status='cleanup-failed' if errors else getattr(self, 'status', 'incomplete'),
+                    final = getattr(self, 'status', 'incomplete')
+                    if errors:
+                        final = 'cleanup-failed'
+                    elif self.failure is not None:
+                        final = 'failed'
+                    report.update(status=final, failure=self.failure,
                                   cleanup_complete=cleanup_complete, mounted_data_retained=self.mounted)
                     # Keep the pending receipt intact if final serialization or
                     # publication fails. Never overwrite a prior run's receipt.
@@ -564,46 +794,57 @@ class Provider:
 
 
 
-def main():
-    # Deliberately fail closed while the provider is being completed. In
-    # particular, the ordinary worker's backing-space check must distinguish a
-    # verified quota filesystem, and monitor death must terminate daemon work.
-    raise RuntimeError('provisioning prototype disabled: monitor-death cleanup and quota integration are unverified')
-
-
-def provision():
-    if platform.system() != 'Linux' or os.geteuid() != 0:
-        raise RuntimeError('private provisioning requires root on a disposable hosted Linux runner')
-    if os.environ.get('GITHUB_ACTIONS') != 'true' or os.environ.get('RUNNER_ENVIRONMENT') != 'github-hosted':
-        raise RuntimeError('this provider is restricted to disposable GitHub-hosted runners')
-    uid, gid = int(os.environ['SUDO_UID']), int(os.environ['SUDO_GID'])
-    if uid == 0 or not (Path('/sys/fs/cgroup') / 'cgroup.controllers').is_file():
-        raise RuntimeError('non-root command owner and cgroup v2 required')
-    for tool in ('systemd-run', 'systemctl', 'docker', 'dockerd', 'mkfs.ext4', 'mount', 'umount'):
-        if not shutil.which(tool):
-            raise RuntimeError('missing bootstrap tool: ' + tool)
-    if shutil.disk_usage(ROOT).free < FREE_BYTES or shutil.disk_usage('/tmp').free < FREE_BYTES:
-        raise RuntimeError('less than 50 GiB backing free space')
+def provision(facts, command):
+    """Build a fresh image and run `command` inside the owned boundary."""
+    uid, gid = facts['owner']
     descriptor = os.open('/run/lock/git-locks-ci.lock', os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     with os.fdopen(descriptor, 'w') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        provider = Provider(uid, gid)
+        provider = Provider(uid, gid, command)
+        provider.inventory_before = host_inventory()
+        install_signal_handlers()
         try:
-            provider.setup()
-            recipe = ROOT / 'scripts/docker/Dockerfile'
-            fingerprint = hashlib.sha256(recipe.read_bytes()).hexdigest()
-            provider.command([*provider.docker, 'build', '--network', 'host',
-                              '--cgroup-parent', '/' + SLICE, '--label', 'git-stunts.locks.tests=' + fingerprint,
-                              '--tag', 'git-locks-tests:local', str(recipe.parent)], user=True)
-            provider.command([sys.executable, str(ROOT / 'scripts/docker-run.py'), *sys.argv[1:]], user=True)
-            provider.status = 'passed'
+            try:
+                provider.setup()
+                recipe = ROOT / 'scripts/docker/Dockerfile'
+                fingerprint = hashlib.sha256(recipe.read_bytes()).hexdigest()
+                provider.phase = 'build'
+                provider.command([*provider.docker, 'build', '--network', 'host',
+                                  '--cgroup-parent', '/' + SLICE, '--label', 'git-stunts.locks.tests=' + fingerprint,
+                                  '--tag', IMAGE, str(recipe.parent)], user=True)
+                result = run([*provider.docker, 'image', 'inspect', '--format', '{{.Id}}', IMAGE],
+                             capture_output=True, text=True)
+                provider.evidence['image_id'] = result.stdout.strip()
+                provider.phase = 'test'
+                provider.command([sys.executable, str(ROOT / 'scripts/docker-run.py'), *command], user=True)
+                provider.status = 'passed'
+            except BaseException as error:
+                provider.record_failure(error)
+                raise
         finally:
+            # A second INT or TERM must not abort teardown halfway.
+            for number in (signal.SIGINT, signal.SIGTERM):
+                signal.signal(number, signal.SIG_IGN)
             provider.cleanup()
 
 
-if __name__ == '__main__':
+def entry():
+    """Preflight first, then refuse unless an evidence run was requested."""
+    arguments = sys.argv[1:]
+    evidence_run = arguments[:1] == ['--evidence-run']
+    command = arguments[1:] if evidence_run else arguments
     try:
-        main()
+        facts = preflight()
+        if not evidence_run:
+            raise RuntimeError(DISABLED)
+        if not command:
+            raise RuntimeError('an evidence run needs the command to run in the private worker')
+        provision(facts, command)
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
         print('Docker CI provisioning: ' + str(error), file=sys.stderr)
-        sys.exit(2)
+        return 2
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(entry())

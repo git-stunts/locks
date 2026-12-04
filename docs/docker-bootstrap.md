@@ -1,32 +1,108 @@
-# Docker bootstrap implementation status
+# Private bootstrap provider
 
-Issue #93 is incomplete. The ordinary runner now refuses a missing or stale image instead of starting an unguarded build. It creates workers from the verified image ID with `--pull never`. A matching existing image remains the supported local path. Four orchestration cases have passed inside the guarded Docker worker. These cases mock Docker calls; real fresh provisioning remains unverified.
+`scripts/docker-ci.py` builds a fresh toolchain image inside a private Docker daemon whose storage, processes and time are bounded, then runs a guarded command in that daemon and writes a receipt. It is a developer-facing command for a disposable privileged Linux host. Nothing calls it yet: `scripts/docker-run.py` and CI keep their current path, an ordinary `docker build` for a missing or stale image, until git-stunts/locks#93 switches them to the provider.
 
-`scripts/docker-ci.py` is a disabled provisioning prototype for disposable GitHub-hosted Linux runners. Its entry point refuses execution before any privileged operation. It is not wired into CI and is not an approved setup command. Do not remove the refusal until the requirements below have executable evidence.
+## Status
 
-The proposed boundary is a private Docker daemon, a private socket and runtime directory, a 19 GiB loop filesystem, and a cgroup v2 slice with two CPUs, 4 GiB memory, no swap, and a process limit. The existing offline test worker would run in that daemon. The provider must retain bounded receipts, stop all owned processes, unmount its own filesystem, and remove only its own resources. It must preserve every unrelated daemon, container, volume, and cache.
+The code, the receipt format and the synthetic tests are in place. The privileged evidence run has not happened. It needs an authorized disposable Linux environment with the kernel features below and at least 50 GiB free (the `privileged_linux` gate, see [external gates](planning/baseline.md#external-gates)). Until that run produces passing receipts, the provider refuses by default and runs only when asked explicitly for an evidence run.
 
-Docker's `data-root` alone is insufficient with the containerd image store: images and snapshots can be stored outside that directory. The draft selects classic `overlay2`, disables the containerd snapshotter, omits any shared containerd endpoint, and checks the private daemon's reported storage driver and root. These are configuration requirements, not proof that all writes stay inside the quota. See [Docker daemon storage](https://docs.docker.com/engine/daemon/) and [daemon options](https://docs.docker.com/reference/cli/dockerd/).
+| Acceptance (git-stunts/locks#172) | Prepared here | Waits on the privileged run |
+| --- | --- | --- |
+| Receipt with image ID, loop `backing_file`, daemon driver and root, observed RUN cgroup membership, peak CPU, memory, disk and logs | Receipt fields and their collection; synthetic receipt and observation tests | The real values |
+| Limits hold: 20 GiB build and cache data including Cargo, 4 GiB runtime, 128 MiB logs, two CPUs, 4 GiB memory, no swap; quota exhaustion stops the build | Every write path assigned to a budget; quota-breach stop of a real process group with synthetic kernel facts | Real quota and cgroup enforcement |
+| Free space checked before and during the build | Preflight refusal below 50 GiB; mid-build drop stops a real process group | A fault-injection receipt on the real host |
+| Timeout, INT, TERM, quota breach and monitor death leave nothing alive; unrelated host containers, volumes and images unchanged | Classified stops of real local process groups; signal handling; host inventory compared before and after | Inspection of the owned cgroup on real Docker processes |
+| Unverified cleanup keeps mounted data and records `cleanup-failed`; the next run refuses | Cleanup cases and the preflight refusal over a `cleanup-failed` or `cleanup-pending` receipt | Real unmount failures |
+| A host without the kernel features refuses, naming the feature, and creates nothing | Complete: `test/docker-bootstrap-preflight.py` | Nothing |
 
-The quota check reads the kernel loop device's `backing_file` attribute and compares it with the owned image path. The [Linux loop driver](https://github.com/torvalds/linux/blob/master/drivers/block/loop.c) exposes the backing file path through this attribute. This check does not establish daemon or workload membership in the owned cgroup.
+## Running it
 
-The build's RUN processes also need explicit membership in the owned cgroup. Docker documents `--cgroup-parent` for [build commands](https://docs.docker.com/reference/cli/docker/buildx/build/). Membership must be observed during a real build; a command-line option or configured memory limit alone is not evidence that descendants obey it.
+```sh
+sudo -E python3 scripts/docker-ci.py --evidence-run make test-container
+```
 
-If receipt export fails, cleanup still attempts to unmount the owned filesystem and remove its unit. It preserves the control directory and unexported logs for recovery. If unmounting fails, it preserves the mounted data and unit. Cleanup uses recursive unmounting, then checks the kernel mount table for remaining mounts at or below the owned path. Twelve synthetic cleanup cases cover receipt and log collisions, copy failures, nested mounts, failed unmounting, and remaining or unreadable mount state. A separate read-only check distinguishes the test worker's real tmpfs mount from an unmounted directory. Thirteen additional synthetic cases check unit-stop timeouts, nonzero exits, and collected transient units. Cleanup attempts all owned units and closes the watchdog. It exports failures and permits unmounting only after process shutdown is confirmed. Populated, missing, or malformed cgroup event data preserves mounted recovery data. A failed stop remains a failed run even if later cleanup succeeds. The exception is an already-collected command or daemon unit: a successful systemd property query must show `LoadState=not-found`, `ActiveState=inactive`, and an empty `Job`. Failed or incomplete queries do not qualify. The kernel cgroup check still applies. Systemd documents unloading completed transient units in its [run command reference](https://github.com/systemd/systemd/blob/v255/man/systemd-run.xml); the [property printer](https://github.com/systemd/systemd/blob/v255/src/systemctl/systemctl-show.c) defines the empty job output. The receipt starts with `cleanup-pending`. Its final status is published atomically after unmount verification, unit removal, and control-directory cleanup. Export or teardown failures are recorded as `cleanup-failed`; interrupted final publication leaves the pending receipt. Real privileged teardown remains unverified. See the [util-linux unmount manual](https://github.com/util-linux/util-linux/blob/master/sys-utils/umount.8.adoc) for recursive unmount behavior.
+The provider first runs its preflight. Without `--evidence-run` it then refuses. With it, it provisions, builds `git-locks-tests:local` from `scripts/docker/Dockerfile` with `--cgroup-parent` set to the owned slice, records the built image ID, runs `scripts/docker-run.py COMMAND` against the private daemon as the invoking user, and cleans up. Exit status 0 means the build and the command passed and cleanup was verified; 2 means a refusal, a guarded stop or a cleanup failure, with the reason on standard error and in the receipt.
 
-`scripts/docker-admission.py` supplies a protected receipt primitive for the remaining inner-admission gap. It checks root ownership, sticky-directory protection, no-follow opens, regular single-link files, bounded size, run identity, capacity, and freshness. Forty tests cover these rules, including the existing worker's actual directory metadata and rejection of a receipt owned by UID 1000. Successful root publication uses synthetic ownership facts in these tests. Both runners now use this primitive. The host publishes and refreshes proof only after a live boundary check, through isolated Python running its trusted host copy as root inside the owned container. It does not execute a worker-writable script as root. The inner runner requires a matching fresh receipt on every quota measurement. Initial publication failure prevents child launch; refresh failure cancels the worker. A separate live check now verifies actual root publication in the existing bounded container, refusal of worker writes/unlinks/chmod/replacement, expiry without refresh, and successful root refresh. It supplies a synthetic capacity admission; it does not prove the private daemon or a real quota filesystem.
+## Preflight
 
-Run the live receipt check with `python3 scripts/test-admission-live.py` under the workstation heavy-work and git-locks worker reservations. It reuses the guarded runner, gives the coordinator a 60-second deadline, and stops remote work before terminating the local launcher on failure. Only the receipt publisher runs as root in the existing container; the probe runs as UID 1000. Add `--hold-refresh` to keep the root publisher alive for two seconds after refresh and exercise its overlap with worker cleanup. The inner runner kills worker-owned descendants immediately, but waits for a root helper within the same five-second cleanup deadline. A helper that remains alive beyond that deadline still requires container teardown.
+Every check below runs before the provider creates a daemon, mount, unit, slice, file or image. A failure exits 2 with a message that names the missing fact.
 
-Artifact export uses a shared 30-second deadline for pipe reads and Docker-client completion. It rechecks physical backing space while reading and waiting. Client cleanup sends TERM, waits at most two seconds, then sends KILL and waits at most two seconds. The host runner still stops the container to end remote work. A real-pipe test covers successful transfer, a stalled header, a stalled body, and a client that keeps running after output ends, including a child that ignores TERM. These checks do not simulate a stalled Docker daemon or an uninterruptible filesystem operation.
+- A native Linux kernel, root privileges, a disposable GitHub-hosted runner (`GITHUB_ACTIONS=true`, `RUNNER_ENVIRONMENT=github-hosted`) and a non-root invoking user from `SUDO_UID` and `SUDO_GID`.
+- The cgroup v2 unified hierarchy with the `cpu`, `memory` and `pids` controllers, `cgroup.kill` (Linux 5.14 or later) and `memory.swap.max`.
+- The `ext4` and `overlay` filesystems and loop device support (`/dev/loop-control`).
+- `systemd-run`, `systemctl`, `docker`, `dockerd`, `mkfs.ext4`, `mount` and `umount` on `PATH`.
+- At least 50 GiB free on the checkout's filesystem and on the control directory's filesystem.
+- No control directory, slice unit or slice cgroup left by an earlier run.
+- No earlier receipt at `.test-results/bootstrap.json`. A receipt whose status is `cleanup-failed` or `cleanup-pending`, or that cannot be read, means mounted data may remain; recover it before another run. Any other earlier receipt must be archived so this run cannot overwrite it.
 
-Work required before enabling the prototype:
+## Boundary and budgets
 
-- Verify the new setup ordering and ownership tests. Formatting now uses the controlled command path after cgroup checks. Unit ownership is recorded before activation, mount state is checked after errors, and refusal cleanup leaves pre-existing resources untouched. These paths still need execution evidence in the privileged setup environment.
-- Prove monitor death stops the actual daemon, build processes, and test processes. A separate heartbeat watchdog is now implemented, with nonprivileged process-group fault tests for shutdown, stalled monitoring, watchdog death, and abrupt monitor death. These tests do not establish that real Docker descendants occupy the enforced cgroup. Killing only a client remains insufficient.
-- Integrate the intentionally small quota filesystem with both host and in-container free-space guards. Both runners keep the ordinary 50 GiB floor and now have a conditional private-bootstrap path. The provider now checks root ownership, protected path types, backing-image size and link count, the kernel loop-device backing path, filesystem capacity, and free reserve. Synthetic kernel-fact tests cover acceptance and refusal; they do not prove a real mount. After successful resource checks, the provider also publishes a short-lived health record with monitor and watchdog PIDs, start times, and their parent relationship. Its verifier rejects stale records, unsafe file ownership, changed process identities, and unrelated watchdogs. A separate admission function combines quota identity and monitor health with daemon storage settings, CPU/memory/swap/process limits, physical backing space, and the daemon and worker process identities and cgroup membership. The host runner uses this check before admitting a small backing filesystem and repeats it while the command runs, rejecting changed quota or process identities. Only after host admission does it publish a protected receipt and pass the capacity and run identity to the inner runner. The inner runner checks receipt freshness, actual root capacity, and free reserve. A numeric capacity alone is refused; direct invocation with an unproved run identity is refused before child launch. The ordinary path keeps its 50 GiB floor. These paths still need privileged execution evidence. Any exception must keep continuous checks on the physical backing disk; an environment-only bypass is not acceptable.
-- Audit every containerd, BuildKit, daemon, temporary, client, runtime, and log path. Include host-side receipts and setup logs in aggregate limits. Preserve earlier evidence and stop before a log reserve is consumed.
-- Prove cleanup after cancellation, timeout, exhausted quota, low physical space, malformed monitoring data, daemon failure, and failed export. Preserve mounted recovery data if process death or unmounting cannot be verified.
-- Run a real guarded fresh setup and cached-image reuse. Record resource peaks, image identity, process/cgroup membership, quota identity, cancellation results, and retained usage. Only then update CI to use the provider and verify a fresh hosted run.
+The provider uses a private daemon with its own socket and runtime directory, a 19 GiB ext4 loop filesystem mounted at the daemon's data root, and a cgroup v2 slice (`gitlocksci.slice`) with two CPUs, 4 GiB memory, no swap and at most 2048 tasks. The daemon runs classic `overlay2` with the containerd snapshotter disabled, because Docker's `data-root` alone does not contain the containerd image store; the provider checks the daemon's reported storage driver and root before using it. See [Docker daemon storage](https://docs.docker.com/engine/daemon/) and [daemon options](https://docs.docker.com/reference/cli/dockerd/).
 
-The implementation must keep one coherent issue/PR boundary: a cached-only refusal is useful preparation, but it does not complete fresh provisioning or justify merging a change that breaks fresh CI.
+Every path the provider, its daemon or its commands write belongs to one budget (`write_budgets()` in the script, checked by `test/docker-bootstrap-receipt.py`).
+
+| Budget | Paths | Limit |
+| --- | --- | --- |
+| Build and cache | the loop image `storage.ext4` and everything on the quota filesystem: the daemon's `docker` data root, `run` exec root and PID file, and the command's `client` (Docker configuration and `HOME`), `tmp`, `home`, `cache` (`XDG_CACHE_HOME`), `cargo` (`CARGO_HOME`, the Cargo dependency cache) and `cargo-target` (`CARGO_TARGET_DIR`) | 19 GiB filesystem within the 20 GiB aggregate; a 64 MiB reserve stops the run |
+| Control | the control directory's `tmp`, socket, daemon configuration, launch record and health record | 64 MiB |
+| Logs | daemon and command logs (counted twice to reserve their receipt copies), container JSON logs and `.test-results` | 128 MiB aggregate, less a 20 MiB reserve for the worker's live log tmpfs |
+
+Owned commands get `CARGO_INCREMENTAL=0`. Runtime and test data live in the ordinary worker's bounded tmpfs mounts (see [testing](testing.md)), about 1.1 GiB in total, inside the 4 GiB runtime budget.
+
+The loop device's kernel `backing_file` attribute must equal the owned image path; the [Linux loop driver](https://github.com/torvalds/linux/blob/master/drivers/block/loop.c) exposes it. This proves the quota filesystem's identity, not that the daemon or the build occupy the owned cgroup. Membership is observed instead: while each phase runs, the provider records every child cgroup of the slice that holds processes, other than the daemon and command units. A `--cgroup-parent` flag or a configured limit is not evidence that descendants obey it.
+
+## Guards and stops
+
+The monitor runs its guard every quarter second while an owned command runs. Each pass acknowledges the separate heartbeat watchdog, records cgroup membership and peaks, and checks backing free space, the 30-minute deadline, the backing image size, the control reserve, the slice limits, the quota filesystem identity and reserve, and the log budget. A failed check kills the owned cgroup through `cgroup.kill`, kills the command's process group and stops the run with one of these reasons, which the receipt records:
+
+| Reason | Cause |
+| --- | --- |
+| `low-free-space` | less than 50 GiB free on the host or backing storage |
+| `quota-breach` | quota filesystem reserve, backing image, control reserve or log budget exhausted or changed |
+| `limit-changed` | the slice's CPU, memory, swap or task limit changed, or `cgroup.kill` disappeared |
+| `timeout` | the 30-minute deadline passed |
+| `monitor-failure` | the heartbeat watchdog stopped acknowledging or exited |
+| `interrupted` | INT or TERM reached the monitor |
+| `command-failed` | the build or the guarded command exited nonzero |
+
+INT and TERM become a guarded stop, so cleanup still runs; both are ignored once cleanup starts so a second signal cannot abort teardown. If the monitor itself dies, the watchdog sees its heartbeat pipe close and kills the owned cgroup.
+
+After host admission, `scripts/docker-run.py` and `scripts/docker-exec.py` admit the small quota filesystem only with live proof: the host checks quota identity, monitor health, the daemon's storage settings, slice limits, physical backing space and the daemon and worker process identities and cgroup membership, then publishes a short-lived root-owned receipt through `scripts/docker-admission.py`. The inner runner requires a matching fresh receipt on every measurement. The ordinary path keeps its 50 GiB floor. Run the live receipt check with `python3 scripts/test-admission-live.py`; it uses the existing bounded worker and supplies a synthetic capacity, so it does not prove the private daemon or a real quota filesystem.
+
+## Cleanup
+
+Cleanup kills the owned cgroup, stops the command, daemon and slice units, closes the watchdog, and confirms through `cgroup.events` that no owned process remains. An already-collected transient unit counts as stopped only when a successful `systemctl show` reports `LoadState=not-found`, `ActiveState=inactive` and an empty `Job`; see the [systemd run reference](https://github.com/systemd/systemd/blob/v255/man/systemd-run.xml). It then lists the host daemon's containers, volumes and images again; any change fails the run.
+
+The receipt is first written with status `cleanup-pending`. Logs and the launch record are exported beside it without overwriting earlier evidence. Only when process death is confirmed does cleanup unmount recursively, check the kernel mount table for any remaining mount at or below the owned path, remove the slice unit and delete the control directory. If process death or unmounting cannot be verified, the mounted data, unit and control directory stay in place for recovery and the receipt records `cleanup-failed`; the next run's preflight refuses until someone recovers it. The final status is published atomically; an interrupted publication leaves the pending receipt. See the [util-linux unmount manual](https://github.com/util-linux/util-linux/blob/master/sys-utils/umount.8.adoc) for recursive unmounting.
+
+## Receipt
+
+`.test-results/bootstrap.json`, beside `bootstrap-daemon.log`, `bootstrap-command.log` and `bootstrap-launch.json`:
+
+| Field | Meaning |
+| --- | --- |
+| `protocol` | receipt format version, 1 |
+| `status` | `passed`, `failed`, `cleanup-failed`, `cleanup-pending` or `incomplete` |
+| `failure` | `null`, or the `reason` and `detail` of the stop |
+| `command` | the guarded command |
+| `limits` | the budgets above: `build_bytes`, `runtime_bytes`, `log_bytes`, `cpus`, `memory_bytes`, `swap_bytes`, `minimum_free_bytes`, `timeout_seconds` |
+| `evidence.image_id` | ID of the freshly built image |
+| `evidence.quota_backing_file` | the loop device's kernel `backing_file` |
+| `evidence.daemon_storage_driver`, `evidence.daemon_root` | what the private daemon reported |
+| `evidence.owned_cgroups` | per phase (`setup`, `build`, `test`), each owned child cgroup that held processes and the most processes seen in it |
+| `evidence.peak_memory_bytes`, `evidence.cpu_usage_usec`, `evidence.peak_build_bytes` | slice memory peak, slice CPU time, peak quota filesystem use |
+| `minimum_backing_free_bytes`, `peak_counted_log_bytes` | lowest free space seen and peak counted log bytes |
+| `host_inventory_before`, `host_inventory_after` | the host daemon's containers, volumes and images |
+| `cleanup_errors`, `processes_stopped`, `collected_units`, `cleanup_complete`, `mounted_data_retained` | teardown results |
+
+## Tests
+
+These run inside the guarded worker and mock Docker, systemd and kernel facts; the stopped workloads are real local process groups.
+
+- `test/docker-bootstrap-preflight.py`: each missing host fact is named and nothing is created; the evidence-run gate.
+- `test/docker-bootstrap-receipt.py`: write-path budgets, guarded stops, signal handling, failure classification, cgroup observation, receipt fields and host inventory.
+- `test/docker-bootstrap-lifetime.py`, `test/docker-bootstrap-cleanup.py`, `test/docker-bootstrap-accounting.py`, `test/docker-bootstrap-health.py`: the watchdog, cleanup ownership and recovery, accounting races and health records.
+- `test/docker-quota.py`, `test/docker-bootstrap-admission.py`, `test/docker-admission.py`, `test/docker-inner-admission.py`, `test/docker-quota-runners.py`, `test/docker-export.py`: quota identity, admission receipts, both runners' admission and bounded evidence export.
+- `test/docker-bootstrap.py`: the runner's current image path, which git-stunts/locks#93 replaces.
+
+None of these shows that real Docker descendants occupy the enforced cgroup, that the real quota stops a build, or that real teardown succeeds; that is what the privileged evidence run is for. A write path found outside the quota becomes its own issue rather than a larger budget.
