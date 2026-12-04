@@ -76,8 +76,8 @@ client that accesses a shared store before using weighted slots. A client
 that reads only the old one-slot format, such as 0.8.0, rejects a weighted
 record instead of counting it as one slot. While the record remains, that
 client refuses the whole store, not only the weighted semaphore: `doctor`
-exits 1 with a `sem-record` finding, and every other command it starts while
-the record remains exits 2 with `store-read`. A 0.8.0 `with` that was already
+exits 1 with a `sem-record` finding, and every other command that reads the
+store exits 2 with `store-read`. A 0.8.0 `with` that was already
 running when the record appeared, and exits while it remains, exits 125 even
 when its command succeeded, and its reservations stay held until they expire
 or are released. A 0.8.0 client also keeps only the last `--sem`, so run
