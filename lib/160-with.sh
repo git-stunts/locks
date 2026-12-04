@@ -28,14 +28,8 @@ pause_then_sample() { # deadline previous-var: pause one second, then 0 when ano
   ((_ps_clock <= $1))
 }
 
-sem_acquire_with_wait() { # wait-seconds errfile -> 0 acquired (ACQUIRED_LINE set)
-  local wait="$1" errfile="$2" out rc clock deadline previous last=''
-  system_now_v clock || return 2 # the wait clock (real time, or GIT_LOCKS_CLOCK), independent of GIT_LOCKS_NOW
-  time_sum_v deadline "${clock}" "${wait}" || {
-    path_error "--wait exceeds the available deadline range ($((INTEGER_MAX - clock)) seconds at this clock)"
-    return 2
-  }
-  previous="${clock}"
+sem_acquire_with_wait() { # errfile -> 0 acquired (ACQUIRED_LINE set); waits from WAIT_START until WAIT_DEADLINE (wait_deadline)
+  local errfile="$1" out rc clock deadline="${WAIT_DEADLINE}" previous="${WAIT_START}" last=''
   PASS_DEADLINE='' # the first pass always runs to its end
   while :; do
     SNAP_LOADED=0 # each attempt reads afresh; a subshell cannot invalidate for us
@@ -162,6 +156,9 @@ cmd_with() {
   valid_ttl W_TTL "${W_TTL}" || fail '--ttl is a positive number of seconds' 2
   valid_note "${W_NOTE}" || fail '--note must be one valid UTF-8 line' 2
   [[ -z "${W_PARENT}" ]] || valid_job "${W_PARENT}" || fail "parent id '${W_PARENT}' must match [A-Za-z0-9][A-Za-z0-9._-]*" 2
+  wait_deadline "${wait}" # the wait starts here: with_wait does not sample the wait clock again before its first pass
+  paths_valid "${W_PATHS[@]}"
+  ttl_in_range "${W_TTL}"
 
   resolve_store
 
@@ -179,7 +176,7 @@ cmd_with() {
   trap 'with_suspend' TSTP
 
   PUBLISH_SCRATCH="${work}/publish" # admission and cleanup publish within the Git budget
-  with_wait "${wait}" "${work}/error"
+  with_wait "${work}/error"
   rc=$?
   if ((rc == 0)); then
     W_ADMITTED=1
@@ -413,18 +410,12 @@ with_acquire_once() { # one root publication owns every requested resource: 0 ad
   return 1
 }
 
-with_wait() { # wait-seconds errfile -> complete admission or refusal, never a partial slot
-  local clock deadline previous out rc last=''
-  system_now_v clock || return 2
-  time_sum_v deadline "${clock}" "$1" || {
-    path_error "--wait exceeds the available deadline range ($((INTEGER_MAX - clock)) seconds at this clock)"
-    return 2
-  }
-  previous="${clock}"
+with_wait() { # errfile -> complete admission or refusal, never a partial slot; waits from WAIT_START until WAIT_DEADLINE (wait_deadline)
+  local errfile="$1" clock deadline="${WAIT_DEADLINE}" previous="${WAIT_START}" out rc last=''
   PASS_DEADLINE='' # the first pass always runs to its end
   while ((W_SIGNAL == 0)); do
     PASS_PREVIOUS="${previous}"
-    out="$(with_acquire_once 2>"$2")"
+    out="$(with_acquire_once 2>"${errfile}")"
     rc=$?
     if ((rc == 0)); then
       ACQUIRED_LINE="${out}"
@@ -436,7 +427,7 @@ with_wait() { # wait-seconds errfile -> complete admission or refusal, never a p
       return 1
     fi
     if ((rc != 1)); then
-      cat "$2" >&2
+      cat "${errfile}" >&2
       return "${rc}"
     fi
     system_now_v clock || return 2
@@ -446,10 +437,10 @@ with_wait() { # wait-seconds errfile -> complete admission or refusal, never a p
     fi
     previous="${clock}"
     if ((clock >= deadline)); then
-      cat "$2" >&2
+      cat "${errfile}" >&2
       return "${rc}"
     fi
-    IFS= read -r -d '' last <"$2"
+    IFS= read -r -d '' last <"${errfile}"
     pause_then_sample "${deadline}" previous
     rc=$?
     ((rc != 2)) || return 2
