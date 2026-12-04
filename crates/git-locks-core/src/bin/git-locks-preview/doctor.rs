@@ -11,7 +11,7 @@
 //! create files in, and executable hooks; they change neither `healthy` nor
 //! the exit status. The exit status is 1 with a finding and 0 without; a store
 //! that cannot be read is a `store-read` error, exit 2, never healthy.
-//! Nothing is written, repaired, opened, removed or run.
+//! Nothing is written, repaired, opened or removed, and no hook is run.
 
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;

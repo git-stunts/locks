@@ -22,8 +22,9 @@
 //!
 //! Findings come phase by phase in the reference's order (unknown entries,
 //! records, the forward path index, the reverse path index, overlaps,
-//! families, semaphores) and, within a phase, by subject. Within one subject
-//! the order may differ from the reference's; the set of lines is the same.
+//! families, semaphores) and, within a phase, by subject, or for semaphores
+//! by semaphore name. Within a phase the order may differ from the
+//! reference's; the set of lines is the same.
 
 use std::collections::{BTreeMap, BTreeSet};
 
