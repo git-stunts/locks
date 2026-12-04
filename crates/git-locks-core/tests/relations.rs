@@ -553,7 +553,7 @@ const OPERATORS: [&str; 7] = ["<=", ">=", "==", "!=", "<", ">", "-"];
 
 /// Comparison, ordering and subtraction methods whose receiver or arguments the
 /// expiry detector inspects.
-const METHODS: [&str; 17] = [
+const METHODS: [&str; 18] = [
     "gt",
     "lt",
     "ge",
@@ -571,6 +571,7 @@ const METHODS: [&str; 17] = [
     "overflowing_sub",
     "sub",
     "abs_diff",
+    "sub_assign",
 ];
 
 /// Rust source with comments removed and every string and character literal
@@ -696,8 +697,8 @@ fn left_operand(chars: &[char], end: usize) -> usize {
 }
 
 /// The operand that starts at `start`: up to an unmatched closing bracket, a
-/// comma, `&&`, `||`, `=>` or an assignment; the `=` of a `-=` under inspection
-/// is part of the operator, not an assignment.
+/// comma, `&&`, `||`, `=>` or an assignment. Only at `start`, right after the
+/// `-` under inspection, is an `=` part of the operator (`-=`), not an assignment.
 fn right_operand(chars: &[char], start: usize) -> usize {
     let mut depth = 0_usize;
     let mut i = start;
@@ -711,7 +712,8 @@ fn right_operand(chars: &[char], start: usize) -> usize {
             ')' | ']' => depth -= 1,
             '&' | '|' if depth == 0 && after == Some(c) => return i,
             '=' if depth == 0
-                && !matches!(before, Some('<' | '>' | '=' | '!' | '-'))
+                && !matches!(before, Some('<' | '>' | '=' | '!'))
+                && !(i == start && before == Some('-'))
                 && after != Some('=') =>
             {
                 return i;
@@ -725,7 +727,8 @@ fn right_operand(chars: &[char], start: usize) -> usize {
 
 /// The index of the `(` that opens a call whose name ends just before `at`:
 /// directly, or after a turbofish such as `::<u64>`. `None` when no call
-/// follows, as when the name is an identifier's prefix or a path segment.
+/// follows, as when the name is an identifier's prefix or a path segment. The
+/// `>` of a `->` inside the generics, as in `::<fn() -> u64>`, closes nothing.
 fn call_open(chars: &[char], at: usize) -> Option<usize> {
     match chars.get(at) {
         Some('(') => Some(at),
@@ -734,6 +737,7 @@ fn call_open(chars: &[char], at: usize) -> Option<usize> {
             for (i, c) in chars.iter().enumerate().skip(at + 2) {
                 match c {
                     '<' => depth += 1,
+                    '>' if chars.get(i.wrapping_sub(1)) == Some(&'-') => {}
                     '>' if depth == 1 => return (chars.get(i + 1) == Some(&'(')).then_some(i + 1),
                     '>' => depth -= 1,
                     _ => {}
@@ -872,7 +876,10 @@ fn the_expiry_detector_finds_comparisons_of_an_expiry_and_nothing_else() {
         "expires.sub(now);",
         "Sub::sub(now, expires);",
         "expires.max::<u64>(now);",
+        "expires.max::<fn() -> u64>(now);",
         "u64::min::<>(now, expires);",
+        "remaining.sub_assign(expires);",
+        "SubAssign::sub_assign(&mut remaining, expires);",
         "u64::max(now, expires);",
         "std::cmp::min(now, lock.expires());",
         "now.clamp(now, expires);",
@@ -899,6 +906,8 @@ fn the_expiry_detector_finds_comparisons_of_an_expiry_and_nothing_else() {
         "let v: Vec<u64> = vec![expires];",
         "/* a /* b */ expires > now */",
         "let width = '>' ; let e = expires;",
+        "let f = u64::max::<>;",
+        "let pair = (u64::max::<u64>, expires);",
     ] {
         assert!(
             expires_comparisons(unrelated).is_empty(),
