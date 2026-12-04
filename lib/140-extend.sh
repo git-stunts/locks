@@ -17,7 +17,7 @@ cmd_extend() {
         options+=("$1" "$2")
         shift 2
         ;;
-      --ttl) # only extend lists --ttl, so it is parsed here rather than by the shared job_arg
+      --ttl) # of job_arg's callers only extend lists --ttl, so it is parsed here, not by job_arg
         [[ $# -ge 2 ]] || usage
         ttl_arg="$2"
         shift 2
