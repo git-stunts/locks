@@ -14,6 +14,10 @@ All notable changes to this project are recorded here. The format follows Keep a
 
 - Split every issue sized above eight hours into issues of eight hours or less, and remove the `.blocked_by` edges another path already implies, so `taskalisk doctor` and `taskalisk plan` report no warnings. Each Prerequisites section keeps the reason for a removed edge.
 
+### Fixed
+
+- `sem acquire` refuses the release-only guards `--acquisition` and `--record` with a `usage` error (exit 2) that names the option, before it reads the semaphore or writes a reservation (#130). It used to accept them, ignore them, and acquire or refresh the slot, so a caller that passed a stale guard could renew a slot it no longer owned. Compatibility: a caller that passed either option to `sem acquire` now fails on its first run; drop the option. `sem release` guards are unchanged.
+
 ## [0.9.0] - 2026-12-03
 
 ### Added

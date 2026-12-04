@@ -182,7 +182,7 @@ The tables summarize syntax; the sections above explain lifetime and identity co
 | Semaphore command | Result |
 | --- | --- |
 | `sem create <name> --capacity <n>` | Create a semaphore. Refuse an existing name. |
-| `sem acquire <name> --job <id> --holder <name> [--ttl <s>] [--wait <s>]` | Acquire a slot. Reuse refreshes that job's slot. |
+| `sem acquire <name> --job <id> --holder <name> [--ttl <s>] [--wait <s>]` | Acquire a slot. Reuse refreshes that job's slot. The release guards `--record` and `--acquisition` are refused with exit 2. |
 | `sem release <name> --job <id> [--record <oid>] [--acquisition <id>]` | Release a slot, subject to the supplied identity conditions. |
 | `sem show <name>`, `sem list` | Report capacity and live slots. |
 | `sem delete <name>` | Delete a semaphore with no live slots. |

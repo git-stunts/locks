@@ -3223,6 +3223,10 @@ cmd_sem() {
         capacity="$2"
         shift 2
         ;;
+      --record | --acquisition)
+        # Release-only guards: an acquire that parsed and ignored them would refresh a slot the caller may no longer own.
+        [[ "${verb}" != acquire ]] || fail "$1 is a release guard; sem acquire does not accept it" 2
+        ;;&
       --record)
         [[ $# -ge 2 ]] || usage
         valid_oid "$2" || fail '--record is an object id' 2
