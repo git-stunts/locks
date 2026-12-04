@@ -2835,8 +2835,12 @@ with_supervise() { # wrapper-pid work input-fd error-fd command...; fresh Bash
   # handoff. A wrapper started in the background may be foregrounded later.
   set -m 2>/dev/null
   # Expand arguments in the fresh command shell, after the parent's gate.
+  # It turns job control off first (#255): when the caller exports SHELLOPTS,
+  # this shell's set -m reaches the command shell through it, which would then
+  # run the command in a background group of its own.
   # shellcheck disable=SC2016
   BASH_ENV=/dev/null "${BASH}" --noprofile --norc -c '
+    set +m
     input_fd="$1"
     work="$2"
     shift 2
