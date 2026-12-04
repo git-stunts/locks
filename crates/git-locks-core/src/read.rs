@@ -33,9 +33,10 @@ fn root(git: &Runner) -> Result<Option<String>, ReadError> {
             NAMESPACE,
         ],
     )?;
+    // Git fails enumeration on a malformed packed-refs file, for example.
     if !listing.status.success() {
-        return Err(ReadError::Operational(format!(
-            "for-each-ref failed: {}",
+        return Err(ReadError::Authority(format!(
+            "cannot enumerate state refs: {}",
             text(&listing.stderr)
         )));
     }
@@ -65,7 +66,7 @@ fn root(git: &Runner) -> Result<Option<String>, ReadError> {
         }
     }
     let rows = String::from_utf8(listing.stdout)
-        .map_err(|_| ReadError::Operational("for-each-ref output is not UTF-8".into()))?;
+        .map_err(|_| ReadError::Authority("a ref name under refs/locks/ is not UTF-8".into()))?;
     let mut found = None;
     for row in rows.lines().filter(|row| !row.is_empty()) {
         let fields: Vec<&str> = row.split(' ').collect();
@@ -96,9 +97,26 @@ fn root(git: &Runner) -> Result<Option<String>, ReadError> {
     Ok(found)
 }
 
-/// Parse `ls-tree -r -z` output: `<mode> SP <type> SP <oid> TAB <name> NUL`.
+/// The entry name rule of the Bash `snapshot`: `^[A-Za-z0-9][A-Za-z0-9._/-]*$`
+/// with no `.` or `..` component and no empty component.
+fn valid_name(name: &[u8]) -> bool {
+    let Some(first) = name.first() else {
+        return false;
+    };
+    first.is_ascii_alphanumeric()
+        && name
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'/' | b'-'))
+        && name
+            .split(|byte| *byte == b'/')
+            .all(|part| !matches!(part, b"" | b"." | b".."))
+}
+
+/// Parse `ls-tree -r -z` output: `<mode> SP <type> SP <oid> TAB <name> NUL`,
+/// refusing every entry the Bash `snapshot` refuses during its read.
 fn entries(listing: &[u8]) -> Result<Vec<Entry>, ReadError> {
     let mut entries = Vec::new();
+    let mut names = BTreeSet::new();
     for row in listing
         .split(|byte| *byte == 0)
         .filter(|row| !row.is_empty())
@@ -116,17 +134,30 @@ fn entries(listing: &[u8]) -> Result<Vec<Entry>, ReadError> {
         if !valid_oid(oid) {
             return Err(malformed());
         }
-        if *kind != "blob" {
+        let name = &row[tab + 1..];
+        if *mode != "100644" || *kind != "blob" {
             return Err(ReadError::UnsupportedFormat(format!(
-                "state entry {} is a {kind}, not a blob",
-                text(&row[tab + 1..])
+                "state entry {} is a {mode} {kind}, not an ordinary record blob",
+                text(name)
+            )));
+        }
+        if !valid_name(name) {
+            return Err(ReadError::UnsupportedFormat(format!(
+                "invalid state entry name {}",
+                text(name)
+            )));
+        }
+        if !names.insert(name) {
+            return Err(ReadError::Corrupt(format!(
+                "duplicate state entry {}",
+                text(name)
             )));
         }
         entries.push(Entry {
             mode: (*mode).to_owned(),
             kind: (*kind).to_owned(),
             oid: (*oid).to_owned(),
-            name: row[tab + 1..].to_vec(),
+            name: name.to_vec(),
         });
     }
     Ok(entries)
@@ -181,6 +212,15 @@ pub fn read_state(git: &Runner) -> Result<Snapshot, ReadError> {
             )));
         }
         blobs = batch::parse(&output.stdout, &requested)?;
+    }
+    // The Bash reader cannot hold a NUL byte in a record and refuses it.
+    if let Some(oid) = blobs
+        .iter()
+        .find_map(|(oid, bytes)| bytes.contains(&0).then_some(oid))
+    {
+        return Err(ReadError::UnsupportedFormat(format!(
+            "record {oid} contains a NUL byte"
+        )));
     }
     Ok(Snapshot {
         root: Some(root),

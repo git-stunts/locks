@@ -20,17 +20,21 @@ pub const STATE_REF: &str = "refs/locks/state";
 /// One `ls-tree -r` row of the state tree, kept as Git reported it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
-    /// The octal mode, such as `100644`.
+    /// The octal mode; always `100644` in an accepted snapshot.
     pub mode: String,
     /// The object type; always `blob` in an accepted snapshot.
     pub kind: String,
     /// The lowercase hexadecimal object ID.
     pub oid: String,
-    /// The entry path relative to the root, as raw bytes.
+    /// The entry path relative to the root, as Git reported it. An accepted name
+    /// matches `^[A-Za-z0-9][A-Za-z0-9._/-]*$` with no empty, `.` or `..` component.
     pub name: Vec<u8>,
 }
 
-/// A raw, undecoded read of one immutable state root.
+/// An undecoded read of one immutable state root. Entries pass the read checks of
+/// the Bash `snapshot` (`lib/050-the-snapshot.sh`): ordinary `100644` blobs, valid
+/// and unique names, and records without NUL bytes. Records are not decoded or
+/// validated; that is git-stunts/locks#73.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Snapshot {
     /// The root tree's object ID, or `None` for a store with no root.
@@ -44,14 +48,15 @@ pub struct Snapshot {
 /// Why a store could not be read. Every kind maps to the `store-read` reason.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ReadError {
-    /// The state authority is symbolic, dangling, cyclic, unreadable, duplicated or
-    /// replaced or accompanied by legacy per-entry refs.
+    /// The state authority is symbolic, dangling, cyclic, unreadable or duplicated,
+    /// or legacy per-entry refs exist alone or beside it.
     Authority(String),
     /// The root or an entry has a shape this reader does not support, such as a
-    /// non-tree root or a non-blob entry.
+    /// non-tree root, a non-blob or non-`100644` entry, an invalid entry name or a
+    /// record that contains a NUL byte.
     UnsupportedFormat(String),
-    /// An object the root names is missing or corrupt, or Git's object output is
-    /// truncated or malformed.
+    /// An object the root names is missing or corrupt, the tree holds a duplicate
+    /// entry, or Git's object output is truncated or malformed.
     Corrupt(String),
     /// Git could not be run, or failed for a reason outside the store's content.
     Operational(String),

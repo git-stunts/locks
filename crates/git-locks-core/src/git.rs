@@ -91,10 +91,17 @@ impl Runner {
             .ok_or_else(|| io::Error::other("git stdin is not piped"))?;
         let writer = thread::spawn(move || stdin.write_all(&input));
         let output = child.wait_with_output()?;
-        writer
+        match writer
             .join()
-            .map_err(|_| io::Error::other("git stdin writer panicked"))??;
-        Ok(output)
+            .map_err(|_| io::Error::other("git stdin writer panicked"))?
+        {
+            // Git stopped reading because it failed; its status and stderr say why.
+            Err(error) if error.kind() == io::ErrorKind::BrokenPipe && !output.status.success() => {
+                Ok(output)
+            }
+            Err(error) => Err(error),
+            Ok(()) => Ok(output),
+        }
     }
 }
 
@@ -129,5 +136,66 @@ mod tests {
         assert_eq!(lookup("GIT_LOCKS_STORE"), [&OsString::from("/store")]);
         assert_eq!(lookup("LC_ALL"), [&OsString::from("C")]);
         assert_eq!(lookup("GIT_NO_REPLACE_OBJECTS"), [&OsString::from("1")]);
+    }
+}
+
+#[cfg(test)]
+mod invocation_tests {
+    use super::*;
+
+    /// The whole invocation: an isolated environment replacing the parent's,
+    /// hooks and fsmonitor off, and the store as the only repository.
+    #[test]
+    fn command_is_the_complete_isolated_invocation() {
+        let environment: Vec<(OsString, OsString)> = [
+            ("PATH", "/bin"),
+            ("GIT_CONFIG_NOSYSTEM", "0"),
+            ("GIT_ALLOW_PROTOCOL", "file:ssh"),
+            ("GIT_LOCKS_NOW", "7"),
+        ]
+        .iter()
+        .map(|(name, value)| (OsString::from(name), OsString::from(value)))
+        .collect();
+        let command = Runner::new(Path::new("/store"), &environment).command(&["ls-tree", "-r"]);
+        let mut envs: Vec<(String, Option<String>)> = command
+            .get_envs()
+            .map(|(name, value)| {
+                (
+                    name.to_string_lossy().into_owned(),
+                    value.map(|value| value.to_string_lossy().into_owned()),
+                )
+            })
+            .collect();
+        envs.sort();
+        let mut expected: Vec<(String, Option<String>)> = [
+            ("GIT_ALLOW_PROTOCOL", ""),
+            ("GIT_CONFIG_GLOBAL", "/dev/null"),
+            ("GIT_CONFIG_NOSYSTEM", "1"),
+            ("GIT_LOCKS_NOW", "7"),
+            ("GIT_NO_LAZY_FETCH", "1"),
+            ("GIT_NO_REPLACE_OBJECTS", "1"),
+            ("GIT_TERMINAL_PROMPT", "0"),
+            ("LC_ALL", "C"),
+            ("PATH", "/bin"),
+        ]
+        .iter()
+        .map(|(name, value)| ((*name).to_owned(), Some((*value).to_owned())))
+        .collect();
+        expected.sort();
+        assert_eq!(envs, expected);
+        let args: Vec<&OsStr> = command.get_args().collect();
+        assert_eq!(
+            args,
+            [
+                "-c",
+                "core.hooksPath=/dev/null",
+                "-c",
+                "core.fsmonitor=false",
+                "--git-dir=/store",
+                "ls-tree",
+                "-r"
+            ]
+        );
+        assert_eq!(command.get_program(), "git");
     }
 }

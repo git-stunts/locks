@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
+use std::fmt::Write as _;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -31,8 +32,10 @@ impl Scratch {
             let n = NEXT.fetch_add(1, Ordering::Relaxed);
             let path =
                 std::env::temp_dir().join(format!("git-locks-core-{}-{n}", std::process::id()));
-            if fs::create_dir(&path).is_ok() {
-                return Self(path);
+            match fs::create_dir(&path) {
+                Ok(()) => return Self(path),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(error) => panic!("cannot create {}: {error}", path.display()),
             }
         }
     }
@@ -137,13 +140,15 @@ impl Fixture {
             .stderr(Stdio::piped())
             .spawn()
             .expect("spawn git");
-        child
-            .stdin
-            .take()
-            .expect("stdin")
-            .write_all(input)
-            .expect("write git input");
+        // Write concurrently with reading: a large input can fill both pipes.
+        let mut stdin = child.stdin.take().expect("stdin");
+        let input = input.to_vec();
+        let writer = std::thread::spawn(move || stdin.write_all(&input));
         let output = child.wait_with_output().expect("wait for git");
+        writer
+            .join()
+            .expect("writer thread")
+            .expect("write git input");
         String::from_utf8(Self::checked(output, &format!("git {args:?}")))
             .expect("UTF-8")
             .trim_end()
@@ -329,20 +334,20 @@ fn packed_direct_root_is_read() {
 }
 
 #[test]
-fn case_distinct_unicode_and_nested_entry_names_are_read_raw() {
+fn case_distinct_nested_entry_names_and_unicode_bytes_are_read() {
     for format in FORMATS {
         let fixture = Fixture::new(format);
         let upper = fixture.blob(b"upper\n");
         let lower = fixture.blob(b"lower\n");
-        let unicode = fixture.blob("ünïcødé ✓\n".as_bytes());
+        let unicode = fixture.blob("note: ünïcødé ✓\n".as_bytes());
         let empty = fixture.blob(b"");
-        let nested = fixture.tree(&[("100644", "blob", &empty, "日本.md".as_bytes())], false);
+        let nested = fixture.tree(&[("100644", "blob", &empty, b"x.md-y")], false);
         let root = fixture.tree(
             &[
                 ("100644", "blob", &upper, b"Lock"),
                 ("100644", "blob", &lower, b"lock"),
-                ("100644", "blob", &unicode, "ünïcødé".as_bytes()),
-                ("040000", "tree", &nested, "dir é".as_bytes()),
+                ("100644", "blob", &unicode, b"u"),
+                ("040000", "tree", &nested, b"dir_9"),
             ],
             false,
         );
@@ -357,10 +362,119 @@ fn case_distinct_unicode_and_nested_entry_names_are_read_raw() {
             .map(|entry| entry.name.as_slice())
             .collect();
         assert!(
-            names.contains(&"dir é/日本.md".as_bytes()),
+            names.contains(&b"dir_9/x.md-y".as_slice()),
             "{format}: {names:?}"
         );
         assert_eq!(snapshot.blobs[&empty], b"", "{format}");
+        assert_eq!(
+            snapshot.blobs[&unicode],
+            "note: ünïcødé ✓\n".as_bytes(),
+            "{format}"
+        );
+    }
+}
+
+/// Every entry the Bash `snapshot` refuses during its read
+/// (`lib/050-the-snapshot.sh`) is refused here too, so neither reader accepts
+/// a store the other refuses.
+#[test]
+fn entries_the_bash_reader_refuses_are_refused() {
+    for format in FORMATS {
+        let cases: [(&str, &str, &str, &[u8]); 9] = [
+            ("executable mode", "100755", "record", b"x"),
+            ("symlink mode", "120000", "record", b"x"),
+            ("unicode name", "100644", "record", "ünïcødé".as_bytes()),
+            ("space in name", "100644", "record", b"a b"),
+            ("leading dot", "100644", "record", b".x"),
+            ("leading dash", "100644", "record", b"-x"),
+            ("NUL in record", "100644", "nul", b"x"),
+            ("dot component", "100644", "record", b"a/./b"),
+            ("dot-dot component", "100644", "record", b"a/../b"),
+        ];
+        for (label, mode, which, name) in cases {
+            let fixture = Fixture::new(format);
+            let bytes: &[u8] = if which == "nul" {
+                b"job: j\0\n"
+            } else {
+                b"job: j\n"
+            };
+            let oid = fixture.blob(bytes);
+            // Nested names need a subtree per component; build them bottom up.
+            let parts: Vec<&[u8]> = name.split(|byte| *byte == b'/').collect();
+            let (leaf, parents) = parts.split_last().expect("a name has a leaf");
+            let mut child = fixture.tree(&[(mode, "blob", &oid, leaf)], false);
+            for parent in parents.iter().rev() {
+                child = fixture.tree(&[("040000", "tree", &child, parent)], false);
+            }
+            fixture.update_ref(STATE_REF, &child);
+            assert_store_read(fixture.read(), unsupported, &format!("{format} {label}"));
+        }
+        let fixture = Fixture::new(format);
+        let oid = fixture.blob(b"job: j\n");
+        let duplicate = fixture.tree(
+            &[
+                ("100644", "blob", &oid, b"x"),
+                ("100644", "blob", &oid, b"x"),
+            ],
+            false,
+        );
+        fixture.update_ref(STATE_REF, &duplicate);
+        assert_store_read(
+            fixture.read(),
+            corrupt,
+            &format!("{format} duplicate entry"),
+        );
+    }
+}
+
+#[test]
+fn malformed_packed_refs_is_an_authority_error() {
+    for format in FORMATS {
+        let fixture = golden(format);
+        fixture.git(&["pack-refs", "--all", "--prune"]);
+        let packed = fixture.store.join("packed-refs");
+        let mut contents = fs::read(&packed).expect("read packed-refs");
+        contents.extend_from_slice(b"not a packed ref\n");
+        fs::write(&packed, contents).expect("damage packed-refs");
+        assert_store_read(fixture.read(), authority, &format!("{format} packed-refs"));
+    }
+}
+
+/// A corrupt object makes `cat-file --batch` exit while its input is still
+/// being written; Git's failure, not the broken pipe, decides the error.
+#[test]
+fn corrupt_object_in_a_large_batch_is_corrupt() {
+    for format in FORMATS {
+        let fixture = Fixture::new(format);
+        let sources = fixture.base().join("sources");
+        fs::create_dir(&sources).expect("sources");
+        let mut paths = String::new();
+        for n in 0..4000 {
+            let path = sources.join(format!("{n}"));
+            fs::write(&path, format!("job: j{n}\n")).expect("write source");
+            writeln!(paths, "{}", path.display()).expect("write to a String");
+        }
+        let oids = fixture.git_input(&["hash-object", "-w", "--stdin-paths"], paths.as_bytes());
+        let mut oids: Vec<&str> = oids.lines().collect();
+        oids.sort_unstable();
+        let names: Vec<String> = (0..oids.len()).map(|n| format!("e{n}")).collect();
+        let rows: Vec<(&str, &str, &str, &[u8])> = oids
+            .iter()
+            .zip(&names)
+            .map(|(oid, name)| ("100644", "blob", *oid, name.as_bytes()))
+            .collect();
+        let root = fixture.tree(&rows, false);
+        fixture.update_ref(STATE_REF, &root);
+        // Damage the first object cat-file reads: requests are sorted.
+        let first = oids[0];
+        let loose = fixture
+            .store
+            .join("objects")
+            .join(&first[..2])
+            .join(&first[2..]);
+        fs::set_permissions(&loose, fs::Permissions::from_mode(0o644)).expect("chmod object");
+        fs::write(&loose, b"not a zlib stream").expect("damage object");
+        assert_store_read(fixture.read(), corrupt, &format!("{format} corrupt object"));
     }
 }
 
