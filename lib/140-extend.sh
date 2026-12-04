@@ -10,12 +10,17 @@ renewal_refusal() { # job reason -> a refused renewal, exit 1
 EA_TTL='' # extend_args: the canonical --ttl
 
 extend_args() { # parses extend arguments into JOB_ARG EA_TTL EA_ACQ; runs before the store is resolved
-  local expected_acq='' options=()
+  local expected_acq='' ttl_arg='' options=()
   while (($# > 0)); do
     case "$1" in
-      --job | --ttl)
+      --job)
         [[ $# -ge 2 ]] || usage
         options+=("$1" "$2")
+        shift 2
+        ;;
+      --ttl) # of job_arg's callers only extend lists --ttl, so it is parsed here, not by job_arg
+        [[ $# -ge 2 ]] || usage
+        ttl_arg="$2"
         shift 2
         ;;
       --acquisition)
@@ -28,7 +33,7 @@ extend_args() { # parses extend arguments into JOB_ARG EA_TTL EA_ACQ; runs befor
     esac
   done
   job_arg "${options[@]}"
-  valid_ttl EA_TTL "${TTL_ARG}" || fail '--ttl is a positive number of seconds' 2
+  valid_ttl EA_TTL "${ttl_arg}" || fail '--ttl is a positive number of seconds' 2
   ttl_in_range "${EA_TTL}" # the renewal repeats it at the lease clock it reads
   EA_ACQ="${expected_acq}"
 }
