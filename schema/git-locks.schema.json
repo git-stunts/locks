@@ -907,7 +907,7 @@
           ]
         },
         "self": {
-          "description": "True exactly when the store path, after trailing slashes are removed, is the same text as the subject repository's common Git directory as Git reports it: `self`, that absolute path, or a relative selector that resolves to it, such as `locks.store=.git`. An alias such as a symbolic link or `subject.git/.` reports false.",
+          "description": "True exactly when the store path, after trailing slashes are removed, is the same text as the subject repository's common Git directory as Git reports it: `self`, that absolute path, or a relative selector that resolves to it, such as `locks.store=.git`. In a bare subject an alias such as a symbolic link or `subject.git/.` reports false; in a non-bare subject such an alias is refused as not bare, with no store line.",
           "type": "boolean"
         }
       },

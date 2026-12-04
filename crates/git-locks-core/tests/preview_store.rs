@@ -298,7 +298,11 @@ fn ok(path: PathBuf, source: &'static str, is_self: bool) -> Expect {
 fn which(program: &str) -> PathBuf {
     std::env::split_paths(&std::env::var_os("PATH").expect("PATH"))
         .map(|directory| directory.join(program))
-        .find(|candidate| candidate.is_file())
+        .find(|candidate| {
+            fs::metadata(candidate).is_ok_and(|metadata| {
+                metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
+            })
+        })
         .unwrap_or_else(|| panic!("{program} is not on PATH"))
 }
 
