@@ -3,9 +3,9 @@
 //! It parses every synopsis of the frozen input contract (`docs/contract.md`)
 //! and refuses a malformed invocation with one `usage` error line before it
 //! reads the environment's store selection, discovers, creates or reads a
-//! store. `help`, `version`, `schema`, `store`, `claim`, `batch`, `sem`,
-//! `extend`, `release` and `sweep` run, except that `sem acquire --wait` with
-//! a positive wait does not yet (git-stunts/locks#14); every other command
+//! store. `help`, `version`, `schema`, `store`, `claim`, `batch`, `sem`
+//! (with `sem acquire --wait`, git-stunts/locks#14), `extend`, `release` and
+//! `sweep` run; every other command
 //! parses, checks its values and the environment as the Bash reference does
 //! before store discovery, and then returns a stable "not available in this
 //! preview" error until its port merges. It is built by the guarded
@@ -103,10 +103,6 @@ fn store_command(
             environment,
             selected(environment)?.path,
         )),
-        Request::Sem(Semaphore::Acquire { wait, .. }) if *wait > 0 => {
-            environment::store_home(environment)?;
-            Ok(Decision::not_available("sem acquire --wait"))
-        }
         Request::Sem(semaphore) => Ok(sem::run(
             semaphore,
             environment,

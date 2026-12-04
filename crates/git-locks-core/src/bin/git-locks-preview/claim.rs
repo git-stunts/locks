@@ -8,7 +8,8 @@
 //! in input order; a refusal prints every refusal line of every record on
 //! stderr and exits 1, and nothing is written. The test gates
 //! `GIT_LOCKS_PAUSE_AFTER_READ` and `GIT_LOCKS_PAUSE_BEFORE_COMMIT` pause as
-//! `test_gate` does. `GIT_LOCKS_TRACE` is accepted and not written.
+//! `test_gate` does, and every root read appends a `snapshot` line to
+//! `GIT_LOCKS_TRACE` ([`Traced`]).
 
 use std::fs::OpenOptions;
 use std::io::Write as _;
@@ -18,8 +19,8 @@ use std::time::Duration;
 
 use git_locks_core::{
     ClaimRequest, CommitError, Committed, Decision as Planned, Gate, GitCli, Grant, Pass,
-    PlanError, Planner, Random, Refusal, RetryPolicy, SplitMix64, State, Store, SystemClock,
-    commit, plan_batch,
+    PlanError, Planner, Random, ReadError, Refusal, RetryPolicy, Snapshot, Source, SplitMix64,
+    State, Store, SystemClock, commit, plan_batch,
 };
 
 use crate::decision::{Decision, Reason, Stream};
@@ -39,7 +40,7 @@ pub(crate) fn run(claims: &[parse::Claim], environment: &Environment, store: Pat
     };
     let seed = writer.random.next_u64();
     let outcome = commit(
-        &store,
+        &Traced::new(&store, environment),
         &backend,
         &SystemClock,
         RetryPolicy::REPLAN,
@@ -189,6 +190,46 @@ pub(crate) fn test_gate(environment: &Environment, name: &str) {
     while !file.exists() && (fifo || checks < 600) {
         std::thread::sleep(Duration::from_millis(50));
         checks = checks.saturating_add(1);
+    }
+}
+
+/// A store whose every successful root read appends `snapshot <entries>` to
+/// `GIT_LOCKS_TRACE` under the test hooks, as `snapshot` does.
+pub(crate) struct Traced<'s> {
+    store: &'s Store,
+    trace: Option<PathBuf>,
+}
+
+impl<'s> Traced<'s> {
+    pub(crate) fn new(store: &'s Store, environment: &Environment) -> Self {
+        let hooks = environment
+            .get("GIT_LOCKS_TEST_HOOKS")
+            .is_some_and(|value| value == "1");
+        let trace = environment
+            .get("GIT_LOCKS_TRACE")
+            .filter(|file| hooks && !file.is_empty())
+            .map(PathBuf::from);
+        Self { store, trace }
+    }
+}
+
+impl Source for Traced<'_> {
+    fn read_state(&self) -> Result<Snapshot, ReadError> {
+        let snapshot = self.store.read_state()?;
+        if let Some(trace) = &self.trace
+            && let Ok(mut file) = OpenOptions::new().create(true).append(true).open(trace)
+        {
+            let _ = writeln!(file, "snapshot {}", snapshot.entries.len());
+        }
+        Ok(snapshot)
+    }
+
+    fn hash(&self, bytes: &[u8]) -> Result<String, ReadError> {
+        self.store.hash(bytes)
+    }
+
+    fn hash_paths(&self, paths: &[&str]) -> Result<Vec<String>, ReadError> {
+        self.store.hash_paths(paths)
     }
 }
 

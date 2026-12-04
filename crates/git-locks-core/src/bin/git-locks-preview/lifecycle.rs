@@ -53,7 +53,7 @@ pub(crate) fn run(command: Lifecycle<'_>, environment: &Environment, store: Path
     };
     let seed = SplitMix64::from_entropy().next_u64();
     let outcome = commit(
-        &store,
+        &crate::claim::Traced::new(&store, environment),
         &backend,
         &SystemClock,
         RetryPolicy::REPLAN,

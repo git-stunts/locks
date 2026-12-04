@@ -8,8 +8,8 @@
 //! defines each reservation invariant once and checks the relations between a
 //! root's records in a mutation mode and a diagnosis mode. Its Git CLI
 //! [`Backend`] writes record blobs and publishes a successor root only while
-//! the ref still holds the expected one, with jittered [`Backoff`] for
-//! retries. Its claim planner ([`plan_claim`], [`plan_batch`]) turns a decoded
+//! the ref still holds the expected one, with [`Backoff`] for retries and an
+//! optional per-call budget ([`GIT_BUDGET`]). Its claim planner ([`plan_claim`], [`plan_batch`]) turns a decoded
 //! root and the requested claims into a plan and a [`Decision`] per claim
 //! without running Git. Its semaphore planners ([`plan_sem_create`],
 //! [`plan_sem_acquire`], [`plan_sem_release`], [`plan_sem_delete`]) and
@@ -20,8 +20,16 @@
 //! publication retry loop ([`commit`]) reads a
 //! root, checks its invariants, asks a writer's [`Planner`] for a plan, and
 //! publishes it over that root, replanning a lost race a bounded number of
-//! times. Nothing in `bin/git-locks` calls it.
+//! times. Its one acquire-and-wait loop ([`acquire_and_wait`]) repeats
+//! admission passes under the admission deadline; the admission API
+//! ([`plan_admission`], [`admit`], [`reverify`], [`release`]) admits every
+//! requested path and semaphore slot of one acquisition together, returns an
+//! [`Owned`] handle only after reverifying every member, and releases the
+//! still-owned members guarded by the acquisition. Nothing in
+//! `bin/git-locks` calls it.
 
+mod acquire;
+mod admission;
 mod batch;
 mod claim;
 mod commit;
@@ -35,8 +43,21 @@ mod read;
 mod retry;
 mod selection;
 mod semaphore;
+mod wait;
 
 pub use selection::{SelectError, SelectedStore, StoreSource, select_store};
+
+pub use acquire::{
+    AdmitError, Admitted, Lease, Owned, Refused, Released, Reverified, admit, release, reverify,
+};
+pub use admission::{
+    AdmissionDecision, AdmissionError, AdmissionPlanned, AdmissionRefusal, AdmissionRequest,
+    Claimant, CleanupPlanned, Loss, LossReason, admission_losses, plan_admission, plan_cleanup,
+};
+pub use wait::{
+    ClockFault, Deadline, Deadlined, PassEnd, Stopped, SystemWaitClock, WaitClock, Waited,
+    acquire_and_wait,
+};
 
 pub use claim::{
     ClaimRequest, Decision, Grant, ParentDetail, PlanError, Planned, Refusal, plan_batch,
@@ -58,7 +79,7 @@ pub use predicates::{
     has_room, holders_agree, is_live, lease_expiry, lease_room, live_slot_count, on_parent_cycle,
     remaining, validate_relations, within_capacity,
 };
-pub use publish::{Backend, Edit, GitCli, Publication, WriteError};
+pub use publish::{Backend, Edit, GIT_BUDGET, GitCli, Publication, WriteError};
 pub use retry::{Backoff, Clock, Random, RetryPolicy, SplitMix64, SystemClock};
 pub use semaphore::{
     SemAcquire, SemClaim, SemCreate, SemDecision, SemPlanError, SemPlanned, SemRefusal, SemRelease,
