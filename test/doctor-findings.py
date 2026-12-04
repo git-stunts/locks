@@ -52,7 +52,7 @@ def exercise(base, mode):
     env = dict(BASE, GIT_LOCKS_STORE=str(store))
     for job in ('a', 'b'):
         result = subprocess.run([CLI, 'claim', '--job', job, '--holder', 'alice',
-                                 '--ttl', '300', job + '.md'], env=env, capture_output=True, timeout=10)
+                                 '--ttl', '300', job + '.md'], env=env, capture_output=True, timeout=10, check=False)
         assert result.returncode == 0, result
     entries = {line.split(b'\t')[1].decode(): line.split()[2]
                for line in git(store, 'ls-tree', '-r', 'refs/locks/state').splitlines()}
@@ -92,7 +92,7 @@ def exercise(base, mode):
         expected.append(('job-ref-name', 'alias'))
     before = publish(store, entries)
     objects = git(store, 'cat-file', '--batch-all-objects', '--batch-check=%(objectname)')
-    result = subprocess.run([CLI, 'doctor'], env=env, capture_output=True, timeout=10)
+    result = subprocess.run([CLI, 'doctor'], env=env, capture_output=True, timeout=10, check=False)
     assert result.returncode == int(bool(expected)) and not result.stderr, result
     rows = [json.loads(line) for line in result.stdout.decode('utf-8', errors='strict').splitlines()]
     for row in rows:

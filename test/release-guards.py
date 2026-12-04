@@ -20,7 +20,7 @@ FAKE_CLOCK = {'GIT_LOCKS_TEST_HOOKS': '1', 'GIT_LOCKS_NOW': '1000000'}
 
 
 def run(env, *args):
-    result = subprocess.run([CLI, *args], env=env, capture_output=True, text=True, timeout=10)
+    result = subprocess.run([CLI, *args], env=env, capture_output=True, text=True, timeout=10, check=False)
     for line in (result.stdout + result.stderr).splitlines():
         VALIDATOR.validate(json.loads(line))
     return result

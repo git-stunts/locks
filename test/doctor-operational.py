@@ -38,7 +38,7 @@ class Store:
         self.env = dict(BASE, GIT_LOCKS_STORE=str(self.store), GIT_LOCKS_TEST_HOOKS='1', GIT_LOCKS_NOW='1000')
         for args in (['claim', '--job', 'a', '--holder', 'alice', '--ttl', '300', 'a.md'],
                      ['sem', 'create', 'gpu', '--capacity', '1']):
-            result = subprocess.run([CLI, *args], env=self.env, capture_output=True)
+            result = subprocess.run([CLI, *args], env=self.env, capture_output=True, check=False)
             assert result.returncode == 0, result
 
     def authority(self):
@@ -47,7 +47,7 @@ class Store:
 
     def doctor(self, status=0):
         before = self.authority()
-        result = subprocess.run([CLI, 'doctor'], env=self.env, capture_output=True)
+        result = subprocess.run([CLI, 'doctor'], env=self.env, capture_output=True, check=False)
         assert result.returncode == status and not result.stderr, result
         rows = [json.loads(line) for line in result.stdout.decode('utf-8', errors='strict').splitlines()]
         for row in rows:

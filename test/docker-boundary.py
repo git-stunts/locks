@@ -38,7 +38,8 @@ with tempfile.TemporaryDirectory(prefix='git-locks-guard-') as tmp:
         if entry == Path('test/observation/git-shim.sh'):
             continue  # copied shim is guarded through its fixed container source path
         env = dict(os.environ, GIT_STUNTS_DOCKER='1', GITHUB_ACTIONS='true')
-        result = subprocess.run([interpreter, str(candidate / entry)], cwd=candidate, env=env, text=True, capture_output=True, timeout=10)
+        result = subprocess.run([interpreter, str(candidate / entry)], cwd=candidate, env=env, text=True, capture_output=True, timeout=10,
+                                check=False)
         assert result.returncode != 0, (entry, result.stdout, result.stderr)
         assert 'HOST EXECUTION PROHIBITED' in result.stderr, (entry, result.stderr)
     assert not list(candidate.rglob('store.git'))

@@ -163,7 +163,8 @@ def suite(selected, receipts):
     outcomes = []
     missing_option = []
     for line in lines:
-        result = subprocess.run(['sh', '-c', line], cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        result = subprocess.run(['sh', '-c', line], cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                check=False)
         sys.stdout.buffer.write(result.stdout)
         code = result.returncode
         outcomes.append((line, code))

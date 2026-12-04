@@ -30,7 +30,7 @@ def inventory(base):
 
 
 def run(cwd, env, *args):
-    return subprocess.run([CLI, *args], cwd=cwd, env=env, capture_output=True, text=True, timeout=10)
+    return subprocess.run([CLI, *args], cwd=cwd, env=env, capture_output=True, text=True, timeout=10, check=False)
 
 
 def exercise(base, layout, home, selector):
@@ -169,7 +169,7 @@ def malformed(base, variable, args, expected, stdin=''):
     absent = base / 'absent'
     env = dict(BASE, HOME=str(base / 'home'), GIT_LOCKS_TEST_HOOKS='1', GIT_LOCKS_NOW='1000000')
     env[variable] = str(absent)
-    result = subprocess.run([CLI, *args], cwd=subject, env=env, input=stdin, capture_output=True, text=True)
+    result = subprocess.run([CLI, *args], cwd=subject, env=env, input=stdin, capture_output=True, text=True, check=False)
     assert result.returncode == 2 and not result.stdout, result
     assert result.stderr == expected, (result.stderr, expected)
     assert not absent.exists(), f'{variable}: an argument error created {sorted(map(str, absent.rglob("*")))}'

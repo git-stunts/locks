@@ -27,7 +27,7 @@ def run(*args, **kwargs):
 
 
 def inspect(kind, name):
-    result = subprocess.run(["docker", kind, "inspect", name], capture_output=True, text=True)
+    result = subprocess.run(["docker", kind, "inspect", name], capture_output=True, text=True, check=False)
     if result.returncode:
         return None
     return json.loads(result.stdout)[0]

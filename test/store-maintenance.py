@@ -53,7 +53,7 @@ def case(name):
 
 def git(store, *args, data=None):
     result = subprocess.run([REAL_GIT, '--git-dir=' + str(store), *args], input=data, text=True, env=ENV,
-                            capture_output=True)
+                            capture_output=True, check=False)
     assert result.returncode == 0, result
     return result.stdout.strip()
 
@@ -87,7 +87,7 @@ class Store:
         if clock is not None:
             env['GIT_LOCKS_NOW'] = str(clock)
         result = subprocess.run([CLI, *args], env=env, text=True, capture_output=True, cwd=self.cwd,
-                                stdin=subprocess.DEVNULL)
+                                stdin=subprocess.DEVNULL, check=False)
         for stream in (result.stdout, result.stderr):
             for line in stream.splitlines():
                 VALIDATOR.validate(json.loads(line))

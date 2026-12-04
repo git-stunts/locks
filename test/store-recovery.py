@@ -41,7 +41,7 @@ def git(store, *args, data=None):
 
 def locks(env, args, cwd=None):
     result = subprocess.run([CLI, *args], env=env, text=True, capture_output=True, cwd=cwd,
-                            stdin=subprocess.DEVNULL)
+                            stdin=subprocess.DEVNULL, check=False)
     for stream in (result.stdout, result.stderr):
         for line in stream.splitlines():
             VALIDATOR.validate(json.loads(line))

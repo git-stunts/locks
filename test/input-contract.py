@@ -85,14 +85,14 @@ def run_fixture(fixture, full_usage, home_only=False):
             env['GIT_LOCKS_HOME'] = str(locks_home)
         for step in fixture.get('setup', []):
             done = subprocess.run([REFERENCE, *step], env=env, cwd=subject, capture_output=True,
-                                  stdin=subprocess.DEVNULL)
+                                  stdin=subprocess.DEVNULL, check=False)
             if done.returncode != 0:
                 return {'setup_failed': step, 'detail': done.stderr.decode('utf-8', 'replace')}
         before = store_state(store)
         stdin = fixture.get('stdin')
         done = subprocess.run([CLI, *fixture['args']], env=env, cwd=subject, capture_output=True,
                               input=None if stdin is None else stdin.encode(),
-                              stdin=subprocess.DEVNULL if stdin is None else None)
+                              stdin=subprocess.DEVNULL if stdin is None else None, check=False)
         after = store_state(store)
         if home_only:
             return {'home_created': locks_home.exists(), 'rc': done.returncode}
@@ -316,7 +316,7 @@ def document_checks(fixtures, register, synopses):
 
 def help_line(*args):
     done = subprocess.run([CLI, *args], capture_output=True, stdin=subprocess.DEVNULL,
-                          env=dict(BASE, HOME=tempfile.gettempdir()))
+                          env=dict(BASE, HOME=tempfile.gettempdir()), check=False)
     assert done.returncode == 0 and not done.stderr, done
     return json.loads(done.stdout)['usage']
 
@@ -330,7 +330,7 @@ for command in COMMANDS[:-1] if CANDIDATE else COMMANDS[:-3]:
     check(f'{command} --help prints its synopsis', help_line(command, '--help').removeprefix('usage: ') in synopses)
 if CANDIDATE:
     # `git locks schema` is byte for byte the repository schema on one line, as `jq -c .` prints it.
-    schema_line = subprocess.run([CLI, 'schema'], capture_output=True, stdin=subprocess.DEVNULL, env=BASE).stdout
+    schema_line = subprocess.run([CLI, 'schema'], capture_output=True, stdin=subprocess.DEVNULL, env=BASE, check=False).stdout
     compact = json.dumps(SCHEMA, separators=(',', ':'), ensure_ascii=False) + '\n'
     check('schema prints the repository schema on one line', schema_line == compact.encode())
 fixtures = CATALOGUE['fixtures']

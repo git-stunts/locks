@@ -54,7 +54,7 @@ def clean_env(home):
 
 def run(argv, env, cwd=None, data=b''):
     # No timeout: the CI job bounds a hang; the result is exit status and output.
-    return subprocess.run(argv, env=env, cwd=cwd, input=data, capture_output=True)
+    return subprocess.run(argv, env=env, cwd=cwd, input=data, capture_output=True, check=False)
 
 
 def blob_id(data):
@@ -236,7 +236,7 @@ def probe_families(base):
 
 
 def locks(env, cwd, *words):
-    result = subprocess.run([CLI, *words], env=env, cwd=cwd, capture_output=True, text=True)
+    result = subprocess.run([CLI, *words], env=env, cwd=cwd, capture_output=True, text=True, check=False)
     for line in (result.stdout + result.stderr).splitlines():
         VALIDATOR.validate(json.loads(line))
     return result

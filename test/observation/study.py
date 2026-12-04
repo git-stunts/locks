@@ -32,7 +32,7 @@ GIT = shutil.which("git")
 
 
 def execute(args, cwd, env=None, data=None):
-    return subprocess.run(args, cwd=cwd, env=env, input=data, text=True, capture_output=True, timeout=30)
+    return subprocess.run(args, cwd=cwd, env=env, input=data, text=True, capture_output=True, timeout=30, check=False)
 
 
 def git(store, *args, data=None):

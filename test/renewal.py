@@ -19,7 +19,7 @@ VALIDATOR = jsonschema.Draft202012Validator(json.loads((ROOT / 'schema/git-locks
 
 
 def run(env, *args):
-    result = subprocess.run([CLI, *args], env=env, text=True, capture_output=True, timeout=10)
+    result = subprocess.run([CLI, *args], env=env, text=True, capture_output=True, timeout=10, check=False)
     for line in (result.stdout + result.stderr).splitlines():
         VALIDATOR.validate(json.loads(line))
     return result

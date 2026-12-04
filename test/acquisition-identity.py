@@ -27,7 +27,7 @@ def exercise(directory, kind, identity):
 
     def locks(*args):
         result = subprocess.run([CLI, *args], env=env,
-                                capture_output=True, text=True, timeout=10)
+                                capture_output=True, text=True, timeout=10, check=False)
         assert result.returncode == 0 and not result.stderr, (args, result)
         return [json.loads(line) for line in result.stdout.splitlines()]
 
@@ -71,7 +71,8 @@ def exercise(directory, kind, identity):
         # Renewal compares the stored identity too; a glob-shaped stored value must stay literal.
         for mismatch in mismatches:
             refused = subprocess.run([CLI, 'extend', '--job', 'owner', '--acquisition',
-                                      mismatch, '--ttl', '600'], env=env, capture_output=True, text=True, timeout=10)
+                                      mismatch, '--ttl', '600'], env=env, capture_output=True, text=True, timeout=10,
+                                     check=False)
             assert refused.returncode == 1 and not refused.stdout, (mismatch, refused)
             assert json.loads(refused.stderr)['reason'] == 'superseded', (mismatch, refused)
             assert root() == synthetic, 'a stale renewal changed authority'
@@ -114,7 +115,7 @@ def fixture(directory, kind):
 
     def run(*args):
         return subprocess.run([CLI, *args], env=env,
-                              capture_output=True, timeout=10)
+                              capture_output=True, timeout=10, check=False)
 
     if kind == 'path':
         result = run('claim', '--job', 'owner', '--holder', 'alice', 'held')

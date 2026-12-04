@@ -32,7 +32,7 @@ REFUSED = {
 
 
 def run(env, *args):
-    result = subprocess.run([CLI, *args], env=env, cwd=env['HOME'], capture_output=True, text=True)
+    result = subprocess.run([CLI, *args], env=env, cwd=env['HOME'], capture_output=True, text=True, check=False)
     for line in (result.stdout + result.stderr).splitlines():
         VALIDATOR.validate(json.loads(line))
     return result

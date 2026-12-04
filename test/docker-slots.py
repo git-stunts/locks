@@ -42,7 +42,8 @@ with tempfile.TemporaryDirectory() as tmp:
     stub.write_text(f'#!/bin/sh\ntouch "{marker}"\nexit 99\n')
     stub.chmod(0o755)
     env = dict(os.environ, PATH=f'{tmp}:{os.environ["PATH"]}', GIT_LOCKS_DOCKER_SLOT='0')
-    result = subprocess.run(['python3', str(ROOT / 'scripts/docker-run.py'), 'true'], env=env, text=True, capture_output=True)
+    result = subprocess.run(['python3', str(ROOT / 'scripts/docker-run.py'), 'true'], env=env, text=True, capture_output=True,
+                            check=False)
     check(result.returncode == 2, f'bad slot exits 2, not {result.returncode}: {result.stderr}')
     check('GIT_LOCKS_DOCKER_SLOT must be one digit from 1 to 9' in result.stderr, f'bad slot message: {result.stderr}')
     check(not marker.exists(), 'a bad slot contacted Docker')

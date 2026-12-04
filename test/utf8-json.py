@@ -25,7 +25,7 @@ checks = 0
 
 
 def run(env, *args, data=None):
-    return subprocess.run([CLI, *args], env=env, input=data, capture_output=True, timeout=10)
+    return subprocess.run([CLI, *args], env=env, input=data, capture_output=True, timeout=10, check=False)
 
 
 def rows(data):
@@ -228,7 +228,8 @@ while IFS= read -r -d '' text; do
 done
 '''
     result = subprocess.run(['bash', '-c', script, 'codec-fixture', str(ROOT)], env=BASE,
-                            input=b''.join(item + b'\0' for item in corpus), capture_output=True, timeout=20)
+                            input=b''.join(item + b'\0' for item in corpus), capture_output=True, timeout=20,
+                            check=False)
     assert result.returncode == 0 and not result.stderr, result
     # JSON Lines uses LF, not Unicode's broader set of line separator scalars.
     output = [json.loads(line) for line in result.stdout.decode('utf-8', errors='strict').split('\n') if line]

@@ -35,7 +35,7 @@ def setup(base, weighted=False):
 
 
 def invoke(env, *args):
-    return subprocess.run([CLI, *args], env=env, text=True, capture_output=True, timeout=10)
+    return subprocess.run([CLI, *args], env=env, text=True, capture_output=True, timeout=10, check=False)
 
 
 def rows(text):
@@ -233,7 +233,7 @@ def atomic_wait(base):
 def pass_through(base):
     env = setup(base)
     result = subprocess.run([CLI, 'with', '--job', 'w', '--holder', 'alice', 'x.md', '--', 'sh', '-c', 'cat; exit 17'],
-                            env=env, input='preserve input\n', text=True, capture_output=True, timeout=10)
+                            env=env, input='preserve input\n', text=True, capture_output=True, timeout=10, check=False)
     assert result.returncode == 17 and result.stdout == 'preserve input\n', result
     rows(result.stderr)
     assert not invoke(env, 'list').stdout
@@ -268,7 +268,7 @@ def blocked_child_signal(base):
     # A caller that blocks SIGCHLD must not leave the wrapper waiting forever.
     env = setup(base)
     result = subprocess.run([CLI, 'with', '--job', 'w', '--holder', 'alice', 'x.md', '--', 'sh', '-c', 'exit 5'],
-                            env=env, text=True, capture_output=True, timeout=10,
+                            env=env, text=True, capture_output=True, timeout=10, check=False,
                             preexec_fn=lambda: signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGCHLD}))
     assert result.returncode == 5, result
     assert [row['event'] for row in rows(result.stderr)] == ['claimed', 'released'], result

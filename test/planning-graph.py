@@ -146,7 +146,7 @@ with tempfile.TemporaryDirectory(prefix='roadmap-fixture-') as temporary:
     locale = dict(os.environ, LC_ALL='C', PYTHONUTF8='0', PYTHONCOERCECLOCALE='0', PYTHONIOENCODING='ascii')
     for arguments in (['--write'], ['--prompt', 'GL-001']):
         result = subprocess.run([sys.executable, str(fixture / 'scripts/roadmap.py'), *arguments],
-                                env=locale, capture_output=True, timeout=10)
+                                env=locale, capture_output=True, timeout=10, check=False)
         assert result.returncode == 0, (arguments, result.stderr)
         if arguments[0] == '--write':
             for path, expected in projection.items():
@@ -157,13 +157,13 @@ with tempfile.TemporaryDirectory(prefix='roadmap-fixture-') as temporary:
     with (fixture / 'docs/tasks/DAG.md').open('ab') as stream:
         stream.write(b'stale projection\n')
     result = subprocess.run([sys.executable, str(fixture / 'scripts/roadmap.py'), '--check'],
-                            capture_output=True, timeout=10)
+                            capture_output=True, timeout=10, check=False)
     assert result.returncode != 0 and b'stale graph projection' in result.stderr
     checks += 1
 prefix = (ROOT / 'docs/tasks/PROMPT.txt').read_bytes().decode('utf-8')
 for task in tasks:
     result = subprocess.run([sys.executable, str(ROOT / 'scripts/roadmap.py'), '--prompt', task['id']],
-                            text=True, encoding="utf-8", capture_output=True, timeout=10)
+                            text=True, encoding="utf-8", capture_output=True, timeout=10, check=False)
     assert result.returncode == 0 and not result.stderr, result
     assert result.stdout.startswith(prefix + '\nTask: ' + task['id'] + ' — '), task['id']
     assert '## 7. Definition of Done' in result.stdout and '## 9. Related Issues' in result.stdout, task['id']

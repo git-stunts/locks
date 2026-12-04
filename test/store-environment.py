@@ -28,7 +28,7 @@ def snapshot(path):
 
 
 def locks(env, *args, status=0, cwd=None):
-    result = subprocess.run([CLI, *args], env=env, cwd=cwd, text=True, capture_output=True, timeout=15)
+    result = subprocess.run([CLI, *args], env=env, cwd=cwd, text=True, capture_output=True, timeout=15, check=False)
     assert result.returncode == status, (args, result.returncode, result.stdout, result.stderr)
     rows = [json.loads(line) for line in (result.stdout + result.stderr).splitlines()]
     for row in rows:
@@ -109,7 +109,8 @@ def subject_discovery(base, selection):
     output = base / 'environment.json'
     program = 'import json,os,sys;json.dump({k:v for k,v in os.environ.items() if k.startswith("GIT_")},open(sys.argv[1],"w"))'
     result = subprocess.run([CLI, 'with', '--job', 'wrapped', '--holder', 'alice', 'y.md', '--',
-                             'python3', '-c', program, str(output)], cwd=base, env=env, text=True, capture_output=True, timeout=15)
+                             'python3', '-c', program, str(output)], cwd=base, env=env, text=True, capture_output=True, timeout=15,
+                            check=False)
     assert result.returncode == 0, result
     assert json.loads(output.read_text()) == {k: v for k, v in env.items() if k.startswith('GIT_')}
 
@@ -140,7 +141,7 @@ def alternate_objects(base):
     source.rename(target)
     env['GIT_ALTERNATE_OBJECT_DIRECTORIES'] = str(foreign / 'objects')
     # Calibrate that the inherited alternate supplies the missing object to plain Git.
-    assert subprocess.run(['git', '--git-dir=' + str(store), 'cat-file', '-e', oid], env=env).returncode == 0
+    assert subprocess.run(['git', '--git-dir=' + str(store), 'cat-file', '-e', oid], env=env, check=False).returncode == 0
     rows = locks(env, 'check', 'x.md', status=2)
     assert rows[-1]['event'] == 'error' and rows[-1]['reason'] == 'store-read', rows
 
