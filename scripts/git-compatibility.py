@@ -23,7 +23,7 @@ SOURCES = {
     '2.31.0': ('e8f162cbdb3283e13cd7388d864ed23485f1b046a19e969f12ed2685fb789a40', 6414252,
                ('environment', 'symbolic-ref'), False),
     '2.38.5': ('f1b3d39684545a1954a3ab6e11972405c8eb2cf16ae069e96d0502d97843aea5', 7098548,
-               ('symbolic-ref',), True),
+               ('symbolic-ref',), False),
     FLOOR: ('ba199b13fb5a99ca3dec917b0bd736bc0eb5a9df87737d435eddfdf10d69265b', 7157548, (), True),
 }
 # Only the `git` binary is built: every command git-locks and its tests run is
