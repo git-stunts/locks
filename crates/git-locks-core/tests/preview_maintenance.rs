@@ -14,7 +14,7 @@
 //! commit gate's readiness FIFO, a Git shim's FIFO and process exit. No test
 //! sleeps or measures time.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::Read as _;
@@ -58,6 +58,20 @@ fn real_git() -> PathBuf {
 
 fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
+}
+
+/// Git in `cwd`; it must succeed.
+fn plain_git(args: &[&str], cwd: &Path) -> String {
+    let output = Command::new(real_git())
+        .env_clear()
+        .envs(base_environment())
+        .args(args)
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .output()
+        .expect("run git");
+    assert!(output.status.success(), "{args:?}: {output:?}");
+    text(&output.stdout).trim_end().to_owned()
 }
 
 /// A plain command that must succeed.
@@ -135,7 +149,7 @@ impl Fixture {
         fs::create_dir_all(root.join("subject")).expect("create the subject");
         fs::create_dir_all(root.join("shims")).expect("create the shim directory");
         let fixture = Self { root, self_mode };
-        fixture.plain_git(&["init", "-q", "-b", "main"], &fixture.subject());
+        plain_git(&["init", "-q", "-b", "main"], &fixture.subject());
         fixture
     }
 
@@ -143,7 +157,7 @@ impl Fixture {
     fn with_format(format: &str) -> Self {
         let fixture = Self::new(false);
         let store = fixture.store();
-        fixture.plain_git(
+        plain_git(
             &[
                 "init",
                 "-q",
@@ -172,25 +186,12 @@ impl Fixture {
         self.root.join("pristine")
     }
 
-    fn plain_git(&self, args: &[&str], cwd: &Path) -> String {
-        let output = Command::new(real_git())
-            .env_clear()
-            .envs(base_environment())
-            .args(args)
-            .current_dir(cwd)
-            .stdin(Stdio::null())
-            .output()
-            .expect("run git");
-        assert!(output.status.success(), "{args:?}: {output:?}");
-        text(&output.stdout).trim_end().to_owned()
-    }
-
     /// Git against the store; it must succeed.
     fn git(&self, args: &[&str]) -> String {
         let store = format!("--git-dir={}", self.store().display());
         let mut full = vec![store.as_str()];
         full.extend_from_slice(args);
-        self.plain_git(&full, &self.root)
+        plain_git(&full, &self.root)
     }
 
     /// Git against the store with `input` on stdin; it must succeed.
@@ -557,11 +558,14 @@ fn migrate_refuses_an_unhealthy_legacy_store_with_the_reference_line() {
         let a = fixture.git(&["rev-parse", "refs/locks/jobs/a"]);
         if damage == "no acquisition" {
             let record = fixture.git(&["cat-file", "blob", &a]);
-            let old: String = record
+            let mut old = String::new();
+            for line in record
                 .lines()
                 .filter(|line| !line.starts_with("acquisition: "))
-                .map(|line| format!("{line}\n"))
-                .collect();
+            {
+                old.push_str(line);
+                old.push('\n');
+            }
             let oid = fixture.git_input(&["hash-object", "-w", "--stdin"], &old);
             fixture.git(&["update-ref", "refs/locks/jobs/a", &oid]);
         } else {
@@ -989,7 +993,12 @@ fn a_root_moved_before_publication_stops_gc_before_any_pruning() {
         assert_eq!(run.reason(), "store-write", "{program:?}: {run:?}");
         assert!(run.stderr.contains("root moved"), "{program:?}: {run:?}");
         assert_eq!(fixture.git(&["rev-parse", "refs/locks/state"]), moved);
-        assert_eq!(fixture.stored().objects, objects, "{program:?}: pruned");
+        // Nothing is pruned. The candidate root's tree may be written: the
+        // reference builds it before the gate, the preview's backend after.
+        let after = fixture.stored().objects;
+        let after: BTreeSet<&str> = after.lines().collect();
+        let lost: Vec<&str> = objects.lines().filter(|oid| !after.contains(oid)).collect();
+        assert!(lost.is_empty(), "{program:?}: pruned {lost:?}");
         runs.push(run);
     }
     assert_eq!(runs[0].exit, runs[1].exit);

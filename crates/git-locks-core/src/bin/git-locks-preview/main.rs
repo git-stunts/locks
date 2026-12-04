@@ -3,10 +3,11 @@
 //! It parses every synopsis of the frozen input contract (`docs/contract.md`)
 //! and refuses a malformed invocation with one `usage` error line before it
 //! reads the environment's store selection, discovers, creates or reads a
-//! store. `help`, `version`, `schema`, `store`, `claim`, `batch`, `sem`
-//! (with `sem acquire --wait`, git-stunts/locks#14), `extend`, `release`,
-//! `sweep`, `doctor`, `with` (without a terminal, git-stunts/locks#265),
-//! `check`, `list` (without `--no-init`), `show` and `ttl`
+//! store. `help`, `version`, `schema`, `store` (with `--objects`), `claim`,
+//! `batch`, `sem` (with `sem acquire --wait`, git-stunts/locks#14),
+//! `extend`, `release`, `sweep`, `doctor`, `with` (without a terminal,
+//! git-stunts/locks#265), `check`, `list` (without `--no-init`), `show`,
+//! `ttl`, `migrate --offline` and `gc --offline` (git-stunts/locks#148)
 //! run; every other command
 //! parses, checks its values and the environment as the Bash reference does
 //! before store discovery, and then returns a stable "not available in this
@@ -21,6 +22,8 @@ mod environment;
 mod grammar;
 mod inspect;
 mod lifecycle;
+mod maintenance;
+mod migrate;
 mod parse;
 mod sem;
 mod supervise;
@@ -34,7 +37,7 @@ use std::process::ExitCode;
 
 use decision::{Decision, Reason};
 use environment::{Clocks, Environment};
-use git_locks_core::{SelectError, SelectedStore, select_store};
+use git_locks_core::{SelectError, SelectedStore, Store, select_store};
 use grammar::{INTEGER_MAX, past_range};
 use parse::{Invocation, Request, Semaphore, Usage};
 
@@ -99,7 +102,9 @@ fn store_command(
     time_limits(request, &records, clocks)
         .map_err(|detail| Decision::error(Reason::Usage, &detail))?;
     match request {
-        Request::Store => store(environment),
+        Request::Store { objects } => store(environment, *objects),
+        Request::Migrate => Ok(migrate::run(environment, &selected(environment)?.path)),
+        Request::Gc => Ok(maintenance::gc(environment)),
         Request::Claim(one) => Ok(claim::run(
             std::slice::from_ref(one),
             environment,
@@ -175,23 +180,35 @@ fn store_command(
 fn selected(environment: &Environment) -> Result<SelectedStore, Decision> {
     let cwd = std::env::current_dir()
         .map_err(|_| Decision::error(Reason::StoreRead, "cannot resolve the working directory"))?;
-    select_store(environment.variables(), &cwd).map_err(|error| {
-        let reason = match error {
-            SelectError::Usage(_) => Reason::Usage,
-            SelectError::Read(_) => Reason::StoreRead,
-            SelectError::Write(_) => Reason::StoreWrite,
-        };
-        Decision::error(reason, &text::display(error.detail()))
-    })
+    select_store(environment.variables(), &cwd).map_err(|error| selection_refusal(&error))
+}
+
+/// The error line of a failed selection.
+pub(crate) fn selection_refusal(error: &SelectError) -> Decision {
+    let reason = match error {
+        SelectError::Usage(_) => Reason::Usage,
+        SelectError::Read(_) => Reason::StoreRead,
+        SelectError::Write(_) => Reason::StoreWrite,
+    };
+    Decision::error(reason, &text::display(error.detail()))
 }
 
 /// `store`: select, create when missing and validate the store, then report
 /// it with the selector that chose it and whether it is the subject's own Git
-/// directory.
-fn store(environment: &Environment) -> Result<Decision, Decision> {
+/// directory; with `--objects`, its object counts and size as well.
+fn store(environment: &Environment, objects: bool) -> Result<Decision, Decision> {
     let selected = selected(environment)?;
+    let counts = if objects {
+        // Opt-in: counting reads every object, which in self mode is the
+        // whole project.
+        let store =
+            Store::with_environment(&selected.path, environment.variables().iter().cloned());
+        format!(",\"objects\":{}", maintenance::objects(&store)?)
+    } else {
+        String::new()
+    };
     Ok(Decision::output(format!(
-        "{{\"store\":{},\"source\":\"{}\",\"self\":{}}}",
+        "{{\"store\":{},\"source\":\"{}\",\"self\":{}{counts}}}",
         text::json_string(&text::display(selected.path.as_os_str().as_bytes())),
         selected.source.as_str(),
         selected.is_self

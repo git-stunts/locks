@@ -78,6 +78,17 @@ impl Publication {
     }
 }
 
+/// Why offline migration published nothing ([`GitCli::migrate`]). Both map
+/// to the `store-write` reason.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Migration {
+    /// The migrated root could not be built; Git's message is kept.
+    Tree(String),
+    /// The transaction that creates the root and deletes the legacy refs
+    /// failed; Git's message is kept.
+    Transaction(String),
+}
+
 /// Why a blob could not be written. Maps to the `store-write` reason.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WriteError(
@@ -352,6 +363,64 @@ impl GitCli {
             }
         }
         Ok(())
+    }
+
+    /// Offline migration's one transaction, as `cmd_migrate`
+    /// (`lib/185-migrate.sh`) runs it: build a root holding exactly
+    /// `entries` (entry path and blob ID) from an empty tree, then create
+    /// `refs/locks/state` and delete each legacy ref of `legacy` (full ref
+    /// name and the object ID it was read at) in one `update-ref --no-deref
+    /// --stdin` transaction, so the root appears only as every legacy ref
+    /// goes. Nothing is retried: the caller asserts that no client runs.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Migration::Tree`] when the root cannot be built, and
+    /// [`Migration::Transaction`] with Git's message when the transaction
+    /// fails; then no ref has moved.
+    pub fn migrate(
+        &self,
+        entries: &[Edit],
+        legacy: &[(String, String)],
+    ) -> Result<String, Migration> {
+        let width = self.width(None).map_err(Migration::Tree)?;
+        let next = self
+            .successor(None, entries, width, None)
+            .map_err(Migration::Tree)?;
+        let mut script = format!("start\ncreate {STATE_REF} {next}\n");
+        for (name, oid) in legacy {
+            for word in ["delete ", name, " ", oid, "\n"] {
+                script.push_str(word);
+            }
+        }
+        script.push_str("prepare\ncommit\n");
+        let output = self
+            .run(
+                &[
+                    "-c",
+                    "core.filesRefLockTimeout=0",
+                    "-c",
+                    "core.packedRefsTimeout=0",
+                    "update-ref",
+                    "--no-deref",
+                    "--stdin",
+                ],
+                &[],
+                script.as_bytes(),
+                None,
+            )
+            .map_err(|(error, _)| match error {
+                Bounded::Spawn(error) | Bounded::Io(error) => {
+                    Migration::Transaction(format!("cannot run git update-ref: {error}"))
+                }
+                Bounded::Deadline => {
+                    Migration::Transaction("git update-ref was terminated".to_owned())
+                }
+            })?;
+        if !output.status.success() {
+            return Err(Migration::Transaction(text(&output.stderr)));
+        }
+        Ok(next)
     }
 
     fn seed(&self) -> u64 {

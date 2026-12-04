@@ -48,7 +48,9 @@ mod selection;
 mod semaphore;
 mod wait;
 
-pub use selection::{SelectError, SelectedStore, StoreSource, select_store};
+pub use selection::{
+    SelectError, SelectedStore, Selection, StoreSource, select_existing_store, select_store,
+};
 
 pub use acquire::{
     AdmitError, Admitted, Lease, Owned, Refused, Released, Reverified, admit, release, reverify,
@@ -83,7 +85,7 @@ pub use predicates::{
     has_room, holders_agree, is_live, lease_expiry, lease_room, live_slot_count, on_parent_cycle,
     remaining, validate_relations, within_capacity,
 };
-pub use publish::{Backend, Edit, GIT_BUDGET, GitCli, Publication, WriteError};
+pub use publish::{Backend, Edit, GIT_BUDGET, GitCli, Migration, Publication, WriteError};
 pub use retry::{Backoff, Clock, Random, RetryPolicy, SplitMix64, SystemClock};
 pub use semaphore::{
     SemAcquire, SemClaim, SemCreate, SemDecision, SemPlanError, SemPlanned, SemRefusal, SemRelease,
@@ -221,6 +223,31 @@ impl Store {
     /// or Git itself prevents a complete read.
     pub fn read_state(&self) -> Result<Snapshot, ReadError> {
         read::read_state(&git::Runner::new(&self.git_dir, &self.environment))
+    }
+
+    /// Read the store as offline migration does (`SNAP_LEGACY_ALLOWED` in
+    /// `lib/050-the-snapshot.sh`): its root as [`Self::read_state`] reads
+    /// it, or, when no root exists, every legacy per-entry ref under
+    /// `refs/locks/` as an entry named without that prefix, in a snapshot
+    /// with no root. Legacy entry names are not checked against the tree's
+    /// name rule; the decoder and the publisher refuse what they cannot use.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ReadError`] as [`Self::read_state`] does, and
+    /// [`ReadError::Authority`] when a root and legacy refs coexist.
+    pub fn read_legacy_state(&self) -> Result<Snapshot, ReadError> {
+        read::read_legacy_state(&git::Runner::new(&self.git_dir, &self.environment))
+    }
+
+    /// A `git` command against the store under its isolation policy, with
+    /// hooks and fsmonitor off, `ARGS` after `--git-dir`, stdin closed and
+    /// stdout and stderr piped, for the offline commands that run Git
+    /// plumbing the read and publication paths do not (`count-objects`,
+    /// `rev-list`, `gc`).
+    #[must_use]
+    pub fn git_command<S: AsRef<std::ffi::OsStr>>(&self, args: &[S]) -> std::process::Command {
+        git::Runner::new(&self.git_dir, &self.environment).command(args)
     }
 
     /// The object ID of a blob holding exactly `bytes` in the store's object

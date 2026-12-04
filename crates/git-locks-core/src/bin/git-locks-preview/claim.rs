@@ -165,6 +165,12 @@ impl Planner for Writer<'_> {
 /// made gets one `ready` line and the wait has no cap; otherwise the marker
 /// is created and the wait ends after 600 checks 50 ms apart.
 pub(crate) fn test_gate(environment: &Environment, name: &str) {
+    test_gate_until(environment, name, &|| false);
+}
+
+/// [`test_gate`] that also stops waiting once `stop` holds, as a Bash trap
+/// ends the gate's sleep loop: `gc` stops at a pending INT or TERM.
+pub(crate) fn test_gate_until(environment: &Environment, name: &str, stop: &dyn Fn() -> bool) {
     if environment
         .get("GIT_LOCKS_TEST_HOOKS")
         .is_none_or(|value| value != "1")
@@ -187,7 +193,7 @@ pub(crate) fn test_gate(environment: &Environment, name: &str) {
         let _ = std::fs::File::create(&ready);
     }
     let mut checks = 0_u32;
-    while !file.exists() && (fifo || checks < 600) {
+    while !file.exists() && (fifo || checks < 600) && !stop() {
         std::thread::sleep(Duration::from_millis(50));
         checks = checks.saturating_add(1);
     }
@@ -213,14 +219,28 @@ impl<'s> Traced<'s> {
     }
 }
 
-impl Source for Traced<'_> {
-    fn read_state(&self) -> Result<Snapshot, ReadError> {
-        let snapshot = self.store.read_state()?;
+impl Traced<'_> {
+    /// Append `snapshot <entries>` to the trace, when there is one.
+    fn note(&self, snapshot: &Snapshot) {
         if let Some(trace) = &self.trace
             && let Ok(mut file) = OpenOptions::new().create(true).append(true).open(trace)
         {
             let _ = writeln!(file, "snapshot {}", snapshot.entries.len());
         }
+    }
+
+    /// [`Store::read_legacy_state`], traced as every read is.
+    pub(crate) fn read_legacy_state(&self) -> Result<Snapshot, ReadError> {
+        let snapshot = self.store.read_legacy_state()?;
+        self.note(&snapshot);
+        Ok(snapshot)
+    }
+}
+
+impl Source for Traced<'_> {
+    fn read_state(&self) -> Result<Snapshot, ReadError> {
+        let snapshot = self.store.read_state()?;
+        self.note(&snapshot);
         Ok(snapshot)
     }
 
