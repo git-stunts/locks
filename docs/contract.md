@@ -1,0 +1,145 @@
+# Public input contract
+
+This document states which invocations git-locks accepts: the command synopses, the grammar of job, parent and semaphore names and of option values, the diagnostic each rejection produces, and the policy for changing any of it. Both implementations target it: the Bash reference in `bin/git-locks` and the Rust preview that replaces it. Where the Bash reference behaves differently on purpose, the difference is a row of the [register](#deliberate-differences-from-the-bash-reference), not a rule of the contract.
+
+The output side of the contract, every line's fields, stream and exit status, is [`schema/git-locks.schema.json`](../schema/git-locks.schema.json) and is frozen by [#74](https://github.com/git-stunts/locks/issues/74). The [version and upgrade policy](#version-and-upgrade-policy) below covers both halves. Acquisition identifier text is decided in [acquisition identifiers](decisions/acquisition-identifiers.md) and weighted semaphore admission in [weighted multi-semaphore admission](decisions/weighted-semaphore-admission.md); this document refers to those decisions and does not restate them.
+
+## Fixture catalogue
+
+Every rule below cites fixtures by ID, such as `F-claim-no-paths`. The fixtures are in [`test/input-contract.json`](../test/input-contract.json); [`test/input-contract.py`](../test/input-contract.py) runs each one against `bin/git-locks` in a fresh scratch store with the clock fixed by `GIT_LOCKS_NOW`, and `make test` runs it. A fixture states the contract's outcome: success, one usage error line, the whole usage object, or help, plus whether the store may be created. Where the Bash reference departs, the fixture names the register rows that permit each departing value, and the test checks the Bash outcome those rows describe.
+
+The test fails when:
+
+- a fixture's outcome departs from the contract and no register row permits the departure;
+- a register row is cited by a fixture whose Bash outcome now meets the contract, so the row is stale;
+- a register row is in the catalogue but not in this document, or the other way round, or no fixture uses it;
+- this document cites a fixture that does not exist, or the catalogue holds a fixture this document does not cite;
+- a rule row in [Key grammar](#key-grammar) or [Argument diagnostics](#argument-diagnostics) cites no fixture;
+- the synopses below differ from those `sub_usage_text` defines.
+
+The test also edits one parity fixture and one registered fixture in memory and checks that each edited copy fails with a message that starts with the fixture's ID.
+
+## Synopses
+
+Each line is a synopsis from [`sub_usage_text`](../lib/000-prelude.sh), without its `usage: ` prefix, as the full usage lists it and as `git locks <command> --help` prints it (for `version` and `schema`, see D5). `sub_usage_text` is the single source; [`test/help-synopses.py`](../test/help-synopses.py) checks that the full help, the script header and [usage](usage.md#command-reference) agree with it.
+
+```text
+git locks claim --job <id> --holder <name> [--ttl <seconds>] [--parent <id>] [--note <text>] <path>...
+git locks batch < records
+git locks release --job <id> [--record <oid>] [--acquisition <id>] [--job <id>...]
+git locks check <path>...
+git locks list [--no-init]
+git locks sweep
+git locks store
+git locks show --job <id>
+git locks ttl --job <id>
+git locks extend --job <id> --ttl <seconds> [--acquisition <id>]
+git locks with --job <id> --holder <name> [--ttl <seconds>] [--wait <seconds>] [--sem <name[*count]>]... [--parent <id>] [--note <text>] [<path>...] -- <command>...
+git locks doctor
+git locks migrate --offline
+git locks sem create <name> --capacity <n> | acquire <name> --job <id> --holder <name> [--ttl <s>] [--wait <s>] | release <name> --job <id> [--record <oid>] [--acquisition <id>] | show <name> | list | delete <name>
+git locks version
+git locks schema
+git locks help
+```
+
+A valid invocation of each synopsis is accepted:
+
+| Command | Fixtures |
+| --- | --- |
+| `claim` | `F-claim`, `F-claim-parent` |
+| `batch` | `F-batch` |
+| `release` | `F-release`, `F-release-stale-guards`, `F-release-several-jobs` |
+| `check` | `F-check` |
+| `list` | `F-list`, `F-list-no-init` |
+| `sweep`, `store` | `F-sweep`, `F-store` |
+| `show`, `ttl`, `extend` | `F-show`, `F-ttl`, `F-extend` |
+| `with` | `F-with` |
+| `doctor`, `migrate` | `F-doctor`, `F-migrate` |
+| `sem` | `F-sem-create`, `F-sem-acquire`, `F-sem-release`, `F-sem-show`, `F-sem-list`, `F-sem-delete` |
+| `version`, `schema`, `help` | `F-version`, `F-version-alias`, `F-schema`, `F-help` |
+
+`--version` is accepted as an alias of `version` (`F-version-alias`). It is not a synopsis of its own.
+
+## Key grammar
+
+Job IDs, parent IDs and semaphore names share one grammar. A name is stored as one entry name in the tree of `refs/locks/state` (`jobs/<job>`, `sem/<name>/meta`, `sem/<name>/slots/<job>`; see the [state protocol](state-protocol.md)), not as a ref name. Git's ref-name rules therefore do not apply: `a..b`, `a.lock` and `a.` are ordinary names. The per-ref failures reported for those names in [#57](https://github.com/git-stunts/locks/issues/57) belong to the layout before the single state root; #57 keeps the regression evidence under the current layout, including on a store with `core.ignorecase=true`.
+
+| Rule | Result | Fixtures |
+| --- | --- | --- |
+| A name matches `[A-Za-z0-9][A-Za-z0-9._-]*`: an ASCII letter or digit, then any number of ASCII letters, digits, `.`, `_` and `-`. | Accepted, stored, and printed back byte for byte. | `F-job-dotdot`, `F-job-dot-lock`, `F-job-trailing-dot`, `F-parent-dotdot`, `F-sem-name-dot-lock`, `F-sem-name-dotdot` |
+| Dots have no special meaning: `a..b`, `a.lock` and `a.` are valid job, parent and semaphore names. | Accepted. | `F-job-dotdot`, `F-job-dot-lock`, `F-job-trailing-dot`, `F-parent-dotdot`, `F-sem-name-dot-lock`, `F-sem-name-dotdot` |
+| The grammar has no length limit. A name is bounded only by the operating system's limit on one argument. | A 256-byte name is accepted and printed back. | `F-job-256-bytes` |
+| Names are case-distinct. `Build` and `build` are two keys on every filesystem; nothing folds case. | Both are held at once and listed separately. | `F-job-case-distinct` |
+| A name that is empty, starts with `.`, `_` or `-`, or contains any other byte (a space, `/`, a non-ASCII character) is invalid. | Usage error, exit 2, naming the value or its option; no store is created or changed. | `F-job-empty`, `F-job-leading-dot`, `F-job-space`, `F-job-slash`, `F-job-non-ascii`, `F-parent-slash`, `F-sem-name-leading-dot`, `F-with-sem-name-invalid` |
+| Job names and semaphore names are separate namespaces, and a semaphore and a path with the same name are separate resources ([usage](usage.md#semaphores)). | A job and a semaphore may share a name. | `F-job-and-semaphore-same-name` |
+| `--sem` takes `NAME` or `NAME*COUNT`. `NAME` is a semaphore name; COUNT is decimal digits with a value from 1 through 4,294,967,295. `NAME*1` is the same request as `NAME`. | Accepted; COUNT slots, stored as one weighted slot when COUNT is 2 or more. | `F-sem-count-weighted`, `F-sem-count-one`, `F-sem-count-max` |
+| COUNT may have leading zeros, which are decimal, as for every other decimal input: `pool*02` requests two slots. | Accepted as the canonical value. Whether a stored `count` may keep leading zeros is part of the stored record format, which #74 freezes. | `F-sem-count-leading-zero` |
+| COUNT that is 0, above 4,294,967,295, empty, not decimal, or followed by another `*`, and a `--sem` with no name before `*`. | Usage error, exit 2, before store discovery. | `F-sem-count-zero`, `F-sem-count-over-max`, `F-sem-count-empty`, `F-sem-count-text`, `F-sem-count-two-stars`, `F-sem-name-missing` |
+| `--sem` is repeatable for distinct names. All named semaphores, all counts and all paths are admitted in one publication, or none. | Accepted. | `F-sem-repeated-distinct`, `F-with` |
+| The same name twice, with or without a count. | Usage error, exit 2, before store discovery. | `F-sem-duplicate`, `F-sem-duplicate-count` |
+| `--ttl`, `--wait` and `--capacity` take decimal digits only, at most 9,223,372,036,854,775,807; leading zeros are decimal, never octal. TTL and capacity are positive; wait may be zero ([numeric boundaries](time.md)). | `--ttl 010` is ten seconds; `0`, text and values past the limit are usage errors. | `F-claim-ttl-leading-zero`, `F-claim-ttl-zero`, `F-claim-ttl-text`, `F-claim-ttl-overflow`, `F-with-wait-text`, `F-with` |
+| `--holder` is one nonempty line of valid UTF-8; `--note` is one line of valid UTF-8 and may be empty. Neither is normalized. | A holder that is empty or has a line break is a usage error. | `F-claim-holder-empty`, `F-claim-holder-two-lines`, `F-claim` |
+| `--acquisition` follows the [acquisition identifier decision](decisions/acquisition-identifiers.md): nonempty, valid UTF-8, one line, compared byte for byte. `--record` is a 40- or 64-digit lowercase hexadecimal object ID. A well-formed guard that does not match is a stale guard, not a usage error. | Malformed guards are usage errors; stale guards report `superseded`. | `F-release-acquisition-empty`, `F-extend-acquisition-empty`, `F-release-record-not-oid`, `F-release-stale-guards` |
+| Path operands follow [paths and stores](usage.md#paths-and-stores): lexical, repo-relative, glob characters literal, a trailing `/` names a prefix. An operand that begins with `-` is a path only after `--`. | Accepted after `--`. | `F-claim-dashdash-path`, `F-claim`, `F-check-dashdash` |
+
+Narrowing this grammar later, for example adding a length limit, is a breaking change under the [version policy](#version-and-upgrade-policy), and names already stored must stay readable and releasable.
+
+## Argument diagnostics
+
+An argument error is any invocation of a known command that does not fit its synopsis or the grammar above. Its diagnostic is exactly one line on stderr, `{"event":"error","reason":"usage","detail":"..."}`, nothing on stdout, and exit 2. The `detail` names the offending argument (the option such as `--ttl`, the placeholder such as `<path>`, or the quoted value) and says what is wrong with it. It is shorter than 512 bytes plus the length of any value it quotes. The detail text is for people: consumers match `event`, `reason` and the exit status, never the wording, and a release may reword it.
+
+Arguments are checked before the store is discovered, created, read or changed, so an argument error has no effect on the filesystem. When an invocation has several problems, the diagnostic reports one of them; which one is not part of the contract.
+
+| Rule | Result | Fixtures |
+| --- | --- | --- |
+| An option that takes a value is the last argument. | Usage error naming the option. | `F-claim-missing-value`, `F-release-missing-value`, `F-show-missing-value`, `F-ttl-missing-value`, `F-extend-missing-value`, `F-with-missing-value`, `F-sem-create-missing-value`, `F-sem-acquire-missing-value`, `F-sem-release-missing-value` |
+| An argument before `--` that begins with `-` and is not an option of this command's synopsis is an unknown option. That includes an option another command accepts. | Usage error naming the option. | `F-claim-unknown-option`, `F-batch-unknown-option`, `F-release-unknown-option`, `F-check-unknown-option`, `F-list-unknown-option`, `F-sweep-unknown-option`, `F-store-unknown-option`, `F-show-unknown-option`, `F-ttl-unknown-option`, `F-extend-unknown-option`, `F-with-unknown-option`, `F-doctor-unknown-option`, `F-migrate-unknown-option`, `F-sem-create-unknown-option`, `F-sem-acquire-unknown-option`, `F-sem-release-unknown-option` |
+| A required option is absent: `--job` and `--holder` where the synopsis requires them, `--ttl` for `extend`, `--capacity` for `sem create`, `--offline` for `migrate`. A guard option of `release` comes after the `--job` it applies to. | Usage error naming the missing option. | `F-claim-no-holder`, `F-release-no-job`, `F-release-guard-before-job`, `F-show-no-job`, `F-ttl-no-job`, `F-extend-no-ttl`, `F-extend-no-job`, `F-with-no-holder`, `F-sem-acquire-no-holder`, `F-sem-release-no-job`, `F-sem-create-no-capacity`, `F-migrate-no-offline` |
+| A required operand is absent: `claim` and `check` with no path, `with` with neither a path nor a `--sem`, a `sem` subcommand with no semaphore name, `batch` with no records on stdin. | Usage error naming the operand. | `F-claim-no-paths`, `F-check-no-paths`, `F-with-no-resources`, `F-sem-create-no-name`, `F-sem-show-no-name`, `F-sem-delete-no-name`, `F-batch-empty-input` |
+| A command whose synopsis has no operand gets one. | Usage error naming the operand. | `F-batch-operand`, `F-list-operand`, `F-sweep-operand`, `F-doctor-operand`, `F-version-operand`, `F-schema-operand`, `F-sem-show-operand`, `F-sem-list-operand`, `F-sem-delete-operand` |
+| `sem` without a subcommand, or with one that is not `create`, `acquire`, `release`, `show`, `list` or `delete`. This is an argument error of the known command `sem`, not an unknown command. | Usage error naming `sem` or the subcommand. | `F-sem-no-subcommand`, `F-sem-unknown-subcommand` |
+| An option value outside the grammar, including the release-only guards `--record` and `--acquisition` given to `sem acquire`. | Usage error naming the option or value. | `F-claim-ttl-zero`, `F-claim-holder-two-lines`, `F-release-record-not-oid`, `F-release-acquisition-empty`, `F-sem-acquire-release-guard`, `F-job-leading-dot` |
+| `with` needs `--` followed by at least one word of the command. Everything after the first `--` belongs to the wrapped command, including `--help`. | Usage error naming `--` or `<command>`; after `--`, `--help` is passed to the command. | `F-with-no-dashdash`, `F-with-empty-command`, `F-with-help-after-dashdash` |
+| In `claim` and `check`, `--` ends the options; every later argument is a path. | The operand after `--` is a path, and `--` itself is not. | `F-claim-dashdash-path`, `F-check-dashdash` |
+| An option that takes one value and is given twice keeps the last value. `release` is the exception: each `--job` adds a job, and each guard applies to the `--job` before it. | Accepted. | `F-claim-repeated-option`, `F-release-several-jobs` |
+| Explicit help: `git locks help`, `git locks --help` and `git locks -h` print the full usage object on stdout and exit 0; `help` ignores operands, `--help` included, because asking for help never fails. `git locks <command> --help` or `-h`, anywhere before `--`, prints that command's synopsis as a usage object on stdout and exits 0, whatever else is on the line; that includes `version` and `schema`. Help never touches a store. | A usage object on stdout, exit 0. | `F-help`, `F-help-operands`, `F-help-help`, `F-help-long`, `F-help-short`, `F-claim-help`, `F-claim-help-short`, `F-claim-help-after-options`, `F-sem-help`, `F-version-help`, `F-schema-help` |
+| The whole usage object as an error is reserved for a missing or unknown top-level command. | The usage object on stderr, exit 2, no store. | `F-no-command`, `F-unknown-command` |
+
+Two known departures from the unknown-option rule have no fixtures yet, because their fixes change the Bash outcome: the `sem` verbs accept options that only another verb's synopsis lists ([#188](https://github.com/git-stunts/locks/issues/188)), and `show` and `ttl` accept `--ttl` ([#193](https://github.com/git-stunts/locks/issues/193)). Each fix adds its fixtures to the catalogue.
+
+## Version and upgrade policy
+
+The public contract is this document, the output schema, the exit statuses, the streams, and the stored record formats a supported client reads. git-locks follows [Semantic Versioning](https://semver.org/). Before 1.0, a breaking change raises the minor version; from 1.0 on, it raises the major version. Every other change raises the minor or patch version.
+
+| Change | Class |
+| --- | --- |
+| A new optional flag on an existing command. | Additive. |
+| A new command or `sem` subcommand. | Additive. |
+| Accepting input that was a usage error, such as widening the name grammar or a numeric range. | Additive. |
+| A new event emitted only by a new command or a new flag. | Additive. |
+| A new event that an existing invocation can emit in place of an old one. | Breaking. |
+| A new field on an existing event, when the field is optional or only appears for new input (as `count` on `acquired` in 0.9.0). | Additive. Consumers ignore fields they do not know. |
+| Removing an event, or no longer emitting it from an invocation that emitted it. | Breaking. |
+| Removing or renaming a field, a flag or a command, or changing a field's type or meaning. | Breaking. |
+| Narrowing the name grammar or a numeric range, or refusing an option that used to be accepted. | Breaking. Names already stored stay readable and releasable. |
+| Changing an exit status, a stream, an event's `reason` value, or the order of lines a consumer can rely on. | Breaking. |
+| A stored record format that a supported older client cannot read. | Breaking, with an upgrade order in the release notes, as for `git-locks-slot/2` ([decision](decisions/weighted-semaphore-admission.md#upgrade-order-for-clients-sharing-a-store)). |
+| Rewording a `detail` text or the usage text, or changing a diagnostic for an invocation with several problems. | Not a contract change. |
+| Adding, changing or removing a row of the deliberate-difference register. | Not a contract change for the implementation that meets the contract; for the Bash reference it is the change the row describes, classified by the rows above. |
+
+A consumer pins a version in three ways. `git locks version` reports the running version. `git locks schema` prints the output schema of the running binary, which is identical to `schema/git-locks.schema.json` at the release tag `vX.Y.Z`; a consumer that validates output validates it against the schema of the version it runs, because the schema's line definitions are closed and an older schema rejects a newer optional field. This document and its catalogue at the same tag state the input contract of that version.
+
+A release states a breaking change in three places: a `CHANGELOG.md` entry that starts with **Breaking:** and names the affected input or output, the old and new behavior, and what a caller must do; a `BREAKING CHANGE:` footer on the commit that makes it; and the version number, raised as above. A change to this contract updates this document, the catalogue and, for output, the schema in the same pull request.
+
+## Deliberate differences from the Bash reference
+
+Each row is a place where the Bash reference intentionally does not meet the contract, with its reason. The Rust preview meets the contract; [#153](https://github.com/git-stunts/locks/issues/153) treats these rows as the authoritative list of intended differences for parity. A defect found while cataloguing is a bug issue, not a row. A row whose Bash behavior is later fixed is removed in the same pull request, and the test fails until it is.
+
+| ID | Bash reference | Contract | Reason | Resolution |
+| --- | --- | --- | --- | --- |
+| D1 | Most argument errors print the whole usage object, about 5.4 KB, on stderr with exit 2, instead of one error line. Most value errors (a bad `--ttl`, an invalid name, a malformed guard) already print one line. | One `error` line with reason `usage` that names the argument. | GL-007 replaces the Bash argument handlers with a contract implemented in Rust, not a rewrite of the reference ([disposition](planning/disposition.md), [#68](https://github.com/git-stunts/locks/issues/68)). The exit status and stream already agree, so a script that checks them sees no difference. | Permanent. The Rust preview implements one-line diagnostics in #68. |
+| D2 | Every command except `with`, `list`, `version`, `schema`, `help` and explicit help resolves the store, creating it when it does not exist, before it checks its arguments. An argument error then leaves a new empty store. | Arguments are checked before store discovery; an argument error creates nothing. | `main` in `lib/990-main.sh` resolves the store before dispatch, and each command parses its own arguments after that. | Removed by [#145](https://github.com/git-stunts/locks/issues/145), which checks arguments first. |
+| D3 | `migrate` refuses every argument list other than `--offline` with one fixed line that names `--offline`, not the argument it did not expect. | The line names the unknown option. | Same reason as D1: the Bash argument handlers are not rewritten, and the line already has the contract's shape and exit status. | Permanent. |
+| D4 | `check` reads every operand as a path, including `--` and operands that begin with `-`, so `check --bogus` reports a free path and `check -- x` also reports a path named `--`. | `check` has no options: an operand before `--` that begins with `-` is an unknown option, and `--` ends the options. | Changing the Bash reference would refuse paths that scripts can check today, a breaking change for a reference that is only kept as the fallback. The Rust cutover ([#155](https://github.com/git-stunts/locks/issues/155)) states this difference as breaking. | Permanent in the Bash reference. |
+| D5 | `version --help`, `version -h`, `schema --help` and `schema -h` treat the help option as an extra operand and print the whole usage object on stderr with exit 2. | Each prints its own synopsis on stdout and exits 0. | `main` answers `version` and `schema` before it looks for `--help`; as for D1, the Bash argument handlers are not rewritten. | Permanent. |
