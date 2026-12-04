@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/git-stunts/locks/blob/main/schema/evidence-receipt.schema.json",
   "title": "git-locks evidence receipt",
-  "description": "One retained run of the Bash reference, the Rust candidate or a differential comparison of both. Every path is relative to the evidence directory the receipt is verified against, and test/observation/verify-evidence.py hashes every listed path (source archive or files, scripts, artifacts) in that directory. Tool versions are recorded, not checked. A receipt states integrity only: it records no coverage or review verdict.",
+  "description": "One retained run of the Bash reference, the Rust candidate or a differential comparison of both. Every path is relative to the evidence directory the receipt is verified against, and test/observation/verify-evidence.py hashes every listed path (source archive or files, scripts, artifacts) in that directory. The source revision and tool versions are recorded metadata whose format alone is checked. A receipt states integrity only: it records no coverage or review verdict.",
   "type": "object",
   "additionalProperties": false,
   "required": ["schema", "implementation", "source", "scripts", "tools", "fixture_seed", "command", "environment", "artifacts"],

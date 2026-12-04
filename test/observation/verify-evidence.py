@@ -6,7 +6,7 @@ mapping paths relative to the target's directory to SHA-1 (40 hex) or SHA-256 (6
 receipt (schema/evidence-receipt.schema.json) whose source archive or files, scripts and artifacts are such maps. A target
 fails when a listed file is missing, is not a regular file or has other bytes, when a directory holds a regular
 file, symbolic link or other entry its manifest does not list (the manifest itself excepted), or when a listed
-path is not a normalized relative path inside the target. Nothing is read from Git: the files on disk, which
+path is not a normalized relative path inside the target, or when a subdirectory cannot be listed. Nothing is read from Git: the files on disk, which
 include staged and uncommitted changes, are the evidence. Exit 0 when every target verifies, 1 otherwise.
 """
 
@@ -116,7 +116,12 @@ def verify(root, manifest, target):
         if algorithm(path.read_bytes()).hexdigest() != expected:
             failures.append(f"checksum differs: {prefix / name}")
     if not single:
-        for directory, subdirectories, files in os.walk(base):
+        def unlistable(error):
+            # A directory the walk cannot read could hide unlisted files; fail closed.
+            where = Path(error.filename).relative_to(base).as_posix() if error.filename else "."
+            failures.append(f"cannot list: {prefix / where}")
+
+        for directory, subdirectories, files in os.walk(base, onerror=unlistable):
             here = Path(directory)
             for entry in sorted(files + [d for d in subdirectories if (here / d).is_symlink()]):
                 relative = (here / entry).relative_to(base).as_posix()

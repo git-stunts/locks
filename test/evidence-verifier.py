@@ -130,6 +130,18 @@ with tempfile.TemporaryDirectory(prefix='git-locks-evidence-') as tmp:
     result = verify(root=tree)
     check(rejected(result, f'{BENCHMARK}/summary.csv'), result)
 
+    # A subdirectory the walk cannot read fails verification instead of hiding what it holds.
+    tree = fresh('unreadable')
+    hidden = tree / BENCHMARK / 'hidden'
+    hidden.mkdir()
+    (hidden / 'unlisted.txt').write_text('unlisted\n')
+    hidden.chmod(0)
+    try:
+        result = verify(root=tree)
+    finally:
+        hidden.chmod(0o700)
+    check(rejected(result, f'cannot list: {BENCHMARK}/hidden'), result)
+
     # A missing manifest names the manifest instead of raising.
     tree = fresh('no-manifest')
     (tree / TARGETS[BENCHMARK]).unlink()
