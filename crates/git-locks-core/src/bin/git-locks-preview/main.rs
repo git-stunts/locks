@@ -3,19 +3,20 @@
 //! It parses every synopsis of the frozen input contract (`docs/contract.md`)
 //! and refuses a malformed invocation with one `usage` error line before it
 //! reads the environment's store selection, discovers, creates or reads a
-//! store. `help`, `version`, `schema`, `store`, `claim`, `batch` and `sem`
-//! run, except that `sem acquire --wait` with a positive wait does not yet
-//! (git-stunts/locks#14); every other command parses, checks its values and
-//! the environment as the Bash reference does before store discovery, and
-//! then returns a stable "not available in this preview" error until its
-//! port merges. It is built by the guarded toolchain and not installed by
-//! `make install`.
+//! store. `help`, `version`, `schema`, `store`, `claim`, `batch`, `sem`,
+//! `extend`, `release` and `sweep` run, except that `sem acquire --wait` with
+//! a positive wait does not yet (git-stunts/locks#14); every other command
+//! parses, checks its values and the environment as the Bash reference does
+//! before store discovery, and then returns a stable "not available in this
+//! preview" error until its port merges. It is built by the guarded
+//! toolchain and not installed by `make install`.
 
 mod batch;
 mod claim;
 mod decision;
 mod environment;
 mod grammar;
+mod lifecycle;
 mod parse;
 mod sem;
 mod text;
@@ -108,6 +109,29 @@ fn store_command(
         }
         Request::Sem(semaphore) => Ok(sem::run(
             semaphore,
+            environment,
+            selected(environment)?.path,
+        )),
+        Request::Extend {
+            job,
+            ttl,
+            acquisition,
+        } => Ok(lifecycle::run(
+            lifecycle::Lifecycle::Extend {
+                job,
+                ttl: *ttl,
+                acquisition: acquisition.as_deref(),
+            },
+            environment,
+            selected(environment)?.path,
+        )),
+        Request::Release(jobs) => Ok(lifecycle::run(
+            lifecycle::Lifecycle::Release(jobs),
+            environment,
+            selected(environment)?.path,
+        )),
+        Request::Sweep => Ok(lifecycle::run(
+            lifecycle::Lifecycle::Sweep,
             environment,
             selected(environment)?.path,
         )),
