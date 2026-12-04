@@ -36,7 +36,7 @@ parser.add_argument('--reject', default='', help='comma-separated families this 
 parser.add_argument('--receipt', type=Path, help='write the JSON results here')
 args = parser.parse_args()
 GIT = str((args.git / 'git').resolve())
-CLI = str(ROOT / 'bin/git-locks')
+from candidate import CLI  # bin/git-locks, or LOCKS_TEST_CANDIDATE
 VALIDATOR = jsonschema.Draft202012Validator(json.loads((ROOT / 'schema/git-locks.schema.json').read_text()))
 expected_rejections = {name for name in args.reject.split(',') if name}
 assert expected_rejections <= set(FAMILIES) | {ENVIRONMENT}, expected_rejections

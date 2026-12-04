@@ -7,10 +7,13 @@
 //! output byte-oriented and untranslated.
 
 use std::ffi::{OsStr, OsString};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::thread;
+use std::time::{Duration, Instant};
+
+use crate::retry::Clock;
 
 /// Variables set on every store Git process, after the inherited ones are filtered.
 const ISOLATION: [(&str, &str); 7] = [
@@ -91,17 +94,109 @@ impl Runner {
             .ok_or_else(|| io::Error::other("git stdin is not piped"))?;
         let writer = thread::spawn(move || stdin.write_all(&input));
         let output = child.wait_with_output()?;
-        match writer
-            .join()
-            .map_err(|_| io::Error::other("git stdin writer panicked"))?
-        {
-            // Git stopped reading because it failed; its status and stderr say why.
-            Err(error) if error.kind() == io::ErrorKind::BrokenPipe && !output.status.success() => {
-                Ok(output)
-            }
-            Err(error) => Err(error),
-            Ok(()) => Ok(output),
+        finish_input(writer, output)
+    }
+
+    /// Run `git ARGS` with `env` added and `input` on stdin, and kill the child
+    /// once `bound`'s clock reaches its deadline. Output is read concurrently,
+    /// as in [`Self::run_with_input`].
+    pub fn run_bounded(
+        &self,
+        args: &[&str],
+        env: &[(&str, &OsStr)],
+        input: &[u8],
+        bound: Option<(Instant, &dyn Clock)>,
+    ) -> Result<Output, Bounded> {
+        let mut command = self.command(args);
+        command.envs(env.iter().copied()).stdin(Stdio::piped());
+        let mut child = command.spawn().map_err(Bounded::Spawn)?;
+        let pipes = (child.stdin.take(), child.stdout.take(), child.stderr.take());
+        let (Some(mut stdin), Some(stdout), Some(stderr)) = pipes else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(Bounded::Io(io::Error::other("git pipes are not set up")));
+        };
+        let input = input.to_vec();
+        let writer = thread::spawn(move || stdin.write_all(&input));
+        let stdout = thread::spawn(move || drain(stdout));
+        let stderr = thread::spawn(move || drain(stderr));
+        let status = match bound {
+            None => match child.wait() {
+                Ok(status) => status,
+                Err(error) => {
+                    // Never leave an owned child behind.
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(Bounded::Io(error));
+                }
+            },
+            Some((deadline, clock)) => loop {
+                match child.try_wait() {
+                    Ok(Some(status)) => break status,
+                    Ok(None) => {}
+                    Err(error) => {
+                        // Never leave an owned child behind.
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        return Err(Bounded::Io(error));
+                    }
+                }
+                let now = clock.now();
+                if now >= deadline {
+                    // The child is ours: kill it and reap it so that none remains.
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = (writer.join(), stdout.join(), stderr.join());
+                    return Err(Bounded::Deadline);
+                }
+                clock.sleep(POLL.min(deadline - now));
+            },
+        };
+        let joined = |reader: thread::JoinHandle<io::Result<Vec<u8>>>| {
+            reader
+                .join()
+                .map_err(|_| io::Error::other("git output reader panicked"))?
+        };
+        let output = Output {
+            status,
+            stdout: joined(stdout).map_err(Bounded::Io)?,
+            stderr: joined(stderr).map_err(Bounded::Io)?,
+        };
+        finish_input(writer, output).map_err(Bounded::Io)
+    }
+}
+
+/// How long a bounded run waits between checks of its child and its deadline.
+const POLL: Duration = Duration::from_millis(2);
+
+/// Why a bounded run returned no output.
+#[derive(Debug)]
+pub enum Bounded {
+    /// Git could not be started; it did nothing.
+    Spawn(io::Error),
+    /// Git started, and talking to it failed.
+    Io(io::Error),
+    /// Git started and was killed at the deadline.
+    Deadline,
+}
+
+fn drain(mut pipe: impl Read) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    pipe.read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+fn finish_input(writer: thread::JoinHandle<io::Result<()>>, output: Output) -> io::Result<Output> {
+    match writer
+        .join()
+        .map_err(|_| io::Error::other("git stdin writer panicked"))?
+    {
+        // Git stopped reading because it failed; its status and stderr say why.
+        Err(error) if error.kind() == io::ErrorKind::BrokenPipe && !output.status.success() => {
+            Ok(output)
         }
+        Err(error) => Err(error),
+        Ok(()) => Ok(output),
     }
 }
 
