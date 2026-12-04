@@ -94,7 +94,7 @@ pub struct LifecycleCase {
 /// removed record from the refreshed snapshot, finds no fields, and the empty
 /// job is neither live nor already swept, so the loop reports it as changed
 /// underneath. The removal was this sweep's own, so the planners report
-/// nothing for it.
+/// nothing for it. Filed as git-stunts/locks#239.
 pub const BASH_SKIPPED: &str = r#"{"event":"skipped","job":"","reason":"changed underneath"}"#;
 
 const fn lock(job: &'static str, expires: u64, paths: &'static [&'static str]) -> Lock {
