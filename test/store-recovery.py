@@ -648,6 +648,40 @@ for label, line in (
             assert not fixture.backup.exists()
 
 
+@case('doctor\'s operational observation of a lock file leaves recovery\'s classification unchanged')
+def _():
+    with tempfile.TemporaryDirectory(prefix='locks-recovery-') as tmp:
+        fixture = Fixture(Path(tmp), 'sha1')
+        root = fixture.damage('state-lock')
+        doctor = fixture.run('doctor')
+        assert doctor.returncode == 0, doctor
+        assert [(o['check'], o['subject']) for o in rows(doctor.stdout)[-1]['operational']] == \
+            [('lock-file', 'refs/locks/state.lock')], doctor
+        result = fixture.recover()
+        assert result.returncode == 0 and not result.stderr, result
+        receipt = rows(result.stdout)[-1]
+        assert receipt['status'] == 'repaired' and receipt['classes'] == ['lock-residue'], receipt
+        assert receipt['root'] == receipt['repaired_root'] == root, receipt
+        assert rows(doctor_healthy(fixture, None).stdout)[-1]['operational'] == []
+
+
+@case('a healthy store with an executable hook is clean, and the hook is not run')
+def _():
+    with tempfile.TemporaryDirectory(prefix='locks-recovery-') as tmp:
+        fixture = Fixture(Path(tmp), 'sha1')
+        marker = fixture.base / 'hook-ran'
+        hook = fixture.store / 'hooks/reference-transaction'
+        hook.parent.mkdir(exist_ok=True)
+        hook.write_text(f'#!/bin/sh\ntouch "{marker}"\n')
+        hook.chmod(0o755)
+        before = authority(fixture.store)
+        result = fixture.recover()
+        assert result.returncode == 0 and not result.stderr, result
+        assert [line['status'] for line in rows(result.stdout)] == ['clean'], result
+        assert authority(fixture.store) == before and not fixture.backup.exists()
+        assert not marker.exists() and hook.is_file(), 'the hook ran or was removed'
+
+
 @case('the doctor-lines hook needs the test opt-in')
 def _():
     with tempfile.TemporaryDirectory(prefix='locks-recovery-') as tmp:
