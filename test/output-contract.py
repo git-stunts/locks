@@ -605,7 +605,8 @@ def check_free_exact_prefix_expired(f):
 
 @fixture
 def check_invalid_after_valid(f):
-    f.run('check', 'free.md', '/absolute', expect=['check', 'error/exit-2'], status=2)
+    # An invalid path is refused before any path is checked or the store is read (#145): no check line.
+    f.run('check', 'free.md', '/absolute', expect=['error/exit-2'], status=2)
 
 
 # sweep

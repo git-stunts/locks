@@ -99,15 +99,14 @@
     "check_line": {
       "type": "object",
       "title": "check",
-      "description": "One line per path from `git locks check`, in argument order, as each is examined. Exit 1 when any path is held; exit 2 when a later path is invalid, after the lines for the paths before it.",
+      "description": "One line per path from `git locks check`, in argument order, as each is examined. Exit 1 when any path is held. An invalid path is an argument error: it is refused before the store is read, with no check line.",
       "x-stream": {
         "check": "stdout"
       },
       "x-exit": {
         "check": [
           0,
-          1,
-          2
+          1
         ]
       },
       "required": [
