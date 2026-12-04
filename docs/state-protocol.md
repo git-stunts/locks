@@ -139,9 +139,11 @@ root while conditionally deleting every observed legacy ref in one transaction.
 New readers reject a mixture of old refs and a root during publication. Retrying
 migration on an already migrated healthy store returns the same root.
 
-Normal commands never silently import legacy state. Old clients expect blobs
-at refs and reject the new tree root, but an already running old client may
-have cached a snapshot. Mixing client generations is unsupported. All clients
+Normal commands never silently import legacy state. Clients from 0.3.0 through
+0.7.x expect blobs at refs and reject the new tree root, but an already running
+old client may have cached a snapshot. Clients 0.1.x and 0.2.x do not reject it:
+they ignore the root, report locked paths as free, and grant conflicting claims.
+Never run them against a migrated store. Mixing client generations is unsupported. All clients
 must use the same Git repository; independently cloned or pushed stores are
 not a distributed lock service.
 
@@ -160,8 +162,8 @@ separate correctness concerns. Cooperating callers remain responsible for
 staying within their reservation. Hostile manual edits and aggressive concurrent
 object pruning are outside the publication protocol; unreadable objects fail
 closed. Maintenance follows the [storage lifecycle decision](decisions/storage-lifecycle.md):
-Git's default two-week grace beside active clients, and shorter prune horizons
-or `git repack -a -d` only after every client has stopped.
+Git's default two-week grace beside active clients, and shorter prune horizons,
+plain `git prune`, or `git repack -a -d` only after every client has stopped.
 
 `test/state-coherence.py` uses real Git to check the physical single-root layout,
 structural sharing, controlled conflicting/disjoint publication races,
