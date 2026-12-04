@@ -5,7 +5,8 @@
     "D3": ["names"],
     "D4": ["kind", "stdout_lines", "store"],
     "D5": ["kind"],
-    "D6": ["kind", "fields"]
+    "D6": ["kind", "fields"],
+    "D7": ["kind"]
   },
   "fixtures": [
     {"id": "F-no-command", "args": [], "contract": {"kind": "usage-object"}},
@@ -127,6 +128,8 @@
     {"id": "F-with-wait-past-range", "args": ["with", "--job", "j", "--holder", "h", "--wait", "9223372036854775807", "p", "--", "true"], "contract": {"kind": "usage-error", "names": "--wait"}},
     {"id": "F-with-ttl-past-expiry-range", "args": ["with", "--job", "j", "--holder", "h", "--ttl", "9223372036853775808", "p", "--", "true"], "contract": {"kind": "usage-error", "names": "--ttl"}},
     {"id": "F-with-wait-text", "args": ["with", "--job", "j", "--holder", "h", "--wait", "abc", "p", "--", "true"], "contract": {"kind": "usage-error", "names": "--wait"}},
+    {"id": "F-with-renew", "args": ["with", "--renew", "--job", "w", "--holder", "h", "--ttl", "3", "p", "--", "sh", "-c", "exit 0"], "contract": {"kind": "ok", "fields": [{"event": "claimed", "job": "w"}, {"event": "released", "job": "w"}]}, "bash": {"differences": ["D7"], "kind": "usage-object"}},
+    {"id": "F-with-renew-short-ttl", "args": ["with", "--renew", "--job", "w", "--holder", "h", "--ttl", "2", "p", "--", "true"], "contract": {"kind": "usage-error", "names": "--ttl"}, "bash": {"differences": ["D7"], "kind": "usage-object"}},
 
     {"id": "F-sem-count-weighted", "setup": [["sem", "create", "pool", "--capacity", "2"]], "args": ["with", "--job", "w", "--holder", "h", "--sem", "pool*2", "--", "true"], "contract": {"kind": "ok", "fields": [{"event": "acquired", "semaphore": "pool", "count": 2}]}},
     {"id": "F-sem-count-one", "setup": [["sem", "create", "pool", "--capacity", "2"]], "args": ["with", "--job", "w", "--holder", "h", "--sem", "pool*1", "--", "true"], "contract": {"kind": "ok", "fields": [{"event": "acquired", "semaphore": "pool", "count": null}]}},

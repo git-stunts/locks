@@ -322,9 +322,7 @@ impl Clock for FileClock {
                     .read
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                read.seconds = read
-                    .seconds
-                    .saturating_add(now.saturating_sub(read.last));
+                read.seconds = read.seconds.saturating_add(now.saturating_sub(read.last));
                 read.last = now;
                 read.seconds
             }

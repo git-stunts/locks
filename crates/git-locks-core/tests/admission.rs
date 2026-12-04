@@ -525,7 +525,7 @@ impl Lease for AtLease {
 }
 
 /// How long after a still monotonic clock a cycle's deadline falls.
-const LATER: Duration = Duration::from_secs(60);
+const LATER: Duration = Duration::from_mins(1);
 
 /// One renewal cycle at lease clock `now` for `ttl` seconds, whose deadline
 /// is `deadline` past a still monotonic clock (zero: already reached).
@@ -668,6 +668,8 @@ fn a_renewal_at_expiry_equality_is_a_loss_that_revives_nothing() {
 #[test]
 fn a_renewal_past_its_deadline_is_late_unless_it_finds_a_loss() {
     let fixture = Fixture::new();
+    // The reference creates the store.
+    fixture.reference(&["list"]);
     let wanted = request("w", &["x.md"], &[]);
     assert!(matches!(
         admit_once(&fixture, &wanted, 0),

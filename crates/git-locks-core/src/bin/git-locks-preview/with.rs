@@ -125,29 +125,16 @@ pub(crate) fn run(with: &parse::With, environment: &Environment, store: PathBuf)
     let mut stop = None;
     if stage.cleanup && stage.status == 0 && channel.received().is_none() {
         match reverify(&source, &*monotonic, &mut lease, &request.claimant()) {
-            Ok(Reverified::Owned(owned)) if with.renew => {
-                let mut renewing = Renewing {
+            Ok(Reverified::Owned(owned)) => {
+                let io = Io {
                     source: &source,
                     backend: &backend,
                     monotonic: &*monotonic,
-                    lease: &mut lease,
-                    claimant: owned.claimant(),
-                    ttl: with.claim.ttl,
-                    interval: Duration::from_secs(with.claim.ttl / 3),
-                    span: Duration::from_secs(with.claim.ttl.saturating_sub(1)),
-                    reference: admitted_at.unwrap_or_else(|| monotonic.now()),
-                    pace: environment::pace(environment),
-                    announced: None,
-                    stopped: None,
                 };
-                stage.status = launch(&owned, with, &channel, &*monotonic, &mut life, &mut renewing);
-                stop = renewing.stopped.take();
-                if stop.is_some() {
-                    stage.status = 125;
-                }
-            }
-            Ok(Reverified::Owned(owned)) => {
-                stage.status = launch(&owned, with, &channel, &*monotonic, &mut life, &mut Manual);
+                let reference = admitted_at.unwrap_or_else(|| monotonic.now());
+                (stage.status, stop) = run_owned(
+                    &owned, with, &channel, &io, &mut lease, &mut life, reference,
+                );
             }
             Ok(Reverified::Lost(losses)) => {
                 for loss in &losses {
@@ -187,6 +174,48 @@ pub(crate) fn run(with: &parse::With, environment: &Environment, store: PathBuf)
     Decision {
         lines: Vec::new(),
         exit: status,
+    }
+}
+
+/// The store and the monotonic clock every step after admission uses.
+struct Io<'a> {
+    source: &'a dyn Source,
+    backend: &'a dyn Backend,
+    monotonic: &'a dyn Clock,
+}
+
+/// Launch and supervise the command for `owned`, renewing every member under
+/// `--renew` with the first cycle counting from `reference`: the status so
+/// far (125 once renewal stopped the command), and why renewal stopped it.
+fn run_owned(
+    owned: &Owned,
+    with: &parse::With,
+    channel: &SignalChannel,
+    io: &Io<'_>,
+    lease: &mut WithLease<'_>,
+    life: &mut Life,
+    reference: Instant,
+) -> (u8, Option<Stop>) {
+    let mut renewing = with.renew.then(|| {
+        Renewing::new(
+            io.source,
+            io.backend,
+            io.monotonic,
+            lease,
+            owned.claimant(),
+            with.claim.ttl,
+            reference,
+        )
+    });
+    let mut manual = Manual;
+    let renewal: &mut dyn Renewal = match renewing.as_mut() {
+        Some(renewing) => renewing,
+        None => &mut manual,
+    };
+    let status = launch(owned, with, channel, io.monotonic, life, renewal);
+    match renewing.and_then(|renewing| renewing.stopped) {
+        Some(stop) => (125, Some(stop)),
+        None => (status, None),
     }
 }
 
@@ -600,7 +629,35 @@ struct Renewing<'r, 'e> {
     stopped: Option<Stop>,
 }
 
-impl Renewing<'_, '_> {
+impl<'r, 'e> Renewing<'r, 'e> {
+    /// The renewal of `claimant`'s members for `ttl` seconds, the first
+    /// cycle counting from `reference`.
+    fn new(
+        source: &'r dyn Source,
+        backend: &'r dyn Backend,
+        monotonic: &'r dyn Clock,
+        lease: &'r mut WithLease<'e>,
+        claimant: &'r Claimant,
+        ttl: u64,
+        reference: Instant,
+    ) -> Self {
+        let pace = environment::pace(lease.environment);
+        Self {
+            source,
+            backend,
+            monotonic,
+            lease,
+            claimant,
+            ttl,
+            interval: Duration::from_secs(ttl / 3),
+            span: Duration::from_secs(ttl.saturating_sub(1)),
+            reference,
+            pace,
+            announced: None,
+            stopped: None,
+        }
+    }
+
     fn next(&self) -> Instant {
         self.reference
             .checked_add(self.interval)
@@ -631,7 +688,10 @@ impl Renewal for Renewing<'_, '_> {
     }
 
     fn renew(&mut self) -> bool {
-        let deadline = self.reference.checked_add(self.span).unwrap_or(self.reference);
+        let deadline = self
+            .reference
+            .checked_add(self.span)
+            .unwrap_or(self.reference);
         let cycle = git_locks_core::renew(
             self.source,
             self.backend,

@@ -786,7 +786,9 @@ impl Fixture {
             .output()
             .expect("run git");
         assert!(output.status.success(), "{args:?}: {output:?}");
-        String::from_utf8_lossy(&output.stdout).trim_end().to_owned()
+        String::from_utf8_lossy(&output.stdout)
+            .trim_end()
+            .to_owned()
     }
 
     /// The root `refs/locks/state` names.
@@ -886,8 +888,15 @@ fn renewal_keeps_every_member_held_for_three_ttls_in_one_update_per_cycle() {
     gate.send("go");
     let output = running.output();
     assert_eq!(output.status.code(), Some(5), "{output:?}");
-    assert!(lines_with(&output, r#"{"event":"lost""#).is_empty(), "{output:?}");
-    assert_eq!(lines_with(&output, r#"{"event":"released""#).len(), 2, "{output:?}");
+    assert!(
+        lines_with(&output, r#"{"event":"lost""#).is_empty(),
+        "{output:?}"
+    );
+    assert_eq!(
+        lines_with(&output, r#"{"event":"released""#).len(),
+        2,
+        "{output:?}"
+    );
     fixture.assert_empty();
 }
 
@@ -915,8 +924,9 @@ fn without_renew_the_same_run_is_lost_at_cleanup() {
     let lost = lines_with(&output, r#"{"event":"lost""#);
     assert_eq!(lost.len(), 2, "{output:?}");
     assert!(
-        lost.iter().all(|line| line.contains(r#""reason":"expired""#)
-            && line.contains(r#""command_status":5"#)),
+        lost.iter()
+            .all(|line| line.contains(r#""reason":"expired""#)
+                && line.contains(r#""command_status":5"#)),
         "{lost:?}"
     );
     assert_ne!(fixture.root(), admitted);
@@ -956,7 +966,10 @@ fn a_replacement_stops_the_command_at_the_next_cycle_as_superseded() {
             && lost[0].ends_with(r#","command_status":143}"#),
         "{lost:?}"
     );
-    assert!(lines_with(&output, r#"{"event":"released""#).is_empty(), "{output:?}");
+    assert!(
+        lines_with(&output, r#"{"event":"released""#).is_empty(),
+        "{output:?}"
+    );
     let show = fixture.reference(&["show", "--job", "w"]);
     assert!(
         String::from_utf8_lossy(&show.stdout).contains(r#""holder":"bob""#),
@@ -998,7 +1011,9 @@ fn a_store_that_refuses_the_renewal_stops_the_command_and_reports_renewal() {
     assert_eq!(output.status.code(), Some(125), "{output:?}");
     let lines = stderr_lines(&output);
     assert!(
-        lines.first().is_some_and(|line| line.starts_with(r#"{"event":"acquired""#)),
+        lines
+            .first()
+            .is_some_and(|line| line.starts_with(r#"{"event":"acquired""#)),
         "{lines:?}"
     );
     assert!(
@@ -1010,8 +1025,15 @@ fn a_store_that_refuses_the_renewal_stops_the_command_and_reports_renewal() {
         Some(r#"{"event":"with-failed","reason":"renewal","job":"w","command_status":143}"#),
         "{lines:?}"
     );
-    assert_eq!(lines_with(&output, r#"{"event":"released""#).len(), 2, "{lines:?}");
-    assert!(lines_with(&output, r#"{"event":"lost""#).is_empty(), "{lines:?}");
+    assert_eq!(
+        lines_with(&output, r#"{"event":"released""#).len(),
+        2,
+        "{lines:?}"
+    );
+    assert!(
+        lines_with(&output, r#"{"event":"lost""#).is_empty(),
+        "{lines:?}"
+    );
     fixture.assert_empty();
 }
 
@@ -1022,8 +1044,10 @@ fn after_kill_9_of_the_wrapper_the_root_stays_for_two_intervals() {
     let mut ready = fixture.fifo("ready");
     let gate = fixture.fifo("gate");
     let pidfile = fixture.path("pid");
+    // The command lets go of the wrapper's stdout and stderr first, so the
+    // wrapper's output ends when the wrapper does.
     let script = format!(
-        "echo $$ > '{}'; echo ready > '{}'; read -r _ < '{}'",
+        "exec >/dev/null 2>&1; echo $$ > '{}'; echo ready > '{}'; read -r _ < '{}'",
         pidfile.display(),
         ready.path.display(),
         gate.path.display()
@@ -1040,7 +1064,11 @@ fn after_kill_9_of_the_wrapper_the_root_stays_for_two_intervals() {
     let root = fixture.root();
     fixture.set_clock(START + 1);
     fixture.set_clock(START + 2);
-    assert_eq!(fixture.root(), root, "something renewed after the wrapper died");
+    assert_eq!(
+        fixture.root(),
+        root,
+        "something renewed after the wrapper died"
+    );
     // The command led its own group, which kill -9 of the wrapper leaves.
     let pid = fs::read_to_string(&pidfile).expect("read the pid");
     let killed = Command::new("kill")
@@ -1082,7 +1110,10 @@ fn a_wall_clock_step_back_keeps_renewal_running_and_shortens_nothing() {
     gate.send("go");
     let output = running.output();
     assert_eq!(output.status.code(), Some(0), "{output:?}");
-    assert!(lines_with(&output, r#"{"event":"lost""#).is_empty(), "{output:?}");
+    assert!(
+        lines_with(&output, r#"{"event":"lost""#).is_empty(),
+        "{output:?}"
+    );
     assert_eq!(
         lines_with(&output, r#"{"event":"released""#),
         [r#"{"event":"released","job":"w","paths":1}"#]
@@ -1118,13 +1149,20 @@ fn a_command_that_exits_during_a_renewal_leaves_nothing_after_cleanup() {
     assert_eq!(announced.line(), (START + 1).to_string());
     let admitted = fixture.root();
     fixture.set_clock(START + 1);
-    assert_eq!(paused.line(), "ready", "the renewal did not reach its publication");
+    assert_eq!(
+        paused.line(),
+        "ready",
+        "the renewal did not reach its publication"
+    );
     gate.send("go");
     assert_eq!(ready.line(), "bye");
     fs::write(&commit_gate, "").expect("open the gate");
     let output = running.output();
     assert_eq!(output.status.code(), Some(0), "{output:?}");
-    assert!(lines_with(&output, r#"{"event":"lost""#).is_empty(), "{output:?}");
+    assert!(
+        lines_with(&output, r#"{"event":"lost""#).is_empty(),
+        "{output:?}"
+    );
     assert_eq!(
         lines_with(&output, r#"{"event":"released""#),
         [r#"{"event":"released","job":"w","paths":1}"#]
@@ -1149,5 +1187,8 @@ fn renew_needs_a_ttl_of_three_seconds() {
         lines[0].starts_with(r#"{"event":"error","reason":"usage""#) && lines[0].contains("--ttl"),
         "{lines:?}"
     );
-    assert!(!fixture.path("store").exists(), "the refusal touched the store");
+    assert!(
+        !fixture.path("store").exists(),
+        "the refusal touched the store"
+    );
 }
