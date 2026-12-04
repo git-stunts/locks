@@ -595,15 +595,39 @@ fn a_command_that_cannot_run_ends_like_the_shell_and_cleans_up() {
     fs::write(&script, "exit 9\n").expect("write the script");
     fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).expect("chmod");
     let missing = fixture.path("missing");
+    // Bare names resolve through PATH, as a shell resolves them: the
+    // shebang-less script on PATH runs, never the decoy of the same name in
+    // the working directory, and a missing interpreter is 126, not 127.
+    let bin = fixture.path("bin");
+    fs::create_dir(&bin).expect("create the PATH directory");
+    for (name, body) in [
+        ("bare-script", "exit 9\n"),
+        ("bad-interpreter", "#!/nonexistent/interpreter\nexit 9\n"),
+    ] {
+        fs::write(bin.join(name), body).expect("write the script");
+        fs::set_permissions(bin.join(name), fs::Permissions::from_mode(0o755)).expect("chmod");
+    }
+    fs::write(fixture.path("bare-script"), "exit 4\n").expect("write the decoy");
+    fs::set_permissions(
+        fixture.path("bare-script"),
+        fs::Permissions::from_mode(0o755),
+    )
+    .expect("chmod");
+    let inherited = std::env::var_os("PATH").unwrap_or_default();
+    let path = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&inherited)))
+        .expect("join PATH");
     let cases = [
         ("no-such-command-anywhere", 127),
         (missing.to_str().expect("UTF-8 path"), 127),
         (plain.to_str().expect("UTF-8 path"), 126),
         (script.to_str().expect("UTF-8 path"), 9),
+        ("bare-script", 9),
+        ("bad-interpreter", 126),
     ];
     for (program, status) in cases {
         let output = fixture
             .with(&["--job", "w", "--holder", "h", "x.md", "--", program])
+            .env("PATH", &path)
             .output()
             .expect("run with");
         assert_eq!(output.status.code(), Some(status), "{program}: {output:?}");
