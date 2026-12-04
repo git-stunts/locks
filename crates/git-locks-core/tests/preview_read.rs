@@ -20,6 +20,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::fs;
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -485,6 +486,60 @@ fn each_command_reads_one_root() {
                 .count(),
             1,
             "{args:?}: {read}"
+        );
+    }
+}
+
+/// The Git processes `program ARGS` starts, counted by a `git` shim first on
+/// `PATH`, as `git_count` in `test/test.sh` counts them.
+fn git_processes(fixture: &Fixture, program: Program, args: &[&str]) -> usize {
+    let shim = fixture.root.join("shim");
+    let count = fixture.root.join("count");
+    if !shim.exists() {
+        let real = std::env::split_paths(&std::env::var_os("PATH").expect("PATH"))
+            .map(|directory| directory.join("git"))
+            .find(|candidate| candidate.is_file())
+            .expect("git is on PATH");
+        fs::create_dir(&shim).expect("create the shim directory");
+        let script = format!(
+            "#!/bin/sh\nprintf 1 >> '{}'\nexec '{}' \"$@\"\n",
+            count.display(),
+            real.display()
+        );
+        fs::write(shim.join("git"), script).expect("write the git shim");
+        fs::set_permissions(shim.join("git"), fs::Permissions::from_mode(0o755))
+            .expect("chmod the git shim");
+    }
+    let _ = fs::remove_file(&count);
+    let mut path = shim.into_os_string();
+    path.push(":");
+    path.push(std::env::var_os("PATH").expect("PATH"));
+    let output = fixture.run_with(program, args, NOW, &[("PATH", Path::new(&path))]);
+    assert!(
+        output.status.code().is_some_and(|code| code < 2),
+        "{program:?} {args:?}: {output:?}"
+    );
+    fs::read(&count).map_or(0, |bytes| bytes.len())
+}
+
+/// `list`, `check` of three known paths, `show` and `sem show` start no more
+/// Git processes than the reference does on the same store, and at most the
+/// nine `test/test.sh` allows each of them (git-stunts/locks#284).
+#[test]
+fn read_commands_fit_the_git_process_budget() {
+    const BUDGET: usize = 9;
+    let fixture = fixture_store();
+    for args in [
+        &["list"][..],
+        &["check", "src/a.md", "fam/p.md", "dist/"],
+        &["show", "--job", "live"],
+        &["sem", "show", "gpu"],
+    ] {
+        let preview = git_processes(&fixture, Program::Preview, args);
+        let reference = git_processes(&fixture, Program::Reference, args);
+        assert!(
+            preview <= reference && preview <= BUDGET,
+            "{args:?}: the preview starts {preview} Git processes, the reference {reference}, the budget is {BUDGET}"
         );
     }
 }
