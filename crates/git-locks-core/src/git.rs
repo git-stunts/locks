@@ -123,8 +123,15 @@ impl Runner {
         let status = match bound {
             None => child.wait().map_err(Bounded::Io)?,
             Some((deadline, clock)) => loop {
-                if let Some(status) = child.try_wait().map_err(Bounded::Io)? {
-                    break status;
+                match child.try_wait() {
+                    Ok(Some(status)) => break status,
+                    Ok(None) => {}
+                    Err(error) => {
+                        // Never leave an owned child behind.
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        return Err(Bounded::Io(error));
+                    }
                 }
                 let now = clock.now();
                 if now >= deadline {

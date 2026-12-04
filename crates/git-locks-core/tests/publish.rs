@@ -656,7 +656,13 @@ fn a_held_ref_lock_retries_the_same_candidate_then_is_lock_busy_and_stays() {
         // One candidate: one tree build, then every attempt sends the same transaction.
         let calls = stub.calls();
         let attempts = usize::try_from(policy.attempts).expect("attempts");
-        let mut expected = vec!["rev-parse", "read-tree", "update-index", "write-tree"];
+        let mut expected = vec![
+            "rev-parse",
+            "cat-file",
+            "read-tree",
+            "update-index",
+            "write-tree",
+        ];
         expected.extend(std::iter::repeat_n("update-ref", attempts));
         assert_eq!(calls, expected, "{format}");
         let inputs = stub.inputs();
@@ -882,6 +888,8 @@ fn invalid_inputs_and_missing_objects_fail_without_publishing() {
             (Some(root.clone()), vec![put("../escape", &a)]),
             (Some(root.clone()), vec![put("jobs/a\tb", &a)]),
             (Some(root.clone()), vec![delete("")]),
+            // An existing object that is not a blob: the root tree itself.
+            (Some(root.clone()), vec![put("jobs/b", &root)]),
             // Well-formed, but no such object exists.
             (
                 Some(root.clone()),

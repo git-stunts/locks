@@ -154,8 +154,11 @@ impl<R: Random> Backoff<R> {
         };
         let delay = lower.saturating_add(Duration::from_nanos(offset));
         let ends = now.checked_add(delay)?;
-        let limit = self.started.checked_add(self.policy.total)?;
-        if ends > limit || deadline.is_some_and(|deadline| ends > deadline) {
+        // A total too large to represent as an instant bounds nothing.
+        let limit = self.started.checked_add(self.policy.total);
+        if limit.is_some_and(|limit| ends > limit)
+            || deadline.is_some_and(|deadline| ends > deadline)
+        {
             return None;
         }
         self.retries += 1;
@@ -279,6 +282,20 @@ mod tests {
         }
         let mut late = Backoff::new(POLICY, SplitMix64::new(3), start);
         assert_eq!(late.next_delay(start, Some(start)), None);
+    }
+
+    #[test]
+    fn an_unbounded_total_still_allows_every_attempt() {
+        let start = Instant::now();
+        let unbounded = RetryPolicy {
+            attempts: 3,
+            total: Duration::MAX,
+            ..POLICY
+        };
+        let mut backoff = Backoff::new(unbounded, SplitMix64::new(5), start);
+        assert!(backoff.next_delay(start, None).is_some());
+        assert!(backoff.next_delay(start, None).is_some());
+        assert_eq!(backoff.next_delay(start, None), None);
     }
 
     #[test]

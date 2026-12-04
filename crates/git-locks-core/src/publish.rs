@@ -59,6 +59,9 @@ pub enum Publication {
     Failed(String),
     /// The transaction was killed at the caller's deadline, or talking to it
     /// failed, after it started: the new root may or may not be published.
+    /// The kill is `SIGKILL`, so a `refs/locks/state.lock` that `update-ref`
+    /// held may remain, and later publications report [`Self::LockBusy`]
+    /// until it is recovered; this backend never removes it.
     Uncertain(String),
 }
 
@@ -267,6 +270,42 @@ impl GitCli {
         Ok(next)
     }
 
+    /// Every object an edit puts must be an existing blob: a tree or commit ID
+    /// would build a root that every reader refuses.
+    fn blobs_exist(&self, edits: &[Edit], deadline: Option<Instant>) -> Result<(), String> {
+        let blobs: Vec<&str> = edits
+            .iter()
+            .filter_map(|edit| match edit {
+                Edit::Put { blob, .. } => Some(blob.as_str()),
+                Edit::Delete { .. } => None,
+            })
+            .collect();
+        if blobs.is_empty() {
+            return Ok(());
+        }
+        let mut input = blobs.join("\n");
+        input.push('\n');
+        let report = self.step(
+            "cat-file",
+            &["cat-file", "--batch-check=%(objectname) %(objecttype)"],
+            &[],
+            input.as_bytes(),
+            deadline,
+        )?;
+        let rows: Vec<&str> = report.lines().collect();
+        if rows.len() != blobs.len() {
+            return Err(format!(
+                "cat-file --batch-check output does not parse: {report}"
+            ));
+        }
+        for (blob, row) in blobs.iter().zip(rows) {
+            if row != format!("{blob} blob") {
+                return Err(format!("edit object {blob} is not an existing blob: {row}"));
+            }
+        }
+        Ok(())
+    }
+
     fn seed(&self) -> u64 {
         self.seeds
             .lock()
@@ -316,6 +355,9 @@ impl Backend for GitCli {
             {
                 return Publication::Failed(format!("invalid blob object id {blob} for {path}"));
             }
+        }
+        if let Err(detail) = self.blobs_exist(edits, deadline) {
+            return Publication::Failed(detail);
         }
         let next = match self.successor(expected, edits, width, deadline) {
             Ok(next) => next,
