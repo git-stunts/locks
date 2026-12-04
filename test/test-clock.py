@@ -501,8 +501,14 @@ def deadline_inside_pass(base, command):
     assert result.returncode == 1 and not result.stdout, result
     row = lines(result.stderr)[-1]
     assert row['event'] == 'refused', result.stderr
-    assert row['reason'] != 'transaction', f'expected the refusal last observed, not {row}'
-    assert snapshots(trace) == 2, f'expected the pass at T and the pass at T+1, got {snapshots(trace)} reads'
+    # The refusal last observed is the T+1 pass's held resource, not the lost comparison of its replan.
+    if command == 'with':
+        assert row.get('path') == 'x.md' and 'reason' not in row, f'expected the held path, not {row}'
+    else:
+        assert row.get('reason') == 'capacity', f'expected the full semaphore, not {row}'
+    # sem acquire, like every subcommand but with, reads one snapshot before admission starts.
+    expected = 2 if command == 'with' else 3
+    assert snapshots(trace) == expected, f'expected the pass at T and the pass at T+1, got {snapshots(trace)} reads'
     assert not (base / 'ran').exists(), 'the command ran without admission'
     assert run(env, 'show', '--job', 'waiter').returncode == 1, 'the waiter holds a reservation'
 
@@ -578,8 +584,9 @@ def stalled_publication(base, command, mode):
     assert not (base / 'ran').exists(), 'the command ran after an uncertain publication'
     if mode == 'after' and command == 'with':
         # The terminated call had committed: cleanup releases this invocation's members by its identity.
-        assert [row['event'] for row in rows] == ['error', 'released'], rows
-        assert state(env) != before
+        assert [row['event'] for row in rows] == ['error', 'released'] and rows[1]['job'] == 'w', rows
+        # Release restores the tree the waiter found, so the root returns to its value before admission.
+        assert state(env) == before, 'cleanup changed more than this invocation published'
         assert run(env, 'show', '--job', 'w').returncode == 1, 'the uncertain admission was not released'
         assert run(env, 'show', '--job', 'other').returncode == 0, 'cleanup released another job'
     elif mode == 'after':
