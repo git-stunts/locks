@@ -71,18 +71,7 @@ Use `--sem NAME` for one slot, or `--sem 'NAME*COUNT'` for a count from one
 through 4,294,967,295. Supply each name once. Capacity refusal publishes no
 reservations and leaves the command unstarted.
 
-Weighted slots use the `git-locks-slot/2` record format. Upgrade every
-client that accesses a shared store before using weighted slots. A client
-that reads only the old one-slot format, such as 0.8.0, rejects a weighted
-record instead of counting it as one slot. While the record remains, that
-client refuses the whole store, not only the weighted semaphore: `doctor`
-exits 1 with a `sem-record` finding, and every other command that reads the
-store exits 2 with `store-read`. A 0.8.0 `with` that was already
-running when the record appeared, and exits while it remains, exits 125 even
-when its command succeeded, and its reservations stay held until they expire
-or are released. A 0.8.0 client also keeps only the last `--sem`, so run
-invocations with repeated `--sem` only through 0.9.0 or later.
-[Decision record](docs/decisions/weighted-semaphore-admission.md)
+Weighted slots use the `git-locks-slot/2` record format. Upgrade every client that accesses a shared store before using weighted slots, and wait for every `git locks with` started by a 0.8.0 client to exit, or stop it. A client that reads only the old one-slot format, such as 0.8.0, rejects a weighted record instead of counting it as one slot. While the record remains, that client refuses the whole store, not only the weighted semaphore: `doctor` exits 1 with a `sem-record` finding, and every other command that reads the store exits 2 with `store-read`. A 0.8.0 `with` that was already running when the record appeared, and exits while it remains, exits 125 even when its command succeeded, and its reservations stay held until they expire or are released with `git locks release --job JOB` and `git locks sem release NAME --job JOB`. A 0.8.0 client also keeps only the last `--sem`, so run invocations with repeated `--sem` only through 0.9.0 or later. [Decision record](docs/decisions/weighted-semaphore-admission.md)
 
 **TTL is the reservation lifetime, in seconds.** `with` does not renew automatically or stop the command at expiry.
 Keep work that holds semaphore slots within its TTL. Path reservations can use
