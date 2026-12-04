@@ -47,6 +47,10 @@ for mode, uid in [(stat.S_IFDIR | 0o777, 0), (stat.S_IFDIR | 0o1777, 1000),
         refused(module.directory_fd)
     checks += 1
 
+# The fixtures model a root-published 0644 receipt (publish() sets that mode
+# itself). Pin the umask so an inherited group-write bit cannot make the valid
+# fixture unprotected; the refusal cases set their own unsafe modes.
+os.umask(0o022)
 with tempfile.TemporaryDirectory(prefix='locks-admission-') as scratch:
     directory = Path(scratch)
     receipt = directory / module.NAME

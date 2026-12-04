@@ -66,8 +66,11 @@ def fake_cgroup(base):
     return cgroup
 
 
+REAL_POPEN = subprocess.Popen  # The stop cases patch Popen for the provider.
+
+
 def workload():
-    return subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'],
+    return REAL_POPEN([sys.executable, '-c', 'import time; time.sleep(30)'],
                             start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
