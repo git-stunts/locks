@@ -1,0 +1,3533 @@
+{
+  "header": {
+    "platform": "macOS-26.7.3-arm64-arm-64bit",
+    "system": "Darwin",
+    "kernel": "25.6.0",
+    "bash_on_path": "GNU bash, version 5.3.20(1)-release (aarch64-apple-darwin25.6.0)",
+    "env_bash": "GNU bash, version 5.3.20(1)-release (aarch64-apple-darwin25.6.0)",
+    "executable": "<candidate>/git-locks",
+    "executable_sha256": "fa6cb5b4392f140bf49b37c18535645f2b6f42bea0a25ac194312657be165b1e",
+    "version": "{\"name\":\"git-locks\",\"version\":\"0.9.0\"}",
+    "has_supervisor": false,
+    "macos": "26.7.3 25G342",
+    "layout": "preview",
+    "beside_executable_sha256": {
+      "git-locks": "fa6cb5b4392f140bf49b37c18535645f2b6f42bea0a25ac194312657be165b1e",
+      "git-locks-preview": "5ff80b89105398309c38b97fe88b15a46d76b2f2577ad0ba5bab6171445f4dd8"
+    },
+    "git_locks_on_path": "<candidate>/git-locks"
+  },
+  "results": [
+    {
+      "condition": "foreground",
+      "snapshots": [
+        {
+          "moment": "command ready",
+          "terminal_foreground": 72393,
+          "shell": 71933,
+          "processes": [
+            {
+              "pid": 72412,
+              "ppid": 72393,
+              "pgid": 72393,
+              "tpgid": 72393,
+              "sess": "0",
+              "stat": "S+",
+              "args": "sleep 300",
+              "role": "descendant"
+            },
+            {
+              "pid": 72393,
+              "ppid": 71948,
+              "pgid": 72393,
+              "tpgid": 72393,
+              "sess": "0",
+              "stat": "S+",
+              "args": "python3 <run>/command.py <run> normal <candidate>/git-locks",
+              "role": "command"
+            },
+            {
+              "pid": 71948,
+              "ppid": 71933,
+              "pgid": 71948,
+              "tpgid": 72393,
+              "sess": "0",
+              "stat": "S",
+              "args": "<candidate>/git-locks-preview with --job w --holder alice x.md -- python3 <run>/command.py <run>",
+              "role": "wrapper"
+            },
+            {
+              "pid": 71933,
+              "ppid": 70719,
+              "pgid": 71933,
+              "tpgid": 72393,
+              "sess": "0",
+              "stat": "Ss",
+              "args": "bash --norc --noprofile --noediting -i",
+              "role": "ancestor"
+            }
+          ]
+        }
+      ],
+      "exit_status": 17,
+      "shell_owns_terminal_after": true,
+      "warning_lines": [],
+      "job_control_lines": [],
+      "events": [
+        {
+          "event": "claimed",
+          "job": "w",
+          "holder": "alice",
+          "claimed": 1796420898,
+          "expires": 1796435298,
+          "paths": [
+            "x.md"
+          ],
+          "record": "665a9d6c0d93e65283e8133f08a1cede833405e2",
+          "acquisition": "1796420898-71948-0911829366"
+        },
+        {
+          "event": "released",
+          "job": "w",
+          "paths": 1
+        }
+      ],
+      "command_status": [],
+      "descendant_survived": false,
+      "reservation_released": true,
+      "signals_seen_by_command": [],
+      "transcript": "@@P@@ set -b\r\n@@P@@ <candidate>/git-locks with --job w --holder alice x.md -- python3 <run>/command.py <run> normal <candidate>/git-locks\r\n{\"event\":\"claimed\",\"job\":\"w\",\"holder\":\"alice\",\"claimed\":1796420898,\"expires\":1796435298,\"paths\":[\"x.md\"],\"record\":\"665a9d6c0d93e65283e8133f08a1cede833405e2\",\"acquisition\":\"1796420898-71948-0911829366\"}\r\nCOMMAND-READY\r\ntyped\r\nCOMMAND-INPUT:typed\r\n{\"event\":\"released\",\"job\":\"w\",\"paths\":1}\r\n@@P@@ echo RC-$?\r\nRC-17\r\n@@P@@ echo OWN-$((6*7))\r\nOWN-42\r\n@@P@@ exit\r\nexit\r\n",
+      "attempt": 0
+    },
+    {
+      "condition": "foreground",
+      "snapshots": [
+        {
+          "moment": "command ready",
+          "terminal_foreground": 73603,
+          "shell": 72701,
+          "processes": [
+            {
+              "pid": 73700,
+              "ppid": 73603,
+              "pgid": 73603,
+              "tpgid": 73603,
+              "sess": "0",
+              "stat": "S+",
+              "args": "sleep 300",
+              "role": "descendant"
+            },
+            {
+              "pid": 73603,
+              "ppid": 72729,
+              "pgid": 73603,
+              "tpgid": 73603,
+              "sess": "0",
+              "stat": "S+",
+              "args": "python3 <run>/command.py <run> normal <candidate>/git-locks",
+              "role": "command"
+            },
+            {
+              "pid": 72729,
+              "ppid": 72701,
+              "pgid": 72729,
+              "tpgid": 73603,
+              "sess": "0",
+              "stat": "S",
+              "args": "<candidate>/git-locks-preview with --job w --holder alice x.md -- python3 <run>/command.py <run>",
+              "role": "wrapper"
+            },
+            {
+              "pid": 72701,
+              "ppid": 70719,
+              "pgid": 72701,
+              "tpgid": 73603,
+              "sess": "0",
+              "stat": "Ss",
+              "args": "bash --norc --noprofile --noediting -i",
+              "role": "ancestor"
+            }
+          ]
+        }
+      ],
+      "exit_status": 17,
+      "shell_owns_terminal_after": true,
+      "warning_lines": [],
+      "job_control_lines": [],
+      "events": [
+        {
+          "event": "claimed",
+          "job": "w",
+          "holder": "alice",
+          "claimed": 1796420899,
+          "expires": 1796435299,
+          "paths": [
+            "x.md"
+          ],
+          "record": "2209b464d12dba233341e6fc54dae932f1cece06",
+          "acquisition": "1796420899-72729-1435711981"
+        },
+        {
+          "event": "released",
+          "job": "w",
+          "paths": 1
+        }
+      ],
+      "command_status": [],
+      "descendant_survived": false,
+      "reservation_released": true,
+      "signals_seen_by_command": [],
+      "attempt": 1
+    },
+    {
+      "condition": "foreground",
+      "snapshots": [
+        {
+          "moment": "command ready",
+          "terminal_foreground": 74274,
+          "shell": 74008,
+          "processes": [
+            {
+              "pid": 74304,
+              "ppid": 74274,
+              "pgid": 74274,
+              "tpgid": 74274,
+              "sess": "0",
+              "stat": "S+",
+              "args": "sleep 300",
+              "role": "descendant"
+            },
+            {
+              "pid": 74274,
+              "ppid": 74018,
+              "pgid": 74274,
+              "tpgid": 74274,
+              "sess": "0",
+              "stat": "S+",
+              "args": "python3 <run>/command.py <run> normal <candidate>/git-locks",
+              "role": "command"
+            },
+            {
+              "pid": 74018,
+              "ppid": 74008,
+              "pgid": 74018,
+              "tpgid": 74274,
+              "sess": "0",
+              "stat": "S",
+              "args": "<candidate>/git-locks-preview with --job w --holder alice x.md -- python3 <run>/command.py <run>",
+              "role": "wrapper"
+            },
+            {
+              "pid": 74008,
+              "ppid": 70719,
+              "pgid": 74008,
+              "tpgid": 74274,
+              "sess": "0",
+              "stat": "Ss",
+              "args": "bash --norc --noprofile --noediting -i",
+              "role": "ancestor"
+            }
+          ]
+        }
+      ],
+      "exit_status": 17,
+      "shell_owns_terminal_after": true,
+      "warning_lines": [],
+      "job_control_lines": [],
+      "events": [
+        {
+          "event": "claimed",
+          "job": "w",
+          "holder": "alice",
+          "claimed": 1796420899,
+          "expires": 1796435299,
+          "paths": [
+            "x.md"
+          ],
+          "record": "e052aa6db5e7faa51c15617d1eb5053a290d4fb5",
+          "acquisition": "1796420899-74018-2402328636"
+        },
+        {
+          "event": "released",
+          "job": "w",
+          "paths": 1
+        }
+      ],
+      "command_status": [],
+      "descendant_survived": false,
+      "reservation_released": true,
+      "signals_seen_by_command": [],
+      "attempt": 2
+    },
+    {
+      "condition": "foreground via git",
+      "snapshots": [
+        {
+          "moment": "command ready",
+          "terminal_foreground": 75057,
+          "shell": 74638,
+          "processes": [
+            {
+              "pid": 75113,
+              "ppid": 75057,
+              "pgid": 75057,
+              "tpgid": 75057,
+              "sess": "0",
+              "stat": "S+",
+              "args": "sleep 300",
+              "role": "descendant"
+            },
+            {
+              "pid": 75057,
+              "ppid": 74666,
+              "pgid": 75057,
+              "tpgid": 75057,
+              "sess": "0",
+              "stat": "S+",
+              "args": "python3 <run>/command.py <run> normal <candidate>/git-locks",
+              "role": "command"
+            },
+            {
+              "pid": 74666,
+              "ppid": 74654,
+              "pgid": 74654,
+              "tpgid": 75057,
+              "sess": "0",
+              "stat": "S",
+              "args": "<candidate>/git-locks-preview with --job w --holder alice x.md -- python3 <run>/command.py <run>",
+              "role": "wrapper"
+            },
+            {
+              "pid": 74654,
+              "ppid": 74638,
+              "pgid": 74654,
+              "tpgid": 75057,
+              "sess": "0",
+              "stat": "S",
+              "args": "git locks with --job w --holder alice x.md -- python3 <run>/command.py <run> normal <candidate>/git-lock",
+              "role": "ancestor"
+            },
+            {
+              "pid": 74638,
+              "ppid": 70719,
+              "pgid": 74638,
+              "tpgid": 75057,
+              "sess": "0",
+              "stat": "Ss",
+              "args": "bash --norc --noprofile --noediting -i",
+              "role": "ancestor"
+            }
+          ]
+        }
+      ],
+      "exit_status": 17,
+      "shell_owns_terminal_after": true,
+      "warning_lines": [],
+      "job_control_lines": [],
+      "events": [
+        {
+          "event": "claimed",
+          "job": "w",
+          "holder": "alice",
+          "claimed": 1796420900,
+          "expires": 1796435300,
+          "paths": [
+            "x.md"
+          ],
+          "record": "be0b650fe229891d71ed3eb82efc6204f02f3fd0",
+          "acquisition": "1796420900-74666-2072013895"
+        },
+        {
+          "event": "released",
+          "job": "w",
+          "paths": 1
+        }
+      ],
+      "command_status": [],
+      "descendant_survived": false,
+      "reservation_released": true,
+      "signals_seen_by_command": [],
+      "transcript": "@@P@@ set -b\r\n@@P@@ git locks with --job w --holder alice x.md -- python3 <run>/command.py <run> normal <candidate>/git-locks\r\n{\"event\":\"claimed\",\"job\":\"w\",\"holder\":\"alice\",\"claimed\":1796420900,\"expires\":1796435300,\"paths\":[\"x.md\"],\"record\":\"be0b650fe229891d71ed3eb82efc6204f02f3fd0\",\"acquisition\":\"1796420900-74666-2072013895\"}\r\nCOMMAND-READY\r\ntyped\r\nCOMMAND-INPUT:typed\r\n{\"event\":\"released\",\"job\":\"w\",\"paths\":1}\r\n@@P@@ echo RC-$?\r\nRC-17\r\n@@P@@ echo OWN-$((6*7))\r\nOWN-42\r\n@@P@@ exit\r\nexit\r\n",
+      "attempt": 0
+    },
+    {
+      "condition": "foreground via git",
+      "snapshots": [
+        {
+          "moment": "command ready",
+          "terminal_foreground": 76294,
+          "shell": 76024,
+          "processes": [
+            {
+              "pid": 76313,
+              "ppid": 76294,
+              "pgid": 76294,
+              "tpgid": 76294,
+              "sess": "0",
+              "stat": "S+",
+              "args": "sleep 300",
+              "role": "descendant"
+            },
+            {
+              "pid": 76294,
+              "ppid": 76047,
+              "pgid": 76294,
+              "tpgid": 76294,
+              "sess": "0",
+              "stat": "S+",
+              "args": "python3 <run>/command.py <run> normal <candidate>/git-locks",
+              "role": "command"
+            },
+            {
+              "pid": 76047,
+              "ppid": 76041,
+              "pgid": 76041,
+              "tpgid": 76294,
+              "sess": "0",
+              "stat": "S",
+              "args": "<candidate>/git-locks-preview with --job w --holder alice x.md -- python3 <run>/command.py <run>",
+              "role": "wrapper"
+            },
+            {
+              "pid": 76041,
+              "ppid": 76024,
+              "pgid": 76041,
+              "tpgid": 76294,
+              "sess": "0",
+              "stat": "S",
+              "args": "git locks with --job w --holder alice x.md -- python3 <run>/command.py <run> normal <candidate>/git-lock",
+              "role": "ancestor"
+            },
+            {
+              "pid": 76024,
+              "ppid": 70719,
+              "pgid": 76024,
+              "tpgid": 76294,
+              "sess": "0",
+              "stat": "Ss",
+              "args": "bash --norc --noprofile --noediting -i",
+              "role": "ancestor"
+            }
+          ]
+        }
+      ],
+      "exit_status": 17,
+      "shell_owns_terminal_after": true,
+      "warning_lines": [],
+      "job_control_lines": [],
+      "events": [
+        {
+          "event": "claimed",
+          "job": "w",
+          "holder": "alice",
+          "claimed": 1796420901,
+          "expires": 1796435301,
+          "paths": [
+            "x.md"
+          ],
+          "record": "b5a84bc89a6938c310c123b5993a35d9d0631427",
+          "acquisition": "1796420901-76047-3134731947"
+        },
+        {
+          "event": "released",
+          "job": "w",
+          "paths": 1
+        }
+      ],
+      "command_status": [],
+      "descendant_survived": false,
+      "reservation_released": true,
+      "signals_seen_by_command": [],
+      "attempt": 1
+    },
+    {
+      "condition": "foreground via git",
+      "snapshots": [
+        {
+          "moment": "command ready",
+          "terminal_foreground": 76950,
+          "shell": 76666,
+          "processes": [
+            {
+              "pid": 76970,
+              "ppid": 76950,
+              "pgid": 76950,
+              "tpgid": 76950,
+              "sess": "0",
+              "stat": "S+",
+              "args": "sleep 300",
+              "role": "descendant"
+            },
+            {
+              "pid": 76950,
+              "ppid": 76698,
+              "pgid": 76950,
+              "tpgid": 76950,
+              "sess": "0",
+              "stat": "S+",
+              "args": "python3 <run>/command.py <run> normal <candidate>/git-locks",
+              "role": "command"
+            },
+            {
+              "pid": 76698,
+              "ppid": 76689,
+              "pgid": 76689,
+              "tpgid": 76950,
+              "sess": "0",
+              "stat": "S",
+              "args": "<candidate>/git-locks-preview with --job w --holder alice x.md -- python3 <run>/command.py <run>",
+              "role": "wrapper"
+            },
+            {
+              "pid": 76689,
+              "ppid": 76666,
+              "pgid": 76689,
+              "tpgid": 76950,
+              "sess": "0",
+              "stat": "S",
+              "args": "git locks with --job w --holder alice x.md -- python3 <run>/command.py <run> normal <candidate>/git-lock",
+              "role": "ancestor"
+            },
+            {
+              "pid": 76666,
+              "ppid": 70719,
+              "pgid": 76666,
+              "tpgid": 76950,
+              "sess": "0",
+              "stat": "Ss",
+              "args": "bash --norc --noprofile --noediting -i",
+              "role": "ancestor"
+            }
+          ]
+        }
+      ],
+      "exit_status": 17,
+      "shell_owns_terminal_after": true,
+      "warning_lines": [],
+      "job_control_lines": [],
+      "events": [
+        {
+          "event": "claimed",
+          "job": "w",
+          "holder": "alice",
+          "claimed": 1796420901,
+          "expires": 1796435301,
+          "paths": [
+            "x.md"
+          ],
+          "record": "3c724db75877f4df92569ea2073a9a27a6f3c5b7",
+          "acquisition": "1796420901-76698-3090332028"
+        },
+        {
+          "event": "released",
+          "job": "w",
+          "paths": 1
+        }
+      ],
+      "command_status": [],
+      "descendant_survived": false,
+      "reservation_released": true,
+      "signals_seen_by_command": [],
+      "attempt": 2
+    },
+    {
+      "condition": "foreground lost",
+      "snapshots": [
+        {
+          "moment": "command ready",
+          "terminal_foreground": 78164,
+          "shell": 77535,
+          "processes": [
+            {
+              "pid": 78181,
+              "ppid": 78164,
+              "pgid": 78164,
+              "tpgid": 78164,
+              "sess": "0",
+              "stat": "S+",
+              "args": "sleep 300",
+              "role": "descendant"
+            },
+            {
+              "pid": 78164,
+              "ppid": 77574,
+              "pgid": 78164,
+              "tpgid": 78164,
+              "sess": "0",
+              "stat": "S+",
+              "args": "python3 <run>/command.py <run> lose <candidate>/git-locks",
+              "role": "command"
+            },
+            {
+              "pid": 77574,
+              "ppid": 77535,
+              "pgid": 77574,
+              "tpgid": 78164,
+              "sess": "0",
+              "stat": "S",
+              "args": "<candidate>/git-locks-preview with --job w --holder alice x.md -- python3 <run>/command.py <run>",
+              "role": "wrapper"
+            },
+            {
+              "pid": 77535,
+              "ppid": 70719,
+              "pgid": 77535,
+              "tpgid": 78164,
+              "sess": "0",
+              "stat": "Ss",
+              "args": "bash --norc --noprofile --noediting -i",
+              "role": "ancestor"
+            }
+          ]
+        }
+      ],
+      "exit_status": 125,
+      "shell_owns_terminal_after": true,
+      "warning_lines": [],
+      "job_control_lines": [],
+      "events": [
+        {
+          "event": "claimed",
+          "job": "w",
+          "holder": "alice",
+          "claimed": 1796420902,
+          "expires": 1796435302,
+          "paths": [
+            "x.md"
+          ],
+          "record": "027b297b56fce0dc3c612b36aac15c1c0bcbfdfa",
+          "acquisition": "1796420902-77574-0601615846"
+        },
+        {
+          "event": "lost",
+          "reason": "missing",
+          "job": "w",
+          "acquisition": "1796420902-77574-0601615846",
+          "command_status": 17
+        }
+      ],
+      "command_status": [
+        17
+      ],
+      "descendant_survived": false,
+      "reservation_released": true,
+      "signals_seen_by_command": [],
+      "transcript": "@@P@@ set -b\r\n@@P@@ <candidate>/git-locks with --job w --holder alice x.md -- python3 <run>/command.py <run> lose <candidate>/git-locks\r\n{\"event\":\"claimed\",\"job\":\"w\",\"holder\":\"alice\",\"claimed\":1796420902,\"expires\":1796435302,\"paths\":[\"x.md\"],\"record\":\"027b297b56fce0dc3c612b36aac15c1c0bcbfdfa\",\"acquisition\":\"1796420902-77574-0601615846\"}\r\nCOMMAND-READY\r\ntyped\r\nCOMMAND-INPUT:typed\r\n{\"event\":\"lost\",\"reason\":\"missing\",\"job\":\"w\",\"acquisition\":\"1796420902-77574-0601615846\",\"command_status\":17}\r\n@@P@@ echo RC-$?\r\nRC-125\r\n@@P@@ echo OWN-$((6*7))\r\nOWN-42\r\n@@P@@ exit\r\nexit\r\n",
+      "attempt": 0
+    },
+    {
+      "condition": "foreground lost",
+      "snapshots": [
+        {
+          "moment": "command ready",
+          "terminal_foreground": 78707,
+          "shell": 78483,
+          "processes": [
+            {
+              "pid": 78749,
+              "ppid": 78707,
+              "pgid": 78707,
+              "tpgid": 78707,
+              "sess": "0",
+              "stat": "S+",
+              "args": "sleep 300",
+              "role": "descendant"
+            },
+            {
+              "pid": 78707,
+              "ppid": 78491,
+              "pgid": 78707,
+              "tpgid": 78707,
+              "sess": "0",
+              "stat": "S+",
+              "args": "python3 <run>/command.py <run> lose <candidate>/git-locks",
+              "role": "command"
+            },
+            {
+              "pid": 78491,
+              "ppid": 78483,
+              "pgid": 78491,
+              "tpgid": 78707,
+              "sess": "0",
+              "stat": "S",
+              "args": "<candidate>/git-locks-preview with --job w --holder alice x.md -- python3 <run>/command.py <run>",
+              "role": "wrapper"
+            },
+            {
+              "pid": 78483,
+              "ppid": 70719,
+              "pgid": 78483,
+              "tpgid": 78707,
+              "sess": "0",
+              "stat": "Ss",
+              "args": "bash --norc --noprofile --noediting -i",
+              "role": "ancestor"
+            }
+          ]
+        }
+      ],
+      "exit_status": 125,
+      "shell_owns_terminal_after": true,
+      "warning_lines": [],
+      "job_control_lines": [],
+      "events": [
+        {
+          "event": "claimed",
+          "job": "w",
+          "holder": "alice",
+          "claimed": 1796420902,
+          "expires": 1796435302,
+          "paths": [
+            "x.md"
+          ],
+          "record": "1dabb2dc072837a0a5df21a2657a2eaf51de45d1",
+          "acquisition": "1796420902-78491-3192532604"
+        },
+        {
+          "event": "lost",
+          "reason": "missing",
+          "job": "w",
+          "acquisition": "1796420902-78491-3192532604",
+          "command_status": 17
+        }
+      ],
+      "command_status": [
+        17
+      ],
+      "descendant_survived": false,
+      "reservation_released": true,
+      "signals_seen_by_command": [],
+      "attempt": 1
+    },
+    {
+      "condition": "foreground lost",
+      "snapshots": [
+        {
+          "moment": "command ready",
+          "terminal_foreground": 79861,
+          "shell": 79190,
+          "processes": [
+            {
+              "pid": 79885,
+              "ppid": 79861,
+              "pgid": 79861,
+              "tpgid": 79861,
+              "sess": "0",
+              "stat": "S+",
+              "args": "sleep 300",
+              "role": "descendant"
+            },
+            {
+              "pid": 79861,
+              "ppid": 79220,
+              "pgid": 79861,
+              "tpgid": 79861,
+              "sess": "0",
+              "stat": "S+",
+              "args": "python3 <run>/command.py <run> lose <candidate>/git-locks",
+              "role": "command"
+            },
+            {
+              "pid": 79220,
+              "ppid": 79190,
+              "pgid": 79220,
+              "tpgid": 79861,
+              "sess": "0",
+              "stat": "S",
+              "args": "<candidate>/git-locks-preview with --job w --holder alice x.md -- python3 <run>/command.py <run>",
+              "role": "wrapper"
+            },
+            {
+              "pid": 79190,
+              "ppid": 70719,
+              "pgid": 79190,
+              "tpgid": 79861,
+              "sess": "0",
+              "stat": "Ss",
+              "args": "bash --norc --noprofile --noediting -i",
+              "role": "ancestor"
+            }
+          ]
+        }
+      ],
+      "exit_status": 125,
+      "shell_owns_terminal_after": true,
+      "warning_lines": [],
+      "job_control_lines": [],
+      "events": [
+        {
+          "event": "claimed",
+          "job": "w",
+          "holder": "alice",
+          "claimed": 1796420903,
+          "expires": 1796435303,
+          "paths": [
+            "x.md"
+          ],
+          "record": "5078de3616876bcaee0a603dda414197c1cdcf37",
+          "acquisition": "1796420903-79220-2068606790"
+        },
+        {
+          "event": "lost",
+          "reason": "missing",
+          "job": "w",
+          "acquisition": "1796420903-79220-2068606790",
+          "command_status": 17
+        }
+      ],
+      "command_status": [
+        17
+      ],
+      "descendant_survived": false,
+      "reservation_released": true,
+      "signals_seen_by_command": [],
+      "attempt": 2
+    },
+    {
+      "condition": "interrupt",
+      "snapshots": [
+        {
+          "moment": "command ready",
+          "terminal_foreground": 80551,
+          "shell": 80247,
+          "processes": [
+            {
+              "pid": 80571,
+              "ppid": 80551,
+              "pgid": 80551,
+              "tpgid": 80551,
+              "sess": "0",
+              "stat": "S+",
+              "args": "sleep 300",
+              "role": "descendant"
+            },
+            {
+              "pid": 80551,
+              "ppid": 80257,
+              "pgid": 80551,
+              "tpgid": 80551,
+              "sess": "0",
+              "stat": "S+",
+              "args": "python3 <run>/command.py <run> normal <candidate>/git-locks",
+              "role": "command"
+            },
+            {
+              "pid": 80257,
+              "ppid": 80247,
+              "pgid": 80257,
+              "tpgid": 80551,
+              "sess": "0",
+              "stat": "S",
+              "args": "<candidate>/git-locks-preview with --job w --holder alice x.md -- python3 <run>/command.py <run>",
+              "role": "wrapper"
+            },
+            {
+              "pid": 80247,
+              "ppid": 70719,
+              "pgid": 80247,
+              "tpgid": 80551,
+              "sess": "0",
+              "stat": "Ss",
+              "args": "bash --norc --noprofile --noediting -i",
+              "role": "ancestor"
+            }
+          ]
+        }
+      ],
+      "exit_status": 130,
+      "shell_owns_terminal_after": true,
+      "warning_lines": [],
+      "job_control_lines": [],
+      "events": [
+        {
+          "event": "claimed",
+          "job": "w",
+          "holder": "alice",
+          "claimed": 1796420903,
+          "expires": 1796435303,
+          "paths": [
+            "x.md"
+          ],
+          "record": "d9031615159ed3b54e1228d21bc8dd6a8ffedf5f",
+          "acquisition": "1796420903-80257-1203528696"
+        }
+      ],
+      "command_status": [],
+      "descendant_survived": false,
+      "reservation_released": true,
+      "signals_seen_by_command": [
+        "signal-2"
+      ],
+      "transcript": "@@P@@ set -b\r\n@@P@@ <candidate>/git-locks with --job w --holder alice x.md -- python3 <run>/command.py <run> normal <candidate>/git-locks\r\n{\"event\":\"claimed\",\"job\":\"w\",\"holder\":\"alice\",\"claimed\":1796420903,\"expires\":1796435303,\"paths\":[\"x.md\"],\"record\":\"d9031615159ed3b54e1228d21bc8dd6a8ffedf5f\",\"acquisition\":\"1796420903-80257-1203528696\"}\r\nCOMMAND-READY\r\n^C{\"event\":\"released\",\"job\":\"w\",\"paths\":1}\r\n@@P@@ echo RC-$?\r\nRC-130\r\n@@P@@ echo OWN-$((6*7))\r\nOWN-42\r\n@@P@@ exit\r\nexit\r\n",
+      "attempt": 0
+    },
+    {
+      "condition": "interrupt",
+      "snapshots": [
+        {
+          "moment": "command ready",
+          "terminal_foreground": 81196,
+          "shell": 80744,
+          "processes": [
+            {
+              "pid": 81250,
+              "ppid": 81196,
+              "pgid": 81196,
+              "tpgid": 81196,
+              "sess": "0",
+              "stat": "S+",
+              "args": "sleep 300",
+              "role": "descendant"
+            },
+            {
+              "pid": 81196,
+              "ppid": 80758,
+              "pgid": 81196,
+              "tpgid": 81196,
+              "sess": "0",
+              "stat": "S+",
+              "args": "python3 <run>/command.py <run> normal <candidate>/git-locks",
+              "role": "command"
+            },
+            {
+              "pid": 80758,
+              "ppid": 80744,
+              "pgid": 80758,
+              "tpgid": 81196,
+              "sess": "0",
+              "stat": "S",
+              "args": "<candidate>/git-locks-preview with --job w --holder alice x.md -- python3 <run>/command.py <run>",
+              "role": "wrapper"
+            },
+            {
+              "pid": 80744,
+              "ppid": 70719,
+              "pgid": 80744,
+              "tpgid": 81196,
+              "sess": "0",
+              "stat": "Ss",
+              "args": "bash --norc --noprofile --noediting -i",
+              "role": "ancestor"
+            }
+          ]
+        }
+      ],
+      "exit_status": 130,
+      "shell_owns_terminal_after": true,
+      "warning_lines": [],
+      "job_control_lines": [],
+      "events": [
+        {
+          "event": "claimed",
+          "job": "w",
+          "holder": "alice",
+          "claimed": 1796420904,
+          "expires": 1796435304,
+          "paths": [
+            "x.md"
+          ],
+          "record": "d44188296150d4a295c7040053455d142d226a7d",
+          "acquisition": "1796420904-80758-0351400053"
+        }
+      ],
+      "command_status": [],
+      "descendant_survived": false,
+      "reservation_released": true,
+      "signals_seen_by_command": [
+        "signal-2"
+      ],
+      "attempt": 1
+    },
+    {
+      "condition": "interrupt",
+      "snapshots": [
+        {
+          "moment": "command ready",
+          "terminal_foreground": 81993,
+          "shell": 81696,
+          "processes": [
+            {
+              "pid": 82031,
+              "ppid": 81993,
+              "pgid": 81993,
+              "tpgid": 81993,
+              "sess": "0",
+              "stat": "S+",
+              "args": "sleep 300",
+              "role": "descendant"
+            },
+            {
+              "pid": 81993,
+              "ppid": 81701,
+              "pgid": 81993,
+              "tpgid": 81993,
+              "sess": "0",
+              "stat": "S+",
+              "args": "python3 <run>/command.py <run> normal <candidate>/git-locks",
+              "role": "command"
+            },
+            {
+              "pid": 81701,
+              "ppid": 81696,
+              "pgid": 81701,
+              "tpgid": 81993,
+              "sess": "0",
+              "stat": "S",
+              "args": "<candidate>/git-locks-preview with --job w --holder alice x.md -- python3 <run>/command.py <run>",
+              "role": "wrapper"
+            },
+            {
+              "pid": 81696,
+              "ppid": 70719,
+              "pgid": 81696,
+              "tpgid": 81993,
+              "sess": "0",
+              "stat": "Ss",
+              "args": "bash --norc --noprofile --noediting -i",
+              "role": "ancestor"
+            }
+          ]
+        }
+      ],
+      "exit_status": 130,
+      "shell_owns_terminal_after": true,
+      "warning_lines": [],
+      "job_control_lines": [],
+      "events": [
+        {
+          "event": "claimed",
+          "job": "w",
+          "holder": "alice",
+          "claimed": 1796420905,
+          "expires": 1796435305,
+          "paths": [
+            "x.md"
+          ],
+          "record": "fca6913377ffee391d0d75c94acb920c48f94b77",
+          "acquisition": "1796420905-81701-1894100349"
+        }
+      ],
+      "command_status": [],
+      "descendant_survived": false,
+      "reservation_released": true,
+      "signals_seen_by_command": [
+        "signal-2"
+      ],
+      "attempt": 2
+    },
+    {
+      "condition": "interrupt via git",
+      "snapshots": [
+        {
+          "moment": "command ready",
+          "terminal_foreground": 82450,
+          "shell": 82242,
+          "processes": [
+            {
+              "pid": 82480,
+              "ppid": 82450,
+              "pgid": 82450,
+              "tpgid": 82450,
+              "sess": "0",
+              "stat": "S+",
+              "args": "sleep 300",
+              "role": "descendant"
+            },
+            {
+              "pid": 82450,
+              "ppid": 82253,
+              "pgid": 82450,
+              "tpgid": 82450,
+              "sess": "0",
+              "stat": "S+",
+              "args": "python3 <run>/command.py <run> normal <candidate>/git-locks",
+              "role": "command"
+            },
+            {
+              "pid": 82253,
+              "ppid": 82246,
+              "pgid": 82246,
+              "tpgid": 82450,
+              "sess": "0",
+              "stat": "S",
+              "args": "<candidate>/git-locks-preview with --job w --holder alice x.md -- python3 <run>/command.py <run>",
+              "role": "wrapper"
+            },
+            {
+              "pid": 82246,
+              "ppid": 82242,
+              "pgid": 82246,
+              "tpgid": 82450,
+              "sess": "0",
+              "stat": "S",
+              "args": "git locks with --job w --holder alice x.md -- python3 <run>/command.py <run> normal <candidate>/git-lock",
+              "role": "ancestor"
+            },
+            {
+              "pid": 82242,
+              "ppid": 70719,
+              "pgid": 82242,
+              "tpgid": 82450,
+              "sess": "0",
+              "stat": "Ss",
+              "args": "bash --norc --noprofile --noediting -i",
+              "role": "ancestor"
+            }
+          ]
+        }
+      ],
+      "exit_status": 130,
+      "shell_owns_terminal_after": true,
+      "warning_lines": [],
+      "job_control_lines": [],
+      "events": [
+        {
+          "event": "claimed",
+          "job": "w",
+          "holder": "alice",
+          "claimed": 1796420905,
+          "expires": 1796435305,
+          "paths": [
+            "x.md"
+          ],
+          "record": "8f70be54816aa77e543dd49bf7c02b75e565f725",
+          "acquisition": "1796420905-82253-1486409831"
+        }
+      ],
+      "command_status": [],
+      "descendant_survived": false,
+      "reservation_released": true,
+      "signals_seen_by_command": [
+        "signal-2"
+      ],
+      "transcript": "@@P@@ set -b\r\n@@P@@ git locks with --job w --holder alice x.md -- python3 <run>/command.py <run> normal <candidate>/git-locks\r\n{\"event\":\"claimed\",\"job\":\"w\",\"holder\":\"alice\",\"claimed\":1796420905,\"expires\":1796435305,\"paths\":[\"x.md\"],\"record\":\"8f70be54816aa77e543dd49bf7c02b75e565f725\",\"acquisition\":\"1796420905-82253-1486409831\"}\r\nCOMMAND-READY\r\n^C{\"event\":\"released\",\"job\":\"w\",\"paths\":1}\r\n@@P@@ echo RC-$?\r\nRC-130\r\n@@P@@ echo OWN-$((6*7))\r\nOWN-42\r\n@@P@@ exit\r\nexit\r\n",
+      "attempt": 0
+    },
+    {
+      "condition": "interrupt via git",
+      "snapshots": [
+        {
+          "moment": "command ready",
+          "terminal_foreground": 83549,
+          "shell": 83194,
+          "processes": [
+            {
+              "pid": 83602,
+              "ppid": 83549,
+              "pgid": 83549,
+              "tpgid": 83549,
+              "sess": "0",
+              "stat": "S+",
+              "args": "sleep 300",
+              "role": "descendant"
+            },
+            {
+              "pid": 83549,
+              "ppid": 83250,
+              "pgid": 83549,
+              "tpgid": 83549,
+              "sess": "0",
+              "stat": "S+",
+              "args": "python3 <run>/command.py <run> normal <candidate>/git-locks",
+              "role": "command"
+            },
+            {
+              "pid": 83250,
+              "ppid": 83233,
+              "pgid": 83233,
+              "tpgid": 83549,
+              "sess": "0",
+              "stat": "S",
+              "args": "<candidate>/git-locks-preview with --job w --holder alice x.md -- python3 <run>/command.py <run>",
+              "role": "wrapper"
+            },
+            {
+              "pid": 83233,
+              "ppid": 83194,
+              "pgid": 83233,
+              "tpgid": 83549,
+              "sess": "0",
+              "stat": "S",
+              "args": "git locks with --job w --holder alice x.md -- python3 <run>/command.py <run> normal <candidate>/git-lock",
+              "role": "ancestor"
+            },
+            {
+              "pid": 83194,
+              "ppid": 70719,
+              "pgid": 83194,
+              "tpgid": 83549,
+              "sess": "0",
+              "stat": "Ss",
+              "args": "bash --norc --noprofile --noediting -i",
+              "role": "ancestor"
+            }
+          ]
+        }
+      ],
+      "exit_status": 130,
+      "shell_owns_terminal_after": true,
+      "warning_lines": [],
+      "job_control_lines": [],
+      "events": [
+        {
+          "event": "claimed",
+          "job": "w",
+          "holder": "alice",
+          "claimed": 1796420906,
+          "expires": 1796435306,
+          "paths": [
+            "x.md"
+          ],
+          "record": "d4a2905f805b8feaaf6ff51aa59252b24df45f74",
+          "acquisition": "1796420906-83250-0184814848"
+        }
+      ],
+      "command_status": [],
+      "descendant_survived": false,
+      "reservation_released": true,
+      "signals_seen_by_command": [
+        "signal-2"
+      ],
+      "attempt": 1
+    },
+    {
+      "condition": "interrupt via git",
+      "snapshots": [
+        {
+          "moment": "command ready",
+          "terminal_foreground": 84030,
+          "shell": 83788,
+          "processes": [
+            {
+              "pid": 84049,
+              "ppid": 84030,
+              "pgid": 84030,
+              "tpgid": 84030,
+              "sess": "0",
+              "stat": "S+",
+              "args": "sleep 300",
+              "role": "descendant"
+            },
+            {
+              "pid": 84030,
+              "ppid": 83803,
+              "pgid": 84030,
+              "tpgid": 84030,
+              "sess": "0",
+              "stat": "S+",
+              "args": "python3 <run>/command.py <run> normal <candidate>/git-locks",
+              "role": "command"
+            },
+            {
+              "pid": 83803,
+              "ppid": 83799,
+              "pgid": 83799,
+              "tpgid": 84030,
+              "sess": "0",
+              "stat": "S",
+              "args": "<candidate>/git-locks-preview with --job w --holder alice x.md -- python3 <run>/command.py <run>",
+              "role": "wrapper"
+            },
+            {
+              "pid": 83799,
+              "ppid": 83788,
+              "pgid": 83799,
+              "tpgid": 84030,
+              "sess": "0",
+              "stat": "S",
+              "args": "git locks with --job w --holder alice x.md -- python3 <run>/command.py <run> normal <candidate>/git-lock",
+              "role": "ancestor"
+            },
+            {
+              "pid": 83788,
+              "ppid": 70719,
+              "pgid": 83788,
+              "tpgid": 84030,
+              "sess": "0",
+              "stat": "Ss",
+              "args": "bash --norc --noprofile --noediting -i",
+              "role": "ancestor"
+            }
+          ]
+        }
+      ],
+      "exit_status": 130,
+      "shell_owns_terminal_after": true,
+      "warning_lines": [],
+      "job_control_lines": [],
+      "events": [
+        {
+          "event": "claimed",
+          "job": "w",
+          "holder": "alice",
+          "claimed": 1796420906,
+          "expires": 1796435306,
+          "paths": [
+            "x.md"
+          ],
+          "record": "a12abeb8ab958836bff4b6932305ec3b2ea40266",
+          "acquisition": "1796420906-83803-0502200181"
+        }
+      ],
+      "command_status": [],
+      "descendant_survived": false,
+      "reservation_released": true,
+      "signals_seen_by_command": [
+        "signal-2"
+      ],
+      "attempt": 2
+    },
+    {
+      "condition": "terminate",
+      "snapshots": [
+        {
+          "moment": "command ready",
+          "terminal_foreground": 84950,
+          "shell": 84275,
+          "processes": [
+            {
+              "pid": 85021,
+              "ppid": 84950,
+              "pgid": 84950,
+              "tpgid": 84950,
+              "sess": "0",
+              "stat": "S+",
+              "args": "sleep 300",
+              "role": "descendant"
+            },
+            {
+              "pid": 84950,
+              "ppid": 84284,
+              "pgid": 84950,
+              "tpgid": 84950,
+              "sess": "0",
+              "stat": "S+",
+              "args": "python3 <run>/command.py <run> normal <candidate>/git-locks",
+              "role": "command"
+            },
+            {
+              "pid": 84284,
+              "ppid": 84275,
+              "pgid": 84284,
+              "tpgid": 84950,
+              "sess": "0",
+              "stat": "S",
+              "args": "<candidate>/git-locks-preview with --job w --holder alice x.md -- python3 <run>/command.py <run>",
+              "role": "wrapper"
+            },
+            {
+              "pid": 84275,
+              "ppid": 70719,
+              "pgid": 84275,
+              "tpgid": 84950,
+              "sess": "0",
+              "stat": "Ss",
+              "args": "bash --norc --noprofile --noediting -i",
+              "role": "ancestor"
+            }
+          ]
+        }
+      ],
+      "exit_status": 143,
+      "shell_owns_terminal_after": true,
+      "warning_lines": [],
+      "job_control_lines": [],
+      "events": [
+        {
+          "event": "claimed",
+          "job": "w",
+          "holder": "alice",
+          "claimed": 1796420907,
+          "expires": 1796435307,
+          "paths": [
+            "x.md"
+          ],
+          "record": "836c5d9f43c0f675e626985e937d98084f069271",
+          "acquisition": "1796420907-84284-0892017191"
+        },
+        {
+          "event": "released",
+          "job": "w",
+          "paths": 1
+        }
+      ],
+      "command_status": [],
+      "descendant_survived": false,
+      "reservation_released": true,
+      "signals_seen_by_command": [
+        "signal-15"
+      ],
+      "transcript": "@@P@@ set -b\r\n@@P@@ <candidate>/git-locks with --job w --holder alice x.md -- python3 <run>/command.py <run> normal <candidate>/git-locks\r\n{\"event\":\"claimed\",\"job\":\"w\",\"holder\":\"alice\",\"claimed\":1796420907,\"expires\":1796435307,\"paths\":[\"x.md\"],\"record\":\"836c5d9f43c0f675e626985e937d98084f069271\",\"acquisition\":\"1796420907-84284-0892017191\"}\r\nCOMMAND-READY\r\n{\"event\":\"released\",\"job\":\"w\",\"paths\":1}\r\n@@P@@ echo RC-$?\r\nRC-143\r\n@@P@@ echo OWN-$((6*7))\r\nOWN-42\r\n@@P@@ exit\r\nexit\r\n",
+      "attempt": 0
+    },
+    {
+      "condition": "terminate",
+      "snapshots": [
+        {
+          "moment": "command ready",
+          "terminal_foreground": 85570,
+          "shell": 85346,
+          "processes": [
+            {
+              "pid": 85593,
+              "ppid": 85570,
+              "pgid": 85570,
+              "tpgid": 85570,
+              "sess": "0",
+              "stat": "S+",
+              "args": "sleep 300",
+              "role": "descendant"
+            },
+            {
+              "pid": 85570,
+              "ppid": 85358,
+              "pgid": 85570,
+              "tpgid": 85570,
+              "sess": "0",
+              "stat": "S+",
+              "args": "python3 <run>/command.py <run> normal <candidate>/git-locks",
+              "role": "command"
+            },
+            {
+              "pid": 85358,
+              "ppid": 85346,
+              "pgid": 85358,
+              "tpgid": 85570,
+              "sess": "0",
+              "stat": "S",
+              "args": "<candidate>/git-locks-preview with --job w --holder alice x.md -- python3 <run>/command.py <run>",
+              "role": "wrapper"
+            },
+            {
+              "pid": 85346,
+              "ppid": 70719,
+              "pgid": 85346,
+              "tpgid": 85570,
+              "sess": "0",
+              "stat": "Ss",
+              "args": "bash --norc --noprofile --noediting -i",
+              "role": "ancestor"
+            }
+          ]
+        }
+      ],
+      "exit_status": 143,
+      "shell_owns_terminal_after": true,
+      "warning_lines": [],
+      "job_control_lines": [],
+      "events": [
+        {
+          "event": "claimed",
+          "job": "w",
+          "holder": "alice",
+          "claimed": 1796420907,
+          "expires": 1796435307,
+          "paths": [
+            "x.md"
+          ],
+          "record": "77d97633371dde99928ab1f6cec99f0dfa7553ad",
+          "acquisition": "1796420907-85358-1756725909"
+        },
+        {
+          "event": "released",
+          "job": "w",
+          "paths": 1
+        }
+      ],
+      "command_status": [],
+      "descendant_survived": false,
+      "reservation_released": true,
+      "signals_seen_by_command": [
+        "signal-15"
+      ],
+      "attempt": 1
+    },
+    {
+      "condition": "terminate",
+      "snapshots": [
+        {
+          "moment": "command ready",
+          "terminal_foreground": 86044,
+          "shell": 85828,
+          "processes": [
+            {
+              "pid": 86069,
+              "ppid": 86044,
+              "pgid": 86044,
+              "tpgid": 86044,
+              "sess": "0",
+              "stat": "S+",
+              "args": "sleep 300",
+              "role": "descendant"
+            },
+            {
+              "pid": 86044,
+              "ppid": 85836,
+              "pgid": 86044,
+              "tpgid": 86044,
+              "sess": "0",
+              "stat": "S+",
+              "args": "python3 <run>/command.py <run> normal <candidate>/git-locks",
+              "role": "command"
+            },
+            {
+              "pid": 85836,
+              "ppid": 85828,
+              "pgid": 85836,
+              "tpgid": 86044,
+              "sess": "0",
+              "stat": "S",
+              "args": "<candidate>/git-locks-preview with --job w --holder alice x.md -- python3 <run>/command.py <run>",
+              "role": "wrapper"
+            },
+            {
+              "pid": 85828,
+              "ppid": 70719,
+              "pgid": 85828,
+              "tpgid": 86044,
+              "sess": "0",
+              "stat": "Ss",
+              "args": "bash --norc --noprofile --noediting -i",
+              "role": "ancestor"
+            }
+          ]
+        }
+      ],
+      "exit_status": 143,
+      "shell_owns_terminal_after": true,
+      "warning_lines": [],
+      "job_control_lines": [],
+      "events": [
+        {
+          "event": "claimed",
+          "job": "w",
+          "holder": "alice",
+          "claimed": 1796420908,
+          "expires": 1796435308,
+          "paths": [
+            "x.md"
+          ],
+          "record": "64cb94840b24a3d3ddd4bb52bc2e2a263be384b0",
+          "acquisition": "1796420908-85836-1650618538"
+        },
+        {
+          "event": "released",
+          "job": "w",
+          "paths": 1
+        }
+      ],
+      "command_status": [],
+      "descendant_survived": false,
+      "reservation_released": true,
+      "signals_seen_by_command": [
+        "signal-15"
+      ],
+      "attempt": 2
+    },
+    {
+      "condition": "background then fg",
+      "snapshots": [
+        {
+          "moment": "command ready",
+          "terminal_foreground": 86691,
+          "shell": 86691,
+          "processes": [
+            {
+              "pid": 87161,
+              "ppid": 87143,
+              "pgid": 87143,
+              "tpgid": 86691,
+              "sess": "0",
+              "stat": "S",
+              "args": "sleep 300",
+              "role": "descendant"
+            },
+            {
+              "pid": 87143,
+              "ppid": 86742,
+              "pgid": 87143,
+              "tpgid": 86691,
+              "sess": "0",
+              "stat": "S",
+              "args": "python3 <run>/command.py <run> normal <candidate>/git-locks",
+              "role": "command"
+            },
+            {
+              "pid": 86742,
+              "ppid": 86691,
+              "pgid": 86742,
+              "tpgid": 86691,
+              "sess": "0",
+              "stat": "S",
+              "args": "<candidate>/git-locks-preview with --job w --holder alice x.md -- python3 <run>/command.py <run>",
+              "role": "wrapper"
+            },
+            {
+              "pid": 86691,
+              "ppid": 70719,
+              "pgid": 86691,
+              "tpgid": 86691,
+              "sess": "0",
+              "stat": "Ss+",
+              "args": "bash --norc --noprofile --noediting -i",
+              "role": "ancestor"
+            }
+          ]
+        },
+        {
+          "moment": "stopped in background",
+          "terminal_foreground": 86691,
+          "shell": 86691,
+          "processes": [
+            {
+              "pid": 87161,
+              "ppid": 87143,
+              "pgid": 87143,
+              "tpgid": 86691,
+              "sess": "0",
+              "stat": "T",
+              "args": "sleep 300",
+              "role": "descendant"
+            },
+            {
+              "pid": 87143,
+              "ppid": 86742,
+              "pgid": 87143,
+              "tpgid": 86691,
+              "sess": "0",
+              "stat": "T",
+              "args": "python3 <run>/command.py <run> normal <candidate>/git-locks",
+              "role": "command"
+            },
+            {
+              "pid": 86742,
+              "ppid": 86691,
+              "pgid": 86742,
+              "tpgid": 86691,
+              "sess": "0",
+              "stat": "T",
+              "args": "<candidate>/git-locks-preview with --job w --holder alice x.md -- python3 <run>/command.py <run>",
+              "role": "wrapper"
+            },
+            {
+              "pid": 86691,
+              "ppid": 70719,
+              "pgid": 86691,
+              "tpgid": 86691,
+              "sess": "0",
+              "stat": "Ss+",
+              "args": "bash --norc --noprofile --noediting -i",
+              "role": "ancestor"
+            }
+          ]
+        }
+      ],
+      "exit_status": 17,
+      "shell_owns_terminal_after": true,
+      "warning_lines": [],
+      "job_control_lines": [],
+      "events": [
+        {
+          "event": "released",
+          "job": "w",
+          "paths": 1
+        }
+      ],
+      "command_status": [],
+      "descendant_survived": false,
+      "reservation_released": true,
+      "signals_seen_by_command": [],
+      "transcript": "@@P@@ set -b\r\n@@P@@ <candidate>/git-locks with --job w --holder alice x.md -- python3 <run>/command.py <run> normal <candidate>/git-locks &\r\n[1] 86742\r\n@@P@@ {\"event\":\"claimed\",\"job\":\"w\",\"holder\":\"alice\",\"claimed\":1796420908,\"expires\":1796435308,\"paths\":[\"x.md\"],\"record\":\"1a868aca0bc5c459346cbbda28d0c7d2a67ee7b2\",\"acquisition\":\"1796420908-86742-3042822771\"}\r\nCOMMAND-READY\r\n\r\n[1]+  Stopped                    <candidate>/git-locks with --job w --holder alice x.md -- python3 <run>/command.py <run> normal <candidate>/git-locks\r\r\nfg\r\nforegrounded\r\n<candidate>/git-locks with --job w --holder alice x.md -- python3 <run>/command.py <run> normal <candidate>/git-locks\r\nCOMMAND-INPUT:foregrounded\r\n{\"event\":\"released\",\"job\":\"w\",\"paths\":1}\r\n@@P@@ echo RC-$?\r\nRC-17\r\n@@P@@ echo OWN-$((6*7))\r\nOWN-42\r\n@@P@@ exit\r\nexit\r\n",
+      "attempt": 0
+    },
+    {
+      "condition": "background then fg",
+      "snapshots": [
+        {
+          "moment": "command ready",
+          "terminal_foreground": 87405,
+          "shell": 87405,
+          "processes": [
+            {
+              "pid": 87615,
+              "ppid": 87589,
+              "pgid": 87589,
+              "tpgid": 87405,
+              "sess": "0",
+              "stat": "S",
+              "args": "sleep 300",
+              "role": "descendant"
+            },
+            {
+              "pid": 87589,
+              "ppid": 87410,
+              "pgid": 87589,
+              "tpgid": 87405,
+              "sess": "0",
+              "stat": "S",
+              "args": "python3 <run>/command.py <run> normal <candidate>/git-locks",
+              "role": "command"
+            },
+            {
+              "pid": 87410,
+              "ppid": 87405,
+              "pgid": 87410,
+              "tpgid": 87405,
+              "sess": "0",
+              "stat": "S",
+              "args": "<candidate>/git-locks-preview with --job w --holder alice x.md -- python3 <run>/command.py <run>",
+              "role": "wrapper"
+            },
+            {
+              "pid": 87405,
+              "ppid": 70719,
+              "pgid": 87405,
+              "tpgid": 87405,
+              "sess": "0",
+              "stat": "Ss+",
+              "args": "bash --norc --noprofile --noediting -i",
+              "role": "ancestor"
+            }
+          ]
+        },
+        {
+          "moment": "stopped in background",
+          "terminal_foreground": 87405,
+          "shell": 87405,
+          "processes": [
+            {
+              "pid": 87615,
+              "ppid": 87589,
+              "pgid": 87589,
+              "tpgid": 87405,
+              "sess": "0",
+              "stat": "T",
+              "args": "sleep 300",
+              "role": "descendant"
+            },
+            {
+              "pid": 87589,
+              "ppid": 87410,
+              "pgid": 87589,
+              "tpgid": 87405,
+              "sess": "0",
+              "stat": "T",
+              "args": "python3 <run>/command.py <run> normal <candidate>/git-locks",
+              "role": "command"
+            },
+            {
+              "pid": 87410,
+              "ppid": 87405,
+              "pgid": 87410,
+              "tpgid": 87405,
+              "sess": "0",
+              "stat": "T",
+              "args": "<candidate>/git-locks-preview with --job w --holder alice x.md -- python3 <run>/command.py <run>",
+              "role": "wrapper"
+            },
+            {
+              "pid": 87405,
+              "ppid": 70719,
+              "pgid": 87405,
+              "tpgid": 87405,
+              "sess": "0",
+              "stat": "Ss+",
+              "args": "bash --norc --noprofile --noediting -i",
+              "role": "ancestor"
+            }
+          ]
+        }
+      ],
+      "exit_status": 17,
+      "shell_owns_terminal_after": true,
+      "warning_lines": [],
+      "job_control_lines": [],
+      "events": [
+        {
+          "event": "released",
+          "job": "w",
+          "paths": 1
+        }
+      ],
+      "command_status": [],
+      "descendant_survived": false,
+      "reservation_released": true,
+      "signals_seen_by_command": [],
+      "attempt": 1
+    },
+    {
+      "condition": "background then fg",
+      "snapshots": [
+        {
+          "moment": "command ready",
+          "terminal_foreground": 87929,
+          "shell": 87929,
+          "processes": [
+            {
+              "pid": 88617,
+              "ppid": 88507,
+              "pgid": 88507,
+              "tpgid": 87929,
+              "sess": "0",
+              "stat": "S",
+              "args": "sleep 300",
+              "role": "descendant"
+            },
+            {
+              "pid": 88507,
+              "ppid": 87935,
+              "pgid": 88507,
+              "tpgid": 87929,
+              "sess": "0",
+              "stat": "S",
+              "args": "python3 <run>/command.py <run> normal <candidate>/git-locks",
+              "role": "command"
+            },
+            {
+              "pid": 87935,
+              "ppid": 87929,
+              "pgid": 87935,
+              "tpgid": 87929,
+              "sess": "0",
+              "stat": "S",
+              "args": "<candidate>/git-locks-preview with --job w --holder alice x.md -- python3 <run>/command.py <run>",
+              "role": "wrapper"
+            },
+            {
+              "pid": 87929,
+              "ppid": 70719,
+              "pgid": 87929,
+              "tpgid": 87929,
+              "sess": "0",
+              "stat": "Ss+",
+              "args": "bash --norc --noprofile --noediting -i",
+              "role": "ancestor"
+            }
+          ]
+        },
+        {
+          "moment": "stopped in background",
+          "terminal_foreground": 87929,
+          "shell": 87929,
+          "processes": [
+            {
+              "pid": 88617,
+              "ppid": 88507,
+              "pgid": 88507,
+              "tpgid": 87929,
+              "sess": "0",
+              "stat": "T",
+              "args": "sleep 300",
+              "role": "descendant"
+            },
+            {
+              "pid": 88507,
+              "ppid": 87935,
+              "pgid": 88507,
+              "tpgid": 87929,
+              "sess": "0",
+              "stat": "T",
+              "args": "python3 <run>/command.py <run> normal <candidate>/git-locks",
+              "role": "command"
+            },
+            {
+              "pid": 87935,
+              "ppid": 87929,
+              "pgid": 87935,
+              "tpgid": 87929,
+              "sess": "0",
+              "stat": "T",
+              "args": "<candidate>/git-locks-preview with --job w --holder alice x.md -- python3 <run>/command.py <run>",
+              "role": "wrapper"
+            },
+            {
+              "pid": 87929,
+              "ppid": 70719,
+              "pgid": 87929,
+              "tpgid": 87929,
+              "sess": "0",
+              "stat": "Ss+",
+              "args": "bash --norc --noprofile --noediting -i",
+              "role": "ancestor"
+            }
+          ]
+        }
+      ],
+      "exit_status": 17,
+      "shell_owns_terminal_after": true,
+      "warning_lines": [],
+      "job_control_lines": [],
+      "events": [
+        {
+          "event": "released",
+          "job": "w",
+          "paths": 1
+        }
+      ],
+      "command_status": [],
+      "descendant_survived": false,
+      "reservation_released": true,
+      "signals_seen_by_command": [],
+      "attempt": 2
+    },
+    {
+      "condition": "redirected stdin",
+      "snapshots": [
+        {
+          "moment": "command ready",
+          "terminal_foreground": 89337,
+          "shell": 89098,
+          "processes": [
+            {
+              "pid": 89370,
+              "ppid": 89337,
+              "pgid": 89337,
+              "tpgid": 89337,
+              "sess": "0",
+              "stat": "S+",
+              "args": "sleep 300",
+              "role": "descendant"
+            },
+            {
+              "pid": 89337,
+              "ppid": 89110,
+              "pgid": 89337,
+              "tpgid": 89337,
+              "sess": "0",
+              "stat": "S+",
+              "args": "python3 <run>/command.py <run> normal <candidate>/git-locks",
+              "role": "command"
+            },
+            {
+              "pid": 89110,
+              "ppid": 89098,
+              "pgid": 89110,
+              "tpgid": 89337,
+              "sess": "0",
+              "stat": "S",
+              "args": "<candidate>/git-locks-preview with --job w --holder alice x.md -- python3 <run>/command.py <run>",
+              "role": "wrapper"
+            },
+            {
+              "pid": 89098,
+              "ppid": 70719,
+              "pgid": 89098,
+              "tpgid": 89337,
+              "sess": "0",
+              "stat": "Ss",
+              "args": "bash --norc --noprofile --noediting -i",
+              "role": "ancestor"
+            }
+          ]
+        }
+      ],
+      "exit_status": 17,
+      "shell_owns_terminal_after": true,
+      "warning_lines": [],
+      "job_control_lines": [],
+      "events": [
+        {
+          "event": "claimed",
+          "job": "w",
+          "holder": "alice",
+          "claimed": 1796420910,
+          "expires": 1796435310,
+          "paths": [
+            "x.md"
+          ],
+          "record": "eee55c206d3b3ac0feea879e96d92316e10922c5",
+          "acquisition": "1796420910-89110-0163027159"
+        },
+        {
+          "event": "released",
+          "job": "w",
+          "paths": 1
+        }
+      ],
+      "command_status": [],
+      "descendant_survived": false,
+      "reservation_released": true,
+      "signals_seen_by_command": [],
+      "transcript": "@@P@@ set -b\r\n@@P@@ <candidate>/git-locks with --job w --holder alice x.md -- python3 <run>/command.py <run> normal <candidate>/git-locks < <run>/input\r\n{\"event\":\"claimed\",\"job\":\"w\",\"holder\":\"alice\",\"claimed\":1796420910,\"expires\":1796435310,\"paths\":[\"x.md\"],\"record\":\"eee55c206d3b3ac0feea879e96d92316e10922c5\",\"acquisition\":\"1796420910-89110-0163027159\"}\r\nCOMMAND-READY\r\nCOMMAND-INPUT:from-file\r\n{\"event\":\"released\",\"job\":\"w\",\"paths\":1}\r\n@@P@@ echo RC-$?\r\nRC-17\r\n@@P@@ echo OWN-$((6*7))\r\nOWN-42\r\n@@P@@ exit\r\nexit\r\n",
+      "attempt": 0
+    },
+    {
+      "condition": "redirected stdin",
+      "snapshots": [
+        {
+          "moment": "command ready",
+          "terminal_foreground": 89902,
+          "shell": 89720,
+          "processes": [
+            {
+              "pid": 89916,
+              "ppid": 89902,
+              "pgid": 89902,
+              "tpgid": 89902,
+              "sess": "0",
+              "stat": "S+",
+              "args": "sleep 300",
+              "role": "descendant"
+            },
+            {
+              "pid": 89902,
+              "ppid": 89729,
+              "pgid": 89902,
+              "tpgid": 89902,
+              "sess": "0",
+              "stat": "S+",
+              "args": "python3 <run>/command.py <run> normal <candidate>/git-locks",
+              "role": "command"
+            },
+            {
+              "pid": 89729,
+              "ppid": 89720,
+              "pgid": 89729,
+              "tpgid": 89902,
+              "sess": "0",
+              "stat": "S",
+              "args": "<candidate>/git-locks-preview with --job w --holder alice x.md -- python3 <run>/command.py <run>",
+              "role": "wrapper"
+            },
+            {
+              "pid": 89720,
+              "ppid": 70719,
+              "pgid": 89720,
+              "tpgid": 89902,
+              "sess": "0",
+              "stat": "Ss",
+              "args": "bash --norc --noprofile --noediting -i",
+              "role": "ancestor"
+            }
+          ]
+        }
+      ],
+      "exit_status": 17,
+      "shell_owns_terminal_after": true,
+      "warning_lines": [],
+      "job_control_lines": [],
+      "events": [
+        {
+          "event": "claimed",
+          "job": "w",
+          "holder": "alice",
+          "claimed": 1796420910,
+          "expires": 1796435310,
+          "paths": [
+            "x.md"
+          ],
+          "record": "66313b3fd244181d518917149b8b91ad833939af",
+          "acquisition": "1796420910-89729-2878719957"
+        },
+        {
+          "event": "released",
+          "job": "w",
+          "paths": 1
+        }
+      ],
+      "command_status": [],
+      "descendant_survived": false,
+      "reservation_released": true,
+      "signals_seen_by_command": [],
+      "attempt": 1
+    },
+    {
+      "condition": "redirected stdin",
+      "snapshots": [
+        {
+          "moment": "command ready",
+          "terminal_foreground": 90901,
+          "shell": 90572,
+          "processes": [
+            {
+              "pid": 90924,
+              "ppid": 90901,
+              "pgid": 90901,
+              "tpgid": 90901,
+              "sess": "0",
+              "stat": "S+",
+              "args": "sleep 300",
+              "role": "descendant"
+            },
+            {
+              "pid": 90901,
+              "ppid": 90635,
+              "pgid": 90901,
+              "tpgid": 90901,
+              "sess": "0",
+              "stat": "S+",
+              "args": "python3 <run>/command.py <run> normal <candidate>/git-locks",
+              "role": "command"
+            },
+            {
+              "pid": 90635,
+              "ppid": 90572,
+              "pgid": 90635,
+              "tpgid": 90901,
+              "sess": "0",
+              "stat": "S",
+              "args": "<candidate>/git-locks-preview with --job w --holder alice x.md -- python3 <run>/command.py <run>",
+              "role": "wrapper"
+            },
+            {
+              "pid": 90572,
+              "ppid": 70719,
+              "pgid": 90572,
+              "tpgid": 90901,
+              "sess": "0",
+              "stat": "Ss",
+              "args": "bash --norc --noprofile --noediting -i",
+              "role": "ancestor"
+            }
+          ]
+        }
+      ],
+      "exit_status": 17,
+      "shell_owns_terminal_after": true,
+      "warning_lines": [],
+      "job_control_lines": [],
+      "events": [
+        {
+          "event": "claimed",
+          "job": "w",
+          "holder": "alice",
+          "claimed": 1796420911,
+          "expires": 1796435311,
+          "paths": [
+            "x.md"
+          ],
+          "record": "021edc968cd6ceeabc769df79b8c79781c55b14c",
+          "acquisition": "1796420911-90635-0773812619"
+        },
+        {
+          "event": "released",
+          "job": "w",
+          "paths": 1
+        }
+      ],
+      "command_status": [],
+      "descendant_survived": false,
+      "reservation_released": true,
+      "signals_seen_by_command": [],
+      "attempt": 2
+    },
+    {
+      "condition": "ctrl-z then fg",
+      "snapshots": [
+        {
+          "moment": "command ready",
+          "terminal_foreground": 91361,
+          "shell": 91154,
+          "processes": [
+            {
+              "pid": 91388,
+              "ppid": 91361,
+              "pgid": 91361,
+              "tpgid": 91361,
+              "sess": "0",
+              "stat": "S+",
+              "args": "sleep 300",
+              "role": "descendant"
+            },
+            {
+              "pid": 91361,
+              "ppid": 91163,
+              "pgid": 91361,
+              "tpgid": 91361,
+              "sess": "0",
+              "stat": "S+",
+              "args": "python3 <run>/command.py <run> normal <candidate>/git-locks",
+              "role": "command"
+            },
+            {
+              "pid": 91163,
+              "ppid": 91154,
+              "pgid": 91163,
+              "tpgid": 91361,
+              "sess": "0",
+              "stat": "S",
+              "args": "<candidate>/git-locks-preview with --job w --holder alice x.md -- python3 <run>/command.py <run>",
+              "role": "wrapper"
+            },
+            {
+              "pid": 91154,
+              "ppid": 70719,
+              "pgid": 91154,
+              "tpgid": 91361,
+              "sess": "0",
+              "stat": "Ss",
+              "args": "bash --norc --noprofile --noediting -i",
+              "role": "ancestor"
+            }
+          ]
+        },
+        {
+          "moment": "shell prompt after stop",
+          "terminal_foreground": 91154,
+          "shell": 91154,
+          "processes": [
+            {
+              "pid": 91388,
+              "ppid": 91361,
+              "pgid": 91361,
+              "tpgid": 91154,
+              "sess": "0",
+              "stat": "T",
+              "args": "sleep 300",
+              "role": "descendant"
+            },
+            {
+              "pid": 91361,
+              "ppid": 91163,
+              "pgid": 91361,
+              "tpgid": 91154,
+              "sess": "0",
+              "stat": "T",
+              "args": "python3 <run>/command.py <run> normal <candidate>/git-locks",
+              "role": "command"
+            },
+            {
+              "pid": 91163,
+              "ppid": 91154,
+              "pgid": 91163,
+              "tpgid": 91154,
+              "sess": "0",
+              "stat": "T",
+              "args": "<candidate>/git-locks-preview with --job w --holder alice x.md -- python3 <run>/command.py <run>",
+              "role": "wrapper"
+            },
+            {
+              "pid": 91154,
+              "ppid": 70719,
+              "pgid": 91154,
+              "tpgid": 91154,
+              "sess": "0",
+              "stat": "Ss+",
+              "args": "bash --norc --noprofile --noediting -i",
+              "role": "ancestor"
+            }
+          ]
+        },
+        {
+          "moment": "shell prompt while stopped",
+          "terminal_foreground": 91154,
+          "shell": 91154,
+          "processes": [
+            {
+              "pid": 91388,
+              "ppid": 91361,
+              "pgid": 91361,
+              "tpgid": 91154,
+              "sess": "0",
+              "stat": "T",
+              "args": "sleep 300",
+              "role": "descendant"
+            },
+            {
+              "pid": 91361,
+              "ppid": 91163,
+              "pgid": 91361,
+              "tpgid": 91154,
+              "sess": "0",
+              "stat": "T",
+              "args": "python3 <run>/command.py <run> normal <candidate>/git-locks",
+              "role": "command"
+            },
+            {
+              "pid": 91163,
+              "ppid": 91154,
+              "pgid": 91163,
+              "tpgid": 91154,
+              "sess": "0",
+              "stat": "T",
+              "args": "<candidate>/git-locks-preview with --job w --holder alice x.md -- python3 <run>/command.py <run>",
+              "role": "wrapper"
+            },
+            {
+              "pid": 91154,
+              "ppid": 70719,
+              "pgid": 91154,
+              "tpgid": 91154,
+              "sess": "0",
+              "stat": "Ss+",
+              "args": "bash --norc --noprofile --noediting -i",
+              "role": "ancestor"
+            }
+          ]
+        }
+      ],
+      "exit_status": 17,
+      "shell_owns_terminal_after": true,
+      "warning_lines": [],
+      "job_control_lines": [],
+      "events": [
+        {
+          "event": "claimed",
+          "job": "w",
+          "holder": "alice",
+          "claimed": 1796420911,
+          "expires": 1796435311,
+          "paths": [
+            "x.md"
+          ],
+          "record": "27ea62fd8d4efa66755b7163edfa43f7fb23183a",
+          "acquisition": "1796420911-91163-1890509436"
+        },
+        {
+          "event": "released",
+          "job": "w",
+          "paths": 1
+        }
+      ],
+      "command_status": [],
+      "descendant_survived": false,
+      "reservation_released": true,
+      "signals_seen_by_command": [],
+      "transcript": "@@P@@ set -b\r\n@@P@@ <candidate>/git-locks with --job w --holder alice x.md -- python3 <run>/command.py <run> normal <candidate>/git-locks\r\n{\"event\":\"claimed\",\"job\":\"w\",\"holder\":\"alice\",\"claimed\":1796420911,\"expires\":1796435311,\"paths\":[\"x.md\"],\"record\":\"27ea62fd8d4efa66755b7163edfa43f7fb23183a\",\"acquisition\":\"1796420911-91163-1890509436\"}\r\nCOMMAND-READY\r\n^Z\r\n[1]+  Stopped                    <candidate>/git-locks with --job w --holder alice x.md -- python3 <run>/command.py <run> normal <candidate>/git-locks\r\r\n@@P@@ echo ALIVE-$((2+3))\r\nALIVE-5\r\n@@P@@ fg\r\n<candidate>/git-locks with --job w --holder alice x.md -- python3 <run>/command.py <run> normal <candidate>/git-locks\r\nresumed\r\nCOMMAND-INPUT:resumed\r\n{\"event\":\"released\",\"job\":\"w\",\"paths\":1}\r\n@@P@@ echo RC-$?\r\nRC-17\r\n@@P@@ echo OWN-$((6*7))\r\nOWN-42\r\n@@P@@ exit\r\nexit\r\n",
+      "attempt": 0
+    },
+    {
+      "condition": "ctrl-z then fg",
+      "snapshots": [
+        {
+          "moment": "command ready",
+          "terminal_foreground": 92302,
+          "shell": 91675,
+          "processes": [
+            {
+              "pid": 92371,
+              "ppid": 92302,
+              "pgid": 92302,
+              "tpgid": 92302,
+              "sess": "0",
+              "stat": "S+",
+              "args": "sleep 300",
+              "role": "descendant"
+            },
+            {
+              "pid": 92302,
+              "ppid": 91687,
+              "pgid": 92302,
+              "tpgid": 92302,
+              "sess": "0",
+              "stat": "S+",
+              "args": "python3 <run>/command.py <run> normal <candidate>/git-locks",
+              "role": "command"
+            },
+            {
+              "pid": 91687,
+              "ppid": 91675,
+              "pgid": 91687,
+              "tpgid": 92302,
+              "sess": "0",
+              "stat": "S",
+              "args": "<candidate>/git-locks-preview with --job w --holder alice x.md -- python3 <run>/command.py <run>",
+              "role": "wrapper"
+            },
+            {
+              "pid": 91675,
+              "ppid": 70719,
+              "pgid": 91675,
+              "tpgid": 92302,
+              "sess": "0",
+              "stat": "Ss",
+              "args": "bash --norc --noprofile --noediting -i",
+              "role": "ancestor"
+            }
+          ]
+        },
+        {
+          "moment": "shell prompt after stop",
+          "terminal_foreground": 91675,
+          "shell": 91675,
+          "processes": [
+            {
+              "pid": 92371,
+              "ppid": 92302,
+              "pgid": 92302,
+              "tpgid": 91675,
+              "sess": "0",
+              "stat": "T",
+              "args": "sleep 300",
+              "role": "descendant"
+            },
+            {
+              "pid": 92302,
+              "ppid": 91687,
+              "pgid": 92302,
+              "tpgid": 91675,
+              "sess": "0",
+              "stat": "T",
+              "args": "python3 <run>/command.py <run> normal <candidate>/git-locks",
+              "role": "command"
+            },
+            {
+              "pid": 91687,
+              "ppid": 91675,
+              "pgid": 91687,
+              "tpgid": 91675,
+              "sess": "0",
+              "stat": "T",
+              "args": "<candidate>/git-locks-preview with --job w --holder alice x.md -- python3 <run>/command.py <run>",
+              "role": "wrapper"
+            },
+            {
+              "pid": 91675,
+              "ppid": 70719,
+              "pgid": 91675,
+              "tpgid": 91675,
+              "sess": "0",
+              "stat": "Ss+",
+              "args": "bash --norc --noprofile --noediting -i",
+              "role": "ancestor"
+            }
+          ]
+        },
+        {
+          "moment": "shell prompt while stopped",
+          "terminal_foreground": 91675,
+          "shell": 91675,
+          "processes": [
+            {
+              "pid": 92371,
+              "ppid": 92302,
+              "pgid": 92302,
+              "tpgid": 91675,
+              "sess": "0",
+              "stat": "T",
+              "args": "sleep 300",
+              "role": "descendant"
+            },
+            {
+              "pid": 92302,
+              "ppid": 91687,
+              "pgid": 92302,
+              "tpgid": 91675,
+              "sess": "0",
+              "stat": "T",
+              "args": "python3 <run>/command.py <run> normal <candidate>/git-locks",
+              "role": "command"
+            },
+            {
+              "pid": 91687,
+              "ppid": 91675,
+              "pgid": 91687,
+              "tpgid": 91675,
+              "sess": "0",
+              "stat": "T",
+              "args": "<candidate>/git-locks-preview with --job w --holder alice x.md -- python3 <run>/command.py <run>",
+              "role": "wrapper"
+            },
+            {
+              "pid": 91675,
+              "ppid": 70719,
+              "pgid": 91675,
+              "tpgid": 91675,
+              "sess": "0",
+              "stat": "Ss+",
+              "args": "bash --norc --noprofile --noediting -i",
+              "role": "ancestor"
+            }
+          ]
+        }
+      ],
+      "exit_status": 17,
+      "shell_owns_terminal_after": true,
+      "warning_lines": [],
+      "job_control_lines": [],
+      "events": [
+        {
+          "event": "claimed",
+          "job": "w",
+          "holder": "alice",
+          "claimed": 1796420912,
+          "expires": 1796435312,
+          "paths": [
+            "x.md"
+          ],
+          "record": "77c73b71fa7e9879439e84c76d6700c6f45058c4",
+          "acquisition": "1796420912-91687-0431210224"
+        },
+        {
+          "event": "released",
+          "job": "w",
+          "paths": 1
+        }
+      ],
+      "command_status": [],
+      "descendant_survived": false,
+      "reservation_released": true,
+      "signals_seen_by_command": [],
+      "attempt": 1
+    },
+    {
+      "condition": "ctrl-z then fg",
+      "snapshots": [
+        {
+          "moment": "command ready",
+          "terminal_foreground": 93134,
+          "shell": 92923,
+          "processes": [
+            {
+              "pid": 93148,
+              "ppid": 93134,
+              "pgid": 93134,
+              "tpgid": 93134,
+              "sess": "0",
+              "stat": "S+",
+              "args": "sleep 300",
+              "role": "descendant"
+            },
+            {
+              "pid": 93134,
+              "ppid": 92931,
+              "pgid": 93134,
+              "tpgid": 93134,
+              "sess": "0",
+              "stat": "S+",
+              "args": "python3 <run>/command.py <run> normal <candidate>/git-locks",
+              "role": "command"
+            },
+            {
+              "pid": 92931,
+              "ppid": 92923,
+              "pgid": 92931,
+              "tpgid": 93134,
+              "sess": "0",
+              "stat": "S",
+              "args": "<candidate>/git-locks-preview with --job w --holder alice x.md -- python3 <run>/command.py <run>",
+              "role": "wrapper"
+            },
+            {
+              "pid": 92923,
+              "ppid": 70719,
+              "pgid": 92923,
+              "tpgid": 93134,
+              "sess": "0",
+              "stat": "Ss",
+              "args": "bash --norc --noprofile --noediting -i",
+              "role": "ancestor"
+            }
+          ]
+        },
+        {
+          "moment": "shell prompt after stop",
+          "terminal_foreground": 92923,
+          "shell": 92923,
+          "processes": [
+            {
+              "pid": 93148,
+              "ppid": 93134,
+              "pgid": 93134,
+              "tpgid": 92923,
+              "sess": "0",
+              "stat": "T",
+              "args": "sleep 300",
+              "role": "descendant"
+            },
+            {
+              "pid": 93134,
+              "ppid": 92931,
+              "pgid": 93134,
+              "tpgid": 92923,
+              "sess": "0",
+              "stat": "T",
+              "args": "python3 <run>/command.py <run> normal <candidate>/git-locks",
+              "role": "command"
+            },
+            {
+              "pid": 92931,
+              "ppid": 92923,
+              "pgid": 92931,
+              "tpgid": 92923,
+              "sess": "0",
+              "stat": "T",
+              "args": "<candidate>/git-locks-preview with --job w --holder alice x.md -- python3 <run>/command.py <run>",
+              "role": "wrapper"
+            },
+            {
+              "pid": 92923,
+              "ppid": 70719,
+              "pgid": 92923,
+              "tpgid": 92923,
+              "sess": "0",
+              "stat": "Ss+",
+              "args": "bash --norc --noprofile --noediting -i",
+              "role": "ancestor"
+            }
+          ]
+        },
+        {
+          "moment": "shell prompt while stopped",
+          "terminal_foreground": 92923,
+          "shell": 92923,
+          "processes": [
+            {
+              "pid": 93148,
+              "ppid": 93134,
+              "pgid": 93134,
+              "tpgid": 92923,
+              "sess": "0",
+              "stat": "T",
+              "args": "sleep 300",
+              "role": "descendant"
+            },
+            {
+              "pid": 93134,
+              "ppid": 92931,
+              "pgid": 93134,
+              "tpgid": 92923,
+              "sess": "0",
+              "stat": "T",
+              "args": "python3 <run>/command.py <run> normal <candidate>/git-locks",
+              "role": "command"
+            },
+            {
+              "pid": 92931,
+              "ppid": 92923,
+              "pgid": 92931,
+              "tpgid": 92923,
+              "sess": "0",
+              "stat": "T",
+              "args": "<candidate>/git-locks-preview with --job w --holder alice x.md -- python3 <run>/command.py <run>",
+              "role": "wrapper"
+            },
+            {
+              "pid": 92923,
+              "ppid": 70719,
+              "pgid": 92923,
+              "tpgid": 92923,
+              "sess": "0",
+              "stat": "Ss+",
+              "args": "bash --norc --noprofile --noediting -i",
+              "role": "ancestor"
+            }
+          ]
+        }
+      ],
+      "exit_status": 17,
+      "shell_owns_terminal_after": true,
+      "warning_lines": [],
+      "job_control_lines": [],
+      "events": [
+        {
+          "event": "claimed",
+          "job": "w",
+          "holder": "alice",
+          "claimed": 1796420912,
+          "expires": 1796435312,
+          "paths": [
+            "x.md"
+          ],
+          "record": "f8f2f2a46ef54d0875d505fa1b2744b449a0874d",
+          "acquisition": "1796420912-92931-0679218517"
+        },
+        {
+          "event": "released",
+          "job": "w",
+          "paths": 1
+        }
+      ],
+      "command_status": [],
+      "descendant_survived": false,
+      "reservation_released": true,
+      "signals_seen_by_command": [],
+      "attempt": 2
+    },
+    {
+      "condition": "failed launch",
+      "snapshots": [
+        {
+          "moment": "launch gate closed",
+          "terminal_foreground": 93747,
+          "shell": 93410,
+          "processes": [
+            {
+              "pid": 93416,
+              "ppid": 93410,
+              "pgid": 93416,
+              "tpgid": 93747,
+              "sess": "0",
+              "stat": "S",
+              "args": "bash --norc --noprofile -c GIT_LOCKS_TEST_HOOKS=1 GIT_LOCKS_PAUSE_IN_LAUNCH=<run>/launch <candidate>/git"
+            },
+            {
+              "pid": 93427,
+              "ppid": 93416,
+              "pgid": 93416,
+              "tpgid": 93747,
+              "sess": "0",
+              "stat": "S",
+              "args": "<candidate>/git-locks-preview with --job w --holder alice x.md -- <run>/no-such-command"
+            },
+            {
+              "pid": 93747,
+              "ppid": 93427,
+              "pgid": 93747,
+              "tpgid": 93747,
+              "sess": "0",
+              "stat": "S+",
+              "args": "<candidate>/git-locks-preview with --job w --holder alice x.md -- <run>/no-such-command"
+            }
+          ]
+        }
+      ],
+      "launching_child_held_terminal": true,
+      "exit_status": 127,
+      "caller_owns_terminal_after": true,
+      "shell_owns_terminal_after": true,
+      "warning_lines": [],
+      "job_control_lines": [],
+      "events": [
+        {
+          "event": "claimed",
+          "job": "w",
+          "holder": "alice",
+          "claimed": 1796420913,
+          "expires": 1796435313,
+          "paths": [
+            "x.md"
+          ],
+          "record": "17eb9b4950537899d19cedcfe8db13641f92f03b",
+          "acquisition": "1796420913-93427-2504927447"
+        },
+        {
+          "event": "released",
+          "job": "w",
+          "paths": 1
+        }
+      ],
+      "command_status": [],
+      "reservation_released": true,
+      "signals_seen_by_command": [],
+      "transcript": "@@P@@ set -b\r\n@@P@@ bash --norc --noprofile -c 'GIT_LOCKS_TEST_HOOKS=1 GIT_LOCKS_PAUSE_IN_LAUNCH=<run>/launch <candidate>/git-locks with --job w --holder alice x.md -- <run>/no-such-command; echo RC-$?; python3 -c '\"'\"'import os; print(\"OWNER\" + \"-\" + (\"FG\" if os.tcgetpgrp(0) == os.getpgrp() else \"BG\"))'\"'\"''\r\n{\"event\":\"claimed\",\"job\":\"w\",\"holder\":\"alice\",\"claimed\":1796420913,\"expires\":1796435313,\"paths\":[\"x.md\"],\"record\":\"17eb9b4950537899d19cedcfe8db13641f92f03b\",\"acquisition\":\"1796420913-93427-2504927447\"}\r\ngit-locks: <run>/no-such-command: command not found\r\n{\"event\":\"released\",\"job\":\"w\",\"paths\":1}\r\nRC-127\r\nOWNER-FG\r\n@@P@@ echo OWN-$((6*7))\r\nOWN-42\r\n@@P@@ exit\r\nexit\r\n",
+      "attempt": 0
+    },
+    {
+      "condition": "failed launch",
+      "snapshots": [
+        {
+          "moment": "launch gate closed",
+          "terminal_foreground": 94627,
+          "shell": 94451,
+          "processes": [
+            {
+              "pid": 94458,
+              "ppid": 94451,
+              "pgid": 94458,
+              "tpgid": 94627,
+              "sess": "0",
+              "stat": "S",
+              "args": "bash --norc --noprofile -c GIT_LOCKS_TEST_HOOKS=1 GIT_LOCKS_PAUSE_IN_LAUNCH=<run>/launch <candidate>/git"
+            },
+            {
+              "pid": 94467,
+              "ppid": 94458,
+              "pgid": 94458,
+              "tpgid": 94627,
+              "sess": "0",
+              "stat": "S",
+              "args": "<candidate>/git-locks-preview with --job w --holder alice x.md -- <run>/no-such-command"
+            },
+            {
+              "pid": 94627,
+              "ppid": 94467,
+              "pgid": 94627,
+              "tpgid": 94627,
+              "sess": "0",
+              "stat": "S+",
+              "args": "<candidate>/git-locks-preview with --job w --holder alice x.md -- <run>/no-such-command"
+            }
+          ]
+        }
+      ],
+      "launching_child_held_terminal": true,
+      "exit_status": 127,
+      "caller_owns_terminal_after": true,
+      "shell_owns_terminal_after": true,
+      "warning_lines": [],
+      "job_control_lines": [],
+      "events": [
+        {
+          "event": "claimed",
+          "job": "w",
+          "holder": "alice",
+          "claimed": 1796420914,
+          "expires": 1796435314,
+          "paths": [
+            "x.md"
+          ],
+          "record": "917caf6a69607d3b1373c0f619d0b9ad965792ca",
+          "acquisition": "1796420914-94467-0493227500"
+        },
+        {
+          "event": "released",
+          "job": "w",
+          "paths": 1
+        }
+      ],
+      "command_status": [],
+      "reservation_released": true,
+      "signals_seen_by_command": [],
+      "attempt": 1
+    },
+    {
+      "condition": "failed launch",
+      "snapshots": [
+        {
+          "moment": "launch gate closed",
+          "terminal_foreground": 95122,
+          "shell": 94875,
+          "processes": [
+            {
+              "pid": 94882,
+              "ppid": 94875,
+              "pgid": 94882,
+              "tpgid": 95122,
+              "sess": "0",
+              "stat": "S",
+              "args": "bash --norc --noprofile -c GIT_LOCKS_TEST_HOOKS=1 GIT_LOCKS_PAUSE_IN_LAUNCH=<run>/launch <candidate>/git"
+            },
+            {
+              "pid": 94893,
+              "ppid": 94882,
+              "pgid": 94882,
+              "tpgid": 95122,
+              "sess": "0",
+              "stat": "S",
+              "args": "<candidate>/git-locks-preview with --job w --holder alice x.md -- <run>/no-such-command"
+            },
+            {
+              "pid": 95122,
+              "ppid": 94893,
+              "pgid": 95122,
+              "tpgid": 95122,
+              "sess": "0",
+              "stat": "S+",
+              "args": "<candidate>/git-locks-preview with --job w --holder alice x.md -- <run>/no-such-command"
+            }
+          ]
+        }
+      ],
+      "launching_child_held_terminal": true,
+      "exit_status": 127,
+      "caller_owns_terminal_after": true,
+      "shell_owns_terminal_after": true,
+      "warning_lines": [],
+      "job_control_lines": [],
+      "events": [
+        {
+          "event": "claimed",
+          "job": "w",
+          "holder": "alice",
+          "claimed": 1796420914,
+          "expires": 1796435314,
+          "paths": [
+            "x.md"
+          ],
+          "record": "1e0f1ab438c57d046e5e3bcbbee874a81bf99ce4",
+          "acquisition": "1796420914-94893-0824310007"
+        },
+        {
+          "event": "released",
+          "job": "w",
+          "paths": 1
+        }
+      ],
+      "command_status": [],
+      "reservation_released": true,
+      "signals_seen_by_command": [],
+      "attempt": 2
+    },
+    {
+      "condition": "no controlling terminal",
+      "snapshots": [
+        {
+          "moment": "command ready",
+          "terminal_foreground": null,
+          "shell": 95782,
+          "processes": [
+            {
+              "pid": 96262,
+              "ppid": 96237,
+              "pgid": 96237,
+              "tpgid": 0,
+              "sess": "0",
+              "stat": "S",
+              "args": "sleep 300",
+              "role": "descendant"
+            },
+            {
+              "pid": 96237,
+              "ppid": 95782,
+              "pgid": 96237,
+              "tpgid": 0,
+              "sess": "0",
+              "stat": "S",
+              "args": "python3 <run>/command.py <run> normal <candidate>/git-locks",
+              "role": "command"
+            },
+            {
+              "pid": 95782,
+              "ppid": 70719,
+              "pgid": 95782,
+              "tpgid": 0,
+              "sess": "0",
+              "stat": "Ss",
+              "args": "<candidate>/git-locks-preview with --job w --holder alice x.md -- python3 <run>/command.py <run>",
+              "role": "wrapper"
+            }
+          ]
+        }
+      ],
+      "exit_status": 17,
+      "warning_lines": [],
+      "job_control_lines": [],
+      "events": [
+        {
+          "event": "claimed",
+          "job": "w",
+          "holder": "alice",
+          "claimed": 1796420915,
+          "expires": 1796435315,
+          "paths": [
+            "x.md"
+          ],
+          "record": "eb7e6def95b82cbbf3a1f3d7217655473964495f",
+          "acquisition": "1796420915-95782-1982210693"
+        },
+        {
+          "event": "released",
+          "job": "w",
+          "paths": 1
+        }
+      ],
+      "command_status": [],
+      "descendant_survived": false,
+      "reservation_released": true,
+      "signals_seen_by_command": [],
+      "transcript": "COMMAND-INPUT:piped\n{\"event\":\"claimed\",\"job\":\"w\",\"holder\":\"alice\",\"claimed\":1796420915,\"expires\":1796435315,\"paths\":[\"x.md\"],\"record\":\"eb7e6def95b82cbbf3a1f3d7217655473964495f\",\"acquisition\":\"1796420915-95782-1982210693\"}\n{\"event\":\"released\",\"job\":\"w\",\"paths\":1}\n",
+      "attempt": 0
+    },
+    {
+      "condition": "no controlling terminal",
+      "snapshots": [
+        {
+          "moment": "command ready",
+          "terminal_foreground": null,
+          "shell": 96513,
+          "processes": [
+            {
+              "pid": 96702,
+              "ppid": 96689,
+              "pgid": 96689,
+              "tpgid": 0,
+              "sess": "0",
+              "stat": "S",
+              "args": "sleep 300",
+              "role": "descendant"
+            },
+            {
+              "pid": 96689,
+              "ppid": 96513,
+              "pgid": 96689,
+              "tpgid": 0,
+              "sess": "0",
+              "stat": "S",
+              "args": "python3 <run>/command.py <run> normal <candidate>/git-locks",
+              "role": "command"
+            },
+            {
+              "pid": 96513,
+              "ppid": 70719,
+              "pgid": 96513,
+              "tpgid": 0,
+              "sess": "0",
+              "stat": "Ss",
+              "args": "<candidate>/git-locks-preview with --job w --holder alice x.md -- python3 <run>/command.py <run>",
+              "role": "wrapper"
+            }
+          ]
+        }
+      ],
+      "exit_status": 17,
+      "warning_lines": [],
+      "job_control_lines": [],
+      "events": [
+        {
+          "event": "claimed",
+          "job": "w",
+          "holder": "alice",
+          "claimed": 1796420915,
+          "expires": 1796435315,
+          "paths": [
+            "x.md"
+          ],
+          "record": "d50fa0f021722e9874cf8a0d5cc2cf8fec221f6d",
+          "acquisition": "1796420915-96513-0331723186"
+        },
+        {
+          "event": "released",
+          "job": "w",
+          "paths": 1
+        }
+      ],
+      "command_status": [],
+      "descendant_survived": false,
+      "reservation_released": true,
+      "signals_seen_by_command": [],
+      "attempt": 1
+    },
+    {
+      "condition": "no controlling terminal",
+      "snapshots": [
+        {
+          "moment": "command ready",
+          "terminal_foreground": null,
+          "shell": 97027,
+          "processes": [
+            {
+              "pid": 97817,
+              "ppid": 97799,
+              "pgid": 97799,
+              "tpgid": 0,
+              "sess": "0",
+              "stat": "S",
+              "args": "sleep 300",
+              "role": "descendant"
+            },
+            {
+              "pid": 97799,
+              "ppid": 97027,
+              "pgid": 97799,
+              "tpgid": 0,
+              "sess": "0",
+              "stat": "S",
+              "args": "python3 <run>/command.py <run> normal <candidate>/git-locks",
+              "role": "command"
+            },
+            {
+              "pid": 97027,
+              "ppid": 70719,
+              "pgid": 97027,
+              "tpgid": 0,
+              "sess": "0",
+              "stat": "Ss",
+              "args": "<candidate>/git-locks-preview with --job w --holder alice x.md -- python3 <run>/command.py <run>",
+              "role": "wrapper"
+            }
+          ]
+        }
+      ],
+      "exit_status": 17,
+      "warning_lines": [],
+      "job_control_lines": [],
+      "events": [
+        {
+          "event": "claimed",
+          "job": "w",
+          "holder": "alice",
+          "claimed": 1796420916,
+          "expires": 1796435316,
+          "paths": [
+            "x.md"
+          ],
+          "record": "37648828ea79d74654a30f157d7b4a6bd1e1db0d",
+          "acquisition": "1796420916-97027-1436726221"
+        },
+        {
+          "event": "released",
+          "job": "w",
+          "paths": 1
+        }
+      ],
+      "command_status": [],
+      "descendant_survived": false,
+      "reservation_released": true,
+      "signals_seen_by_command": [],
+      "attempt": 2
+    },
+    {
+      "condition": "job-control script",
+      "snapshots": [
+        {
+          "moment": "command ready",
+          "terminal_foreground": 98216,
+          "shell": 98014,
+          "processes": [
+            {
+              "pid": 98236,
+              "ppid": 98216,
+              "pgid": 98216,
+              "tpgid": 98216,
+              "sess": "0",
+              "stat": "S+",
+              "args": "sleep 300",
+              "role": "descendant"
+            },
+            {
+              "pid": 98216,
+              "ppid": 98020,
+              "pgid": 98216,
+              "tpgid": 98216,
+              "sess": "0",
+              "stat": "S+",
+              "args": "python3 <run>/command.py <run> normal <candidate>/git-locks",
+              "role": "command"
+            },
+            {
+              "pid": 98020,
+              "ppid": 98014,
+              "pgid": 98020,
+              "tpgid": 98216,
+              "sess": "0",
+              "stat": "S",
+              "args": "<candidate>/git-locks-preview with --job w --holder alice x.md -- python3 <run>/command.py <run>",
+              "role": "wrapper"
+            },
+            {
+              "pid": 98014,
+              "ppid": 70719,
+              "pgid": 98014,
+              "tpgid": 98216,
+              "sess": "0",
+              "stat": "Ss",
+              "args": "bash --norc --noprofile -c set -m; <candidate>/git-locks with --job w --holder alice x.md -- python3 <ru",
+              "role": "ancestor"
+            }
+          ]
+        }
+      ],
+      "exit_status": 17,
+      "command_read_terminal": true,
+      "warning_lines": [],
+      "job_control_lines": [],
+      "events": [
+        {
+          "event": "claimed",
+          "job": "w",
+          "holder": "alice",
+          "claimed": 1796420917,
+          "expires": 1796435317,
+          "paths": [
+            "x.md"
+          ],
+          "record": "b3f903ec3fe5195b2d2809053a503fa8da565722",
+          "acquisition": "1796420917-98020-0720820657"
+        },
+        {
+          "event": "released",
+          "job": "w",
+          "paths": 1
+        }
+      ],
+      "command_status": [],
+      "descendant_survived": false,
+      "reservation_released": true,
+      "signals_seen_by_command": [],
+      "transcript": "{\"event\":\"claimed\",\"job\":\"w\",\"holder\":\"alice\",\"claimed\":1796420917,\"expires\":1796435317,\"paths\":[\"x.md\"],\"record\":\"b3f903ec3fe5195b2d2809053a503fa8da565722\",\"acquisition\":\"1796420917-98020-0720820657\"}\r\nCOMMAND-READY\r\ntyped\r\nCOMMAND-INPUT:typed\r\n{\"event\":\"released\",\"job\":\"w\",\"paths\":1}\r\nRC-17\r\n",
+      "attempt": 0
+    },
+    {
+      "condition": "job-control script",
+      "snapshots": [
+        {
+          "moment": "command ready",
+          "terminal_foreground": 99180,
+          "shell": 98524,
+          "processes": [
+            {
+              "pid": 99255,
+              "ppid": 99180,
+              "pgid": 99180,
+              "tpgid": 99180,
+              "sess": "0",
+              "stat": "S+",
+              "args": "sleep 300",
+              "role": "descendant"
+            },
+            {
+              "pid": 99180,
+              "ppid": 98543,
+              "pgid": 99180,
+              "tpgid": 99180,
+              "sess": "0",
+              "stat": "S+",
+              "args": "python3 <run>/command.py <run> normal <candidate>/git-locks",
+              "role": "command"
+            },
+            {
+              "pid": 98543,
+              "ppid": 98524,
+              "pgid": 98543,
+              "tpgid": 99180,
+              "sess": "0",
+              "stat": "S",
+              "args": "<candidate>/git-locks-preview with --job w --holder alice x.md -- python3 <run>/command.py <run>",
+              "role": "wrapper"
+            },
+            {
+              "pid": 98524,
+              "ppid": 70719,
+              "pgid": 98524,
+              "tpgid": 99180,
+              "sess": "0",
+              "stat": "Ss",
+              "args": "bash --norc --noprofile -c set -m; <candidate>/git-locks with --job w --holder alice x.md -- python3 <ru",
+              "role": "ancestor"
+            }
+          ]
+        }
+      ],
+      "exit_status": 17,
+      "command_read_terminal": true,
+      "warning_lines": [],
+      "job_control_lines": [],
+      "events": [
+        {
+          "event": "claimed",
+          "job": "w",
+          "holder": "alice",
+          "claimed": 1796420917,
+          "expires": 1796435317,
+          "paths": [
+            "x.md"
+          ],
+          "record": "de88c26c06b0b4dccc1bd53139cc6fb17c70f3fa",
+          "acquisition": "1796420917-98543-1086418700"
+        },
+        {
+          "event": "released",
+          "job": "w",
+          "paths": 1
+        }
+      ],
+      "command_status": [],
+      "descendant_survived": false,
+      "reservation_released": true,
+      "signals_seen_by_command": [],
+      "attempt": 1
+    },
+    {
+      "condition": "job-control script",
+      "snapshots": [
+        {
+          "moment": "command ready",
+          "terminal_foreground": 99916,
+          "shell": 99701,
+          "processes": [
+            {
+              "pid": 99939,
+              "ppid": 99916,
+              "pgid": 99916,
+              "tpgid": 99916,
+              "sess": "0",
+              "stat": "S+",
+              "args": "sleep 300",
+              "role": "descendant"
+            },
+            {
+              "pid": 99916,
+              "ppid": 99712,
+              "pgid": 99916,
+              "tpgid": 99916,
+              "sess": "0",
+              "stat": "S+",
+              "args": "python3 <run>/command.py <run> normal <candidate>/git-locks",
+              "role": "command"
+            },
+            {
+              "pid": 99712,
+              "ppid": 99701,
+              "pgid": 99712,
+              "tpgid": 99916,
+              "sess": "0",
+              "stat": "S",
+              "args": "<candidate>/git-locks-preview with --job w --holder alice x.md -- python3 <run>/command.py <run>",
+              "role": "wrapper"
+            },
+            {
+              "pid": 99701,
+              "ppid": 70719,
+              "pgid": 99701,
+              "tpgid": 99916,
+              "sess": "0",
+              "stat": "Ss",
+              "args": "bash --norc --noprofile -c set -m; <candidate>/git-locks with --job w --holder alice x.md -- python3 <ru",
+              "role": "ancestor"
+            }
+          ]
+        }
+      ],
+      "exit_status": 17,
+      "command_read_terminal": true,
+      "warning_lines": [],
+      "job_control_lines": [],
+      "events": [
+        {
+          "event": "claimed",
+          "job": "w",
+          "holder": "alice",
+          "claimed": 1796420918,
+          "expires": 1796435318,
+          "paths": [
+            "x.md"
+          ],
+          "record": "0659f3e38f50d277158bade96ac396fc303b7df3",
+          "acquisition": "1796420918-99712-0764609968"
+        },
+        {
+          "event": "released",
+          "job": "w",
+          "paths": 1
+        }
+      ],
+      "command_status": [],
+      "descendant_survived": false,
+      "reservation_released": true,
+      "signals_seen_by_command": [],
+      "attempt": 2
+    },
+    {
+      "condition": "job-control script exporting SHELLOPTS",
+      "snapshots": [
+        {
+          "moment": "command ready",
+          "terminal_foreground": 549,
+          "shell": 261,
+          "processes": [
+            {
+              "pid": 574,
+              "ppid": 549,
+              "pgid": 549,
+              "tpgid": 549,
+              "sess": "0",
+              "stat": "S+",
+              "args": "sleep 300",
+              "role": "descendant"
+            },
+            {
+              "pid": 549,
+              "ppid": 272,
+              "pgid": 549,
+              "tpgid": 549,
+              "sess": "0",
+              "stat": "S+",
+              "args": "python3 <run>/command.py <run> normal <candidate>/git-locks",
+              "role": "command"
+            },
+            {
+              "pid": 272,
+              "ppid": 261,
+              "pgid": 272,
+              "tpgid": 549,
+              "sess": "0",
+              "stat": "S",
+              "args": "<candidate>/git-locks-preview with --job w --holder alice x.md -- python3 <run>/command.py <run>",
+              "role": "wrapper"
+            },
+            {
+              "pid": 261,
+              "ppid": 70719,
+              "pgid": 261,
+              "tpgid": 549,
+              "sess": "0",
+              "stat": "Ss",
+              "args": "bash --norc --noprofile -c set -m; export SHELLOPTS; <candidate>/git-locks with --job w --holder alice x",
+              "role": "ancestor"
+            }
+          ]
+        }
+      ],
+      "exit_status": 17,
+      "command_read_terminal": true,
+      "warning_lines": [],
+      "job_control_lines": [],
+      "events": [
+        {
+          "event": "claimed",
+          "job": "w",
+          "holder": "alice",
+          "claimed": 1796420918,
+          "expires": 1796435318,
+          "paths": [
+            "x.md"
+          ],
+          "record": "f6bbedd3753608c03cf46440302f6a2eec0cb337",
+          "acquisition": "1796420918-00272-1457812242"
+        },
+        {
+          "event": "released",
+          "job": "w",
+          "paths": 1
+        }
+      ],
+      "command_status": [],
+      "descendant_survived": false,
+      "reservation_released": true,
+      "signals_seen_by_command": [],
+      "transcript": "{\"event\":\"claimed\",\"job\":\"w\",\"holder\":\"alice\",\"claimed\":1796420918,\"expires\":1796435318,\"paths\":[\"x.md\"],\"record\":\"f6bbedd3753608c03cf46440302f6a2eec0cb337\",\"acquisition\":\"1796420918-00272-1457812242\"}\r\nCOMMAND-READY\r\ntyped\r\nCOMMAND-INPUT:typed\r\n{\"event\":\"released\",\"job\":\"w\",\"paths\":1}\r\nRC-17\r\n",
+      "attempt": 0
+    },
+    {
+      "condition": "job-control script exporting SHELLOPTS",
+      "snapshots": [
+        {
+          "moment": "command ready",
+          "terminal_foreground": 1816,
+          "shell": 1579,
+          "processes": [
+            {
+              "pid": 1842,
+              "ppid": 1816,
+              "pgid": 1816,
+              "tpgid": 1816,
+              "sess": "0",
+              "stat": "S+",
+              "args": "sleep 300",
+              "role": "descendant"
+            },
+            {
+              "pid": 1816,
+              "ppid": 1597,
+              "pgid": 1816,
+              "tpgid": 1816,
+              "sess": "0",
+              "stat": "S+",
+              "args": "python3 <run>/command.py <run> normal <candidate>/git-locks",
+              "role": "command"
+            },
+            {
+              "pid": 1597,
+              "ppid": 1579,
+              "pgid": 1597,
+              "tpgid": 1816,
+              "sess": "0",
+              "stat": "S",
+              "args": "<candidate>/git-locks-preview with --job w --holder alice x.md -- python3 <run>/command.py <run>",
+              "role": "wrapper"
+            },
+            {
+              "pid": 1579,
+              "ppid": 70719,
+              "pgid": 1579,
+              "tpgid": 1816,
+              "sess": "0",
+              "stat": "Ss",
+              "args": "bash --norc --noprofile -c set -m; export SHELLOPTS; <candidate>/git-locks with --job w --holder alice x",
+              "role": "ancestor"
+            }
+          ]
+        }
+      ],
+      "exit_status": 17,
+      "command_read_terminal": true,
+      "warning_lines": [],
+      "job_control_lines": [],
+      "events": [
+        {
+          "event": "claimed",
+          "job": "w",
+          "holder": "alice",
+          "claimed": 1796420919,
+          "expires": 1796435319,
+          "paths": [
+            "x.md"
+          ],
+          "record": "f7707487619dee01c59c7d431afedfebb506d940",
+          "acquisition": "1796420919-01597-2957814179"
+        },
+        {
+          "event": "released",
+          "job": "w",
+          "paths": 1
+        }
+      ],
+      "command_status": [],
+      "descendant_survived": false,
+      "reservation_released": true,
+      "signals_seen_by_command": [],
+      "attempt": 1
+    },
+    {
+      "condition": "job-control script exporting SHELLOPTS",
+      "snapshots": [
+        {
+          "moment": "command ready",
+          "terminal_foreground": 2282,
+          "shell": 2074,
+          "processes": [
+            {
+              "pid": 2302,
+              "ppid": 2282,
+              "pgid": 2282,
+              "tpgid": 2282,
+              "sess": "0",
+              "stat": "S+",
+              "args": "sleep 300",
+              "role": "descendant"
+            },
+            {
+              "pid": 2282,
+              "ppid": 2082,
+              "pgid": 2282,
+              "tpgid": 2282,
+              "sess": "0",
+              "stat": "S+",
+              "args": "python3 <run>/command.py <run> normal <candidate>/git-locks",
+              "role": "command"
+            },
+            {
+              "pid": 2082,
+              "ppid": 2074,
+              "pgid": 2082,
+              "tpgid": 2282,
+              "sess": "0",
+              "stat": "S",
+              "args": "<candidate>/git-locks-preview with --job w --holder alice x.md -- python3 <run>/command.py <run>",
+              "role": "wrapper"
+            },
+            {
+              "pid": 2074,
+              "ppid": 70719,
+              "pgid": 2074,
+              "tpgid": 2282,
+              "sess": "0",
+              "stat": "Ss",
+              "args": "bash --norc --noprofile -c set -m; export SHELLOPTS; <candidate>/git-locks with --job w --holder alice x",
+              "role": "ancestor"
+            }
+          ]
+        }
+      ],
+      "exit_status": 17,
+      "command_read_terminal": true,
+      "warning_lines": [],
+      "job_control_lines": [],
+      "events": [
+        {
+          "event": "claimed",
+          "job": "w",
+          "holder": "alice",
+          "claimed": 1796420919,
+          "expires": 1796435319,
+          "paths": [
+            "x.md"
+          ],
+          "record": "35c9a42d566b80faa53fbd459e22d318d0189263",
+          "acquisition": "1796420919-02082-0552611778"
+        },
+        {
+          "event": "released",
+          "job": "w",
+          "paths": 1
+        }
+      ],
+      "command_status": [],
+      "descendant_survived": false,
+      "reservation_released": true,
+      "signals_seen_by_command": [],
+      "attempt": 2
+    }
+  ]
+}
