@@ -402,6 +402,20 @@ fn every_job_on_a_cycle_is_diagnosed_and_the_first_refuses() {
 }
 
 #[test]
+fn the_path_index_check_follows_record_order() {
+    let rows = [(
+        "jobs/j",
+        "schema: git-locks/1\njob: j\nholder: h\nclaimed: 1\nexpires: 2000000\nacquisition: a\npaths:\nz.md\na.md",
+    )];
+    let (mutation, diagnosis) = both_modes("sha1", &state("sha1", &rows_of("sha1", &rows)));
+    assert_eq!(
+        mutation.map_err(|error| error.to_string()),
+        Err("inconsistent state: job j: missing or inconsistent path index for 'z.md'".to_owned())
+    );
+    assert_eq!(codes(&diagnosis), ["path-ref-missing", "path-ref-missing"]);
+}
+
+#[test]
 fn a_store_without_a_root_has_no_violations() {
     let (mutation, diagnosis) = both_modes("sha1", &State::default());
     assert_eq!(mutation, Ok(()));
@@ -572,17 +586,30 @@ fn code_only(text: &str) -> String {
                 i += 1;
             }
         } else if c == '/' && next == Some('*') {
-            i += 2;
-            while i < chars.len() && !(chars[i] == '*' && chars.get(i + 1) == Some(&'/')) {
-                i += 1;
+            // Block comments nest.
+            let mut depth = 0_usize;
+            while i < chars.len() {
+                if chars[i] == '/' && chars.get(i + 1) == Some(&'*') {
+                    depth += 1;
+                    i += 2;
+                } else if chars[i] == '*' && chars.get(i + 1) == Some(&'/') {
+                    depth -= 1;
+                    i += 2;
+                    if depth == 0 {
+                        break;
+                    }
+                } else {
+                    i += 1;
+                }
             }
-            i += 2;
             out.push(' ');
         } else if c == 'r'
             && matches!(next, Some('"' | '#'))
-            && !is_ident(chars.get(i.wrapping_sub(1)))
+            && (!is_ident(chars.get(i.wrapping_sub(1)))
+                || (matches!(chars.get(i.wrapping_sub(1)), Some('b' | 'c'))
+                    && !is_ident(chars.get(i.wrapping_sub(2)))))
         {
-            // A raw string: r"...", r#"..."#, and so on.
+            // A raw string: r"...", r#"..."#, br"...", cr"..." and so on.
             let mut hashes = 0;
             let mut j = i + 1;
             while chars.get(j) == Some(&'#') {
@@ -668,22 +695,42 @@ fn left_operand(chars: &[char], end: usize) -> usize {
 }
 
 /// The operand that starts at `start`: up to an unmatched closing bracket, a
-/// comma, `&&`, `||` or `=>`.
+/// comma, `&&`, `||`, `=>` or an assignment.
 fn right_operand(chars: &[char], start: usize) -> usize {
     let mut depth = 0_usize;
     let mut i = start;
     while i < chars.len() {
         let c = chars[i];
+        let before = if i > 0 { Some(chars[i - 1]) } else { None };
         let after = chars.get(i + 1).copied();
         match c {
             '(' | '[' => depth += 1,
             ')' | ']' | ',' if depth == 0 => return i,
             ')' | ']' => depth -= 1,
             '&' | '|' if depth == 0 && after == Some(c) => return i,
-            '=' if depth == 0 && after == Some('>') => return i,
+            '=' if depth == 0
+                && !matches!(before, Some('<' | '>' | '=' | '!'))
+                && after != Some('=') =>
+            {
+                return i;
+            }
             _ => {}
         }
         i += 1;
+    }
+    chars.len()
+}
+
+/// The index of the `)` that closes the `(` at `open`, or the end of `chars`.
+fn matching_close(chars: &[char], open: usize) -> usize {
+    let mut depth = 0_usize;
+    for (i, c) in chars.iter().enumerate().skip(open) {
+        match c {
+            '(' | '[' => depth += 1,
+            ')' | ']' if depth <= 1 => return i,
+            ')' | ']' => depth -= 1,
+            _ => {}
+        }
     }
     chars.len()
 }
@@ -742,7 +789,7 @@ fn expires_comparisons(text: &str) -> Vec<String> {
             if let Some(name) = method {
                 let open = i + name.len();
                 let from = left_operand(&chars, i);
-                let close = right_operand(&chars, open + 1);
+                let close = matching_close(&chars, open);
                 if names_expiry(&chars[from..i]) || names_expiry(&chars[open + 1..close]) {
                     let end = (close + 1).min(chars.len());
                     found.push(
@@ -794,6 +841,12 @@ fn the_expiry_detector_finds_comparisons_of_an_expiry_and_nothing_else() {
         "expires.wrapping_sub(now);",
         "expires.overflowing_sub(now);",
         "expires.abs_diff(now);",
+        "u64::max(now, expires);",
+        "std::cmp::min(now, lock.expires());",
+        "now.clamp(now, expires);",
+        "Ord::cmp(&now, &expires);",
+        r#"let s = br"\"; let late = expires > now;"#,
+        "/* a /* b */ c */ let late = expires > now;",
     ] {
         assert_eq!(expires_comparisons(spelling).len(), 1, "{spelling}");
     }
@@ -807,6 +860,10 @@ fn the_expiry_detector_finds_comparisons_of_an_expiry_and_nothing_else() {
         "let x = rexp <= at && expires;",
         r#"let text = "expires > now";"#,
         "let expires_at = deadline > now;",
+        "let late = parent_expires > now;",
+        "let v: Option<u64> = lock.expires();",
+        "let v: Vec<u64> = vec![expires];",
+        "/* a /* b */ expires > now */",
         "let width = '>' ; let e = expires;",
     ] {
         assert!(
@@ -828,6 +885,7 @@ fn rust_files(directory: &Path) -> Vec<PathBuf> {
             files.push(path);
         }
     }
+    files.sort();
     files
 }
 

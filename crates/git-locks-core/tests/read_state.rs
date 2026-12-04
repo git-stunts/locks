@@ -492,7 +492,8 @@ fn store_read_detail(stderr: &str) -> Option<String> {
             '\\' => {
                 let unit = |chars: &mut std::str::Chars<'_>| -> Option<u32> {
                     let hex: String = chars.by_ref().take(4).collect();
-                    (hex.len() == 4).then(|| u32::from_str_radix(&hex, 16).ok())?
+                    (hex.len() == 4 && hex.chars().all(|c| c.is_ascii_hexdigit()))
+                        .then(|| u32::from_str_radix(&hex, 16).ok())?
                 };
                 match chars.next()? {
                     '"' => detail.push('"'),
@@ -534,8 +535,11 @@ fn store_read_details_are_decoded_from_json() {
     let line =
         |detail: &str| format!(r#"{{"event":"error","reason":"store-read","detail":"{detail}"}}"#);
     assert_eq!(
-        store_read_detail(&line(r#"job q: path 'a\"b\\c.md' é 😀"#)).as_deref(),
-        Some("job q: path 'a\"b\\c.md' \u{e9} \u{1f600}")
+        store_read_detail(&line(
+            "job q: path 'a\\\"b\\\\c.md' \\u00e9 \\ud83d\\ude00 \\n\\t\\/\\b\\f\\r"
+        ))
+        .as_deref(),
+        Some("job q: path 'a\"b\\c.md' \u{e9} \u{1f600} \n\t/\u{8}\u{c}\r")
     );
     assert_eq!(store_read_detail(&line("x")), Some("x".to_owned()));
     assert_eq!(
@@ -546,6 +550,8 @@ fn store_read_details_are_decoded_from_json() {
         line(r#"a"b"#),
         line(r"a\x"),
         line(r"\ud83d"),
+        line(r"\ud83d\u0041"),
+        line(r"\u+041"),
         r#"{"event":"error","reason":"usage","detail":"x"}"#.to_owned(),
         format!("{}\n{}", line("x"), line("y")),
     ] {

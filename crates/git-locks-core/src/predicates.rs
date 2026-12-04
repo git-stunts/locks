@@ -24,9 +24,10 @@
 //! overlaps) and, within a phase, jobs, entries, semaphores and paths in byte
 //! order, except that the forward path-index check visits each job's paths in
 //! the order its record stores them: a job listing `z.md` before `a.md` with
-//! both entries missing reports `z.md` first. The Bash reference visits records within its first phase in its
-//! associative array's hash order, so on a root with several violations the
-//! two may report different ones first. Both refuse the root. Diagnosis
+//! both entries missing reports `z.md` first, as Bash does. The Bash reference
+//! visits records within its first phase in its associative array's hash
+//! order, so on a root with several violations the two may report different
+//! ones first. Both refuse the root. Diagnosis
 //! findings come in this evaluation order, not in the Bash `doctor`'s order
 //! (path index, overlaps, families, semaphores).
 //!
