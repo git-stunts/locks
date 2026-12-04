@@ -50,6 +50,7 @@ test-container:
 	python3 test/sem-acquire-guards.py
 	python3 test/sem-verb-options.py
 	python3 test/acquisition-identity.py
+	python3 test/output-contract.py
 	python3 test/wrapper-lifecycle.py
 	bash test/test.sh
 	python3 test/capacity.py
