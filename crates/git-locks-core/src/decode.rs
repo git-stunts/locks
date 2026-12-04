@@ -631,6 +631,12 @@ fn lock(raw: RawRecord) -> Result<LockRecord, RecordProblem> {
     })
 }
 
+/// Decode `bytes`, named by `oid`, as a lock record: how a planner checks a
+/// record it writes against the rules every reader applies.
+pub(crate) fn lock_record(oid: String, bytes: Vec<u8>) -> Result<LockRecord, RecordProblem> {
+    lock(RawRecord { oid, bytes })
+}
+
 /// `validate_record` for a semaphore metadata record.
 fn meta(raw: RawRecord) -> Result<SemaphoreMeta, RecordProblem> {
     let parsed = parse(&raw.bytes)?;
