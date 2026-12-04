@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
 """The committed child setpgid study (#139) states what its evidence records and publishes no machine-local paths."""
 from pathlib import Path
+import subprocess
+
+ROOT = Path(__file__).resolve().parents[1]
+subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
+
 import json
 import re
 
-ROOT = Path(__file__).resolve().parents[1]
 STUDY = ROOT / 'docs/studies/child-setpgid'
 # Per-user prefixes: a home directory, or macOS's per-user temporary tree, whole or cut short by the probe's
 # 120-character argument limit.
