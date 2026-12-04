@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 """Fetch pinned Bash inputs, then build and test only in the guarded worker."""
-from pathlib import Path
 import argparse
 import hashlib
 import os
@@ -12,6 +11,7 @@ import tarfile
 import tempfile
 import time
 import urllib.request
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCES = {

@@ -4,8 +4,8 @@
 No case reads the wall clock, sleeps, or bounds anything by elapsed real time: a gate's
 readiness is a line the CLI writes to a FIFO, and every other wait is for process exit.
 """
-from pathlib import Path
 import subprocess
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
@@ -18,8 +18,8 @@ import tempfile
 import threading
 
 import jsonschema
-
 from candidate import CLI  # bin/git-locks, or LOCKS_TEST_CANDIDATE
+
 BASE = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
 VALIDATOR = jsonschema.Draft202012Validator(json.loads((ROOT / 'schema/git-locks.schema.json').read_text()))
 # A fixed epoch far beyond any host clock: a reservation the host's clock made is live now, expired then.

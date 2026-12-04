@@ -14,8 +14,8 @@ preview's "not available in this preview" usage error, with no store effect, for
 not merged; the run counts those. Every refused fixture without setup also runs once more with no
 GIT_LOCKS_STORE and GIT_LOCKS_HOME naming a directory that does not exist, which must still not exist after.
 """
-from pathlib import Path
 import subprocess
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
@@ -27,8 +27,8 @@ import re
 import tempfile
 
 import jsonschema
-
 from candidate import CANDIDATE, CLI, REFERENCE  # bin/git-locks, or LOCKS_TEST_CANDIDATE
+
 CATALOGUE = json.loads((ROOT / 'test/input-contract.json').read_text())
 CONTRACT_DOC = ROOT / 'docs/contract.md'
 SCHEMA = json.loads((ROOT / 'schema/git-locks.schema.json').read_text())
@@ -252,7 +252,7 @@ def catalogue_shape(fixtures, register):
 
 
 def section(text, heading):
-    parts = re.split(r'^## ', text, flags=re.M)
+    parts = re.split(r'^## ', text, flags=re.MULTILINE)
     for part in parts[1:]:
         title, _, body = part.partition('\n')
         if title.strip() == heading:
@@ -306,7 +306,7 @@ def document_checks(fixtures, register, synopses):
     for change in POLICY_CHANGES:
         row = next((r for r in policy if change in r.lower()), '')
         check(f'version policy classifies {change}', bool(re.search(r'\b(Additive|Breaking)\b', row)))
-    block = re.search(r'```text\n(.*?)```', bodies['Synopses'], flags=re.S)
+    block = re.search(r'```text\n(.*?)```', bodies['Synopses'], flags=re.DOTALL)
     listed = [line for line in (block.group(1).splitlines() if block else []) if line.strip()]
     check('contract lists synopses', bool(listed))
     for line in listed:

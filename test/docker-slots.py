@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """GIT_LOCKS_DOCKER_SLOT names one of several workers that can share a Docker daemon."""
-from pathlib import Path
 import subprocess
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)

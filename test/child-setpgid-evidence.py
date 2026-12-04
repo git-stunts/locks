@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The committed child setpgid study (#139) states what its evidence records and publishes no machine-local paths."""
-from pathlib import Path
 import subprocess
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)

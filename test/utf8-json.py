@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Strict UTF-8 consumers must see valid JSON without changing reservation keys."""
-from pathlib import Path
 import subprocess
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
@@ -12,8 +12,8 @@ import random
 import tempfile
 
 import jsonschema
-
 from candidate import CLI as CANDIDATE  # bin/git-locks, or LOCKS_TEST_CANDIDATE
+
 CLI = os.fsencode(CANDIDATE)
 BASE = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
 VALIDATOR = jsonschema.Draft202012Validator(json.loads((ROOT / 'schema/git-locks.schema.json').read_text()))

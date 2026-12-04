@@ -6,12 +6,12 @@ import hashlib
 import io
 import json
 import os
-from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tarfile
 import tempfile
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 IMAGE = "git-locks-tests:local"
@@ -135,7 +135,7 @@ def main():
         # Receipts and the evidence budget belong to the checkout, so a
         # checkout runs one Docker job at a time whichever slot it uses. The
         # lock is released when this process exits.
-        checkout_lock = (receipts / ".run.lock").open("a")  # noqa: SIM115
+        checkout_lock = (receipts / ".run.lock").open("a")
         try:
             fcntl.flock(checkout_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:

@@ -8,8 +8,8 @@ The CLI is then driven through the scenarios the minimum must support. The
 caller states which families the binary must reject; any other outcome fails.
 No wall clock: no deadlines, sleeps or elapsed-time assertions.
 """
-from pathlib import Path
 import subprocess
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
@@ -37,6 +37,7 @@ parser.add_argument('--receipt', type=Path, help='write the JSON results here')
 args = parser.parse_args()
 GIT = str((args.git / 'git').resolve())
 from candidate import CLI  # bin/git-locks, or LOCKS_TEST_CANDIDATE
+
 VALIDATOR = jsonschema.Draft202012Validator(json.loads((ROOT / 'schema/git-locks.schema.json').read_text()))
 expected_rejections = {name for name in args.reject.split(',') if name}
 assert expected_rejections <= set(FAMILIES) | {ENVIRONMENT}, expected_rejections

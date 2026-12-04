@@ -9,8 +9,8 @@ an unsupported store, too little space) must come before any write; a failing or
 with one error line and leave a store doctor reads. Time is GIT_LOCKS_NOW; races synchronize on the commit
 gate's readiness FIFO, a shim's FIFO and process exit. Nothing here sleeps or bounds a step by real time.
 """
-from pathlib import Path
 import subprocess
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
@@ -25,8 +25,8 @@ import tempfile
 import threading
 
 import jsonschema
-
 from candidate import CLI  # bin/git-locks, or LOCKS_TEST_CANDIDATE
+
 VALIDATOR = jsonschema.Draft202012Validator(json.loads((ROOT / 'schema/git-locks.schema.json').read_text()))
 ENV = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
 REAL_GIT = shutil.which('git')

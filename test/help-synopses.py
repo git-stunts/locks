@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Compare public help with generated headers and the command reference."""
-from pathlib import Path
 import json
 import re
 import subprocess
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
 from candidate import CLI  # bin/git-locks, or LOCKS_TEST_CANDIDATE
+
 failures = []
 checks = 0
 

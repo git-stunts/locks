@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """An explicit invalid release guard must never become an unguarded release."""
-from pathlib import Path
 import subprocess
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
@@ -11,8 +11,8 @@ import os
 import tempfile
 
 import jsonschema
-
 from candidate import CLI  # bin/git-locks, or LOCKS_TEST_CANDIDATE
+
 VALIDATOR = jsonschema.Draft202012Validator(json.loads((ROOT / 'schema/git-locks.schema.json').read_text()))
 BASE = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
 # Every reservation here is live at one fixed instant; no case reads the wall clock.

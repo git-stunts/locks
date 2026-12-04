@@ -9,8 +9,8 @@ runs as the complete tier runs it, with the same recipe line. Every complete-tie
 `PASS <suite> <seconds> s` or `FAIL <suite> <seconds> s` line. All named suites run even after a failure;
 the exit status is 1 when any failed and 2 for a usage error.
 """
-from pathlib import Path
 import subprocess
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)

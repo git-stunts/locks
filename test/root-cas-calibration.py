@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Prove the study detects publication without the expected-root comparison."""
-from pathlib import Path
 import subprocess
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)

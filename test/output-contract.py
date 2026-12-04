@@ -16,8 +16,8 @@ No case reads the wall clock, sleeps, or bounds anything by elapsed real time. T
 lease clock is GIT_LOCKS_NOW, or GIT_LOCKS_CLOCK where a case moves time; cases that
 race the CLI synchronize on readiness lines it writes to FIFOs, and on process exit.
 """
-from pathlib import Path
 import subprocess
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
@@ -33,8 +33,8 @@ import tempfile
 import threading
 
 import jsonschema
-
 from candidate import CLI  # bin/git-locks, or LOCKS_TEST_CANDIDATE
+
 SCHEMA = json.loads((ROOT / 'schema/git-locks.schema.json').read_text())
 VALIDATOR = jsonschema.Draft202012Validator(SCHEMA)
 BASE = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}

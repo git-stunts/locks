@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Synthetic opaque identities survive offline migration and record rewrites."""
-from pathlib import Path
 import subprocess
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)

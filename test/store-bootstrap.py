@@ -1,22 +1,22 @@
 #!/usr/bin/env python3
 """Store initialization is private until ready, including concurrent first use."""
-from pathlib import Path
 import subprocess
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
 
-from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 import shutil
 import signal
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import jsonschema
-
 from candidate import CLI  # bin/git-locks, or LOCKS_TEST_CANDIDATE
+
 GIT = shutil.which('git')
 VALIDATOR = jsonschema.Draft202012Validator(json.loads((ROOT / 'schema/git-locks.schema.json').read_text()))
 checks = 0

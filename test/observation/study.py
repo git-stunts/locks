@@ -7,23 +7,24 @@ experiment is never mistaken for the FAIL verdict. Output retains the actual
 failure, not an expected-failure test result.
 """
 
-from pathlib import Path as _GuardPath
 import subprocess as _guard_subprocess
+from pathlib import Path as _GuardPath
+
 _guard_subprocess.run(["node", str(_GuardPath(__file__).resolve().parents[2] / "scripts/require-docker.mjs")], check=True)
 
 import argparse
 import copy
-import itertools
 import hashlib
+import itertools
 import json
 import os
-from pathlib import Path
 import random
 import shutil
 import subprocess
 import sys
 import tempfile
 import traceback
+from pathlib import Path
 
 NOW = 1000000
 ROOT = Path(__file__).resolve().parents[2]

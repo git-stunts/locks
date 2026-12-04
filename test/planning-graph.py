@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 """Reject unsafe graph claims and preserve the common prompt prefix."""
-from pathlib import Path
 import copy
+import importlib.util
 import json
 import os
-import shutil
-import tempfile
 import re
-import importlib.util
+import shutil
 import subprocess
 import sys
+import tempfile
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
@@ -101,7 +101,7 @@ with tempfile.TemporaryDirectory(prefix='roadmap-fixture-') as temporary:
     mutation('prompt text drift', card, lambda text: text.replace('```text\n', '```text\nChanged prefix.\n', 1), 'prompt prefix or task id drift')
     mutation('issue coverage drift', fixture / 'docs/planning/inventory.json',
              lambda text: json.dumps(dict(json.loads(text), issue_coverage={})), 'task missing from issue map')
-    mutation('missing source', card, lambda text: re.sub(r'^sources: .*$', 'sources: ["absent-source"]', text, flags=re.M), 'source path missing')
+    mutation('missing source', card, lambda text: re.sub(r'^sources: .*$', 'sources: ["absent-source"]', text, flags=re.MULTILINE), 'source path missing')
     mutation('missing prerequisite prose', dependent_card, lambda text: text.replace(reason_line, 'omitted'), 'extra or missing prerequisite in prose')
     mutation('unknown gate phase', fixture / 'docs/planning/inventory.json',
              lambda text: text.replace('"before-action"', '"unknown"', 1), 'unknown gate phase')
@@ -152,7 +152,7 @@ with tempfile.TemporaryDirectory(prefix='roadmap-fixture-') as temporary:
             for path, expected in projection.items():
                 assert (fixture / path).read_bytes() == expected.encode('utf-8'), path
         else:
-            assert ' — '.encode('utf-8') in result.stdout
+            assert ' — '.encode() in result.stdout
         checks += 1
     with (fixture / 'docs/tasks/DAG.md').open('ab') as stream:
         stream.write(b'stale projection\n')
