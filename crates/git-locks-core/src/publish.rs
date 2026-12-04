@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::process::Output;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::git::{Bounded, Runner};
 use crate::read::valid_name;
@@ -128,7 +128,21 @@ pub struct GitCli {
     temp: PathBuf,
     clock: Arc<dyn Clock>,
     lock_retry: RetryPolicy,
+    budget: Option<Duration>,
     seeds: Mutex<SplitMix64>,
+}
+
+/// The Git budget of every admission, verification, renewal and cleanup call
+/// (git-stunts/locks#138): 10 seconds.
+pub const GIT_BUDGET: Duration = Duration::from_secs(10);
+
+/// What ended a killed Git call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Killed {
+    /// The caller's deadline.
+    Deadline,
+    /// The call's own budget.
+    Budget,
 }
 
 impl fmt::Debug for GitCli {
@@ -136,14 +150,16 @@ impl fmt::Debug for GitCli {
         f.debug_struct("GitCli")
             .field("temp", &self.temp)
             .field("lock_retry", &self.lock_retry)
+            .field("budget", &self.budget)
             .finish_non_exhaustive()
     }
 }
 
 impl GitCli {
-    /// The backend for `store`, with the system clock, entropy-seeded jitter
-    /// and [`RetryPolicy::LOCK_BUSY`]. Private indexes go under the store
-    /// environment's `TMPDIR`, or the system temporary directory.
+    /// The backend for `store`, with the system clock, entropy-seeded jitter,
+    /// [`RetryPolicy::LOCK_BUSY`] and no per-call budget. Private indexes go
+    /// under the store environment's `TMPDIR`, or the system temporary
+    /// directory.
     #[must_use]
     pub fn new(store: &Store) -> Self {
         Self {
@@ -151,6 +167,7 @@ impl GitCli {
             temp: temp_dir(store),
             clock: Arc::new(SystemClock),
             lock_retry: RetryPolicy::LOCK_BUSY,
+            budget: None,
             seeds: Mutex::new(SplitMix64::from_entropy()),
         }
     }
@@ -178,15 +195,45 @@ impl GitCli {
         }
     }
 
+    /// Give every Git call this backend runs at most `budget` on its clock,
+    /// as admission does (git-stunts/locks#138). A call past its budget is
+    /// killed and reported as having exceeded it.
+    #[must_use]
+    pub const fn with_budget(mut self, budget: Duration) -> Self {
+        self.budget = Some(budget);
+        self
+    }
+
+    /// Run one Git call until it ends, the caller's `deadline` passes or its
+    /// budget runs out, whichever is first. A kill reports `Deadline`, with
+    /// [`Killed::Budget`] when the budget, not the deadline, ended it.
     fn run(
         &self,
         args: &[&str],
         env: &[(&str, &OsStr)],
         input: &[u8],
         deadline: Option<Instant>,
-    ) -> Result<Output, Bounded> {
-        let bound = deadline.map(|deadline| (deadline, &*self.clock));
-        self.git.run_bounded(args, env, input, bound)
+    ) -> Result<Output, (Bounded, Killed)> {
+        let budget = self
+            .budget
+            .and_then(|budget| self.clock.now().checked_add(budget));
+        let (bound, killed) = match (deadline, budget) {
+            (Some(deadline), Some(budget)) if budget < deadline => (Some(budget), Killed::Budget),
+            (None, Some(budget)) => (Some(budget), Killed::Budget),
+            (deadline, _) => (deadline, Killed::Deadline),
+        };
+        let bound = bound.map(|bound| (bound, &*self.clock));
+        self.git
+            .run_bounded(args, env, input, bound)
+            .map_err(|error| (error, killed))
+    }
+
+    /// What a budget kill reports.
+    fn budget_words(&self) -> String {
+        format!(
+            "the Git call exceeded its {}-second budget and was terminated",
+            self.budget.unwrap_or_default().as_secs()
+        )
     }
 
     /// A step before the transaction: every failure publishes nothing.
@@ -201,10 +248,15 @@ impl GitCli {
         let output = self
             .run(args, env, input, deadline)
             .map_err(|error| match error {
-                Bounded::Spawn(error) | Bounded::Io(error) => {
+                (Bounded::Spawn(error) | Bounded::Io(error), _) => {
                     format!("cannot run git {what}: {error}")
                 }
-                Bounded::Deadline => format!("git {what} timed out at the deadline"),
+                (Bounded::Deadline, Killed::Deadline) => {
+                    format!("git {what} timed out at the deadline")
+                }
+                (Bounded::Deadline, Killed::Budget) => {
+                    format!("git {what}: {}", self.budget_words())
+                }
             })?;
         if !output.status.success() {
             return Err(format!("git {what} failed: {}", text(&output.stderr)));
@@ -394,19 +446,26 @@ impl Backend for GitCli {
                 deadline,
             ) {
                 Ok(output) => output,
-                Err(Bounded::Spawn(error)) => {
+                Err((Bounded::Spawn(error), _)) => {
                     return Publication::Failed(format!("cannot run git update-ref: {error}"));
                 }
-                Err(Bounded::Io(error)) => {
+                Err((Bounded::Io(error), _)) => {
                     return Publication::Uncertain(format!(
                         "lost contact with git update-ref: {error}"
                     ));
                 }
-                Err(Bounded::Deadline) => {
+                Err((Bounded::Deadline, Killed::Deadline)) => {
                     return Publication::Uncertain(
                         "git update-ref was killed at the deadline; the state root may have been published"
                             .into(),
                     );
+                }
+                Err((Bounded::Deadline, Killed::Budget)) => {
+                    // The words of `publish_within_budget` (`lib/060-the-transition-plan.sh`).
+                    return Publication::Uncertain(format!(
+                        "could not publish the state root: {}; whether it published is unknown",
+                        self.budget_words()
+                    ));
                 }
             };
             if output.status.success() {

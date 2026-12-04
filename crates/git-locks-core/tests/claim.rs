@@ -835,6 +835,17 @@ fn the_lifecycle_planner_module_names_only_pure_items() {
     assert_names_only_pure_items_or("lifecycle.rs", &["crate::claim::"]);
 }
 
+/// The admission planners (git-stunts/locks#14) meet the same allow-list,
+/// and may also name the claim, semaphore and lifecycle planners, because
+/// those meet it too.
+#[test]
+fn the_admission_planner_module_names_only_pure_items() {
+    assert_names_only_pure_items_or(
+        "admission.rs",
+        &["crate::claim::", "crate::semaphore::", "crate::lifecycle::"],
+    );
+}
+
 fn assert_names_only_pure_items(module: &str) {
     assert_names_only_pure_items_or(module, &[]);
 }

@@ -5,9 +5,16 @@
 //! store itself is selected by git-stunts/locks#84.
 
 use std::ffi::{OsStr, OsString};
+use std::fs::OpenOptions;
+use std::io::Write as _;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::FileTypeExt;
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::time::SystemTime;
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime};
+
+use git_locks_core::{Clock, ClockFault, SystemClock, SystemWaitClock, WaitClock};
 
 use crate::decision::{Decision, Reason};
 use crate::grammar::{INTEGER_MAX, decimal};
@@ -145,6 +152,100 @@ pub(crate) fn clocks(environment: &Environment) -> Result<Clocks, Decision> {
         None => wait,
     };
     Ok(Clocks { lease, wait })
+}
+
+/// The test clock file: `GIT_LOCKS_CLOCK` under `GIT_LOCKS_TEST_HOOKS=1`.
+fn test_clock(environment: &Environment) -> Option<PathBuf> {
+    environment
+        .get("GIT_LOCKS_TEST_HOOKS")
+        .filter(|value| value == "1")
+        .and_then(|_| environment.get("GIT_LOCKS_CLOCK"))
+        .map(PathBuf::from)
+}
+
+/// The waiting clock: the test clock file, or the system clock.
+pub(crate) fn wait_clock(environment: &Environment) -> Box<dyn WaitClock> {
+    match test_clock(environment) {
+        Some(file) => Box::new(FileWaitClock { file }),
+        None => Box::new(SystemWaitClock),
+    }
+}
+
+/// The monotonic clock of Git budgets, retry pauses and the wait's backstop:
+/// under the test clock, its whole seconds since the first reading (never
+/// earlier), so a test lets time pass by rewriting the file; otherwise the
+/// process's monotonic clock.
+pub(crate) fn monotonic(environment: &Environment) -> Arc<dyn Clock> {
+    match test_clock(environment) {
+        Some(file) => {
+            let base = clock_file(file.as_os_str()).unwrap_or(0);
+            Arc::new(FileClock {
+                file,
+                base,
+                started: Instant::now(),
+            })
+        }
+        None => Arc::new(SystemClock),
+    }
+}
+
+/// The test clock file read as a waiting clock, as `system_now_v` and
+/// `clock_pause` read it.
+struct FileWaitClock {
+    file: PathBuf,
+}
+
+impl WaitClock for FileWaitClock {
+    fn sample(&mut self) -> Result<u64, ClockFault> {
+        clock_file(self.file.as_os_str()).map_err(ClockFault::Unreadable)
+    }
+
+    /// Announce `target` on `<clock>.ready` when the test made it a FIFO
+    /// (the write blocks until the test reads it), then re-read the file
+    /// until it reaches `target`. The test, not the poll interval, decides
+    /// when time passes.
+    fn pause(&mut self, from: u64, target: u64) -> Result<(), ClockFault> {
+        let mut ready = self.file.clone().into_os_string();
+        ready.push(".ready");
+        let fifo = std::fs::metadata(&ready).is_ok_and(|metadata| metadata.file_type().is_fifo());
+        if fifo && let Ok(mut pipe) = OpenOptions::new().write(true).open(&ready) {
+            let _ = writeln!(pipe, "{target}");
+        }
+        loop {
+            let now = self.sample()?;
+            if now < from {
+                return Err(ClockFault::Backwards);
+            }
+            if now >= target {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+/// The test clock file read as a monotonic clock: whole seconds past its
+/// first reading, added to the instant of that reading. A clock moved
+/// backwards reads as the first reading; an unreadable clock reads as far in
+/// the future, so a budget measured on it ends at once.
+struct FileClock {
+    file: PathBuf,
+    base: u64,
+    started: Instant,
+}
+
+impl Clock for FileClock {
+    fn now(&self) -> Instant {
+        let seconds = clock_file(self.file.as_os_str())
+            .map_or(u64::from(u32::MAX), |now| now.saturating_sub(self.base));
+        self.started
+            .checked_add(Duration::from_secs(seconds))
+            .unwrap_or(self.started)
+    }
+
+    fn sleep(&self, duration: Duration) {
+        std::thread::sleep(duration);
+    }
 }
 
 /// Refuse, as `resolve_store` does, when the default store would be selected

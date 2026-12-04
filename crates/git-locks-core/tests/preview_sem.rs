@@ -5,9 +5,10 @@
 //! the reference must then read the preview's store as healthy and list its
 //! semaphores as it lists its own. The semaphore name catalogue, slots
 //! released across implementations under guards, a TTL window at fixed
-//! clocks, ten mixed concurrent acquirers, damaged stores and the refused
-//! `--wait` complete it. Every clock is `GIT_LOCKS_NOW`; no test sleeps or
-//! measures time.
+//! clocks, ten mixed concurrent acquirers, damaged stores and a `--wait` on
+//! the test clock (git-stunts/locks#14) complete it. Every clock is
+//! `GIT_LOCKS_NOW` or the `GIT_LOCKS_CLOCK` file; no test sleeps or measures
+//! time.
 
 use std::ffi::OsString;
 use std::fs;
@@ -914,25 +915,87 @@ fn damaged_semaphores_are_store_read() {
     }
 }
 
-/// `sem acquire --wait` belongs to git-stunts/locks#14: it is one usage error
-/// line naming `--wait`, exit 2, and the root is unchanged.
+/// What a waiting preview did next: wrote a line to its clock's readiness
+/// FIFO, or exited.
+enum Next {
+    Ready(String),
+    Exit(Output),
+}
+
+/// `sem acquire --wait` (git-stunts/locks#14): a free slot is acquired at
+/// once; on a full semaphore the waiter announces the next second of its
+/// test clock on `<clock>.ready`, and once the clock passes its deadline it
+/// refuses with the capacity it last observed, exit 1, leaving the root
+/// unchanged. Synchronized on the FIFO and process exit only.
 #[test]
-fn sem_acquire_wait_is_not_available() {
+fn sem_acquire_waits_on_the_test_clock_until_its_deadline() {
     let fixture = Fixture::new();
     fixture.reference(&["sem", "create", "gpu", "--capacity", "1"], NOW);
-    let root = fixture.root_oid();
-    let output = fixture.run(
+    let acquired = fixture.ok(
         Program::Preview,
         &[
-            "sem", "acquire", "gpu", "--job", "j", "--holder", "h", "--wait", "5",
+            "sem", "acquire", "gpu", "--job", "a", "--holder", "h", "--wait", "5",
         ],
         NOW,
     );
-    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(
+        acquired.starts_with("{\"event\":\"acquired\",\"semaphore\":\"gpu\",\"job\":\"a\""),
+        "{acquired}"
+    );
+    let root = fixture.root_oid();
+    let clock = fixture.root.join("clock");
+    let set_clock = |epoch: u64| {
+        let staged = fixture.root.join("clock.next");
+        fs::write(&staged, format!("{epoch}\n")).expect("write the clock");
+        fs::rename(&staged, &clock).expect("replace the clock");
+    };
+    set_clock(1000);
+    let ready = fixture.root.join("clock.ready");
+    let made = Command::new("mkfifo")
+        .arg(&ready)
+        .status()
+        .expect("run mkfifo");
+    assert!(made.success());
+    let child = Command::new(PREVIEW)
+        .env_clear()
+        .envs(base_environment())
+        .env("GIT_LOCKS_TEST_HOOKS", "1")
+        .env("GIT_LOCKS_CLOCK", &clock)
+        .env("GIT_LOCKS_STORE", fixture.store())
+        .args([
+            "sem", "acquire", "gpu", "--job", "b", "--holder", "h", "--wait", "5",
+        ])
+        .current_dir(fixture.subject())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start the waiter");
+    let (events, next) = std::sync::mpsc::channel();
+    let reader = events.clone();
+    let fifo = ready.clone();
+    std::thread::spawn(move || {
+        if let Ok(line) = fs::read_to_string(&fifo) {
+            let _ = reader.send(Next::Ready(line));
+        }
+    });
+    std::thread::spawn(move || {
+        let _ = events.send(Next::Exit(child.wait_with_output().expect("wait")));
+    });
+    match next.recv().expect("an event") {
+        Next::Ready(line) => assert_eq!(line, "1001\n"),
+        Next::Exit(output) => panic!("the waiter exited before waiting: {output:?}"),
+    }
+    set_clock(1006);
+    let output = match next.recv().expect("an event") {
+        Next::Exit(output) => output,
+        Next::Ready(line) => panic!("the waiter waited again past its deadline: {line}"),
+    };
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
     assert!(output.stdout.is_empty(), "{output:?}");
     assert_eq!(
         String::from_utf8_lossy(&output.stderr),
-        "{\"event\":\"error\",\"reason\":\"usage\",\"detail\":\"sem acquire --wait is not available in this preview; use bin/git-locks\"}\n"
+        "{\"event\":\"refused\",\"reason\":\"capacity\",\"semaphore\":\"gpu\",\"capacity\":1,\"live\":1}\n"
     );
     assert_eq!(fixture.root_oid(), root);
 }

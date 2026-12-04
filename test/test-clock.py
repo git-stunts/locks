@@ -561,16 +561,16 @@ BUDGET_DETAIL = ('could not publish the state root: the Git call exceeded its 10
                  'whether it published is unknown')
 
 
-def stalled_publication(base, command, mode):
+def stalled_publication(base, command, mode, wait=()):
     """A publication that outlives the 10-second Git budget on the test clock is terminated and reported."""
     env, clock = fixture(base)
     store = Path(env['GIT_LOCKS_STORE'])
     if command == 'with':
         hold(env, 'other', 'other.md')
-        args = ('with', '--job', 'w', '--holder', 'bob', 'x.md', '--', 'touch', str(base / 'ran'))
+        args = ('with', '--job', 'w', '--holder', 'bob', *wait, 'x.md', '--', 'touch', str(base / 'ran'))
     else:
         assert run(env, 'sem', 'create', 's', '--capacity', '1').returncode == 0
-        args = ('sem', 'acquire', 's', '--job', 'w', '--holder', 'bob')
+        args = ('sem', 'acquire', 's', '--job', 'w', '--holder', 'bob', *wait)
     before = state(env)
     waiter = Run(stub_git(base, env, mode), *args)
     assert waiter.ready(base / 'stall.ready') == 'stalled\n'
@@ -606,6 +606,11 @@ for command, mode in (('with', 'before'), ('with', 'after'), ('with', 'competito
                       ('sem', 'after')):
     case(f'a {command} publication stalled {mode} its Git call ends at the 10-second budget with exit 2',
          lambda base, c=command, m=mode: stalled_publication(base, c, m))
+
+# A wait does not extend the budget: the first pass's stalled publication ends at its 10 seconds, within
+# the decision's bound of the first pass or D + 1, plus one attempt (#14).
+case('a sem acquire --wait 2 whose every publication stalls ends at the 10-second budget with exit 2',
+     lambda base: stalled_publication(base, 'sem', 'before', ('--wait', '2')))
 
 
 def uncertain_cleanup_blocked(base):
