@@ -375,16 +375,26 @@ fn case_distinct_nested_entry_names_and_unicode_bytes_are_read() {
 }
 
 /// Every entry the Bash `snapshot` refuses during its read
-/// (`lib/050-the-snapshot.sh`) is refused here too, so neither reader accepts
-/// a store the other refuses.
+/// (`lib/050-the-snapshot.sh`) is refused here too. Names with leading or
+/// trailing spaces are refused although Bash strips the spaces and accepts them.
 #[test]
-fn entries_the_bash_reader_refuses_are_refused() {
+fn entries_outside_the_entry_rule_are_refused() {
     for format in FORMATS {
-        let cases: [(&str, &str, &str, &[u8]); 9] = [
+        let cases: [(&str, &str, &str, &[u8]); 12] = [
             ("executable mode", "100755", "record", b"x"),
             ("symlink mode", "120000", "record", b"x"),
             ("unicode name", "100644", "record", "ünïcødé".as_bytes()),
             ("space in name", "100644", "record", b"a b"),
+            // Bash strips these spaces before its name check and accepts the entry
+            // under another name (git-stunts/locks#202); refuse them.
+            ("leading space", "100644", "record", b" x"),
+            ("trailing space", "100644", "record", b"x "),
+            (
+                "trailing space in nested name",
+                "100644",
+                "record",
+                b"jobs/j1 ",
+            ),
             ("leading dot", "100644", "record", b".x"),
             ("leading dash", "100644", "record", b"-x"),
             ("NUL in record", "100644", "nul", b"x"),
