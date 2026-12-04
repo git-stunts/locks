@@ -1,7 +1,7 @@
 [package]
 name = "git-locks-core"
 version = "0.0.0"
-description = "Unpublished, non-default Rust core for git-locks: reads one refs/locks/state root through isolated Git CLI plumbing and decodes it into typed records; its git-locks-preview binary parses the public input contract."
+description = "Unpublished, non-default Rust core for git-locks: reads one refs/locks/state root through isolated Git CLI plumbing, decodes it into typed records, and publishes a successor root only over the expected one; its git-locks-preview binary parses the public input contract."
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
