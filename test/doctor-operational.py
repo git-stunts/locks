@@ -147,7 +147,7 @@ def _(s):
     assert not (s.store / 'refs/locks/state.lock').exists()
 
 
-for subject in ('objects', 'refs/locks', '.'):
+for subject in ('objects', 'refs', 'refs/locks', '.'):
     @case(f'a read-only {subject} is an inferred access observation')
     def _(s, subject=subject):
         directory = s.store / subject
