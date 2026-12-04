@@ -1,0 +1,374 @@
+#!/usr/bin/env python3
+"""Probe the `with` supervisor for `child setpgid` under the terminal conditions of git-stunts/locks#139.
+
+Each attempt runs in a pseudo-terminal session this probe creates (or, for the no-terminal condition, a new
+session without one), with its own temporary repository and store, and removes them afterwards. It never touches
+another terminal. Every wait is an event: a marker read from the terminal, a FIFO open, or process exit.
+
+Docker (Linux evidence):  python3 scripts/docker-run.py python3 docs/studies/child-setpgid/probe.py
+Native (macOS evidence):  python3 docs/studies/child-setpgid/probe.py --executable PATH --out DIR [--repeat N]
+"""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import pty
+import re
+import signal
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[3]
+PROMPT = rb'@@P@@ '
+WARNING = re.compile(r'child setpgid')
+JOB_CONTROL_TEXT = re.compile(r'git-locks-(supervisor|command)|setpgid|no job control|tcsetpgrp|Stopped +BASH_ENV')
+COMMAND = '''import json, os, signal, subprocess, sys
+from pathlib import Path
+base = Path(sys.argv[1])
+def caught(signum, _):
+    (base / f'signal-{signum}').touch()
+    sys.exit(128 + signum)
+signal.signal(signal.SIGINT, caught)
+signal.signal(signal.SIGTERM, caught)
+child = subprocess.Popen(['sleep', '300'])
+(base / 'identity').write_text(json.dumps({'pid': os.getpid(), 'pgrp': os.getpgrp(), 'child': child.pid}))
+print('COMMAND-READY', flush=True)
+with open(base / 'gate') as gate:
+    gate.read()
+line = sys.stdin.readline()
+print('COMMAND-INPUT:' + line.strip(), flush=True)
+if sys.argv[2] == 'lose':
+    subprocess.run([sys.argv[3], 'release', '--job', 'w'], stdout=subprocess.DEVNULL, check=True)
+sys.exit(17)
+'''
+
+
+def proc(pid):
+    """One `ps` row: the fields the issue names (pid, pgid, tpgid, sess, stat) plus ppid and argv."""
+    result = subprocess.run(['ps', '-o', 'pid=,ppid=,pgid=,tpgid=,sess=,stat=,args=', '-p', str(pid)],
+                            capture_output=True, text=True, check=False)
+    if result.returncode or not result.stdout.strip():
+        return None
+    fields = result.stdout.split(None, 6)
+    return {'pid': int(fields[0]), 'ppid': int(fields[1]), 'pgid': int(fields[2]), 'tpgid': int(fields[3]),
+            'sess': fields[4], 'stat': fields[5], 'args': fields[6].strip()[:120] if len(fields) > 6 else ''}
+
+
+def alive(pid):
+    row = proc(pid)
+    return row is not None and not row['stat'].startswith('Z')
+
+
+def lineage(base, top):
+    """The command's ordinary descendant, the command, and each ancestor up to `top`."""
+    identity = json.loads((base / 'identity').read_text())
+    rows = [dict(proc(identity['child']) or {'pid': identity['child'], 'stat': 'gone'}, role='descendant')]
+    pid, roles = identity['pid'], iter(('command', 'command-shell', 'supervisor', 'wrapper'))
+    while pid > 1:
+        row = proc(pid)
+        if row is None:
+            break
+        row['role'] = next(roles, 'ancestor')
+        rows.append(row)
+        if pid == top:
+            break
+        pid = row['ppid']
+    return rows
+
+
+def role(rows, name):
+    return next(row for row in rows if row['role'] == name)
+
+
+def reap(report, session):
+    """Kill the probe's own session and every process group its snapshots recorded; nothing else."""
+    groups = {session} | {row['pgid'] for snap in report['snapshots'] for row in snap['processes'] if row.get('pgid')}
+    for group in groups - {os.getpgrp()}:
+        try:
+            os.killpg(group, signal.SIGKILL)
+        except OSError:  # already gone, or a group macOS no longer signals
+            pass
+    try:
+        os.waitpid(session, 0)
+    except ChildProcessError:
+        pass
+
+
+def foreground(fd):
+    try:
+        return os.tcgetpgrp(fd)
+    except OSError as error:
+        return f'tcgetpgrp failed: {error.strerror}'
+
+
+class Term:
+    def __init__(self, fd):
+        self.fd, self.data, self.mark = fd, b'', 0
+
+    def expect(self, pattern):
+        rx = re.compile(pattern)
+        while True:
+            match = rx.search(self.data, self.mark)
+            if match:
+                self.mark = match.end()
+                return match
+            try:
+                chunk = os.read(self.fd, 65536)
+            except OSError:
+                chunk = b''
+            if not chunk:
+                raise AssertionError(f'terminal closed before {pattern!r}')
+            self.data += chunk
+
+    def drain(self):
+        try:
+            while True:
+                chunk = os.read(self.fd, 65536)
+                if not chunk:
+                    return
+                self.data += chunk
+        except OSError:
+            return
+
+    def send(self, text):
+        os.write(self.fd, text.encode())
+
+
+def open_gate(base):
+    with open(base / 'gate', 'w') as gate:
+        gate.write('go')
+
+
+class Run:
+    def __init__(self, executable, base):
+        self.executable, self.base = executable, base
+        self.repo = base / 'repo'
+        subprocess.run(['git', 'init', '-q', str(self.repo)], check=True)
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_') and k not in ('PROMPT_COMMAND', 'SHELLOPTS', 'BASHOPTS')}
+        self.env.update(GIT_LOCKS_STORE=str(base / 'store.git'), PS1=PROMPT.decode(), HISTFILE='/dev/null', TERM='dumb',
+                        GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull,
+                        PATH=str(Path(executable).parent) + os.pathsep + os.environ['PATH'])
+        (base / 'command.py').write_text(COMMAND)
+        os.mkfifo(base / 'gate')
+
+    def line(self, mode='normal', via='direct'):
+        program = 'git locks' if via == 'git' else self.executable
+        return f'{program} with --job w --holder alice x.md -- python3 {self.base}/command.py {self.base} {mode} {self.executable}'
+
+    def released(self):
+        listing = subprocess.run([self.executable, 'list'], env=self.env, cwd=self.repo, capture_output=True, text=True, check=False)
+        return listing.returncode == 0 and listing.stdout == ''
+
+    def finish(self, report, transcript):
+        text = transcript.decode(errors='replace')
+        report['warning_lines'] = [line.strip() for line in text.splitlines() if WARNING.search(line)]
+        report['job_control_lines'] = [line.strip() for line in text.splitlines() if JOB_CONTROL_TEXT.search(line)]
+        report['events'] = [json.loads(line) for line in re.findall(r'^\{"event".*\}(?=\s*$)', text, re.M)]
+        report['command_status'] = [event.get('command_status') for event in report['events'] if 'command_status' in event]
+        if (self.base / 'identity').exists():
+            report['descendant_survived'] = alive(json.loads((self.base / 'identity').read_text())['child'])
+        report['reservation_released'] = self.released()
+        report['signals_seen_by_command'] = sorted(p.name for p in self.base.glob('signal-*'))
+        report['transcript'] = text
+        return report
+
+
+def interactive(run, condition):
+    """An interactive job-control Bash on its own pty."""
+    pid, fd = pty.fork()
+    if pid == 0:
+        os.chdir(run.repo)
+        os.execvpe('bash', ['bash', '--norc', '--noprofile', '--noediting', '-i'], run.env)
+    term = Term(fd)
+    report = {'condition': condition, 'snapshots': []}
+
+    def snap(moment):
+        rows = lineage(run.base, pid)
+        report['snapshots'].append({'moment': moment, 'terminal_foreground': foreground(fd), 'shell': pid, 'processes': rows})
+        return rows
+
+    try:
+        term.expect(PROMPT)
+        term.send('set -b\n')
+        term.expect(PROMPT)
+        via = 'git' if condition.endswith('via git') else 'direct'
+        line = run.line('lose' if condition == 'foreground lost' else 'normal', via)
+        if condition == 'redirected stdin':
+            (run.base / 'input').write_text('from-file\n')
+            line += f' < {run.base}/input'
+        if condition == 'background then fg':
+            line += ' &'
+        term.send(line + '\n')
+        term.expect(rb'COMMAND-READY')
+        rows = snap('command ready')
+        if condition.startswith('interrupt'):
+            term.send('\x03')
+        elif condition == 'terminate':
+            os.kill(role(rows, 'wrapper')['pid'], signal.SIGTERM)
+        elif condition == 'ctrl-z then fg':
+            term.send('\x1a')
+            term.expect(rb'\[1\]\+ +Stopped +' + re.escape(line.encode()[:20]))
+            term.expect(PROMPT)
+            snap('shell prompt after stop')
+            term.send('echo ALIVE-$((2+3))\n')
+            term.expect(rb'ALIVE-5')
+            term.expect(PROMPT)
+            snap('shell prompt while stopped')
+            term.send('fg\n')
+            open_gate(run.base)
+            term.send('resumed\n')
+            term.expect(rb'COMMAND-INPUT:resumed')
+        elif condition == 'background then fg':
+            open_gate(run.base)
+            # The background command's terminal read stops it with SIGTTIN; the wrapper then stops itself.
+            term.expect(rb'\[1\]\+ +Stopped')
+            snap('stopped in background')
+            term.send('fg\n')
+            term.send('foregrounded\n')
+            term.expect(rb'COMMAND-INPUT:foregrounded')
+        else:
+            open_gate(run.base)
+            if condition != 'redirected stdin':
+                term.send('typed\n')
+            term.expect(rb'COMMAND-INPUT:')
+        term.expect(PROMPT)
+        term.send('echo RC-$?\n')
+        report['exit_status'] = int(term.expect(rb'RC-(\d+)').group(1))
+        term.expect(PROMPT)
+        term.send('echo OWN-$((6*7))\n')
+        term.expect(rb'OWN-42')
+        report['shell_owns_terminal_after'] = foreground(fd) == pid
+        term.send('exit\n')
+        term.drain()
+        os.waitpid(pid, 0)
+        return run.finish(report, term.data)
+    except Exception as error:
+        report['error'] = repr(error)
+        return run.finish(report, term.data)
+    finally:
+        reap(report, pid)
+        os.close(fd)
+
+
+def job_control_script(run, condition):
+    """A non-interactive Bash script with `set -m`, on its own pty, in the terminal's foreground."""
+    exported = 'export SHELLOPTS; ' if condition.endswith('exporting SHELLOPTS') else ''
+    pid, fd = pty.fork()
+    if pid == 0:
+        os.chdir(run.repo)
+        os.execvpe('bash', ['bash', '--norc', '--noprofile', '-c', f'set -m; {exported}{run.line()}; echo RC-$?'], run.env)
+    term = Term(fd)
+    report = {'condition': condition, 'snapshots': []}
+    try:
+        term.expect(rb'COMMAND-READY')
+        report['snapshots'].append({'moment': 'command ready', 'terminal_foreground': foreground(fd), 'shell': pid,
+                                    'processes': lineage(run.base, pid)})
+        open_gate(run.base)
+        term.send('typed\n')
+        report['exit_status'] = int(term.expect(rb'RC-(\d+)').group(1))
+        report['command_read_terminal'] = b'COMMAND-INPUT:typed' in term.data
+        term.drain()
+        os.waitpid(pid, 0)
+        return run.finish(report, term.data)
+    except Exception as error:
+        report['error'] = repr(error)
+        return run.finish(report, term.data)
+    finally:
+        reap(report, pid)
+        os.close(fd)
+
+
+def no_terminal(run, condition):
+    """A new session with no controlling terminal and piped standard streams."""
+    process = subprocess.Popen(['bash', '--norc', '--noprofile', '-c', 'exec ' + run.line()], env=run.env, cwd=run.repo,
+                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+    report = {'condition': condition, 'snapshots': []}
+    try:
+        assert process.stdout.readline() == b'COMMAND-READY\n'
+        report['snapshots'].append({'moment': 'command ready', 'terminal_foreground': None, 'shell': process.pid,
+                                    'processes': lineage(run.base, process.pid)})
+        open_gate(run.base)
+        out, err = process.communicate(b'piped\n')
+        report['exit_status'] = process.returncode
+        return run.finish(report, out + err)
+    finally:
+        reap(report, process.pid)
+        process.wait()
+
+
+CONDITIONS = {
+    'foreground': interactive,
+    'foreground via git': interactive,
+    'foreground lost': interactive,
+    'interrupt': interactive,
+    'interrupt via git': interactive,
+    'terminate': interactive,
+    'background then fg': interactive,
+    'redirected stdin': interactive,
+    'ctrl-z then fg': interactive,
+    'no controlling terminal': no_terminal,
+    'job-control script': job_control_script,
+    'job-control script exporting SHELLOPTS': job_control_script,
+}
+SUMMARY = ('exit_status', 'command_status', 'warning_lines', 'descendant_survived', 'reservation_released',
+           'signals_seen_by_command', 'shell_owns_terminal_after', 'command_read_terminal', 'error')
+
+
+def scrub(value, replacements):
+    text = json.dumps(value)
+    for old, new in replacements:
+        text = text.replace(json.dumps(old)[1:-1], new)
+    return json.loads(text)
+
+
+def describe(executable):
+    def first(*args):
+        result = subprocess.run(args, capture_output=True, text=True, check=False)
+        return (result.stdout or result.stderr).strip().splitlines()[0] if (result.stdout or result.stderr).strip() else ''
+    header = {'platform': platform.platform(), 'system': platform.system(), 'kernel': platform.release(),
+              'bash_on_path': first('bash', '--version'), 'env_bash': first('/usr/bin/env', 'bash', '--version'),
+              'executable': executable, 'executable_sha256': hashlib.sha256(Path(executable).read_bytes()).hexdigest(),
+              'version': first(executable, 'version'),
+              'has_supervisor': b'git-locks-supervisor' in Path(executable).read_bytes()}
+    if platform.system() == 'Darwin':
+        header['macos'] = ' '.join(first('sw_vers', flag) for flag in ('-productVersion', '-buildVersion'))
+    return header
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--executable', default=str(ROOT / 'bin/git-locks'))
+    parser.add_argument('--out', default=str(ROOT.parent / 'artifacts' / 'child-setpgid'))
+    parser.add_argument('--label', default='docker')
+    parser.add_argument('--repeat', type=int, default=1)
+    parser.add_argument('conditions', nargs='*')
+    args = parser.parse_args()
+    executable = os.path.abspath(args.executable)
+    header = describe(executable)
+    print(json.dumps(header), flush=True)
+    results = []
+    for condition in args.conditions or list(CONDITIONS):
+        for attempt in range(args.repeat):
+            with tempfile.TemporaryDirectory(prefix='locks-139-') as tmp:
+                base = Path(tmp).resolve()
+                run = Run(executable, base)
+                result = CONDITIONS[condition](run, condition)
+                result['attempt'] = attempt
+                result = scrub(result, [(str(base), '<run>'), (str(Path.home()), '~'), (str(ROOT), '<repo>')])
+            if attempt and not result.get('warning_lines') and not result.get('error'):
+                result.pop('transcript', None)  # keep one transcript per condition, plus every anomalous one
+            results.append(result)
+            print(condition, attempt, json.dumps({key: result.get(key) for key in SUMMARY}), flush=True)
+    header = scrub(header, [(str(Path.home()), '~'), (str(ROOT), '<repo>')])
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    (out / f'{args.label}-report.json').write_text(json.dumps({'header': header, 'results': results}, indent=2) + '\n')
+    warnings = sum(bool(result.get('warning_lines')) for result in results)
+    print(f'{len(results)} attempts; {warnings} printed the child setpgid warning', flush=True)
+
+
+if __name__ == '__main__':
+    main()
