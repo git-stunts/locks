@@ -58,7 +58,8 @@ pub enum ReadError {
     /// An object the root names is missing or corrupt, the tree holds a duplicate
     /// entry, or Git's object output is truncated or malformed.
     Corrupt(String),
-    /// Git could not be run, or failed for a reason outside the store's content.
+    /// Git could not be run, the store path is not a Git repository, or Git
+    /// failed for a reason outside the store's content.
     Operational(String),
 }
 

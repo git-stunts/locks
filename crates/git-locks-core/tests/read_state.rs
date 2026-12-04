@@ -263,6 +263,10 @@ fn corrupt(error: &ReadError) -> bool {
     matches!(error, ReadError::Corrupt(_))
 }
 
+fn operational(error: &ReadError) -> bool {
+    matches!(error, ReadError::Operational(_))
+}
+
 /// Locks, a family and two semaphores, written by the Bash reference.
 fn golden(format: &'static str) -> Fixture {
     let fixture = Fixture::new(format);
@@ -447,6 +451,28 @@ fn malformed_packed_refs_is_an_authority_error() {
         contents.extend_from_slice(b"not a packed ref\n");
         fs::write(&packed, contents).expect("damage packed-refs");
         assert_store_read(fixture.read(), authority, &format!("{format} packed-refs"));
+    }
+}
+
+/// A path Git does not recognize as a repository is an operational failure,
+/// not damaged state authority in a store.
+#[test]
+fn path_that_is_not_a_repository_is_operational() {
+    let scratch = Scratch::new();
+    let empty = scratch.0.join("empty");
+    fs::create_dir(&empty).expect("empty directory");
+    let file = scratch.0.join("file");
+    fs::write(&file, b"not a repository\n").expect("plain file");
+    for (label, path) in [
+        ("missing path", scratch.0.join("missing.git")),
+        ("empty directory", empty),
+        ("plain file", file),
+    ] {
+        assert_store_read(
+            Store::with_environment(&path, clean_environment()).read_state(),
+            operational,
+            label,
+        );
     }
 }
 

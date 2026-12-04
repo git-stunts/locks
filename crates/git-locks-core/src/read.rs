@@ -25,6 +25,15 @@ fn run(git: &Runner, args: &[&str]) -> Result<Output, ReadError> {
 
 /// The root's object ID, or `None` when the store has no root.
 fn root(git: &Runner) -> Result<Option<String>, ReadError> {
+    // Only a path Git recognizes as a repository has state authority to judge:
+    // a missing path, a plain file or a non-repository directory is operational.
+    let recognized = run(git, &["rev-parse", "--git-dir"])?;
+    if !recognized.status.success() {
+        return Err(ReadError::Operational(format!(
+            "the store is not a Git repository: {}",
+            text(&recognized.stderr)
+        )));
+    }
     let listing = run(
         git,
         &[
