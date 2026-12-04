@@ -9,7 +9,7 @@
 //! whose objects cannot be written complete it. Every clock is
 //! `GIT_LOCKS_NOW`; no test sleeps or measures time.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::Write as _;
 use std::os::unix::fs::PermissionsExt;
@@ -113,6 +113,18 @@ impl Fixture {
 
     /// `program ARGS` in the subject with `input` on stdin at lease clock `now`.
     fn run(&self, program: Program, args: &[&str], input: &str, now: u64) -> Output {
+        self.run_with(program, args, input, now, &[])
+    }
+
+    /// [`Self::run`] with `env` set on top of the case's environment.
+    fn run_with(
+        &self,
+        program: Program,
+        args: &[&str],
+        input: &str,
+        now: u64,
+        env: &[(&str, &OsStr)],
+    ) -> Output {
         let mut command = match program {
             Program::Preview => Command::new(PREVIEW),
             Program::Reference => {
@@ -127,6 +139,7 @@ impl Fixture {
             .env("GIT_LOCKS_TEST_HOOKS", "1")
             .env("GIT_LOCKS_NOW", now.to_string())
             .env("GIT_LOCKS_STORE", self.store())
+            .envs(env.iter().copied())
             .args(args)
             .current_dir(self.subject())
             .stdin(Stdio::piped())
@@ -729,4 +742,126 @@ fn a_store_whose_objects_cannot_be_written_is_store_write() {
     );
     assert_eq!(stderr.lines().count(), 1, "{stderr}");
     assert_eq!(fixture.root_oid(), root);
+}
+
+/// The Git processes `program ARGS` starts in `fixture`, counted by a `git`
+/// shim first on `PATH`, as `git_count` in `test/test.sh` counts them. The
+/// command must succeed.
+fn git_processes(fixture: &Fixture, program: Program, args: &[&str]) -> usize {
+    let shim = fixture.root.join("shim");
+    let count = fixture.root.join("count");
+    if !shim.exists() {
+        let real = std::env::split_paths(&std::env::var_os("PATH").expect("PATH"))
+            .map(|directory| directory.join("git"))
+            .find(|candidate| candidate.is_file())
+            .expect("git is on PATH");
+        fs::create_dir(&shim).expect("create the shim directory");
+        let script = format!(
+            "#!/bin/sh\nprintf 1 >> '{}'\nexec '{}' \"$@\"\n",
+            count.display(),
+            real.display()
+        );
+        fs::write(shim.join("git"), script).expect("write the git shim");
+        fs::set_permissions(shim.join("git"), fs::Permissions::from_mode(0o755))
+            .expect("chmod the git shim");
+    }
+    let _ = fs::remove_file(&count);
+    let mut path = shim.into_os_string();
+    path.push(":");
+    path.push(std::env::var_os("PATH").expect("PATH"));
+    let output = fixture.run_with(program, args, "", NOW, &[("PATH", &path)]);
+    assert!(output.status.success(), "{program:?} {args:?}: {output:?}");
+    fs::read(&count).map_or(0, |bytes| bytes.len())
+}
+
+/// A 3-path claim on a store of fifty reservations starts no more Git
+/// processes than the reference's claim of the same shape on the same store,
+/// and at most the seventeen `test/test.sh` allows it: one validated
+/// snapshot, one batch of path hashes, the record, the successor index and
+/// the root update (git-stunts/locks#235). Nested paths add prefixes to hash,
+/// which the same batch covers.
+#[test]
+fn a_claim_fits_the_git_process_budget() {
+    const BUDGET: usize = 17;
+    let fixture = Fixture::new();
+    for n in 1..=50 {
+        let job = format!("j{n}");
+        let path = format!("p{n}.md");
+        fixture.reference(&["claim", "--job", &job, "--holder", "h", &path], NOW);
+    }
+    for shape in [
+        ["aX.md", "bX.md", "cX.md"],
+        ["srcX/a.rs", "srcX/b.rs", "docsX/"],
+    ] {
+        let mut counts = Vec::new();
+        for (program, tag) in [(Program::Reference, "r"), (Program::Preview, "p")] {
+            let job = format!("{tag}-{}", shape[0].replace('X', ""));
+            let paths: Vec<String> = shape.iter().map(|path| path.replace('X', tag)).collect();
+            let mut args = vec!["claim", "--job", &job, "--holder", "h"];
+            args.extend(paths.iter().map(String::as_str));
+            counts.push(git_processes(&fixture, program, &args));
+        }
+        let (reference, preview) = (counts[0], counts[1]);
+        assert!(
+            preview <= reference && preview <= BUDGET,
+            "{shape:?}: the preview starts {preview} Git processes, the reference {reference}, the budget is {BUDGET}"
+        );
+    }
+    fixture.assert_healthy("after the counted claims");
+}
+
+/// A `TMPDIR` whose name holds a newline still hashes the stored and the
+/// requested paths: the batch names its inputs relative to its private
+/// directory, as `hash_paths` (`lib/035-path-hashes.sh`) does
+/// (git-stunts/locks#235).
+#[test]
+fn a_tmpdir_with_a_newline_still_hashes_paths() {
+    let fixture = Fixture::new();
+    fixture.reference(&["claim", "--job", "seed", "--holder", "h", "s.md"], NOW);
+    let temp = fixture.root.join("tmp\nwith a newline");
+    fs::create_dir(&temp).expect("create the temporary directory");
+    let output = fixture.run_with(
+        Program::Preview,
+        &["claim", "--job", "new", "--holder", "h", "src/a.md", "b.md"],
+        "",
+        NOW,
+        &[("TMPDIR", temp.as_os_str())],
+    );
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    assert_eq!(
+        masked(&output.stdout),
+        "{\"event\":\"claimed\",\"job\":\"new\",\"holder\":\"h\",\"claimed\":1000000,\"expires\":1014400,\"paths\":[\"src/a.md\",\"b.md\"],\"record\":\"*\",\"acquisition\":\"*\"}\n"
+    );
+    assert_eq!(
+        fs::read_dir(&temp).expect("list TMPDIR").count(),
+        0,
+        "the private directories are removed"
+    );
+    fixture.assert_healthy("after a claim under a TMPDIR with a newline");
+}
+
+/// An operand that normalizes to nothing is refused with the reference's
+/// words, `an empty path`, on `claim` and `check` alike.
+#[test]
+fn an_empty_path_is_refused_as_the_reference_refuses_it() {
+    let fixture = Fixture::new();
+    for args in [
+        &["claim", "--job", "e", "--holder", "h", ""][..],
+        &["claim", "--job", "e", "--holder", "h", "."],
+        &["claim", "--job", "e", "--holder", "h", ".//./"],
+        &["check", ""],
+    ] {
+        let expected = fixture.run(Program::Reference, args, "", NOW);
+        let got = fixture.run(Program::Preview, args, "", NOW);
+        assert_eq!(got.status.code(), Some(2), "{args:?}: {got:?}");
+        assert_eq!(got.status.code(), expected.status.code(), "{args:?}");
+        assert_eq!(got.stdout, expected.stdout, "{args:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&got.stderr),
+            "{\"event\":\"error\",\"reason\":\"usage\",\"detail\":\"an empty path\"}\n",
+            "{args:?}"
+        );
+        assert_eq!(got.stderr, expected.stderr, "{args:?}");
+    }
 }
