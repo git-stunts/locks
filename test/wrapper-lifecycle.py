@@ -543,6 +543,88 @@ def terminal_background(base):
         os.close(fd)
 
 
+def exported_monitor(base):
+    """git-stunts/locks#255: a job-control caller that exports SHELLOPTS with `monitor`.
+
+    Every Bash the wrapper starts inherits that `monitor`. Before the fix the command's own Bash shell ran the
+    command in a background group of its own, so a command that reads the terminal stopped, received TERM, and
+    the wrapper exited 149. Every wait is an event: a marker read from the terminal, or process exit.
+    """
+    env = setup(base)
+    env.update(TERM='dumb')
+    script = base / 'terminal.py'
+    script.write_text("""import json, os, subprocess, sys
+from pathlib import Path
+child = subprocess.Popen(['sleep', '300'])
+# The parent is the command shell; its parent, the supervisor, shares the wrapper's group.
+supervisor = int(Path(f'/proc/{os.getppid()}/stat').read_text().rsplit(')', 1)[1].split()[1])
+Path(sys.argv[1]).write_text(json.dumps({'pid': os.getpid(), 'child': child.pid, 'group': os.getpgrp(),
+                                         'shell_group': os.getpgid(os.getppid()),
+                                         'wrapper_group': os.getpgid(supervisor)}))
+print('TERMINAL READY', flush=True)
+print('TERMINAL INPUT:' + input(), flush=True)
+sys.exit(17)
+""")
+    pid, fd = pty.fork()
+    if pid == 0:
+        os.execvpe('bash', ['bash', '--norc', '--noprofile', '-c',
+                            'set -m; export SHELLOPTS; "$@"; echo "RC-$?"; read -r line; echo "CALLER-INPUT:$line"',
+                            'caller', CLI, 'with', '--job', 'w', '--holder', 'alice', 'x.md', '--',
+                            'python3', str(script), str(base / 'identity')], env)
+    output = b''
+
+    def expect(marker):
+        nonlocal output
+        while marker not in output:
+            try:
+                chunk = os.read(fd, 65536)
+            except OSError:
+                chunk = b''  # PTY EIO: the caller exited
+            assert chunk, ('terminal closed before', marker, output)
+            output += chunk
+        before, output = output.split(marker, 1)
+        return before
+
+    try:
+        expect(b'TERMINAL READY')
+        identity = json.loads((base / 'identity').read_text())
+        owner = os.tcgetpgrp(fd)
+        os.write(fd, b'typed\n')
+        transcript = expect(b'RC-')
+        status = expect(b'\n').strip()
+        assert status == b'17', ('wrapper exit status', status, owner, identity, transcript)
+        assert owner == identity['group'], ('the command did not own the terminal', owner, identity)
+        assert b'TERMINAL INPUT:typed' in transcript, transcript
+        assert os.tcgetpgrp(fd) == pid, 'the wrapper did not return the terminal to its caller'
+        os.write(fd, b'caller\n')
+        expect(b'CALLER-INPUT:caller')
+        while True:
+            try:
+                chunk = os.read(fd, 65536)
+            except OSError:
+                break  # PTY EIO after the last slave closes.
+            if not chunk:
+                break
+        _, value = os.waitpid(pid, 0)
+        pid = None
+        assert os.waitstatus_to_exitcode(value) == 0, value
+        assert not invoke(env, 'list').stdout, 'the reservation outlived the command'
+        path = Path(f'/proc/{identity["child"]}/stat')
+        assert not path.exists() or path.read_text().rsplit(')', 1)[1].split()[0] == 'Z', 'descendant outlived the wrapper'
+    finally:
+        if pid is not None:
+            groups = {pid}
+            if (base / 'identity').exists():
+                data = json.loads((base / 'identity').read_text())
+                groups.update((data['group'], data['shell_group'], data['wrapper_group']))
+            for group in groups - {os.getpgrp()}:
+                try:
+                    os.killpg(group, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            os.waitpid(pid, 0)
+        os.close(fd)
+
 
 def publication_boundary(base, mode, weighted=False):
     env = setup(base, weighted)
@@ -760,6 +842,7 @@ case('denied ps still forwards INT', ps_denied_interrupt)
 case('terminal background ownership', terminal_background)
 for mode in ('input', 'interrupt', 'terminate', 'suspend', 'caller', 'redirected'):
     case(f'terminal {mode}', lambda base, m=mode: terminal(base, m))
+case('exported SHELLOPTS monitor keeps the command in the foreground', exported_monitor)
 for mode in ('expired', 'superseded', 'cancel', 'group-cancel', 'cleanup'):
     case(f'publication boundary {mode}', lambda base, m=mode: publication_boundary(base, m))
 for mode in ('slot-superseded', 'cancel', 'slot-cleanup'):
