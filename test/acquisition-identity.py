@@ -61,7 +61,18 @@ def exercise(directory, kind, identity):
     git('update-ref', '-d', 'refs/locks/state', synthetic)
     locks('migrate', '--offline')
     assert root() == synthetic, 'migration changed opaque identity or any other object'
+    mismatches = [identity + '-other']
+    normalized = unicodedata.normalize('NFC', identity)
+    if normalized != identity:
+        mismatches.append(normalized)
     if kind == 'path':
+        # Renewal compares the stored identity too; a glob-shaped stored value must stay literal.
+        for mismatch in mismatches:
+            refused = subprocess.run([str(ROOT / 'bin/git-locks'), 'extend', '--job', 'owner', '--acquisition',
+                                      mismatch, '--ttl', '600'], env=env, capture_output=True, text=True, timeout=10)
+            assert refused.returncode == 1 and not refused.stdout, (mismatch, refused)
+            assert json.loads(refused.stderr)['reason'] == 'superseded', (mismatch, refused)
+            assert root() == synthetic, 'a stale renewal changed authority'
         locks('extend', '--job', 'owner', '--acquisition', identity, '--ttl', '600')
         current = locks('show', '--job', 'owner')[0]
     else:
@@ -71,10 +82,6 @@ def exercise(directory, kind, identity):
     renewed = root()
     stale = locks(*release, '--record', record, '--acquisition', identity)[0]
     assert stale['reason'] == 'superseded' and root() == renewed
-    mismatches = [identity + '-other']
-    normalized = unicodedata.normalize('NFC', identity)
-    if normalized != identity:
-        mismatches.append(normalized)
     for mismatch in mismatches:
         stale = locks(*release, '--acquisition', mismatch)[0]
         assert stale['reason'] == 'superseded' and root() == renewed
@@ -83,12 +90,14 @@ def exercise(directory, kind, identity):
     locks('doctor')
 
 
+# Glob-shaped stored identities: semaphore release and renewal put the stored value on the
+# pattern side of their comparisons, so '*-other' must not match a stored '*' or '?*'.
 for kind in ('path', 'semaphore'):
-    for identity in ('opaque-legacy-owner', 'owner-e\u0301-雪'):
+    for identity in ('*', '?*', 'opaque-legacy-owner', 'owner-e\u0301-雪'):
         with tempfile.TemporaryDirectory(prefix='locks-opaque-identity-') as temporary:
             exercise(Path(temporary), kind, identity)
         print('PASS', kind, repr(identity), flush=True)
-print('opaque acquisition identity: 4 migration/rewrite/release cases passed')
+print('opaque acquisition identity: 8 migration/rewrite/release cases passed')
 
 
 def fixture(directory, kind):

@@ -18,9 +18,11 @@ All notable changes to this project are recorded here. The format follows Keep a
 
 - The acquisition identifier contract is accepted (#143): identifiers stay opaque, nonempty, valid UTF-8 single lines without carriage return, line feed or NUL, compared byte for byte without normalization. The decision record (`docs/decisions/acquisition-identifiers.md`) says that record object IDs are neither reservation lifetimes nor fencing tokens, cites a test for every row of its required-behavior table, and explains how wrapper and weighted semaphore admission share one acquisition. James Ross accepts it by merging this change; runtime behavior does not change.
 
+- Document a known gap (#130): `sem acquire` accepts `--acquisition` and `--record` but does not enforce them, so a refresh with a stale guard still renews the slot. `docs/usage.md` and the decision record now say so; #130 will make `sem acquire` refuse those options.
+
 ### Added
 
-- Tests for the acquisition guard contract (#143): invalid UTF-8 release guards, glob characters compared as literal bytes, a well-formed guard on an absent job or slot, both guards on a path release in either order, malformed renewal guards, and empty, carriage-return, invalid UTF-8, or NUL acquisitions in stored lock and slot records.
+- Tests for the acquisition guard contract (#143): invalid UTF-8 release guards, glob characters compared as literal bytes in guards and in stored identities (path release, semaphore release and renewal), a well-formed guard on an absent job or slot, both guards on a path release in either order, malformed renewal guards, and empty, carriage-return, invalid UTF-8, or NUL acquisitions in stored lock and slot records.
 
 ## [0.9.0] - 2026-12-03
 

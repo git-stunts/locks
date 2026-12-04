@@ -69,6 +69,8 @@ For path and semaphore releases, every supplied guard must match its own field, 
 `--record` compares the current record OID. `--acquisition` compares the acquisition identifier; a record OID cannot substitute for it.
 A mismatch returns `nothing` with reason `superseded` and changes no reservation.
 An unguarded release addresses the current job. Holder names do not authenticate callers.
+
+Known gap: `sem acquire` currently accepts `--acquisition` and `--record` but does not enforce them, so a refresh that passes a stale guard still renews the slot. Do not use them as acquire guards; git-stunts/locks#130 will make `sem acquire` refuse these release-only options.
 See [time and integer boundaries](time.md).
 
 ## Command wrappers

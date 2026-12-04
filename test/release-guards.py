@@ -126,7 +126,8 @@ def guard_pair(base, kind, mode, reverse):
 
 for kind in ('semaphore', 'path'):
     for mode in ('matching', 'stale-record', 'stale-acquisition', 'record-as-acquisition'):
-        for reverse in (False, True):
+        # record-as-acquisition supplies one option, so reversing its order repeats the case.
+        for reverse in ((False,) if mode == 'record-as-acquisition' else (False, True)):
             with tempfile.TemporaryDirectory(prefix='locks-guard-pair-') as tmp:
                 try:
                     guard_pair(Path(tmp), kind, mode, reverse)
