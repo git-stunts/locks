@@ -8,6 +8,8 @@ All notable changes to this project are recorded here. The format follows Keep a
 
 - Record the lock store's storage lifecycle contract in `docs/decisions/storage-lifecycle.md`: retention and the two-week grace, quiescent destructive maintenance, the process-crash durability model, format identification and rollback, and a testable growth bound (#69). Link it from the README, `docs/design-options.md`, and `docs/state-protocol.md`.
 
+- Tests for the acquisition guard contract (#143): invalid UTF-8 release guards, glob characters compared as literal bytes in guards and in stored identities (path release, semaphore release and renewal), a well-formed guard on an absent job or slot, both guards on a path release in either order, malformed renewal guards, and empty, carriage-return, invalid UTF-8, or NUL acquisitions in stored lock and slot records.
+
 ### Changed
 
 - Run the git hooks on the host without Docker. Pre-commit lints with shellcheck and shfmt (`make lint-host`); pre-push adds the roadmap check. The complete Docker lint and test suite now runs only in CI as the required `lint-and-test` check, so a push no longer waits about five minutes on the shared Docker worker. Fix seven shellcheck 0.11 SC2319 warnings in `test/test.sh`.
@@ -20,11 +22,17 @@ All notable changes to this project are recorded here. The format follows Keep a
 
 - Split every issue sized above eight hours into issues of eight hours or less, and remove the `.blocked_by` edges another path already implies, so `taskalisk doctor` and `taskalisk plan` report no warnings. Each Prerequisites section keeps the reason for a removed edge.
 
+- The acquisition identifier contract is accepted (#143): identifiers stay opaque, nonempty, valid UTF-8 single lines without carriage return, line feed or NUL, compared byte for byte without normalization. The decision record (`docs/decisions/acquisition-identifiers.md`) says that record object IDs are neither reservation lifetimes nor fencing tokens, cites a test for every row of its required-behavior table, and explains how wrapper and weighted semaphore admission share one acquisition. James Ross accepts it by merging this change; runtime behavior does not change.
+
+- Document a known gap (#130): `sem acquire` accepts `--acquisition` and `--record` but does not enforce them, so a refresh with a stale guard still renews the slot. `docs/usage.md` and the decision record now say so; #130 will make `sem acquire` refuse those options.
+
 ### Fixed
 
 - Correct the upgrade notes: clients older than 0.3.0 do not refuse a migrated store; they ignore the root and grant conflicting claims.
 
 - Correct the 0.9.0 note that older clients refuse the weighted slot record: clients 0.3.0 through 0.8.x refuse it, but 0.1.x and 0.2.x ignore the state root entirely and grant conflicting claims. Never run them against a current store.
+
+- `sem acquire` refuses the release-only guards `--acquisition` and `--record` with a `usage` error (exit 2) that names the option, before it reads the semaphore or writes a reservation (#130). It used to accept them, ignore them, and acquire or refresh the slot, so a caller that passed a stale guard could renew a slot it no longer owned. This closes the known gap documented above: `docs/usage.md` and the decision record no longer carry it. Compatibility: a caller that passed either option to `sem acquire` now fails on its first run; drop the option. `sem release` guards are unchanged.
 
 ## [0.9.0] - 2026-12-03
 
