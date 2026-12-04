@@ -15,8 +15,9 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 IMAGE = "git-locks-tests:local"
-WORKER = "git-locks-tests"
+WORKER = "git-locks-tests"  # main() replaces it with the slot's worker name
 OWNER = "git-stunts.locks.tests"
+SLOTS = "123456789"
 PROFILE = "5"
 SOURCE_LIMIT = 64 * 1024 * 1024
 ARTIFACT_LIMIT = 80 * 1024 * 1024
@@ -66,6 +67,20 @@ def source_archive():
     return archive.getvalue()
 
 
+def slot_names(environ):
+    """Worker container and lock file names for GIT_LOCKS_DOCKER_SLOT.
+
+    Unset keeps the single default worker. A slot 1-9 names one of several
+    workers that share a Docker daemon, each with its own container and lock.
+    """
+    if "GIT_LOCKS_DOCKER_SLOT" not in environ:
+        return "git-locks-tests", "git-locks-docker-tests.lock"
+    slot = environ["GIT_LOCKS_DOCKER_SLOT"]
+    if len(slot) != 1 or slot not in SLOTS:
+        raise RuntimeError("GIT_LOCKS_DOCKER_SLOT must be one digit from 1 to 9")
+    return f"git-locks-tests-{slot}", f"git-locks-docker-tests-{slot}.lock"
+
+
 def retained_usage(receipts):
     target = receipts / "artifacts"
     return sum(max(p.stat().st_size, p.stat().st_blocks * 512) for p in target.rglob('*')) if target.exists() else 0
@@ -105,11 +120,13 @@ def export_artifacts(receipts):
 
 
 def main():
+    global WORKER
+    WORKER, lock_name = slot_names(os.environ)
     if shutil.disk_usage(ROOT).free < 50 * 1024**3:
         raise RuntimeError("less than 50 GiB host free space; refusing new test work")
-    # flock serializes all checkouts using this one project worker. It is held
-    # through setup, execution, receipt export, and teardown.
-    lock_path = Path(tempfile.gettempdir()) / "git-locks-docker-tests.lock"
+    # flock serializes all checkouts using this project worker (one per slot).
+    # It is held through setup, execution, receipt export, and teardown.
+    lock_path = Path(tempfile.gettempdir()) / lock_name
     with lock_path.open("a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)

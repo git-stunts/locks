@@ -110,7 +110,9 @@ who controls Docker or edits the guard.
 
 One stable image (`git-locks-tests:local`) and one worker (`git-locks-tests`)
 are reused. An OS lock serializes runs across checkouts; an already-running
-worker is never restarted automatically. Each run stops the worker after
+worker is never restarted automatically.
+
+A Docker daemon with room for several workers can run them side by side: set `GIT_LOCKS_DOCKER_SLOT` to one digit from 1 to 9, and the run uses the worker `git-locks-tests-<slot>` and its own lock file `git-locks-docker-tests-<slot>.lock` in the temporary directory, so runs in different slots never wait for each other or touch each other's container. Any other value exits 2 before Docker is contacted. Each slot keeps the resource limits below, so size the number of slots to the daemon's CPUs and memory. The lock lives in the caller's temporary directory, so callers that share a daemon must also share `TMPDIR` for the lock to serialize them. Each run stops the worker after
 exporting receipts, which clears its temporary filesystems. Source changes
 do not rebuild the toolchain image.
 
