@@ -24,8 +24,9 @@
 //! admission passes under the admission deadline; the admission API
 //! ([`plan_admission`], [`admit`], [`reverify`], [`release`]) admits every
 //! requested path and semaphore slot of one acquisition together, returns an
-//! [`Owned`] handle only after reverifying every member, and releases the
-//! still-owned members guarded by the acquisition. Its [`diagnose`] reports
+//! [`Owned`] handle only after reverifying every member, renews every member
+//! in one publication for `with --renew` ([`plan_renewal`], [`renew`]), and
+//! releases the still-owned members guarded by the acquisition. Its [`diagnose`] reports
 //! `doctor`'s structural findings for one snapshot, decoding each entry on
 //! its own and evaluating every relationship through
 //! [`diagnose_relations`]. Nothing in `bin/git-locks` calls it.
@@ -51,11 +52,13 @@ mod wait;
 pub use selection::{SelectError, SelectedStore, StoreSource, select_store};
 
 pub use acquire::{
-    AdmitError, Admitted, Lease, Owned, Refused, Released, Reverified, admit, release, reverify,
+    AdmitError, Admitted, Lease, Owned, Refused, Released, Renewed, Reverified, admit, release,
+    renew, reverify,
 };
 pub use admission::{
     AdmissionDecision, AdmissionError, AdmissionPlanned, AdmissionRefusal, AdmissionRequest,
-    Claimant, CleanupPlanned, Loss, LossReason, admission_losses, plan_admission, plan_cleanup,
+    Claimant, CleanupPlanned, Loss, LossReason, RenewalDecision, RenewalPlanned, admission_losses,
+    plan_admission, plan_cleanup, plan_renewal,
 };
 pub use wait::{
     ClockFault, Deadline, Deadlined, PassEnd, Stopped, SystemWaitClock, WaitClock, Waited,
@@ -81,7 +84,7 @@ pub use plan::{After, Plan, PlanConflict, Transition};
 pub use predicates::{
     FamilyFault, Violation, ancestors, covers, diagnose_relations, family_admissible, has_children,
     has_room, holders_agree, is_live, lease_expiry, lease_room, live_slot_count, on_parent_cycle,
-    remaining, validate_relations, within_capacity,
+    remaining, renewed_expiry, validate_relations, within_capacity,
 };
 pub use publish::{Backend, Edit, GIT_BUDGET, GitCli, Publication, WriteError};
 pub use retry::{Backoff, Clock, Random, RetryPolicy, SplitMix64, SystemClock};

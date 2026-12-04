@@ -14,6 +14,13 @@
 //! releases every member the acquisition still holds, and reports each that
 //! it no longer owns as `lost`.
 //!
+//! With `--renew` (git-stunts/locks#78) the supervisor's loop also renews
+//! every member in one publication per cycle ([`Renewing`]). A cycle that
+//! finds a member missing, superseded or expired, or fails, stops the
+//! command's group (TERM, grace, KILL); cleanup then runs as above, and the
+//! wrapper reports the loss or `with-failed` with reason `renewal` and exits
+//! 125, unless INT or TERM to the wrapper keeps 130 or 143.
+//!
 //! Lines go to stderr as each step decides them; the command keeps its own
 //! stdin, stdout and stderr. The exit statuses are those of
 //! `docs/wrapper-lifetime.md`.
@@ -25,22 +32,23 @@ use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use git_locks_core::{
-    AdmissionRefusal, AdmissionRequest, AdmitError, Admitted, Clock, ClockFault, GIT_BUDGET, Gate,
-    GitCli, Lease, Loss, Owned, Random, Refused, ReleaseDecision, Released, Reverified, SemClaim,
-    SemDecision, SplitMix64, Store, WaitClock, admit, release, reverify,
+    AdmissionRefusal, AdmissionRequest, AdmitError, Admitted, Backend, Claimant, Clock, ClockFault,
+    GIT_BUDGET, Gate, GitCli, Lease, Loss, Owned, Random, Refused, ReleaseDecision, Released,
+    Renewed, Reverified, SemClaim, SemDecision, Source, SplitMix64, Store, WaitClock, admit,
+    release, reverify,
 };
 
 use crate::claim::{Traced, claimed_line, new_acquisition, refusal_line, test_gate};
 use crate::decision::{Decision, Reason};
-use crate::environment::{self, Environment};
+use crate::environment::{self, Environment, Pace};
 use crate::grammar::past_range;
 use crate::lifecycle::release_line;
 use crate::parse;
 use crate::sem::{acquired_line, refused};
-use crate::supervise::{Supervised, supervise};
+use crate::supervise::{Manual, Renewal, Supervised, supervise};
 use crate::text::json_string;
 use crate::unix::{self, Group, GroupSignal, Signal, SignalChannel};
 
@@ -86,6 +94,8 @@ pub(crate) fn run(with: &parse::With, environment: &Environment, store: PathBuf)
         environment,
         random: SplitMix64::from_entropy(),
         fault: None,
+        monotonic: Arc::clone(&monotonic),
+        sampled: None,
     };
     let Ok(now) = lease.now() else {
         return lease.fault.take().unwrap_or_else(clock_failure);
@@ -108,11 +118,36 @@ pub(crate) fn run(with: &parse::With, environment: &Environment, store: PathBuf)
         &request,
         with.wait,
     );
+    // The admission is the first successful renewal cycle: its publication
+    // sampled the lease clock last.
+    let admitted_at = lease.sampled;
     let mut stage = admitted_stage(admitted, &channel, &with.claim.job, environment, &mut lease);
+    let mut stop = None;
     if stage.cleanup && stage.status == 0 && channel.received().is_none() {
         match reverify(&source, &*monotonic, &mut lease, &request.claimant()) {
+            Ok(Reverified::Owned(owned)) if with.renew => {
+                let mut renewing = Renewing {
+                    source: &source,
+                    backend: &backend,
+                    monotonic: &*monotonic,
+                    lease: &mut lease,
+                    claimant: owned.claimant(),
+                    ttl: with.claim.ttl,
+                    interval: Duration::from_secs(with.claim.ttl / 3),
+                    span: Duration::from_secs(with.claim.ttl.saturating_sub(1)),
+                    reference: admitted_at.unwrap_or_else(|| monotonic.now()),
+                    pace: environment::pace(environment),
+                    announced: None,
+                    stopped: None,
+                };
+                stage.status = launch(&owned, with, &channel, &*monotonic, &mut life, &mut renewing);
+                stop = renewing.stopped.take();
+                if stop.is_some() {
+                    stage.status = 125;
+                }
+            }
             Ok(Reverified::Owned(owned)) => {
-                stage.status = launch(&owned, with, &channel, &*monotonic, &mut life);
+                stage.status = launch(&owned, with, &channel, &*monotonic, &mut life, &mut Manual);
             }
             Ok(Reverified::Lost(losses)) => {
                 for loss in &losses {
@@ -138,6 +173,7 @@ pub(crate) fn run(with: &parse::With, environment: &Environment, store: PathBuf)
             &stage,
             &life,
             &claimant.acquisition,
+            stop.as_ref(),
             environment,
             &mut lease,
         ) {
@@ -234,15 +270,25 @@ fn admitted_stage(
 }
 
 /// Print what cleanup released and lost, as `with_cleanup` does: `Some`
-/// status (125) when the acquisition lost a member or cleanup failed.
+/// status (125) when the acquisition lost a member, renewal stopped the
+/// command, or cleanup failed. After renewal stopped it, the reports follow
+/// the `released` lines: one `lost` line per member cleanup found lost (or,
+/// when cleanup found none, per member renewal found lost), or `with-failed`
+/// with reason `renewal`; a failed cleanup adds its own `with-failed`.
 fn cleaned(
     released: Result<Released, AdmitError>,
     stage: &Stage,
     life: &Life,
     acquisition: &str,
+    stop: Option<&Stop>,
     environment: &Environment,
     lease: &mut WithLease<'_>,
 ) -> Option<u8> {
+    let renewal_failed = matches!(stop, Some(Stop::Failed));
+    let renewal_lost: &[Loss] = match stop {
+        Some(Stop::Lost(losses)) => losses,
+        _ => &[],
+    };
     match released {
         Ok(released) => {
             if let Some(decision @ ReleaseDecision::Released { .. }) = &released.paths {
@@ -265,17 +311,31 @@ fn cleaned(
             }
             // After an uncertain publication, a loss means only that nothing
             // of this invocation was present to release.
-            if released.losses.is_empty() || stage.uncertain {
+            if stage.uncertain {
                 return None;
             }
+            let lost = if released.losses.is_empty() {
+                renewal_lost
+            } else {
+                &released.losses
+            };
             if stage.report_lost {
-                for loss in &released.losses {
+                for loss in lost {
                     say(&life.lost_line(acquisition, loss));
                 }
             }
-            Some(125)
+            if renewal_failed {
+                say(&life.failed_line("renewal"));
+            }
+            (!lost.is_empty() || renewal_failed).then_some(125)
         }
         Err(error) => {
+            for loss in renewal_lost {
+                say(&life.lost_line(acquisition, loss));
+            }
+            if renewal_failed {
+                say(&life.failed_line("renewal"));
+            }
             say_all(&admit_failure(error, environment, lease));
             say(&life.failed_line("cleanup"));
             Some(125)
@@ -334,6 +394,7 @@ fn launch(
     channel: &SignalChannel,
     monotonic: &dyn Clock,
     life: &mut Life,
+    renewal: &mut dyn Renewal,
 ) -> u8 {
     if channel.received().is_some() {
         return 0;
@@ -390,7 +451,7 @@ fn launch(
         group,
         channel,
     };
-    match supervise(&mut launched, monotonic) {
+    match supervise(&mut launched, monotonic, renewal) {
         Ok(ended) => {
             let status = u8::try_from(ended.status).unwrap_or(u8::MAX);
             life.command_status = Some(status);
@@ -505,16 +566,116 @@ impl WaitClock for Interruptible<'_> {
     }
 }
 
+/// Why renewal stopped the command.
+enum Stop {
+    /// A cycle found these members not owned live.
+    Lost(Vec<Loss>),
+    /// A cycle failed operationally: a Git call, the lease clock, 200 lost
+    /// root comparisons, or the cycle deadline.
+    Failed,
+}
+
+/// The opt-in renewal of `with --renew` (git-stunts/locks#78), as
+/// `docs/decisions/reservation-lifecycle.md` schedules it: a cycle falls due
+/// `TTL / 3` seconds of monotonic time after the reference instant, the
+/// instant the last successful cycle (the admission first) sampled its lease
+/// time, and must publish within `TTL - 1` seconds of it. The supervisor's
+/// loop runs every cycle, so none outlives the wrapper.
+struct Renewing<'r, 'e> {
+    source: &'r dyn Source,
+    backend: &'r dyn Backend,
+    monotonic: &'r dyn Clock,
+    lease: &'r mut WithLease<'e>,
+    claimant: &'r Claimant,
+    ttl: u64,
+    /// `TTL / 3`.
+    interval: Duration,
+    /// `TTL - 1`: the cycle deadline after the reference instant.
+    span: Duration,
+    reference: Instant,
+    pace: Pace,
+    /// The due reading last announced to a test clock.
+    announced: Option<u64>,
+    /// Why renewal stopped, once it has.
+    stopped: Option<Stop>,
+}
+
+impl Renewing<'_, '_> {
+    fn next(&self) -> Instant {
+        self.reference
+            .checked_add(self.interval)
+            .unwrap_or(self.reference)
+    }
+}
+
+impl Renewal for Renewing<'_, '_> {
+    fn due(&mut self, now: Instant) -> bool {
+        self.stopped.is_none() && now >= self.next()
+    }
+
+    fn wake(&mut self, now: Instant) -> Option<Duration> {
+        if self.stopped.is_some() {
+            return None;
+        }
+        let next = self.next();
+        let remaining = next.saturating_duration_since(now);
+        // Under the test clock, each new due reading is announced once: after
+        // each cycle, and after a step of the clock moves it.
+        if let Some(target) = self.pace.target(self.monotonic, next)
+            && self.announced != Some(target)
+        {
+            self.announced = Some(target);
+            self.pace.announce(target);
+        }
+        Some(self.pace.wait(remaining))
+    }
+
+    fn renew(&mut self) -> bool {
+        let deadline = self.reference.checked_add(self.span).unwrap_or(self.reference);
+        let cycle = git_locks_core::renew(
+            self.source,
+            self.backend,
+            self.monotonic,
+            &mut *self.lease,
+            self.claimant,
+            self.ttl,
+            deadline,
+        );
+        self.stopped = match cycle {
+            Ok(Renewed::Renewed { .. }) => {
+                // The next cycle counts from this one's lease-time sample.
+                if let Some(sampled) = self.lease.sampled {
+                    self.reference = sampled;
+                }
+                return true;
+            }
+            Ok(Renewed::Lost(losses)) => Some(Stop::Lost(losses)),
+            Ok(Renewed::Late) => Some(Stop::Failed),
+            Err(error) => {
+                let environment = self.lease.environment;
+                say_all(&admit_failure(error, environment, self.lease));
+                Some(Stop::Failed)
+            }
+        };
+        false
+    }
+}
+
 /// The lease clock, generation tokens and test gates of one `with`.
 struct WithLease<'e> {
     environment: &'e Environment,
     random: SplitMix64,
     /// The decision of the last lease clock failure.
     fault: Option<Decision>,
+    /// The monotonic clock, read as each attempt samples the lease clock.
+    monotonic: Arc<dyn Clock>,
+    /// The monotonic reading of the last lease-clock sample.
+    sampled: Option<Instant>,
 }
 
 impl Lease for WithLease<'_> {
     fn now(&mut self) -> Result<u64, String> {
+        self.sampled = Some(self.monotonic.now());
         environment::clocks(self.environment)
             .map(|clocks| clocks.lease)
             .map_err(|decision| {

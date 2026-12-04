@@ -47,7 +47,9 @@ use std::fmt;
 
 use crate::claim::{NewRecord, View, delete_job, descendants, job_entry, path_entry, record_text};
 use crate::decode::lock_record;
-use crate::{After, Plan, PlanConflict, RecordProblem, State, is_live, lease_expiry, lease_room};
+use crate::{
+    After, LockRecord, Plan, PlanConflict, RecordProblem, State, is_live, lease_expiry, lease_room,
+};
 
 /// An `extend`, already parsed.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -291,31 +293,8 @@ pub fn plan_extend(
         now,
         ttl: request.ttl,
     })?;
-    let bytes = record_text(&NewRecord {
-        job: lock.job(),
-        holder: lock.holder(),
-        claimed: lock.claimed(),
-        expires,
-        parent: lock.parent(),
-        family: lock.family(),
-        acquisition,
-        note: lock.note(),
-        paths: lock.paths(),
-    });
-    let new = hash(&bytes);
-    lock_record(new.clone(), bytes.clone()).map_err(|problem| LifecycleError::Record {
-        job: job.to_owned(),
-        problem,
-    })?;
-    let old = lock.raw().oid();
     let mut plan = Plan::new(state.root.clone());
-    plan.set(&job_entry(job), Some(old), After::Write(new.clone()))?;
-    for path in lock.paths() {
-        let entry = path_entry(&hash, path);
-        if view.oid(&entry) == Some(old) {
-            plan.set(&entry, Some(old), After::Write(new.clone()))?;
-        }
-    }
+    let (new, bytes) = rewrite_expiry(&view, &mut plan, lock, expires, &hash)?;
     Ok(ExtendPlanned {
         plan,
         decision: ExtendDecision::Extended {
@@ -326,6 +305,46 @@ pub fn plan_extend(
         },
         blobs: BTreeMap::from([(new, bytes)]),
     })
+}
+
+/// Plan the rewrite of `lock`'s record with expiry `expires` and every other
+/// field kept, its acquisition and `claimed` value included: the job entry
+/// and each path entry naming the old record move to the new one. Returns
+/// the new record's object ID and bytes. `extend` and the supervised renewal
+/// of `with --renew` share it.
+pub(crate) fn rewrite_expiry(
+    view: &View<'_>,
+    plan: &mut Plan,
+    lock: &LockRecord,
+    expires: u64,
+    hash: &dyn Fn(&[u8]) -> String,
+) -> Result<(String, Vec<u8>), LifecycleError> {
+    let job = lock.job();
+    let bytes = record_text(&NewRecord {
+        job,
+        holder: lock.holder(),
+        claimed: lock.claimed(),
+        expires,
+        parent: lock.parent(),
+        family: lock.family(),
+        acquisition: lock.acquisition().as_str(),
+        note: lock.note(),
+        paths: lock.paths(),
+    });
+    let new = hash(&bytes);
+    lock_record(new.clone(), bytes.clone()).map_err(|problem| LifecycleError::Record {
+        job: job.to_owned(),
+        problem,
+    })?;
+    let old = lock.raw().oid();
+    plan.set(&job_entry(job), Some(old), After::Write(new.clone()))?;
+    for path in lock.paths() {
+        let entry = path_entry(hash, path);
+        if view.oid(&entry) == Some(old) {
+            plan.set(&entry, Some(old), After::Write(new.clone()))?;
+        }
+    }
+    Ok((new, bytes))
 }
 
 /// Plan `release` of every requested job against `state`, as one attempt of

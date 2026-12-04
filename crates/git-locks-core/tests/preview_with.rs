@@ -755,3 +755,399 @@ fn a_terminal_attached_invocation_is_refused_before_admission() {
         "the refusal touched the store"
     );
 }
+
+// ------------------------------------------------- with --renew (#78)
+//
+// Every renewal test runs on the test clock with TTL 3, so a cycle falls due
+// one second of the clock after the last (`TTL / 3`). The wrapper announces
+// on `clock.ready` the clock reading at which its next cycle falls due, once
+// after each cycle and once after it reads a stepped clock; the test moves
+// the clock only after an announcement, so each announcement is the event
+// that the previous cycle ended.
+
+impl Fixture {
+    /// Move the test clock in one rename, so no reader sees a partial write.
+    fn set_clock(&self, value: u64) {
+        let clock = self.clock.as_ref().expect("a clock file");
+        let staged = self.path("clock.next");
+        fs::write(&staged, format!("{value}\n")).expect("write the clock");
+        fs::rename(&staged, clock).expect("move the clock");
+    }
+
+    /// `git ARGS` in the store.
+    fn store_git(&self, args: &[&str]) -> String {
+        let output = Command::new("git")
+            .arg("--git-dir")
+            .arg(self.path("store"))
+            .args(args)
+            .env_clear()
+            .envs(self.environment())
+            .stdin(Stdio::null())
+            .output()
+            .expect("run git");
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        String::from_utf8_lossy(&output.stdout).trim_end().to_owned()
+    }
+
+    /// The root `refs/locks/state` names.
+    fn root(&self) -> String {
+        self.store_git(&["rev-parse", "refs/locks/state"])
+    }
+
+    /// The entries that differ between two roots, without the path index.
+    fn changed(&self, before: &str, after: &str) -> Vec<String> {
+        let mut changed: Vec<String> = self
+            .store_git(&["diff-tree", "-r", "--name-only", before, after])
+            .lines()
+            .filter(|entry| !entry.starts_with("paths/"))
+            .map(str::to_owned)
+            .collect();
+        changed.sort();
+        changed
+    }
+
+    /// The `expires` field of `entry` in `root`.
+    fn expires(&self, root: &str, entry: &str) -> u64 {
+        let text = self.store_git(&["cat-file", "-p", &format!("{root}:{entry}")]);
+        text.lines()
+            .find_map(|line| line.strip_prefix("expires: "))
+            .and_then(|value| value.parse().ok())
+            .unwrap_or_else(|| panic!("{entry} has no expiry: {text}"))
+    }
+}
+
+/// The lease and test clock reading every renewal test starts at.
+const START: u64 = 1_000_000;
+
+/// The arguments of `with [--renew] --ttl 3 --job w --holder alice CLAIMS --
+/// sh -c SCRIPT`.
+fn renewal_args<'a>(renew: bool, claims: &[&'a str], script: &'a str) -> Vec<&'a str> {
+    let mut args = Vec::new();
+    if renew {
+        args.push("--renew");
+    }
+    args.extend_from_slice(&["--ttl", "3", "--job", "w", "--holder", "alice"]);
+    args.extend_from_slice(claims);
+    args.extend_from_slice(&["--", "sh", "-c", script]);
+    args
+}
+
+fn lines_with(output: &Output, prefix: &str) -> Vec<String> {
+    stderr_lines(output)
+        .into_iter()
+        .filter(|line| line.starts_with(prefix))
+        .collect()
+}
+
+#[test]
+fn renewal_keeps_every_member_held_for_three_ttls_in_one_update_per_cycle() {
+    let fixture = Fixture::new().with_clock_file();
+    fixture.ok(&["sem", "create", "gpu", "--capacity", "1"]);
+    let mut announced = fixture.fifo("clock.ready");
+    let mut ready = fixture.fifo("ready");
+    let gate = fixture.fifo("gate");
+    let script = format!(
+        "echo ready > '{}'; read -r _ < '{}'; exit 5",
+        ready.path.display(),
+        gate.path.display()
+    );
+    let running = Fixture::watch(
+        &mut fixture.with(&renewal_args(true, &["--sem", "gpu", "x.md"], &script)),
+        &[&ready, &announced],
+    );
+    assert_eq!(ready.line(), "ready");
+    assert_eq!(announced.line(), (START + 1).to_string());
+    let mut before = fixture.root();
+    // Three TTLs, one clock second at a time.
+    for at in START + 1..=START + 9 {
+        fixture.set_clock(at);
+        assert_eq!(announced.line(), (at + 1).to_string(), "the cycle at {at}");
+        let after = fixture.root();
+        assert_eq!(
+            fixture.changed(&before, &after),
+            ["jobs/w", "sem/gpu/slots/w"],
+            "the cycle at {at} did not move both members in one update"
+        );
+        assert_eq!(fixture.expires(&after, "jobs/w"), at + 3);
+        assert_eq!(fixture.expires(&after, "sem/gpu/slots/w"), at + 3);
+        let check = fixture.reference(&["check", "x.md"]);
+        assert!(
+            String::from_utf8_lossy(&check.stdout)
+                .starts_with(r#"{"path":"x.md","state":"held","holder":"alice","job":"w""#),
+            "x.md is not held at {at}: {check:?}"
+        );
+        let gpu = fixture.reference(&["sem", "show", "gpu"]);
+        assert!(
+            String::from_utf8_lossy(&gpu.stdout).contains(r#""live":1"#),
+            "the slot is not live at {at}: {gpu:?}"
+        );
+        before = after;
+    }
+    gate.send("go");
+    let output = running.output();
+    assert_eq!(output.status.code(), Some(5), "{output:?}");
+    assert!(lines_with(&output, r#"{"event":"lost""#).is_empty(), "{output:?}");
+    assert_eq!(lines_with(&output, r#"{"event":"released""#).len(), 2, "{output:?}");
+    fixture.assert_empty();
+}
+
+#[test]
+fn without_renew_the_same_run_is_lost_at_cleanup() {
+    let fixture = Fixture::new().with_clock_file();
+    fixture.ok(&["sem", "create", "gpu", "--capacity", "1"]);
+    let mut ready = fixture.fifo("ready");
+    let gate = fixture.fifo("gate");
+    let script = format!(
+        "echo ready > '{}'; read -r _ < '{}'; exit 5",
+        ready.path.display(),
+        gate.path.display()
+    );
+    let running = Fixture::watch(
+        &mut fixture.with(&renewal_args(false, &["--sem", "gpu", "x.md"], &script)),
+        &[&ready],
+    );
+    assert_eq!(ready.line(), "ready");
+    let admitted = fixture.root();
+    fixture.set_clock(START + 9);
+    gate.send("go");
+    let output = running.output();
+    assert_eq!(output.status.code(), Some(125), "{output:?}");
+    let lost = lines_with(&output, r#"{"event":"lost""#);
+    assert_eq!(lost.len(), 2, "{output:?}");
+    assert!(
+        lost.iter().all(|line| line.contains(r#""reason":"expired""#)
+            && line.contains(r#""command_status":5"#)),
+        "{lost:?}"
+    );
+    assert_ne!(fixture.root(), admitted);
+    fixture.assert_empty();
+}
+
+#[test]
+fn a_replacement_stops_the_command_at_the_next_cycle_as_superseded() {
+    let fixture = Fixture::new().with_clock_file();
+    let mut announced = fixture.fifo("clock.ready");
+    let mut ready = fixture.fifo("ready");
+    let mut term = fixture.fifo("term");
+    let script = format!(
+        "trap 'echo term > \"{term}\"; exit 143' TERM; echo ready > '{ready}'; \
+         while :; do sleep 300 & wait; done",
+        term = term.path.display(),
+        ready = ready.path.display()
+    );
+    let running = Fixture::watch(
+        &mut fixture.with(&renewal_args(true, &["x.md"], &script)),
+        &[&ready, &announced, &term],
+    );
+    assert_eq!(ready.line(), "ready");
+    assert_eq!(announced.line(), (START + 1).to_string());
+    fixture.ok(&["release", "--job", "w"]);
+    fixture.ok(&["claim", "--job", "w", "--holder", "bob", "x.md"]);
+    // One interval: the cycle that falls due finds the replacement, and the
+    // command gets TERM without the clock moving again.
+    fixture.set_clock(START + 1);
+    assert_eq!(term.line(), "term");
+    let output = running.output();
+    assert_eq!(output.status.code(), Some(125), "{output:?}");
+    let lost = lines_with(&output, r#"{"event":"lost""#);
+    assert_eq!(lost.len(), 1, "{output:?}");
+    assert!(
+        lost[0].starts_with(r#"{"event":"lost","reason":"superseded","job":"w""#)
+            && lost[0].ends_with(r#","command_status":143}"#),
+        "{lost:?}"
+    );
+    assert!(lines_with(&output, r#"{"event":"released""#).is_empty(), "{output:?}");
+    let show = fixture.reference(&["show", "--job", "w"]);
+    assert!(
+        String::from_utf8_lossy(&show.stdout).contains(r#""holder":"bob""#),
+        "{show:?}"
+    );
+}
+
+#[test]
+fn a_store_that_refuses_the_renewal_stops_the_command_and_reports_renewal() {
+    let fixture = Fixture::new().with_clock_file();
+    fixture.ok(&["sem", "create", "gpu", "--capacity", "1"]);
+    let mut announced = fixture.fifo("clock.ready");
+    let mut ready = fixture.fifo("ready");
+    let mut term = fixture.fifo("term");
+    let gate = fixture.fifo("gate");
+    let script = format!(
+        "trap 'echo term > \"{term}\"; read -r _ < \"{gate}\"; exit 143' TERM; \
+         echo ready > '{ready}'; while :; do sleep 300 & wait; done",
+        term = term.path.display(),
+        gate = gate.path.display(),
+        ready = ready.path.display()
+    );
+    let running = Fixture::watch(
+        &mut fixture.with(&renewal_args(true, &["--sem", "gpu", "x.md"], &script)),
+        &[&ready, &announced, &term],
+    );
+    assert_eq!(ready.line(), "ready");
+    assert_eq!(announced.line(), (START + 1).to_string());
+    // A ref lock that is not the wrapper's: every publication fails.
+    let lock = fixture.path("store").join("refs/locks/state.lock");
+    fs::write(&lock, "owned fault fixture").expect("write the lock");
+    let admitted = fixture.root();
+    fixture.set_clock(START + 1);
+    assert_eq!(term.line(), "term");
+    assert_eq!(fixture.root(), admitted, "a renewal published");
+    fs::remove_file(&lock).expect("remove the lock");
+    gate.send("go");
+    let output = running.output();
+    assert_eq!(output.status.code(), Some(125), "{output:?}");
+    let lines = stderr_lines(&output);
+    assert!(
+        lines.first().is_some_and(|line| line.starts_with(r#"{"event":"acquired""#)),
+        "{lines:?}"
+    );
+    assert!(
+        lines[2].starts_with(r#"{"event":"error","reason":"store-write""#),
+        "{lines:?}"
+    );
+    assert_eq!(
+        lines.last().map(String::as_str),
+        Some(r#"{"event":"with-failed","reason":"renewal","job":"w","command_status":143}"#),
+        "{lines:?}"
+    );
+    assert_eq!(lines_with(&output, r#"{"event":"released""#).len(), 2, "{lines:?}");
+    assert!(lines_with(&output, r#"{"event":"lost""#).is_empty(), "{lines:?}");
+    fixture.assert_empty();
+}
+
+#[test]
+fn after_kill_9_of_the_wrapper_the_root_stays_for_two_intervals() {
+    let fixture = Fixture::new().with_clock_file();
+    let mut announced = fixture.fifo("clock.ready");
+    let mut ready = fixture.fifo("ready");
+    let gate = fixture.fifo("gate");
+    let pidfile = fixture.path("pid");
+    let script = format!(
+        "echo $$ > '{}'; echo ready > '{}'; read -r _ < '{}'",
+        pidfile.display(),
+        ready.path.display(),
+        gate.path.display()
+    );
+    let running = Fixture::watch(
+        &mut fixture.with(&renewal_args(true, &["x.md"], &script)),
+        &[&ready, &announced],
+    );
+    assert_eq!(ready.line(), "ready");
+    assert_eq!(announced.line(), (START + 1).to_string());
+    running.signal("KILL");
+    let output = running.output();
+    assert_eq!(output.status.code(), None, "{output:?}");
+    let root = fixture.root();
+    fixture.set_clock(START + 1);
+    fixture.set_clock(START + 2);
+    assert_eq!(fixture.root(), root, "something renewed after the wrapper died");
+    // The command led its own group, which kill -9 of the wrapper leaves.
+    let pid = fs::read_to_string(&pidfile).expect("read the pid");
+    let killed = Command::new("kill")
+        .args(["-KILL", "--", &format!("-{}", pid.trim())])
+        .status()
+        .expect("run kill");
+    assert!(killed.success());
+}
+
+#[test]
+fn a_wall_clock_step_back_keeps_renewal_running_and_shortens_nothing() {
+    let fixture = Fixture::new().with_clock_file();
+    let mut announced = fixture.fifo("clock.ready");
+    let mut ready = fixture.fifo("ready");
+    let gate = fixture.fifo("gate");
+    let script = format!(
+        "echo ready > '{}'; read -r _ < '{}'",
+        ready.path.display(),
+        gate.path.display()
+    );
+    let running = Fixture::watch(
+        &mut fixture.with(&renewal_args(true, &["x.md"], &script)),
+        &[&ready, &announced],
+    );
+    assert_eq!(ready.line(), "ready");
+    assert_eq!(announced.line(), (START + 1).to_string());
+    fixture.set_clock(START + 1);
+    assert_eq!(announced.line(), (START + 2).to_string());
+    let renewed = fixture.root();
+    assert_eq!(fixture.expires(&renewed, "jobs/w"), START + 4);
+    // An hour back: the wrapper reads it and still waits one second for its
+    // next cycle, which runs and keeps the later expiry.
+    let back = START + 1 - 3_600;
+    fixture.set_clock(back);
+    assert_eq!(announced.line(), (back + 1).to_string());
+    fixture.set_clock(back + 1);
+    assert_eq!(announced.line(), (back + 2).to_string());
+    assert_eq!(fixture.root(), renewed, "a renewal shortened the lease");
+    gate.send("go");
+    let output = running.output();
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert!(lines_with(&output, r#"{"event":"lost""#).is_empty(), "{output:?}");
+    assert_eq!(
+        lines_with(&output, r#"{"event":"released""#),
+        [r#"{"event":"released","job":"w","paths":1}"#]
+    );
+    fixture.assert_empty();
+}
+
+#[test]
+fn a_command_that_exits_during_a_renewal_leaves_nothing_after_cleanup() {
+    let fixture = Fixture::new().with_clock_file();
+    let mut announced = fixture.fifo("clock.ready");
+    let mut ready = fixture.fifo("ready");
+    let gate = fixture.fifo("gate");
+    // The publication gate announces each pause on `<gate>.ready`.
+    let commit_gate = fixture.path("commit-gate");
+    let mut paused = fixture.fifo("commit-gate.ready");
+    let script = format!(
+        "echo ready > '{ready}'; read -r _ < '{gate}'; echo bye > '{ready}'",
+        ready = ready.path.display(),
+        gate = gate.path.display()
+    );
+    let running = Fixture::watch(
+        fixture
+            .with(&renewal_args(true, &["x.md"], &script))
+            .env("GIT_LOCKS_PAUSE_BEFORE_COMMIT", &commit_gate),
+        &[&ready, &announced, &paused],
+    );
+    // Admission's publication passes the gate; renewal's will wait at it.
+    assert_eq!(paused.line(), "ready");
+    fs::write(&commit_gate, "").expect("open the gate");
+    assert_eq!(ready.line(), "ready");
+    fs::remove_file(&commit_gate).expect("close the gate");
+    assert_eq!(announced.line(), (START + 1).to_string());
+    let admitted = fixture.root();
+    fixture.set_clock(START + 1);
+    assert_eq!(paused.line(), "ready", "the renewal did not reach its publication");
+    gate.send("go");
+    assert_eq!(ready.line(), "bye");
+    fs::write(&commit_gate, "").expect("open the gate");
+    let output = running.output();
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert!(lines_with(&output, r#"{"event":"lost""#).is_empty(), "{output:?}");
+    assert_eq!(
+        lines_with(&output, r#"{"event":"released""#),
+        [r#"{"event":"released","job":"w","paths":1}"#]
+    );
+    assert_ne!(fixture.root(), admitted);
+    fixture.assert_empty();
+}
+
+#[test]
+fn renew_needs_a_ttl_of_three_seconds() {
+    let fixture = Fixture::new();
+    let output = fixture
+        .with(&[
+            "--renew", "--ttl", "2", "--job", "w", "--holder", "h", "x.md", "--", "true",
+        ])
+        .output()
+        .expect("run with");
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    let lines = stderr_lines(&output);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+        lines[0].starts_with(r#"{"event":"error","reason":"usage""#) && lines[0].contains("--ttl"),
+        "{lines:?}"
+    );
+    assert!(!fixture.path("store").exists(), "the refusal touched the store");
+}

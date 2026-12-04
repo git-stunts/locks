@@ -2,8 +2,9 @@
 //! Bash reference prepares and inspects: paths and weighted slots of several
 //! semaphores admitted in one publication, `active` and capacity refusals
 //! that leave no record, reverification that returns a handle only while
-//! every member is owned and live, cleanup that keeps a replacement
-//! acquisition, and concurrent waiters on a capacity-1 semaphore that never
+//! every member is owned and live, supervised renewal (git-stunts/locks#78)
+//! that moves every member in one publication and never shortens a lease,
+//! cleanup that keeps a replacement acquisition, and concurrent waiters on a capacity-1 semaphore that never
 //! overlap in any published root. Every clock is fake or fixed
 //! (`GIT_LOCKS_NOW`); no test sleeps or measures time.
 
@@ -17,9 +18,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use git_locks_core::{
-    AdmissionRefusal, AdmissionRequest, Admitted, Clock, ClockFault, GIT_BUDGET, GitCli, Lease,
-    Loss, LossReason, Refused, Reverified, SemClaim, SemRefusal, Store, WaitClock, admit, release,
-    reverify,
+    AdmissionRefusal, AdmissionRequest, Admitted, Claimant, Clock, ClockFault, GIT_BUDGET, GitCli,
+    Lease, Loss, LossReason, Refused, Renewed, Reverified, SemClaim, SemRefusal, Store, WaitClock,
+    admit, release, renew, reverify,
 };
 
 /// The lease clock of every step.
@@ -506,5 +507,184 @@ fn concurrent_waiters_on_a_capacity_one_semaphore_never_hold_it_together() {
             .entries()
             .iter()
             .all(|entry| !entry.contains("/slots/"))
+    );
+}
+
+/// A lease clock the test sets for one step, with fresh generation tokens.
+struct AtLease(u64, u64);
+
+impl Lease for AtLease {
+    fn now(&mut self) -> Result<u64, String> {
+        Ok(self.0)
+    }
+
+    fn generation(&mut self, now: u64) -> String {
+        self.1 += 1;
+        format!("{now} renewal {}", self.1)
+    }
+}
+
+/// How long after a still monotonic clock a cycle's deadline falls.
+const LATER: Duration = Duration::from_secs(60);
+
+/// One renewal cycle at lease clock `now` for `ttl` seconds, whose deadline
+/// is `deadline` past a still monotonic clock (zero: already reached).
+fn renew_at(
+    fixture: &Fixture,
+    claimant: &Claimant,
+    now: u64,
+    ttl: u64,
+    deadline: Duration,
+) -> Renewed {
+    let store = fixture.store();
+    let backend = GitCli::new(&store).with_budget(GIT_BUDGET);
+    let clock = Paused::new();
+    let at = clock.now() + deadline;
+    renew(
+        &store,
+        &backend,
+        &clock,
+        &mut AtLease(now, 0),
+        claimant,
+        ttl,
+        at,
+    )
+    .expect("the renewal cycle ends without an error")
+}
+
+/// The stored text of `entry` in `root`.
+fn record_of(fixture: &Fixture, root: &str, entry: &str) -> String {
+    let output = fixture.store_git(&["cat-file", "-p", &format!("{root}:{entry}")]);
+    assert!(output.status.success(), "{output:?}");
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+/// Every member of `with --renew` moves in one publication to
+/// `max(current, now + ttl)`, keeping its acquisition, `claimed` value and
+/// count; a cycle whose `now + ttl` is not later publishes nothing.
+#[test]
+fn a_renewal_moves_every_member_in_one_publication_and_never_shortens() {
+    let fixture = Fixture::new();
+    fixture.reference(&["sem", "create", "a", "--capacity", "3"]);
+    fixture.reference(&["sem", "create", "b", "--capacity", "1"]);
+    let wanted = request("w", &["x.md"], &[("a", Some(2)), ("b", None)]);
+    assert!(matches!(
+        admit_once(&fixture, &wanted, 0),
+        Admitted::Published { .. }
+    ));
+    let claimant = wanted.claimant();
+    let before = fixture.root_oid();
+    let Renewed::Renewed { root: Some(root) } = renew_at(&fixture, &claimant, NOW + 10, 60, LATER)
+    else {
+        panic!("the renewal did not publish");
+    };
+    assert_eq!(fixture.root_oid(), root);
+    let diff = fixture.store_git(&["diff-tree", "-r", "--name-only", &before, &root]);
+    assert!(diff.status.success(), "{diff:?}");
+    let mut changed: Vec<String> = String::from_utf8_lossy(&diff.stdout)
+        .lines()
+        .filter(|entry| !entry.starts_with("paths/"))
+        .map(str::to_owned)
+        .collect();
+    changed.sort();
+    assert_eq!(changed, ["jobs/w", "sem/a/slots/w", "sem/b/slots/w"]);
+    let expires = format!("\nexpires: {}\n", NOW + 70);
+    for entry in ["jobs/w", "sem/a/slots/w", "sem/b/slots/w"] {
+        let text = record_of(&fixture, &root, entry);
+        assert!(text.contains(&expires), "{entry}: {text}");
+        assert!(
+            text.contains(&format!("\nclaimed: {NOW}\n")),
+            "{entry}: {text}"
+        );
+        assert!(
+            text.contains(&format!("\nacquisition: {}", wanted.acquisition)),
+            "{entry}: {text}"
+        );
+    }
+    assert!(record_of(&fixture, &root, "sem/a/slots/w").ends_with("\ncount: 2\n"));
+    // An earlier lease clock would shorten the lease: nothing to extend.
+    assert_eq!(
+        renew_at(&fixture, &claimant, NOW + 5, 60, LATER),
+        Renewed::Renewed { root: None }
+    );
+    assert_eq!(fixture.root_oid(), root);
+    fixture.reference(&["doctor"]);
+}
+
+/// A replaced slot is a loss of the whole cycle: nothing is published, not
+/// even the path record's renewal.
+#[test]
+fn a_renewal_after_a_replacement_is_a_loss_and_publishes_nothing() {
+    let fixture = Fixture::new();
+    fixture.reference(&["sem", "create", "gpu", "--capacity", "1"]);
+    let wanted = request("w", &["x.md"], &[("gpu", None)]);
+    assert!(matches!(
+        admit_once(&fixture, &wanted, 0),
+        Admitted::Published { .. }
+    ));
+    fixture.reference(&["sem", "release", "gpu", "--job", "w"]);
+    fixture.reference(&["sem", "acquire", "gpu", "--job", "w", "--holder", "bob"]);
+    let replaced = fixture.root_oid();
+    assert_eq!(
+        renew_at(&fixture, &wanted.claimant(), NOW + 10, 60, LATER),
+        Renewed::Lost(vec![Loss {
+            semaphore: Some("gpu".into()),
+            reason: LossReason::Superseded
+        }])
+    );
+    assert_eq!(fixture.root_oid(), replaced);
+}
+
+/// A member whose expiry equals the cycle's clock has expired: the cycle is
+/// a loss and revives nothing.
+#[test]
+fn a_renewal_at_expiry_equality_is_a_loss_that_revives_nothing() {
+    let fixture = Fixture::new();
+    fixture.reference(&["sem", "create", "gpu", "--capacity", "1"]);
+    let wanted = request("w", &["x.md"], &[("gpu", None)]);
+    assert!(matches!(
+        admit_once(&fixture, &wanted, 0),
+        Admitted::Published { .. }
+    ));
+    let admitted = fixture.root_oid();
+    assert_eq!(
+        renew_at(&fixture, &wanted.claimant(), NOW + 60, 60, LATER),
+        Renewed::Lost(vec![
+            Loss {
+                semaphore: None,
+                reason: LossReason::Expired
+            },
+            Loss {
+                semaphore: Some("gpu".into()),
+                reason: LossReason::Expired
+            }
+        ])
+    );
+    assert_eq!(fixture.root_oid(), admitted);
+}
+
+/// A cycle that has reached its deadline publishes nothing; the root it read
+/// classifies the failure, and a loss takes precedence.
+#[test]
+fn a_renewal_past_its_deadline_is_late_unless_it_finds_a_loss() {
+    let fixture = Fixture::new();
+    let wanted = request("w", &["x.md"], &[]);
+    assert!(matches!(
+        admit_once(&fixture, &wanted, 0),
+        Admitted::Published { .. }
+    ));
+    let admitted = fixture.root_oid();
+    assert_eq!(
+        renew_at(&fixture, &wanted.claimant(), NOW + 10, 60, Duration::ZERO),
+        Renewed::Late
+    );
+    assert_eq!(fixture.root_oid(), admitted);
+    fixture.reference(&["release", "--job", "w"]);
+    assert_eq!(
+        renew_at(&fixture, &wanted.claimant(), NOW + 10, 60, Duration::ZERO),
+        Renewed::Lost(vec![Loss {
+            semaphore: None,
+            reason: LossReason::Missing
+        }])
     );
 }
