@@ -3,12 +3,13 @@
 //! This crate reads the entries and blob bytes of one `refs/locks/state` root
 //! through Git CLI plumbing run under the store's isolation policy, decodes
 //! them into typed records that keep their stored bytes, and models a
-//! transition plan against that root. Its predicates module defines each
-//! reservation invariant once and checks the relations between a root's
-//! records in a mutation mode and a diagnosis mode. Its Git CLI [`Backend`]
-//! writes record blobs and publishes a successor root only while the ref still
-//! holds the expected one, with jittered [`Backoff`] for retries. It does not
-//! select a store or convert plans into edits. Nothing in `bin/git-locks`
+//! transition plan against that root. [`select_store`] selects, creates and
+//! validates a caller's store as `resolve_store` does. Its predicates module
+//! defines each reservation invariant once and checks the relations between a
+//! root's records in a mutation mode and a diagnosis mode. Its Git CLI
+//! [`Backend`] writes record blobs and publishes a successor root only while
+//! the ref still holds the expected one, with jittered [`Backoff`] for
+//! retries. It does not convert plans into edits. Nothing in `bin/git-locks`
 //! calls it.
 
 mod batch;
@@ -19,6 +20,9 @@ mod predicates;
 mod publish;
 mod read;
 mod retry;
+mod selection;
+
+pub use selection::{SelectError, SelectedStore, StoreSource, select_store};
 
 pub use decode::{
     Acquisition, LOCK_SCHEMA, LockRecord, RawRecord, Record, RecordClass, RecordError,

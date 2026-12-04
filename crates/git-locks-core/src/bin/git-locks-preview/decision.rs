@@ -21,6 +21,8 @@ pub(crate) enum Reason {
     Usage,
     /// The store cannot be read; exit 2.
     StoreRead,
+    /// The store cannot be created or written; exit 2.
+    StoreWrite,
     /// The clock is unreadable; exit 2.
     Clock,
     /// An operation failed for a reason that is neither input nor the store; exit 1.
@@ -32,6 +34,7 @@ impl Reason {
         match self {
             Self::Usage => "usage",
             Self::StoreRead => "store-read",
+            Self::StoreWrite => "store-write",
             Self::Clock => "clock",
             Self::Failed => "failed",
         }
@@ -103,6 +106,7 @@ impl Decision {
         [
             Reason::Usage,
             Reason::StoreRead,
+            Reason::StoreWrite,
             Reason::Clock,
             Reason::Failed,
         ]

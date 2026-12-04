@@ -162,6 +162,34 @@ def precedence(base):
     assert not (anchor / '.config-store.git').exists()
 
 
+def provenance(base):
+    """The store line names the selector that chose the store and whether it is the subject's own Git directory."""
+    subject, common, anchor, env = setup(base)
+
+    def line(cwd, environment):
+        result = locks(cwd, environment, 'store')
+        assert result.returncode == 0 and not result.stderr, result
+        row = json.loads(result.stdout)
+        return row['store'], row['source'], row['self']
+
+    assert line(subject, env) == (str(Path(env['HOME']) / ('.git-stunts/locks' + str(anchor))), 'default', False)
+    assert line(subject, dict(env, GIT_LOCKS_STORE='self')) == (str(common), 'env', True)
+    assert line(subject, dict(env, GIT_LOCKS_STORE=str(common))) == (str(common), 'env', True)
+    explicit = base / 'explicit.git'
+    assert line(subject, dict(env, GIT_LOCKS_STORE=str(explicit) + '/')) == (str(explicit), 'env', False)
+    git(subject, 'config', 'locks.store', '.config-store.git')
+    assert line(subject, env) == (str(anchor / '.config-store.git'), 'config', False)
+    git(subject, 'config', 'locks.store', 'self')
+    assert line(subject, env) == (str(common), 'config', True)
+    assert line(subject, dict(env, GIT_LOCKS_STORE=str(explicit))) == (str(explicit), 'env', False)
+    git(subject, 'config', 'locks.store', '')
+    assert line(subject, env)[1:] == ('default', False)
+    outside_dir = base / 'outside'
+    outside_dir.mkdir()
+    assert line(outside_dir, env) == (str(Path(env['HOME']) / ('.git-stunts/locks' + str(outside_dir))), 'default', False)
+    assert 'shared' not in VALIDATOR.schema['$defs']['store_line']['properties']
+
+
 def newline_selector(base, selection):
     subject, common, anchor, env = setup(base)
     if selection == 'config':
@@ -215,6 +243,7 @@ for mode in ('bad-config', 'unreadable-config', 'broken-head', 'broken-gitfile',
     case(mode, lambda base, mode=mode: discovery_error(base, mode))
 case('outside a repository remains supported', outside)
 case('explicit selection precedence', precedence)
+case('store provenance', provenance)
 for selector in ('environment', 'config', 'home'):
     case('newline selector: ' + selector, lambda base, selector=selector: newline_selector(base, selector))
 for repository in (False, True):

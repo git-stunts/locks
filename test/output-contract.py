@@ -116,8 +116,27 @@ def acquisition_problems():
     return problems
 
 
+def store_line_problems():
+    """The store line reports its selector's source and the self indicator, and never a `shared` claim (#84)."""
+    line = SCHEMA['$defs']['store_line']
+    properties = line.get('properties', {})
+    problems = []
+    if set(line.get('required', [])) != {'store', 'source', 'self'}:
+        problems.append('store_line must require exactly store, source and self')
+    if properties.get('source', {}).get('enum') != ['env', 'config', 'default']:
+        problems.append('store_line source must be one of env, config and default')
+    if properties.get('self', {}).get('type') != 'boolean':
+        problems.append('store_line self must be a boolean')
+    if 'shared' in properties:
+        problems.append('store_line must not define shared: coordination cannot be read from a path')
+    if line.get('additionalProperties') is not False:
+        problems.append('store_line must stay closed')
+    return problems
+
+
 ROUTES, ROUTE_PROBLEMS = load_routes()
 ROUTE_PROBLEMS += acquisition_problems()
+ROUTE_PROBLEMS += store_line_problems()
 OBSERVED = []  # (route id, command, line, fixture, exit status) for every line a fixture's subject run printed
 
 
