@@ -9,6 +9,7 @@ baseline_commit: "6735e52007ab86a37feda8b43b1d43742fdb5f94"
 decision_issue: "https://github.com/git-stunts/locks/issues/143"
 reviewed: "2026-12-03"
 review_commit: "15d5aa9ef072fc8986902d9f9931fc8fd3e6da53"
+evidence_commit: "8d6c5ca4d7dbed9aef0855a5f9886bb5513c989e"
 decided_by: "James Ross"
 decided: "on merge"
 ---
@@ -19,7 +20,7 @@ decided: "on merge"
 
 Accepted by James Ross on merge of the pull request that sets this status (git-stunts/locks#143). He decides because the contract fixes a public identifier guarantee, and only he merges decision records, so the merge is the acceptance and its date is the decision date. Until that merge the record on `main` is the earlier proposal, and git-stunts/locks#74 and git-stunts/locks#73 stay blocked on it.
 
-The review for git-stunts/locks#143 recommended accepting the opaque, exact-byte contract. Every row of the required-behavior table cites a passing test, current CLI behavior already matches the contract, and weighted semaphore admission in 0.9.0 changes none of its rules. Accepting it changes no runtime behavior. Rejecting it would have needed a replacement grammar, a stored-identity migration, and an issue that owns the migration.
+The review for git-stunts/locks#143 recommended accepting the opaque, exact-byte contract. Every row of the required-behavior table cites a passing test, path release, renewal and semaphore release already behave as the contract requires, and weighted semaphore admission in 0.9.0 changes none of its rules. Accepting it changes no runtime behavior. One known gap is outside the table: current `sem acquire` accepts `--acquisition` and `--record` but does not enforce them, so a stale guard on an acquire still refreshes the slot. git-stunts/locks#130 owns that defect and will make `sem acquire` refuse the release-only guards. Rejecting it would have needed a replacement grammar, a stored-identity migration, and an issue that owns the migration.
 
 ## Decision
 
@@ -52,7 +53,7 @@ These values are not passwords, authenticated principals, or fencing tokens. The
 | Guard omitted | Preserve the documented unguarded operation. Do not imply that it proves caller ownership. | `test/release-guards.py` `omitted` cases (path, semaphore, multi-job). `test/test.sh` check "extend keeps the acquisition id" (unguarded renewal). `test/renewal.py` `expired unguarded`. |
 | Invalid acquisition in stored authority | Ordinary operations fail closed. Doctor reports the invalid record. | `test/acquisition-identity.py` `stored_acquisition` with an empty, carriage-return, or invalid UTF-8 acquisition in a lock and a slot record: ordinary commands, guarded release included, return `store-read`, exit 2, with the root unchanged; `doctor` exits 1 with a `record-decodes` or `sem-record` finding. `test/test.sh` malformed-record corpus: empty, missing, and duplicate `acquisition` fields. |
 
-Every row has a test. The citations hold at the commit that adds this column and at later commits on `main`; the `stored_acquisition`, `renewal_guards`, `absent_guard`, invalid UTF-8 release, and path `guard_pair` cases were added in the review for git-stunts/locks#143.
+Every row has a test. Each citation names a test that exists at the `evidence_commit` in frontmatter, which the owner's merge commit keeps reachable from `main`. The `stored_acquisition`, `renewal_guards`, `absent_guard`, invalid UTF-8 release, glob-character release, and path `guard_pair` cases were added in the review for git-stunts/locks#143 and do not exist at `review_commit`. The glob-character cases (`*`, `[0-9]*`, `?*`) in `test/release-guards.py` `exercise` check that guards compare as literal bytes, never as shell patterns.
 
 “Unknown” means a well-formed value that does not match the current acquisition. It is not a separate syntax error. For example, `stale-owner` is well formed. It cannot release a reservation whose acquisition differs.
 
@@ -60,7 +61,7 @@ Path re-claim creates a new acquisition. Path renewal preserves the acquisition.
 
 ### Wrapper and weighted semaphore admission
 
-One `git locks with` invocation generates one acquisition and writes it into every reservation it publishes: its job record and one slot record for each semaphore it acquires, of which there can be several since 0.9.0 ([multi-semaphore admission](../multi-semaphore-admission-proposal.md), PR #126). `test/wrapper-lifecycle.py` `atomic_wait` checks that a path claim and a slot published by one wrapper share it. Here "one reservation lifetime" means the wrapper's lifetime, and each of those records carries the same identifier. A guard still compares against the acquisition field of the one record the command names, so the rows above apply per record.
+One `git locks with` invocation generates one acquisition and writes it into every reservation it publishes: its job record when the invocation names paths, and one slot record for each semaphore it acquires, of which there can be several since 0.9.0 ([multi-semaphore admission](../multi-semaphore-admission-proposal.md), PR #126). `test/wrapper-lifecycle.py` `atomic_wait` checks that a path claim and a slot published by one wrapper share it. Here "one reservation lifetime" means the wrapper's lifetime, and each of those records carries the same identifier. A guard still compares against the acquisition field of the one record the command names, so the rows above apply per record.
 
 A weighted slot stores its weight in a separate `count` field. The weight is not part of the identifier, and a live refresh by the holder preserves both the acquisition and the count (`test/test.sh` check "standalone refresh preserves weight and guarded release frees it"). Weighted admission therefore changes no rule in this decision: it adds no identifier syntax, no new comparison, and no new stale or absent result.
 
@@ -74,7 +75,7 @@ A weighted slot stores its weight in a separate `count` field. The weight is not
 
 ## Evidence and limits
 
-The source baseline is the commit in frontmatter. These references describe static source inspection at that revision.
+The source baseline is the `baseline_commit` in frontmatter. These references describe static source inspection at that revision.
 
 - [`valid_holder`](../../lib/030-time-refs-records.sh) checks a nonempty UTF-8 line without carriage return or line feed.
 - [`validate_record`](../../lib/055-record-validation.sh) applies that rule to lock and semaphore acquisition fields.
@@ -86,7 +87,15 @@ The source baseline is the commit in frontmatter. These references describe stat
 
 [PR #123](https://github.com/git-stunts/locks/pull/123) corrected semaphore guard aliasing at this baseline. Its full guarded suite passed, including 31 release-guard cases. The four RED failures represented three distinct failure scenarios. This evidence does not prove that every historical deployment uses the current generator pattern. The guarded `test/acquisition-identity.py` run passed four synthetic compatibility cases on 2026-10-05. It tested path locks and semaphore slots with nonnumeric ASCII and Unicode identifiers. Each case preserved the complete root through offline migration, preserved identity through a record rewrite, rejected stale guards, and released with the matching acquisition. The Unicode fixtures include a combining character. The tests also require rejection of its distinct NFC-normalized representation. They do not establish the contents of real historical stores.
 
-The review for git-stunts/locks#143 rechecked the record against `main` at the `review_commit` in frontmatter, after weighted semaphore admission (PR #126, 0.9.0). The guarded focused runs of `test/release-guards.py` (44 checks) and `test/acquisition-identity.py` (4 compatibility cases and 9 stored-authority and renewal cases) passed on 2026-12-03. To show the new cases detect regressions, the review weakened two validators in a scratch build: release accepted invalid UTF-8 guards, and record validation accepted any present acquisition field. The new cases failed against that build and passed against the real one.
+The review for git-stunts/locks#143 rechecked the record against `main` at the `review_commit` in frontmatter, after weighted semaphore admission (PR #126, 0.9.0), and added the new tests at the `evidence_commit`. Guarded focused runs on 2026-12-03 passed `test/release-guards.py` (50 checks) and `test/acquisition-identity.py` (4 compatibility cases and 9 stored-authority and renewal cases); CI's `lint-and-test` runs the whole suite.
+
+To show the new cases detect regressions, the review ran them against uncommitted scratch builds with one rule weakened at a time:
+
+- Path release validated `--acquisition` only for emptiness, CR and LF: the invalid UTF-8 cases for path and multi-job release failed. Semaphore release, which has its own validator, was not weakened, and its case passed.
+- Record validation accepted any present acquisition field: `stored_acquisition` failed at its first case, an empty acquisition in a lock record, because `check` read the damaged record as held. The script stops at its first failure, so the carriage-return case and the slot-record cases were not observed failing. The invalid UTF-8 and NUL stored cases cannot detect this weakening: the snapshot decoder rejects those bytes before record validation runs, so they guard the decoder rather than the acquisition field rule.
+- Path and semaphore release compared the guard as an unquoted shell pattern: all six glob-character cases (`*`, `[0-9]*`, `?*` for each kind) failed.
+
+The `absent_guard`, path `guard_pair` and `renewal_guards` cases were not run against a weakened build.
 
 ## Implementation boundary
 
