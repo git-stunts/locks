@@ -89,3 +89,101 @@ for kind in ('path', 'semaphore'):
             exercise(Path(temporary), kind, identity)
         print('PASS', kind, repr(identity), flush=True)
 print('opaque acquisition identity: 4 migration/rewrite/release cases passed')
+
+
+def fixture(directory, kind):
+    """Return a runner, a Git helper and the receipt of one live reservation."""
+    store = directory / 'store.git'
+    env = dict(BASE, GIT_LOCKS_STORE=str(store), GIT_LOCKS_TEST_HOOKS='1', GIT_LOCKS_NOW='1000000')
+    git_env = dict(BASE, GIT_INDEX_FILE=str(directory / 'index'))
+
+    def git(*args, data=None):
+        return subprocess.check_output(['git', '--git-dir=' + str(store), *args],
+                                       input=data, env=git_env, timeout=10)
+
+    def run(*args):
+        return subprocess.run([str(ROOT / 'bin/git-locks'), *args], env=env,
+                              capture_output=True, timeout=10)
+
+    if kind == 'path':
+        result = run('claim', '--job', 'owner', '--holder', 'alice', 'held')
+    else:
+        assert run('sem', 'create', 'gpu', '--capacity', '1').returncode == 0
+        result = run('sem', 'acquire', 'gpu', '--job', 'owner', '--holder', 'alice')
+    assert result.returncode == 0 and not result.stderr, result
+    return run, git, json.loads(result.stdout)
+
+
+def stored_acquisition(directory, kind, raw):
+    """An invalid stored acquisition fails ordinary operations closed; doctor still reports it."""
+    run, git, receipt = fixture(directory, kind)
+    before = git('rev-parse', 'refs/locks/state').decode().strip()
+    original = git('cat-file', 'blob', receipt['record'])
+    marker = b'acquisition: ' + receipt['acquisition'].encode()
+    assert original.count(marker) == 1
+    record = git('hash-object', '-w', '--stdin',
+                 data=original.replace(marker, b'acquisition: ' + raw)).decode().strip()
+    git('read-tree', before)
+    for entry in git('ls-tree', '-r', before).decode().splitlines():
+        metadata, name = entry.split('\t')
+        if metadata.split()[2] == receipt['record']:
+            git('update-index', '--cacheinfo', '100644', record, name)
+    damaged = git('write-tree').decode().strip()
+    git('update-ref', 'refs/locks/state', damaged, before)
+    if kind == 'path':
+        commands = [['check', 'held'], ['list'], ['show', '--job', 'owner'], ['release', '--job', 'owner'],
+                    ['release', '--job', 'owner', '--acquisition', receipt['acquisition']],
+                    ['extend', '--job', 'owner', '--ttl', '60'], ['claim', '--job', 'other', '--holder', 'bob', 'free']]
+    else:
+        commands = [['sem', 'show', 'gpu'], ['sem', 'release', 'gpu', '--job', 'owner'],
+                    ['sem', 'release', 'gpu', '--job', 'owner', '--acquisition', receipt['acquisition']],
+                    ['sem', 'acquire', 'gpu', '--job', 'owner', '--holder', 'alice'],
+                    ['sem', 'acquire', 'gpu', '--job', 'other', '--holder', 'bob']]
+    for args in commands:
+        result = run(*args)
+        assert result.returncode == 2 and not result.stdout, (args, result)
+        error = json.loads(result.stderr.decode('utf-8').splitlines()[0])
+        assert error['event'] == 'error' and error['reason'] == 'store-read', (args, error)
+        assert git('rev-parse', 'refs/locks/state').decode().strip() == damaged, args
+    doctor = run('doctor')
+    if b'\0' in raw:
+        # NUL is refused by the byte-validating decoder before any record is interpreted.
+        assert doctor.returncode == 2 and not doctor.stdout, doctor
+        assert json.loads(doctor.stderr)['reason'] == 'store-read', doctor
+    else:
+        assert doctor.returncode == 1 and not doctor.stderr, doctor
+        finding = 'record-decodes' if kind == 'path' else 'sem-record'
+        checks = [json.loads(line)['check'] for line in doctor.stdout.decode('utf-8').splitlines()
+                  if json.loads(line).get('check')]
+        assert finding in checks, (finding, doctor)
+    assert git('rev-parse', 'refs/locks/state').decode().strip() == damaged
+
+
+def renewal_guards(directory):
+    """Renewal refuses malformed guards before mutation and keeps its absence result for well-formed ones."""
+    run, git, receipt = fixture(directory, 'path')
+    before = git('rev-parse', 'refs/locks/state').decode().strip()
+    for bad in (b'', b'bad\nvalue', b'bad\rvalue', b'bad-\x80'):
+        result = run('extend', '--job', 'owner', '--ttl', '60', '--acquisition', bad)
+        assert result.returncode == 2 and not result.stdout, (bad, result)
+        assert json.loads(result.stderr)['reason'] == 'usage', (bad, result)
+    unguarded = run('extend', '--job', 'missing', '--ttl', '60')
+    guarded = run('extend', '--job', 'missing', '--ttl', '60', '--acquisition', receipt['acquisition'])
+    assert unguarded.returncode != 0, unguarded
+    assert (guarded.returncode, guarded.stdout, guarded.stderr) == \
+        (unguarded.returncode, unguarded.stdout, unguarded.stderr), (guarded, unguarded)
+    assert git('rev-parse', 'refs/locks/state').decode().strip() == before
+
+
+cases = 0
+for kind in ('path', 'semaphore'):
+    for raw in (b'', b'bad\rvalue', b'bad-\x80', b'nu\0l'):
+        with tempfile.TemporaryDirectory(prefix='locks-stored-acquisition-') as temporary:
+            stored_acquisition(Path(temporary), kind, raw)
+        cases += 1
+        print('PASS stored acquisition', kind, repr(raw), flush=True)
+with tempfile.TemporaryDirectory(prefix='locks-renewal-guard-') as temporary:
+    renewal_guards(Path(temporary))
+cases += 1
+print('PASS renewal guards', flush=True)
+print(f'acquisition guard contract: {cases} stored-authority/renewal cases passed')

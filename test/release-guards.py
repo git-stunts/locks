@@ -69,7 +69,7 @@ def exercise(base, kind, value):
 failures = []
 checks = 0
 for kind in ('path', 'semaphore', 'multi-job'):
-    values = ('', '\n', '\r', 'two\nlines', 'two\rlines', 'matching', 'omitted')
+    values = ('', '\n', '\r', 'two\nlines', 'two\rlines', os.fsdecode(b'bad-\x80'), 'matching', 'omitted')
     if kind != 'multi-job':
         values += ('stale-acquisition',)
     for value in values:
@@ -81,10 +81,19 @@ for kind in ('path', 'semaphore', 'multi-job'):
             except Exception as error:
                 failures.append((kind, repr(value), repr(error)))
                 print('FAIL', *failures[-1], flush=True)
-def semaphore_guard_pair(base, mode, reverse):
+def guard_pair(base, kind, mode, reverse):
     env = dict(BASE, GIT_LOCKS_STORE=str(base / 'store.git'))
-    assert run(env, 'sem', 'create', 'gpu', '--capacity', '1').returncode == 0
-    claim = run(env, 'sem', 'acquire', 'gpu', '--job', 'owner', '--holder', 'alice', '--ttl', '300')
+    if kind == 'semaphore':
+        assert run(env, 'sem', 'create', 'gpu', '--capacity', '1').returncode == 0
+        claim = run(env, 'sem', 'acquire', 'gpu', '--job', 'owner', '--holder', 'alice', '--ttl', '300')
+        release = ['sem', 'release', 'gpu', '--job', 'owner']
+        contender = ['sem', 'acquire', 'gpu', '--job', 'other', '--holder', 'bob']
+        refusal = {'event': 'refused', 'reason': 'capacity'}
+    else:
+        claim = run(env, 'claim', '--job', 'owner', '--holder', 'alice', '--ttl', '300', 'held.md')
+        release = ['release', '--job', 'owner']
+        contender = ['claim', '--job', 'other', '--holder', 'bob', 'held.md']
+        refusal = {'event': 'refused', 'path': 'held.md', 'job': 'owner'}
     assert claim.returncode == 0, claim
     receipt = json.loads(claim.stdout)
     before = state(env)
@@ -95,8 +104,7 @@ def semaphore_guard_pair(base, mode, reverse):
         options = [('--acquisition', receipt['record'])]
     if reverse:
         options.reverse()
-    result = run(env, 'sem', 'release', 'gpu', '--job', 'owner',
-                 *(value for pair in options for value in pair))
+    result = run(env, *release, *(value for pair in options for value in pair))
     assert result.returncode == 0 and not result.stderr, result
     row = json.loads(result.stdout)
     if mode == 'matching':
@@ -104,20 +112,54 @@ def semaphore_guard_pair(base, mode, reverse):
     else:
         assert row['event'] == 'nothing' and row['reason'] == 'superseded', result
         assert state(env) == before, 'mismatched guard changed authority'
-        denied = run(env, 'sem', 'acquire', 'gpu', '--job', 'other', '--holder', 'bob')
-        assert denied.returncode == 1 and json.loads(denied.stderr)['reason'] == 'capacity', denied
+        denied = run(env, *contender)
+        row = json.loads(denied.stderr)
+        assert denied.returncode == 1 and refusal.items() <= row.items(), denied
 
 
-for mode in ('matching', 'stale-record', 'stale-acquisition', 'record-as-acquisition'):
-    for reverse in (False, True):
-        with tempfile.TemporaryDirectory(prefix='locks-semaphore-guard-') as tmp:
-            try:
-                semaphore_guard_pair(Path(tmp), mode, reverse)
-                checks += 1
-                print('PASS semaphore guards', mode, reverse, flush=True)
-            except Exception as error:
-                failures.append(('semaphore guards', mode, reverse, repr(error)))
-                print('FAIL', *failures[-1], flush=True)
+for kind in ('semaphore', 'path'):
+    for mode in ('matching', 'stale-record', 'stale-acquisition', 'record-as-acquisition'):
+        for reverse in (False, True):
+            with tempfile.TemporaryDirectory(prefix='locks-guard-pair-') as tmp:
+                try:
+                    guard_pair(Path(tmp), kind, mode, reverse)
+                    checks += 1
+                    print('PASS', kind, 'guards', mode, reverse, flush=True)
+                except Exception as error:
+                    failures.append((kind + ' guards', mode, reverse, repr(error)))
+                    print('FAIL', *failures[-1], flush=True)
+
+
+def absent_guard(base, kind):
+    """A well-formed guard on an absent job or slot keeps the unguarded absence result."""
+    env = dict(BASE, GIT_LOCKS_STORE=str(base / 'store.git'))
+    if kind == 'semaphore':
+        assert run(env, 'sem', 'create', 'gpu', '--capacity', '1').returncode == 0
+        assert run(env, 'sem', 'acquire', 'gpu', '--job', 'owner', '--holder', 'alice').returncode == 0
+        release = ['sem', 'release', 'gpu', '--job', 'missing']
+    else:
+        assert run(env, 'claim', '--job', 'owner', '--holder', 'alice', 'held.md').returncode == 0
+        release = ['release', '--job', 'missing']
+    before = state(env)
+    unguarded = run(env, *release)
+    guarded = run(env, *release, '--acquisition', 'stale-owner')
+    assert unguarded.returncode == 0 and not unguarded.stderr, unguarded
+    assert json.loads(unguarded.stdout)['event'] == 'nothing', unguarded
+    assert 'reason' not in json.loads(unguarded.stdout), 'absence must not claim the guard was stale'
+    assert (guarded.returncode, guarded.stdout, guarded.stderr) == \
+        (unguarded.returncode, unguarded.stdout, unguarded.stderr), (guarded, unguarded)
+    assert state(env) == before, 'an absent guard changed authority'
+
+
+for kind in ('path', 'semaphore'):
+    with tempfile.TemporaryDirectory(prefix='locks-absent-guard-') as tmp:
+        try:
+            absent_guard(Path(tmp), kind)
+            checks += 1
+            print('PASS absent guard', kind, flush=True)
+        except Exception as error:
+            failures.append(('absent guard', kind, repr(error)))
+            print('FAIL', *failures[-1], flush=True)
 
 print(f'{checks} passed; {len(failures)} failed')
 raise SystemExit(bool(failures))
