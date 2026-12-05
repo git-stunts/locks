@@ -3,7 +3,7 @@
 use std::fmt::Write as _;
 use std::fs;
 
-use super::{BOTH, Fixture, Program, populated, same};
+use super::{BOTH, Fixture, NOW, Program, populated, same};
 
 /// The preview must refuse before store selection when the operator does not
 /// assert quiescence, leaving any store and the backup path untouched.
@@ -173,19 +173,7 @@ fn recover_rebuilds_a_missing_path_entry_from_its_job() {
             damaged_paths.push('\n');
         }
     }
-    let new_paths = fixture.git_input(&["mktree"], &damaged_paths);
-    let entries = fixture.git(&["ls-tree", "refs/locks/state"]);
-    let mut damaged_tree = String::new();
-    for line in entries.lines() {
-        let (_, name) = line.split_once('\t').expect("root entry");
-        if name == "paths" {
-            writeln!(damaged_tree, "040000 tree {new_paths}\tpaths").expect("write tree entry");
-        } else {
-            damaged_tree.push_str(line);
-            damaged_tree.push('\n');
-        }
-    }
-    let damaged = fixture.git_input(&["mktree"], &damaged_tree);
+    let damaged = replace_subtree(&fixture, &original_root, "paths", &damaged_paths);
     assert_ne!(
         damaged, original_root,
         "the witness did not damage the root"
@@ -220,5 +208,110 @@ fn recover_rebuilds_a_missing_path_entry_from_its_job() {
             fixture.git(&["rev-parse", "refs/locks/state"]),
             original_root
         );
+    }
+}
+
+fn replace_subtree(fixture: &Fixture, root: &str, subtree: &str, rows: &str) -> String {
+    let replacement = fixture.git_input(&["mktree"], rows);
+    let entries = fixture.git(&["ls-tree", root]);
+    let mut new_root = String::new();
+    for line in entries.lines() {
+        let (_, name) = line.split_once('\t').expect("root entry");
+        if name == subtree {
+            writeln!(new_root, "040000 tree {replacement}\t{subtree}").expect("write tree entry");
+        } else {
+            new_root.push_str(line);
+            new_root.push('\n');
+        }
+    }
+    fixture.git_input(&["mktree"], &new_root)
+}
+
+/// Install the pre-acquisition record from the #142 expiry rehearsal in both
+/// locations that would otherwise appear to grant the legacy path.
+fn add_legacy_record(fixture: &Fixture, original_root: &str, expires: u64) {
+    let record = format!(
+        "schema: git-locks/1\njob: legacy\nholder: carol\nclaimed: 10\nexpires: {expires}\nfamily: 0\npaths:\nlegacy/a.md\n"
+    );
+    let oid = fixture.git_input(&["hash-object", "-w", "--stdin"], &record);
+    let jobs = fixture.git(&["ls-tree", &format!("{original_root}:jobs")]);
+    let paths = fixture.git(&["ls-tree", &format!("{original_root}:paths")]);
+    let path_hash = fixture.git_input(&["hash-object", "--stdin"], "legacy/a.md");
+    let with_job = replace_subtree(
+        fixture,
+        original_root,
+        "jobs",
+        &format!("{jobs}\n100644 blob {oid}\tlegacy\n"),
+    );
+    let damaged = replace_subtree(
+        fixture,
+        &with_job,
+        "paths",
+        &format!("{paths}\n100644 blob {oid}\t{path_hash}\n"),
+    );
+    assert_ne!(
+        damaged, original_root,
+        "the witness did not add the legacy record"
+    );
+    fixture.git(&["update-ref", "refs/locks/state", &damaged, original_root]);
+}
+
+#[test]
+fn recover_removes_only_expired_legacy_record_and_its_index() {
+    let fixture = Fixture::new(false);
+    populated(&fixture);
+    let original_root = fixture.git(&["rev-parse", "refs/locks/state"]);
+    add_legacy_record(&fixture, &original_root, 70);
+    fixture.save();
+    for program in BOTH {
+        fixture.restore();
+        let backup = fixture.root.join(format!("legacy-backup-{program:?}"));
+        let run = fixture.run(
+            program,
+            &[
+                "recover",
+                "--offline",
+                "--backup",
+                backup.to_str().expect("UTF-8"),
+            ],
+            &[],
+        );
+        assert_eq!(run.exit, Some(0), "{program:?}: {run:?}");
+        assert!(run.stderr.is_empty(), "{program:?}: {run:?}");
+        assert!(
+            run.stdout.contains("\"classes\":[\"malformed-record\"]"),
+            "{program:?}: {run:?}"
+        );
+        assert_eq!(
+            fixture.git(&["rev-parse", "refs/locks/state"]),
+            original_root
+        );
+    }
+}
+
+#[test]
+fn recover_refuses_a_legacy_record_that_may_still_be_live() {
+    let fixture = Fixture::new(false);
+    populated(&fixture);
+    let original_root = fixture.git(&["rev-parse", "refs/locks/state"]);
+    add_legacy_record(&fixture, &original_root, NOW + 50);
+    let authority = fixture.stored();
+    let backup = fixture.root.join("legacy-backup");
+    let args = [
+        "recover",
+        "--offline",
+        "--backup",
+        backup.to_str().expect("UTF-8"),
+    ];
+    for program in BOTH {
+        let run = fixture.run(program, &args, &[]);
+        assert_eq!(run.exit, Some(1), "{program:?}: {run:?}");
+        assert!(run.stdout.is_empty(), "{program:?}: {run:?}");
+        assert!(
+            run.stderr.contains("\"class\":\"malformed-record\""),
+            "{program:?}: {run:?}"
+        );
+        assert_eq!(fixture.stored(), authority, "{program:?} changed authority");
+        assert!(!backup.exists(), "{program:?} created a backup");
     }
 }
