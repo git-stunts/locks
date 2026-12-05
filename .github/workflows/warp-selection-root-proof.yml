@@ -1,0 +1,33 @@
+name: Git Warp selection directory recovery proof
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  exact-warp-checkout:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'proof/warp-1347-missing-root'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      WARP_HEAD: f245a9ab911582953bda287ecf5cbb0bc5f06924
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: git-stunts/git-warp
+          ref: ${{ env.WARP_HEAD }}
+          persist-credentials: false
+      - name: Verify the pinned source and run selection fixtures
+        run: |
+          set -euo pipefail
+          actual=$(git rev-parse HEAD)
+          test "$actual" = "$WARP_HEAD"
+          test -z "$(git status --porcelain)"
+          printf 'Git Warp commit: %s\n' "$actual"
+          bash scripts/run-in-docker.sh npx --no-install vitest run \
+            test/unit/domain/services/cone/ConeSelectionFailClosed.test.ts \
+            test/unit/domain/services/cone/ConeSelectionReplacementFailClosed.test.ts \
+            test/unit/domain/services/cone/ConeSelectionIndexer.test.ts
