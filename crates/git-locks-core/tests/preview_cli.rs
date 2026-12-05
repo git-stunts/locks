@@ -271,11 +271,9 @@ const ARGUMENT_ERRORS: &[(&[&str], &str)] = &[
 /// `with` (git-stunts/locks#265), `tests/preview_read.rs` runs `check`,
 /// `list`, `show` and `ttl`, and `tests/preview_maintenance.rs` runs
 /// `migrate`, `store --objects` and `gc` (git-stunts/locks#148);
-/// `list --no-init` and `recover` are not ported.
-const UNPORTED: &[&[&str]] = &[
-    &["list", "--no-init"],
-    &["recover", "--offline", "--backup", "backup"],
-];
+/// `list --no-init` is not ported. The recovery behavior has its own
+/// maintenance tests.
+const UNPORTED: &[&[&str]] = &[&["list", "--no-init"]];
 
 #[test]
 fn help_version_and_schema_match_the_reference() {

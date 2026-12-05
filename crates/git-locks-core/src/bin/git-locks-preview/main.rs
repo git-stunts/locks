@@ -7,9 +7,9 @@
 //! `batch`, `sem` (with `sem acquire --wait`, git-stunts/locks#14),
 //! `extend`, `release`, `sweep`, `doctor`, `with` (without a terminal,
 //! git-stunts/locks#265), `check`, `list` (without `--no-init`), `show`,
-//! `ttl`, `migrate --offline` and `gc --offline` (git-stunts/locks#148)
-//! run; every other command
-//! parses, checks its values and the environment as the Bash reference does
+//! `ttl`, `migrate --offline` and `gc --offline` (git-stunts/locks#148),
+//! and `recover --offline` (git-stunts/locks#297) run. `list --no-init`
+//! parses and checks its environment as the Bash reference does
 //! before store discovery, and then returns a stable "not available in this
 //! preview" error until its port merges. It is built by the guarded
 //! toolchain and not installed by `make install`.
@@ -25,6 +25,7 @@ mod lifecycle;
 mod maintenance;
 mod migrate;
 mod parse;
+mod recover;
 mod sem;
 mod supervise;
 mod text;
@@ -104,6 +105,7 @@ fn store_command(
     match request {
         Request::Store { objects } => store(environment, *objects),
         Request::Migrate => Ok(migrate::run(environment, &selected(environment)?.path)),
+        Request::Recover { backup } => Ok(recover::run(environment, backup, clocks.lease)),
         Request::Gc => Ok(maintenance::gc(environment)),
         Request::Claim(one) => Ok(claim::run(
             std::slice::from_ref(one),
@@ -165,7 +167,7 @@ fn store_command(
             selected(environment)?.path,
         )),
         Request::With(request) => Ok(with::run(request, environment, selected(environment)?.path)),
-        _ => {
+        Request::List { no_init: true } => {
             environment::store_home(environment)?;
             Ok(Decision::not_available(request.command()))
         }

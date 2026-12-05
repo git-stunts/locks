@@ -20,12 +20,13 @@ use crate::decision::{Decision, Reason};
 use crate::grammar::{INTEGER_MAX, decimal};
 
 /// The test controls that need `GIT_LOCKS_TEST_HOOKS=1`.
-const TEST_CONTROLS: [&str; 5] = [
+const TEST_CONTROLS: [&str; 6] = [
     "GIT_LOCKS_NOW",
     "GIT_LOCKS_CLOCK",
     "GIT_LOCKS_TRACE",
     "GIT_LOCKS_PAUSE_AFTER_READ",
     "GIT_LOCKS_PAUSE_BEFORE_COMMIT",
+    "GIT_LOCKS_DOCTOR_APPEND",
 ];
 
 /// The process environment, or a fixed one in tests.
