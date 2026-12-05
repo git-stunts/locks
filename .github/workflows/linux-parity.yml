@@ -65,6 +65,7 @@ jobs:
       fail-fast: false
       matrix:
         git: [worker, floor]
+        implementation: [bash, rust]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:
@@ -77,21 +78,22 @@ jobs:
       - name: Prepare the pinned Git floor
         if: matrix.git == 'floor'
         run: python3 scripts/git-compatibility.py fetch --release 2.39.0
-      - name: Run both executables in the guarded worker
+      - name: Run the selected executable in the guarded worker
         env:
           GIT_PROFILE: ${{ matrix.git }}
+          PARITY_IMPLEMENTATION: ${{ matrix.implementation }}
         run: |
           set -euo pipefail
           chmod u+x parity-input/git-locks-preview
           if [[ "$GIT_PROFILE" == floor ]]; then
-            make parity-linux-floor
+            make parity-linux-floor PARITY_IMPL="$PARITY_IMPLEMENTATION"
           else
-            make parity-linux
+            make parity-linux PARITY_IMPL="$PARITY_IMPLEMENTATION"
           fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         if: always()
         with:
-          name: linux-parity-${{ matrix.git }}
+          name: linux-parity-${{ matrix.git }}-${{ matrix.implementation }}
           path: |
             .test-results/artifacts/parity-${{ matrix.git }}/
             .test-results/isolation.json

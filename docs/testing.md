@@ -45,13 +45,16 @@ A new suite always goes into a shard. Add it to `FAST_TIER` as well only if the 
 Run the full parity validation with `make parity-linux` for the Git shipped
 in the guarded worker, or `make parity-linux-floor` for Git 2.39.0. For the
 floor, first run `python3 scripts/git-compatibility.py fetch --release 2.39.0`
-on the host. The worker builds that pinned archive and runs both executables
-with that Git first on `PATH`. The older releases in the Git compatibility
+on the host. The worker builds that pinned archive and runs with that Git
+first on `PATH`. Set `PARITY_IMPL=bash` or `PARITY_IMPL=rust` to run one
+executable. The default runs both within one worker's standard resource bound. The older releases in the Git compatibility
 workflow are below the supported floor and exercise reference refusal.
 
 The optional **Linux parity matrix** workflow builds the Rust preview from the
 exact source commit in the pinned Rust container. It passes the executable,
-build receipt, and separate renewal result to both guarded worker jobs. For a
+build receipt, and separate renewal result to one guarded job per Git and
+implementation. Separate jobs give each executable the full worker time
+budget and retain separate evidence directories in the same workflow run. For a
 local worker run, use a clean tracked checkout and provide those files in
 `parity-input/`. The runner checks the executable digest and the source
 commit before running it. Name the renewal build log `renewal.txt` so it enters

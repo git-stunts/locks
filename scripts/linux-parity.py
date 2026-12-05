@@ -174,6 +174,7 @@ def main():
     parser.add_argument('--revision', required=True)
     parser.add_argument('--git-profile', choices=('worker', 'floor'), required=True)
     parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--implementation', choices=('bash', 'rust', 'both'), default='both')
     args = parser.parse_args()
     if not re.fullmatch(r'[0-9a-f]{40}', args.revision):
         parser.error('--revision must be a full commit SHA')
@@ -183,7 +184,9 @@ def main():
     input_dir = ROOT / 'parity-input'
     preview = build_metadata(input_dir, args.revision)
     candidate = input_dir / 'git-locks-preview' if preview else None
-    startup = preview_startup(candidate, directory)
+    implementations = ('bash', 'rust') if args.implementation == 'both' else (args.implementation,)
+    startup = (preview_startup(candidate, directory) if 'rust' in implementations
+               else {'outcome': 'unrun', 'reason': 'this run selected the Bash executable', 'log': None})
     rust_ready = startup['outcome'] == 'passed'
     recipes = runpy.run_path(str(ROOT / 'scripts/test-tier.py'))['complete_tier']()
     shared = {name: recipe for name, recipe in recipes.items() if name not in REFERENCE_ONLY}
@@ -206,15 +209,15 @@ def main():
                        else 'fixture has not yet completed'),
             'log': None,
         }
-        for implementation in ('bash', 'rust')
+        for implementation in implementations
         for name in shared
     ]
     body = {
         'cells': cells,
         'rust_startup': startup,
         'reference_only': {name: reason for name, reason in REFERENCE_ONLY.items() if name in recipes},
-        'rust_only': ({**preview['renewal'], 'log': 'build/parity-input/renewal.txt'} if preview
-                      else {'outcome': 'unrun', 'reason': 'Rust build receipt unavailable'}),
+        'rust_only': ({**preview['renewal'], 'log': 'build/parity-input/renewal.txt'} if preview and 'rust' in implementations
+                      else {'outcome': 'unrun', 'reason': startup['reason']}),
     }
     write_json(report, body)
     catalogue = json.loads((ROOT / 'test/input-contract.json').read_text())['fixtures']
