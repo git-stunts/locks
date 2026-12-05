@@ -615,12 +615,13 @@ fn create_and_show_agree_on_every_catalogue_name() {
 #[test]
 fn semaphore_commands_on_an_existing_store_with_a_missing_tmpdir() {
     let fixture = Fixture::new();
-    let missing = fixture.root.join("missing-tmpdir");
+    let missing = "missing-tmpdir";
+    let missing_path = fixture.subject().join(missing);
     let run = |program, args: &[&str]| {
         fixture
             .command(program)
             .env("GIT_LOCKS_NOW", NOW.to_string())
-            .env("TMPDIR", &missing)
+            .env("TMPDIR", missing)
             .args(args)
             .output()
             .expect("run a semaphore command")
@@ -637,6 +638,45 @@ fn semaphore_commands_on_an_existing_store_with_a_missing_tmpdir() {
     fixture.reference(CREATE.args, NOW);
     let root = fixture.root_oid();
     let objects = fixture.store_git(&["count-objects", "-v"], None, None);
+    // Bash and Rust use different native operations to detect the missing directory.
+    // Use the current platform's error text so the test can pin the complete line.
+    let mktemp = Command::new("mktemp")
+        .env_clear()
+        .envs(base_environment())
+        .current_dir(fixture.subject())
+        .arg(format!("{missing}/git-locks-read.XXXXXXXX"))
+        .output()
+        .expect("run mktemp on the missing directory");
+    assert!(!mktemp.status.success(), "{mktemp:?}");
+    assert!(mktemp.stdout.is_empty(), "{mktemp:?}");
+    let mktemp_error = std::str::from_utf8(&mktemp.stderr)
+        .expect("mktemp stderr in the C locale")
+        .trim_end_matches('\n');
+    let metadata_error = fs::metadata(&missing_path).expect_err("directory is missing");
+    assert_eq!(metadata_error.kind(), std::io::ErrorKind::NotFound);
+    let expected = [
+        (
+            Program::Reference,
+            format!("cat-file --batch exited 2: cannot prepare text capture: {mktemp_error}"),
+        ),
+        (
+            Program::Preview,
+            format!(
+                "operational failure: cannot prepare record capture in TMPDIR: {metadata_error}"
+            ),
+        ),
+    ]
+    .map(|(program, detail)| {
+        // Debug string quoting agrees with JSON for printable ASCII.
+        assert!(
+            detail
+                .bytes()
+                .all(|byte| byte.is_ascii() && !byte.is_ascii_control())
+        );
+        let line =
+            format!("{{\"event\":\"error\",\"reason\":\"store-read\",\"detail\":{detail:?}}}\n");
+        (program, line)
+    });
     let commands: &[&[&str]] = &[
         &["sem", "show", "gpu"],
         &["sem", "list"],
@@ -646,19 +686,18 @@ fn semaphore_commands_on_an_existing_store_with_a_missing_tmpdir() {
         &["sem", "delete", "gpu"],
     ];
     for &args in commands {
-        for program in [Program::Reference, Program::Preview] {
-            let output = run(program, args);
-            let stderr = String::from_utf8_lossy(&output.stderr);
+        for (program, line) in &expected {
+            let output = run(*program, args);
             assert_eq!(
                 output.status.code(),
                 Some(2),
                 "{program:?} {args:?}: {output:?}"
             );
             assert!(output.stdout.is_empty(), "{program:?} {args:?}: {output:?}");
-            assert_eq!(stderr.lines().count(), 1, "{program:?} {args:?}: {stderr}");
-            assert!(
-                stderr.starts_with("{\"event\":\"error\",\"reason\":\"store-read\","),
-                "{program:?} {args:?}: {stderr}"
+            assert_eq!(
+                String::from_utf8_lossy(&output.stderr),
+                line.as_str(),
+                "{program:?} {args:?}"
             );
             assert_eq!(fixture.root_oid(), root, "{program:?} {args:?}");
             assert_eq!(
@@ -668,7 +707,7 @@ fn semaphore_commands_on_an_existing_store_with_a_missing_tmpdir() {
             );
         }
     }
-    assert!(!missing.exists());
+    assert!(!missing_path.exists());
 }
 
 /// A slot acquired by either implementation is released by the other under
