@@ -24,10 +24,11 @@ import tempfile
 import threading
 
 import jsonschema
-from candidate import CLI  # bin/git-locks, or LOCKS_TEST_CANDIDATE
+from candidate import CLI, REFERENCE  # bin/git-locks, or LOCKS_TEST_CANDIDATE
 
 VALIDATOR = jsonschema.Draft202012Validator(json.loads((ROOT / 'schema/git-locks.schema.json').read_text()))
 ENV = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
+COMPARE_REFERENCE = CLI != REFERENCE and os.environ.get('LOCKS_RECOVERY_COMPARE_REFERENCE') == '1'
 ARTIFACTS = Path('/work/artifacts')
 EVIDENCE = Path(tempfile.mkdtemp(prefix='store-recovery-', dir=ARTIFACTS)) if ARTIFACTS.is_dir() else None
 LEGACY_030 = 'schema: git-locks/1\njob: {job}\nholder: carol\nclaimed: 10\nexpires: 70\nfamily: 0\npaths:\n{path}\n'
@@ -39,8 +40,8 @@ def git(store, *args, data=None):
     return subprocess.check_output(['git', '--git-dir=' + str(store), *args], input=data, text=True, env=ENV).strip()
 
 
-def locks(env, args, cwd=None):
-    result = subprocess.run([CLI, *args], env=env, text=True, capture_output=True, cwd=cwd,
+def locks(env, args, cwd=None, *, executable=CLI):
+    result = subprocess.run([executable, *args], env=env, text=True, capture_output=True, cwd=cwd,
                             stdin=subprocess.DEVNULL, check=False)
     for stream in (result.stdout, result.stderr):
         for line in stream.splitlines():
@@ -280,8 +281,44 @@ def guarded_cycle(fixture, clock):
     assert release.returncode == 0 and rows(release.stdout)[0]['event'] == 'released', release
 
 
+def reference_repair(fixture, clock):
+    """Replay Bash on a copy of the candidate's exact damaged authority."""
+    replay = fixture.base / 'reference-repair'
+    replay.mkdir()
+    if fixture.cwd is None:
+        store = replay / 'store.git'
+        cwd = None
+        selector = str(store)
+    else:
+        cwd = replay / 'project'
+        cwd.mkdir()
+        store = cwd / '.git'
+        selector = 'self'
+    shutil.copytree(fixture.store, store, symlinks=True)
+    before = entries(store)
+    env = dict(fixture.env, GIT_LOCKS_STORE=selector)
+    if clock is not None:
+        env['GIT_LOCKS_NOW'] = str(clock)
+    result = locks(env, ['recover', '--offline', '--backup', str(replay / 'backup')], cwd, executable=REFERENCE)
+    assert result.returncode == 0 and not result.stderr, result
+    return before, entries(store), result
+
+
+def compare_repaired_entries(before, reference, preview):
+    """Equal object IDs prove equal stored records; a new opaque generation has no stable bytes."""
+    assert set(preview) == set(reference), (set(preview) - set(reference), set(reference) - set(preview))
+    for path, reference_oid in reference.items():
+        candidate_oid = preview[path]
+        if candidate_oid == reference_oid:
+            continue
+        regenerated = (path.startswith('sem/') and path.endswith('/gen') and path in before
+                       and before[path] not in (reference_oid, candidate_oid))
+        assert regenerated, (path, reference_oid, candidate_oid)
+
+
 def repaired(fixture, name, damaged_root, clock, jobs, then=None):
     before = tree_state(fixture.store)
+    reference = reference_repair(fixture, clock) if COMPARE_REFERENCE else None
     result = fixture.recover(clock)
     assert result.returncode == 0 and not result.stderr, result
     lines = rows(result.stdout)
@@ -291,6 +328,11 @@ def repaired(fixture, name, damaged_root, clock, jobs, then=None):
     assert json.loads(Path(receipt['receipt']).read_text()) == receipt, 'receipt file differs from its line'
     assert Path(receipt['receipt']) == Path(str(fixture.backup) + '.receipt.json')
     assert tree_state(fixture.backup) == before, 'the backup is not the input store byte for byte'
+    if reference is not None:
+        initial_entries, reference_entries, reference_output = reference
+        compare_repaired_entries(initial_entries, reference_entries, entries(fixture.store))
+        keep_evidence(f'{name}-reference', reference_output)
+        print('PARITY', name, flush=True)
     doctor = doctor_healthy(fixture, clock)
     listed = rows(fixture.run('list', clock=clock).stdout)
     assert sorted(line['job'] for line in listed) == sorted(jobs), listed

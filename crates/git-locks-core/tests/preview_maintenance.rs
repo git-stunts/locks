@@ -24,6 +24,9 @@ use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 
+#[path = "preview_maintenance/recover.rs"]
+mod recover;
+
 const PREVIEW: &str = env!("CARGO_BIN_EXE_git-locks-preview");
 const NOW: u64 = 1_000_000;
 
@@ -627,49 +630,6 @@ fn migrate_refuses_a_legacy_name_outside_the_entry_rule() {
             "{bad}: {run:?}"
         );
         assert_eq!(fixture.stored(), before, "{bad}: the store changed");
-    }
-}
-
-// ------------------------------------------------------------------- recover
-
-/// `recover --offline` is not ported (#297): the preview must fail closed
-/// with the "not available" usage error before it selects, reads or writes
-/// the store, and must create neither the backup nor a missing store.
-#[test]
-fn recover_is_not_available_and_touches_neither_store_nor_backup() {
-    for populated_store in [true, false] {
-        let fixture = Fixture::new(false);
-        if populated_store {
-            populated(&fixture);
-        }
-        let before = populated_store.then(|| fixture.stored());
-        let backup = fixture.root.join("backup");
-        let run = fixture.run(
-            Program::Preview,
-            &[
-                "recover",
-                "--offline",
-                "--backup",
-                backup.to_str().expect("UTF-8"),
-            ],
-            &[],
-        );
-        assert_eq!(
-            (run.exit, run.reason().as_str()),
-            (Some(2), "usage"),
-            "{run:?}"
-        );
-        assert!(run.stdout.is_empty(), "{run:?}");
-        assert!(
-            run.stderr.contains("is not available in this preview"),
-            "{run:?}"
-        );
-        assert!(!backup.exists(), "the backup was created");
-        if let Some(before) = before {
-            assert_eq!(fixture.stored(), before, "the store changed");
-        } else {
-            assert!(!fixture.store().exists(), "a missing store was created");
-        }
     }
 }
 
