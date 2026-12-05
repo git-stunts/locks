@@ -117,6 +117,7 @@ jobs:
           for implementation in reference preview; do
             log="$RUNNER_TEMP/input-contract-proof/$implementation/latest.log"
             grep -Fx 'PASS F-list-no-init' "$log"
+            grep -Fx 'PASS F-list-repeated-no-init' "$log"
             grep -E '^[1-9][0-9]* passed; 0 failed$' "$log"
           done
           grep -E '^0 success fixtures are not available in this candidate yet: *$' "$RUNNER_TEMP/input-contract-proof/preview/latest.log"
