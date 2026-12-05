@@ -65,6 +65,9 @@
     {"id": "F-job-and-semaphore-same-name", "setup": [["claim", "--job", "x", "--holder", "h", "p"]], "args": ["sem", "create", "x", "--capacity", "1"], "contract": {"kind": "ok", "fields": [{"event": "created", "semaphore": "x"}]}},
     {"id": "F-parent-dotdot", "setup": [["claim", "--job", "a..b", "--holder", "h", "p"]], "args": ["claim", "--job", "c", "--holder", "h", "--parent", "a..b", "q"], "contract": {"kind": "ok", "fields": [{"event": "claimed", "job": "c", "parent": "a..b"}]}},
     {"id": "F-parent-slash", "args": ["claim", "--job", "c", "--holder", "h", "--parent", "a/b", "q"], "contract": {"kind": "usage-error", "names": "a/b"}},
+    {"id": "F-parent-empty", "args": ["claim", "--job", "c", "--holder", "h", "--parent", "", "q"], "contract": {"kind": "usage-error", "names": "parent id ''"}},
+    {"id": "F-with-parent-empty", "args": ["with", "--job", "w", "--holder", "h", "--parent", "", "p", "--", "true"], "contract": {"kind": "usage-error", "names": "parent id ''"}},
+    {"id": "F-claim-parent-missing-value", "args": ["claim", "--job", "c", "--holder", "h", "q", "--parent"], "contract": {"kind": "usage-error", "names": "--parent"}, "bash": {"differences": ["D1"], "kind": "usage-object"}},
 
     {"id": "F-batch", "stdin": "job: b1\nholder: h\nttl: 300\npaths:\nx\n", "args": ["batch"], "contract": {"kind": "ok", "fields": [{"event": "claimed", "job": "b1", "paths": ["x"]}]}},
     {"id": "F-batch-empty-input", "stdin": "", "args": ["batch"], "contract": {"kind": "usage-error", "names": "records"}},
