@@ -86,7 +86,7 @@ fn inspect(environment: &Environment, backup: &OsStr, now: u64) -> Result<Decisi
             paths,
             is_self,
         }
-        .remove_residue(Basis {
+        .remove_residue(&Basis {
             refs,
             snapshot,
             locks,
@@ -185,7 +185,7 @@ struct Basis {
 }
 
 impl Recovery<'_> {
-    fn remove_residue(self, basis: Basis) -> Result<Decision, Decision> {
+    fn remove_residue(&self, basis: &Basis) -> Result<Decision, Decision> {
         let proof = self
             .paths
             .make(self.environment, &self.store, &self.physical)
@@ -197,12 +197,12 @@ impl Recovery<'_> {
             before: root,
             proof: &proof,
         };
-        receipt.write(Status::Pending, None)?;
+        receipt.write(Status::Pending)?;
         let changed = !authority(&self.store).is_ok_and(|refs| refs == basis.refs)
             || !locks::scan(&self.store, &self.physical, self.is_self)
                 .is_ok_and(|locks| locks == basis.locks);
         if changed {
-            receipt.write(Status::Refused, None)?;
+            receipt.write(Status::Refused)?;
             return Err(refused(
                 Class::ConcurrentWriter,
                 STATE_REF,
@@ -211,7 +211,7 @@ impl Recovery<'_> {
         }
         for lock in &basis.locks {
             if fs::remove_file(self.physical.join(&lock.relative)).is_err() {
-                receipt.write(Status::Failed, None)?;
+                receipt.write(Status::Failed)?;
                 return Err(Decision::error(
                     Reason::StoreWrite,
                     "cannot remove a stale lock file",
@@ -219,13 +219,13 @@ impl Recovery<'_> {
             }
         }
         if !doctor::healthy(self.environment, &self.physical) {
-            receipt.write(Status::Failed, Some(root))?;
+            receipt.write(Status::FailedAfter { root })?;
             return Err(Decision::error(
                 Reason::StoreWrite,
                 "the repaired store does not pass git locks doctor; restore the backup",
             ));
         }
-        receipt.write(Status::Repaired, Some(root))?;
+        receipt.write(Status::Repaired { root })?;
         Ok(Decision {
             lines: Vec::new(),
             exit: 0,

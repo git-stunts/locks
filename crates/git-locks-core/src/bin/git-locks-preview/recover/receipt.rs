@@ -18,27 +18,27 @@ pub(super) struct Receipt<'a> {
     pub(super) proof: &'a Proof,
 }
 
-pub(super) enum Status {
+#[derive(Clone, Copy)]
+pub(super) enum Status<'a> {
     Pending,
     Refused,
     Failed,
-    Repaired,
+    FailedAfter { root: Option<&'a str> },
+    Repaired { root: Option<&'a str> },
 }
 
 impl Receipt<'_> {
-    pub(super) fn write(
-        &self,
-        status: Status,
-        repaired_root: Option<Option<&str>>,
-    ) -> Result<(), Decision> {
-        let status = match status {
-            Status::Pending => "pending",
-            Status::Refused => "refused",
-            Status::Failed => "failed",
-            Status::Repaired => "repaired",
-        };
+    pub(super) fn write(&self, status: Status<'_>) -> Result<(), Decision> {
         let path_json = |path: &Path| json_string(&display(path.as_os_str().as_bytes()));
         let root_json = |root: Option<&str>| root.map_or_else(|| "null".to_owned(), json_string);
+        let root_field = |root| format!(",\"repaired_root\":{}", root_json(root));
+        let (status, repaired) = match status {
+            Status::Pending => ("pending", String::new()),
+            Status::Refused => ("refused", String::new()),
+            Status::Failed => ("failed", String::new()),
+            Status::FailedAfter { root } => ("failed", root_field(root)),
+            Status::Repaired { root } => ("repaired", root_field(root)),
+        };
         let store = path_json(self.physical);
         let backup = path_json(&self.backup.directory);
         let receipt = path_json(&self.backup.receipt);
@@ -46,9 +46,6 @@ impl Receipt<'_> {
         let files = self.proof.files;
         let bytes = self.proof.bytes;
         let manifest = json_string(&self.proof.digest);
-        let repaired = repaired_root.map_or_else(String::new, |root| {
-            format!(",\"repaired_root\":{}", root_json(root))
-        });
         let row = format!(
             "{{\"event\":\"recovery\",\"status\":\"{status}\",\"store\":{store},\"backup\":{backup},\"receipt\":{receipt},\"root\":{root},\"files\":{files},\"bytes\":{bytes},\"manifest\":{manifest},\"classes\":[\"lock-residue\"]{repaired}}}"
         );
