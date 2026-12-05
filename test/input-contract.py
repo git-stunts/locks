@@ -132,6 +132,11 @@ def escaped_argument_bytes(argument):
     return size
 
 
+def diagnostic_fits(line, args):
+    quoted = max((escaped_argument_bytes(arg) for arg in args), default=0)
+    return len(line.encode()) < DIAGNOSTIC_LIMIT + quoted
+
+
 def problems(expected, observed, args):
     """Every way the observed run departs from the expected outcome; empty when it matches."""
     if 'setup_failed' in observed:
@@ -173,8 +178,7 @@ def problems(expected, observed, args):
             else:
                 if expected.get('names', '') not in row.get('detail', ''):
                     found.append(f"detail does not name {expected.get('names')!r}")
-                quoted = max((escaped_argument_bytes(arg) for arg in args), default=0)
-                if len(err[0].encode()) >= DIAGNOSTIC_LIMIT + quoted:
+                if not diagnostic_fits(err[0], args):
                     found.append(f'diagnostic is {len(err[0].encode())} bytes')
     elif kind == 'help':
         if rc != 0:
@@ -380,6 +384,14 @@ for fixture in fixtures:
         check(f"{fixture['id']} leaves an absent GIT_LOCKS_HOME absent", not home['home_created'])
 if CANDIDATE:
     print(f'{len(unavailable)} success fixtures are not available in this candidate yet: {" ".join(unavailable)}')
+
+# Keep the oversized argument in the invocation but omit it from the observed line.
+escaped_case = by_id['F-job-escaped-diagnostic']
+unquoted = dict(observed[escaped_case['id']], stderr=[
+    json.dumps({'event': 'error', 'reason': 'usage', 'detail': 'job id ' + 'x' * 1400}),
+])
+check('an oversized unquoted diagnostic is rejected',
+      any('diagnostic is ' in problem for problem in verdict(escaped_case, unquoted)))
 
 # A scratch copy with one expected outcome edited must fail, naming the fixture: once for a parity fixture
 # (no registered difference), once for a fixture whose registered difference is dropped (for a candidate,

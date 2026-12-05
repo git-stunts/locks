@@ -32,6 +32,26 @@ fn escaped_argument_bytes(argument: &str) -> usize {
         .sum()
 }
 
+fn diagnostic_fits(line: &str, args: &[&str]) -> bool {
+    let quoted = args
+        .iter()
+        .copied()
+        .map(escaped_argument_bytes)
+        .max()
+        .unwrap_or(0);
+    line.len() < DIAGNOSTIC_LIMIT + quoted
+}
+
+#[test]
+fn rejects_an_oversized_diagnostic_that_quotes_no_argument() {
+    let argument = "\u{1}".repeat(200);
+    let line = format!(
+        "{{\"event\":\"error\",\"reason\":\"usage\",\"detail\":\"job id {}\"}}",
+        "x".repeat(1400),
+    );
+    assert!(!diagnostic_fits(&line, &["claim", "--job", &argument]));
+}
+
 /// A private directory, removed when dropped, holding an empty `subject`
 /// directory that commands run in. Nothing else may appear in it.
 struct Scratch(PathBuf);
@@ -396,19 +416,13 @@ fn argument_errors_are_one_short_line_with_no_filesystem_effect() {
         assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
         assert!(output.stdout.is_empty(), "{args:?}: {output:?}");
         assert_eq!(reason(&output), "usage", "{args:?}");
-        let quoted = args
-            .iter()
-            .copied()
-            .map(escaped_argument_bytes)
-            .max()
-            .unwrap_or(0);
         assert!(
             stderr[0].contains(names),
             "{args:?} does not name {names:?}: {}",
             stderr[0]
         );
         assert!(
-            stderr[0].len() < DIAGNOSTIC_LIMIT + quoted,
+            diagnostic_fits(&stderr[0], args),
             "{args:?}: {} bytes",
             stderr[0].len()
         );
