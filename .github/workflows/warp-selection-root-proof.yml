@@ -13,14 +13,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
-      WARP_HEAD: b6ee751a76aeaddfa53666530bd53a072daa3b80
+      WARP_HEAD: 00378c5bcb2a76b2fd618363084a62a56ea4e91f
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: git-stunts/git-warp
           ref: ${{ env.WARP_HEAD }}
           persist-credentials: false
-      - name: Verify the pinned source and run selection fixtures
+      - name: Verify the pinned source and run the rebuild fixture
         run: |
           set -euo pipefail
           actual=$(git rev-parse HEAD)
@@ -28,6 +28,4 @@ jobs:
           test -z "$(git status --porcelain)"
           printf 'Git Warp commit: %s\n' "$actual"
           bash scripts/run-in-docker.sh npx --no-install vitest run \
-            test/unit/domain/services/cone/ConeSelectionFailClosed.test.ts \
-            test/unit/domain/services/cone/ConeSelectionReplacementFailClosed.test.ts \
-            test/unit/domain/services/cone/ConeSelectionIndexer.test.ts
+            test/integration/application/ConeLayoutRebuild.integration.test.ts
