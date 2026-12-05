@@ -161,6 +161,44 @@ for mode in ('missing-path', 'wrong-path', 'orphan-path', 'stray-path', 'missing
             print('FAIL', mode, 'doctor', str(error), flush=True)
         print('checked', mode, flush=True)
 
+# An entry name outside the entry rule is unreadable authority, even when
+# stripping its leading or trailing spaces would leave a valid name (#202).
+# git ls-tree does not quote spaces, so a reader that splits its line on
+# whitespace sees "jobs/a " as "jobs/a" and " jobs/a" as "jobs/a".
+SPACED = {
+    'trailing-space-leaf': lambda values: {('jobs/a ' if key == 'jobs/a' else key): oid for key, oid in values.items()},
+    'leading-space-root': lambda values: {(' ' + key if key.startswith('jobs/') else key): oid for key, oid in values.items()},
+    'trailing-space-root': lambda values: {('jobs /' + key[5:] if key.startswith('jobs/') else key): oid for key, oid in values.items()},
+    'leading-space-entry': lambda values: dict(values, **{' x': values['jobs/a']}),
+    'trailing-space-entry': lambda values: dict(values, **{'x ': values['jobs/a']}),
+}
+for mode, rename in SPACED.items():
+    with tempfile.TemporaryDirectory(prefix='locks-integrity-spaced-') as tmp:
+        base = Path(tmp)
+        env, store, values = setup(base)
+        bad_root = publish(store, rename(values))
+        names = [row.split('\t', 1)[1] for row in git(store, 'ls-tree', '-r', '-z', 'refs/locks/state').split('\0') if row]
+        assert any(' ' in name for name in names), names  # the fixture really holds a spaced name
+        marker = base / 'must-not-run'
+        for args, data in [*rejected_commands(marker), (['doctor'], None)]:
+            git(store, 'update-ref', 'refs/locks/state', bad_root)
+            marker.unlink(missing_ok=True)
+            before_objects = git(store, 'cat-file', '--batch-all-objects', '--batch-check=%(objectname)')
+            result = locks(env, args, data)
+            try:
+                assert result.returncode == 2 and not result.stdout, (result.returncode, result.stdout, result.stderr)
+                row = json.loads(result.stderr)
+                VALIDATOR.validate(row)
+                assert row['event'] == 'error' and row['reason'] == 'store-read', row
+                assert git(store, 'rev-parse', 'refs/locks/state') == bad_root, 'root changed'
+                assert git(store, 'cat-file', '--batch-all-objects', '--batch-check=%(objectname)') == before_objects, 'objects were written before refusing a misnamed entry'
+                assert not marker.exists(), 'wrapped command ran'
+                checks += 1
+            except Exception as error:
+                failures.append((mode, args[0], str(error)))
+                print('FAIL', mode, args, str(error), flush=True)
+        print('checked', mode, flush=True)
+
 # Passing time is not structural damage. Expired parents can be swept, expired
 # slots do not count against capacity, and a job may overlap its own paths.
 with tempfile.TemporaryDirectory(prefix='locks-integrity-valid-') as tmp:

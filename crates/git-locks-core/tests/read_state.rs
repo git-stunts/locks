@@ -1204,8 +1204,8 @@ fn case_distinct_nested_entry_names_and_unicode_bytes_are_read() {
 }
 
 /// Every entry the Bash `snapshot` refuses during its read
-/// (`lib/050-the-snapshot.sh`) is refused here too. Names with leading or
-/// trailing spaces are refused although Bash strips the spaces and accepts them.
+/// (`lib/050-the-snapshot.sh`) is refused here too, including names with
+/// leading or trailing spaces.
 #[test]
 fn entries_outside_the_entry_rule_are_refused() {
     for format in FORMATS {
@@ -1214,8 +1214,8 @@ fn entries_outside_the_entry_rule_are_refused() {
             ("symlink mode", "120000", "record", b"x"),
             ("unicode name", "100644", "record", "ünïcødé".as_bytes()),
             ("space in name", "100644", "record", b"a b"),
-            // Bash strips these spaces before its name check and accepts the entry
-            // under another name (git-stunts/locks#202); refuse them.
+            // Bash once stripped these spaces before its name check and accepted
+            // the entry under another name (git-stunts/locks#202).
             ("leading space", "100644", "record", b" x"),
             ("trailing space", "100644", "record", b"x "),
             (
