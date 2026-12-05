@@ -11,11 +11,12 @@
 //! refreshed, as `sem acquire` does; the `active` refusal `with_acquire_once`
 //! checks first belongs to the wrapper's caller (git-stunts/locks#14). Liveness
 //! and room are decided by the predicates module, and the records a plan
-//! writes are checked by the decoder. The caller supplies the clock, the expiry, a fresh acquisition
-//! identifier, a fresh generation token and the store's blob hash, so planning
-//! is deterministic. The planner names only items of the decode, plan and
-//! predicates modules, `std::collections`, `std::fmt` and `std::error::Error`;
-//! the allow-list test in `tests/claim.rs` enforces it.
+//! writes are checked by the decoder. The caller supplies the clock, the
+//! expiry, a fresh acquisition identifier, a fresh generation token and the
+//! store's blob hash, so planning is deterministic. The planner names only
+//! items of the decode, plan and predicates modules, `std::collections`,
+//! `std::fmt` and `std::error::Error`; the allow-list test in `tests/claim.rs`
+//! enforces it.
 //!
 //! A semaphore's metadata, generation and slots are read only from the exact
 //! entries `sem/<name>/meta`, `sem/<name>/gen` and `sem/<name>/slots/<job>`.
