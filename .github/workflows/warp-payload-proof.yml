@@ -1,0 +1,39 @@
+name: Git Warp package payload proof
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  package-payload:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'spike/326-warp-payload-proof'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - revision: base
+            sha: 32506082340cbca8d407680e120d486f19627383
+          - revision: candidate
+            sha: ebc8fe6c4ce76498ddd2de6cbcba52ec70ea752a
+    name: Package payload (${{ matrix.revision }})
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: git-stunts/git-warp
+          ref: ${{ matrix.sha }}
+          persist-credentials: false
+      - name: Measure the pinned package in Git Warp's canonical container
+        env:
+          EXPECTED_SHA: ${{ matrix.sha }}
+        run: |
+          set -euo pipefail
+          actual_sha=$(git rev-parse HEAD)
+          test "$actual_sha" = "$EXPECTED_SHA"
+          test -z "$(git status --porcelain)"
+          printf 'Git Warp commit: %s\n' "$actual_sha"
+          bash scripts/run-in-docker.sh npm run check:package-payload
