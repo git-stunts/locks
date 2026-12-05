@@ -9,9 +9,9 @@
 //! semaphore loop of `with_acquire_once` (`lib/160-with.sh`), which admits
 //! several semaphores in one plan or none. A live slot of the job is
 //! refreshed, as `sem acquire` does; the `active` refusal `with_acquire_once`
-//! checks first belongs to the wrapper's caller (git-stunts/locks#14). Liveness and room are decided by the
-//! predicates module, and the records a plan writes are checked by the
-//! decoder. The caller supplies the clock, the expiry, a fresh acquisition
+//! checks first belongs to the wrapper's caller (git-stunts/locks#14). Liveness
+//! and room are decided by the predicates module, and the records a plan
+//! writes are checked by the decoder. The caller supplies the clock, the expiry, a fresh acquisition
 //! identifier, a fresh generation token and the store's blob hash, so planning
 //! is deterministic. The planner names only items of the decode, plan and
 //! predicates modules, `std::collections`, `std::fmt` and `std::error::Error`;
@@ -340,8 +340,8 @@ impl<'s> Semaphore<'s> {
         let slots = format!("sem/{name}/slots/").into_bytes();
         for entry in &state.entries {
             match &entry.record {
-                Record::SemaphoreMeta(meta_record) if entry.name == meta => {
-                    semaphore.meta = Some(meta_record);
+                Record::SemaphoreMeta(metadata) if entry.name == meta => {
+                    semaphore.meta = Some(metadata);
                 }
                 Record::Opaque(raw) if entry.name == generation => {
                     semaphore.generation = Some(raw.oid());
