@@ -453,22 +453,36 @@ impl Planner for Renewal<'_, '_> {
     fn gate(&mut self, gate: Gate) {
         self.lease.gate(gate);
     }
+
+    /// The cycle deadline, no later than the members' expiry: a plan made
+    /// while they were live is never published after they may have expired
+    /// (git-stunts/locks#305).
+    fn deadline(&self) -> Option<Instant> {
+        Some(self.deadline)
+    }
 }
 
 /// Run one supervised renewal cycle of every member of `claimant` for `ttl`
 /// seconds, as `with --renew` runs it: read one root, plan
 /// [`plan_renewal`], and publish it with the root comparison every writer
 /// uses, replanning a lost comparison up to 200 attempts in all. The cycle
-/// must publish before `deadline` on `monotonic`; a cycle that reaches it
-/// first, or whose publication ends after it, is [`Renewed::Late`], unless
-/// the root it read last shows a loss. Nothing runs after this returns, so
-/// no renewal can publish once the caller has stopped calling it.
+/// must publish before `deadline` on `monotonic`, which is no later than the
+/// members' expiry: no publication starts once it has passed, and a Git call
+/// of the publication still running then is killed, so a plan made while the
+/// members were live is never published after they may have expired
+/// (git-stunts/locks#305). A cycle that reaches the deadline before planning
+/// or at its publication publishes nothing and is [`Renewed::Lost`] when the
+/// root it read last shows a loss, otherwise [`Renewed::Late`]. A
+/// publication that ends after the deadline is [`Renewed::Late`] too.
+/// Nothing runs after this returns, so no
+/// renewal can publish once the caller has stopped calling it.
 ///
 /// # Errors
 ///
-/// Returns an [`AdmitError`] when a root cannot be read, a write fails, the
-/// lease clock fails, or every attempt loses its root comparison
-/// ([`AdmitError::Transaction`]): each an operational failure of the cycle.
+/// Returns an [`AdmitError`] when a root cannot be read, a write fails (a
+/// publication killed at the deadline among them), the lease clock fails,
+/// or every attempt loses its root comparison ([`AdmitError::Transaction`]):
+/// each an operational failure of the cycle.
 pub fn renew(
     source: &dyn Source,
     backend: &dyn Backend,

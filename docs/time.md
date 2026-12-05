@@ -50,7 +50,8 @@ Use test mode only with an isolated test store. See [test controls](testing.md#t
 `extend` requires the selected reservation to be live at the snapshot's clock:
 `expires > now`. Equality is expired. An expired acquisition is refused with
 `reason: expired`, exit 1, without changing the root. Acquire a new reservation
-with `claim` after expiry; extending the old acquisition cannot revive it.
+with `claim` after expiry; an `extend` that reads the old acquisition expired
+cannot revive it (for one paused after planning, see below).
 
 Workers should retain the `acquisition` from their successful claim and pass it
 to `extend --job <id> --ttl <seconds> --acquisition <id>`. A different current
@@ -78,6 +79,8 @@ stopping the command cannot fence a paused writer or retract effects outside
 the store. The Bash reference has no renewal mode and refuses `--renew`. The snapshot's liveness check is not atomic with wall time and publication; a
 process can pause after planning. Git's root comparison detects competing data
 changes, not the passage of time. It does not fence a command's filesystem writes.
+
+Renewal extends a continuously valid acquisition. It cannot resurrect a dead acquisition. A successful root comparison does not prove this on its own: it shows that no other write landed since the snapshot, not that the lease stayed live until the publication. A competing acquisition made after expiry always moves the root, so the late renewal's comparison fails, its replan reads the expired or replaced record, and it publishes nothing ([#305](https://github.com/git-stunts/locks/issues/305)). Without a competitor the root does not move, so time must be bounded separately. In the Rust preview's `with --renew` it is: the cycle deadline, `TTL - 1` seconds of monotonic time after the lease-time sample that set the members' expiry, is no later than that expiry, and no publication starts once it has passed; a Git call of the publication still running then is killed. A cycle that reaches its publication after the deadline publishes nothing, reads the root again, and reports each member `lost` with reason `expired` (or `missing` or `superseded` if the root now shows that), otherwise `with-failed` with reason `renewal`. The bound carries the lifecycle decision's qualification that the lease clock does not step forward faster than monotonic time. Manual `extend`, in both implementations, checks liveness only at its snapshot: an `extend` paused between planning and publication can still publish a new expiry over a record that expired meanwhile if no other write moved the root. `test/renewal.py` and `crates/git-locks-core/tests/preview_with.rs` hold the deterministic witnesses.
 
 ## Waiting
 
