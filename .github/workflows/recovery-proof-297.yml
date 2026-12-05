@@ -10,7 +10,7 @@ permissions:
   pull-requests: read
 
 env:
-  EXPECTED_COMMIT: 6dab9d8706d2b9cdbd46ece6f63b83efce4c6020
+  EXPECTED_COMMIT: b6d62a925589339502fed92e121933da398e3f5b
   IMPLEMENTATION_PR: '329'
 
 jobs:
@@ -110,7 +110,7 @@ jobs:
           install -m 0755 "$RUNNER_TEMP/recovery-candidate/git-locks-preview" preview-candidate/git-locks-preview
           preview=0
           python3 scripts/docker-run.py env LOCKS_TEST_CANDIDATE=/work/source/preview-candidate/git-locks-preview \
-            python3 test/store-recovery.py || preview=$?
+            LOCKS_RECOVERY_COMPARE_REFERENCE=1 python3 test/store-recovery.py || preview=$?
           printf 'preview=%s\n' "$preview" | tee -a "$RUNNER_TEMP/recovery-proof/exits.txt"
           mv .test-results "$RUNNER_TEMP/recovery-proof/preview"
           exit "$preview"
