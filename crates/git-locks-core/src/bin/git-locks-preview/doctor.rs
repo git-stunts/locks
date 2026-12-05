@@ -39,10 +39,35 @@ fn read_error(error: &ReadError) -> Decision {
     Decision::error(Reason::StoreRead, &error.to_string())
 }
 
+/// `recover_healthy` (`lib/187-recover.sh`): `doctor` on the store as it is
+/// now reports no finding, or only `parent-expired` findings. A store
+/// `doctor` cannot read is not healthy.
+pub(crate) fn healthy(environment: &Environment, path: &Path) -> bool {
+    diagnosis(environment, path).is_ok_and(|decision| {
+        decision.exit == 0
+            || decision.lines.iter().all(|(_, line)| {
+                !line.starts_with("{\"event\":\"finding\",")
+                    || line.starts_with("{\"event\":\"finding\",\"check\":\"parent-expired\",")
+            })
+    })
+}
+
 fn diagnosis(environment: &Environment, path: &Path) -> Result<Decision, Decision> {
     let store = Store::with_environment(path, environment.variables().iter().cloned());
     let source = Traced::new(&store, environment);
     let snapshot = source.read_state().map_err(|error| read_error(&error))?;
+    report(environment, path, &store, &snapshot)
+}
+
+/// `doctor`'s lines and exit status for `snapshot`, a read of `store` at
+/// `path`: what `cmd_doctor` prints for the snapshot its caller loaded, as
+/// `migrate` runs it on a legacy store.
+pub(crate) fn report(
+    environment: &Environment,
+    path: &Path,
+    store: &Store,
+    snapshot: &Snapshot,
+) -> Result<Decision, Decision> {
     let hooks = store.hook_policy().map_err(|error| read_error(&error))?;
     let directory = PathBuf::from(OsStr::from_bytes(&hooks.directory));
     let files: Vec<(&str, PathBuf)> = HOOKS
@@ -58,7 +83,7 @@ fn diagnosis(environment: &Environment, path: &Path) -> Result<Decision, Decisio
         .filter_map(|((hook, _), runnable)| runnable.then_some(*hook))
         .collect();
     let now = environment::clocks(environment)?.lease;
-    let findings = diagnose(&snapshot, now, |paths| store.hash_paths(paths))
+    let findings = diagnose(snapshot, now, |paths| store.hash_paths(paths))
         .map_err(|error| read_error(&error))?;
     let operational = operational(path, &hooks, &executables)?;
     let mut lines: Vec<(Stream, String)> = findings
@@ -69,7 +94,7 @@ fn diagnosis(environment: &Environment, path: &Path) -> Result<Decision, Decisio
         Stream::Stdout,
         summary(
             path,
-            &snapshot,
+            snapshot,
             now,
             &findings,
             &hooks,
@@ -197,11 +222,14 @@ fn operational(
 
 /// What [`access`] asks of each path.
 #[derive(Clone, Copy)]
-enum Access {
+pub(crate) enum Access {
     /// Write and search permission on a directory: `[[ -w p && -x p ]]`.
     Create,
     /// Execute permission on a file: `[[ -x p ]]`.
     Execute,
+    /// A directory with search permission: `[[ -d p && -x p ]]`, as
+    /// `store_missing` checks the nearest existing ancestor.
+    Search,
 }
 
 /// Whether the caller has `kind` access to each of `paths`, decided with the
@@ -209,13 +237,14 @@ enum Access {
 /// crate allows unsafe code only in the `with` supervisor's Unix boundary
 /// (`unix.rs`), so the shell's `test` answers, for every path
 /// in one process; an empty list runs nothing.
-fn access(kind: Access, paths: &[&Path]) -> Result<Vec<bool>, Decision> {
+pub(crate) fn access(kind: Access, paths: &[&Path]) -> Result<Vec<bool>, Decision> {
     if paths.is_empty() {
         return Ok(Vec::new());
     }
     let test = match kind {
         Access::Create => r#"[ -w "$p" ] && [ -x "$p" ]"#,
         Access::Execute => r#"[ -x "$p" ]"#,
+        Access::Search => r#"[ -d "$p" ] && [ -x "$p" ]"#,
     };
     let script = format!("for p do if {test}; then echo 1; else echo 0; fi; done");
     let failed = |detail: String| {

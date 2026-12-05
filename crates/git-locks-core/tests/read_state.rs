@@ -12,10 +12,12 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 use git_locks_core::{
-    After, ClaimRequest, Decision, Entry, ReadError, Record, STATE_REF, Snapshot, Store, Violation,
-    decode, diagnose_relations, plan_claim, validate_relations,
+    After, ClaimRequest, Clock, Decision, Entry, GIT_BUDGET, ReadError, Record, STATE_REF,
+    Snapshot, Store, Violation, decode, diagnose_relations, plan_claim, validate_relations,
 };
 
 mod support {
@@ -619,7 +621,7 @@ fn tree_of(fixture: &Fixture, rows: &[(Vec<u8>, String)]) -> String {
 /// table's detail or accepts it, its `doctor` reports the table's codes, and
 /// the Rust mutation and diagnosis modes reach the same verdicts. Bash refuses
 /// a root exactly when its `doctor` reports a finding other than
-/// `parent-expired`, except on the rows that record a known `doctor` bug.
+/// `parent-expired`.
 #[test]
 fn bash_and_both_rust_modes_agree_on_every_relationship_fixture() {
     for format in FORMATS {
@@ -659,18 +661,12 @@ fn bash_and_both_rust_modes_agree_on_every_relationship_fixture() {
                 }
             }
             let doctor = doctor_codes(&fixture);
+            assert_eq!(doctor, relation.codes, "{label}: the Bash doctor");
             assert_eq!(
-                doctor,
-                relation.doctor.unwrap_or(relation.codes),
-                "{label}: the Bash doctor"
+                bash.is_some(),
+                doctor.iter().any(|code| code != "parent-expired"),
+                "{label}: the Bash writers and doctor disagree"
             );
-            if relation.doctor.is_none() {
-                assert_eq!(
-                    bash.is_some(),
-                    doctor.iter().any(|code| code != "parent-expired"),
-                    "{label}: the Bash writers and doctor disagree"
-                );
-            }
 
             let state = decode(&fixture.read().expect("read")).expect("decode");
             assert_eq!(
@@ -1563,5 +1559,51 @@ fn store_hooks_and_fsmonitor_stay_inert() {
             "{format}: a hook ran: {:?}",
             fs::read_to_string(&log)
         );
+    }
+}
+
+/// A clock that never moves and counts how often it is read: a read under a
+/// budget consults it, so the count rises, but the budget never runs out; an
+/// unbounded read never consults it.
+#[derive(Default)]
+struct CountingClock {
+    base: OnceLock<Instant>,
+    reads: AtomicUsize,
+}
+
+impl Clock for CountingClock {
+    fn now(&self) -> Instant {
+        self.reads.fetch_add(1, Ordering::Relaxed);
+        *self.base.get_or_init(Instant::now)
+    }
+
+    fn sleep(&self, _: Duration) {
+        std::thread::yield_now();
+    }
+}
+
+/// `read_legacy_state` keeps the store's read budget, as `read_state` does,
+/// for a legacy store and for one that already has a root.
+#[test]
+fn legacy_reads_keep_the_store_read_budget() {
+    for format in FORMATS {
+        for migrated in [false, true] {
+            let fixture = Fixture::new(format);
+            if migrated {
+                fixture.single_entry(b"jobs/a", b"legacy\n");
+            } else {
+                let oid = fixture.blob(b"legacy\n");
+                fixture.update_ref("refs/locks/jobs/a", &oid);
+            }
+            let clock = Arc::new(CountingClock::default());
+            let store = Store::with_environment(&fixture.store, clean_environment())
+                .with_read_budget(GIT_BUDGET, clock.clone());
+            let snapshot = store.read_legacy_state().expect("a legacy read");
+            assert_eq!(snapshot.entries.len(), 1, "{format} migrated={migrated}");
+            assert!(
+                clock.reads.load(Ordering::Relaxed) > 0,
+                "{format} migrated={migrated}: the read ignored its budget"
+            );
+        }
     }
 }

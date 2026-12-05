@@ -79,6 +79,21 @@ impl Publication {
     }
 }
 
+/// Why offline migration did not report a published root
+/// ([`GitCli::migrate`]). Each maps to the `store-write` reason.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Migration {
+    /// The migrated root could not be built; no ref moved. Git's message is
+    /// kept.
+    Tree(String),
+    /// The transaction that creates the root and deletes the legacy refs
+    /// could not start or failed with Git's message; no ref moved.
+    Transaction(String),
+    /// Contact with the transaction was lost, or it was terminated at its
+    /// budget, after Git started: it may have committed.
+    Uncertain(String),
+}
+
 /// Why a blob could not be written. Maps to the `store-write` reason.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WriteError(
@@ -373,6 +388,72 @@ impl GitCli {
             }
         }
         Ok(())
+    }
+
+    /// Offline migration's one transaction, as `cmd_migrate`
+    /// (`lib/185-migrate.sh`) runs it: build a root holding exactly
+    /// `entries` (entry path and blob ID) from an empty tree, then create
+    /// `refs/locks/state` and delete each legacy ref of `legacy` (full ref
+    /// name and the object ID it was read at) in one `update-ref --no-deref
+    /// --stdin` transaction, so the root appears only as every legacy ref
+    /// goes. Nothing is retried: the caller asserts that no client runs.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Migration::Tree`] when the root cannot be built and
+    /// [`Migration::Transaction`] when the transaction cannot start or Git
+    /// reports its failure; then no ref has moved. Returns
+    /// [`Migration::Uncertain`] when contact is lost or the call is
+    /// terminated at its budget after Git started; then it may have
+    /// committed.
+    pub fn migrate(
+        &self,
+        entries: &[Edit],
+        legacy: &[(String, String)],
+    ) -> Result<String, Migration> {
+        let width = self.width(None).map_err(Migration::Tree)?;
+        let next = self
+            .successor(None, entries, width, None)
+            .map_err(Migration::Tree)?;
+        let mut script = format!("start\ncreate {STATE_REF} {next}\n");
+        for (name, oid) in legacy {
+            for word in ["delete ", name, " ", oid, "\n"] {
+                script.push_str(word);
+            }
+        }
+        script.push_str("prepare\ncommit\n");
+        let output = self
+            .run(
+                &[
+                    "-c",
+                    "core.filesRefLockTimeout=0",
+                    "-c",
+                    "core.packedRefsTimeout=0",
+                    "update-ref",
+                    "--no-deref",
+                    "--stdin",
+                ],
+                &[],
+                script.as_bytes(),
+                None,
+            )
+            .map_err(|(error, _)| match error {
+                Bounded::Spawn(error) => {
+                    Migration::Transaction(format!("cannot run git update-ref: {error}"))
+                }
+                Bounded::Io(error) => Migration::Uncertain(format!(
+                    "lost contact with git update-ref: {error}; whether the migration published is unknown"
+                )),
+                // No caller deadline: only the budget ends the call.
+                Bounded::Deadline => Migration::Uncertain(format!(
+                    "{}; whether the migration published is unknown",
+                    self.budget_words()
+                )),
+            })?;
+        if !output.status.success() {
+            return Err(Migration::Transaction(text(&output.stderr)));
+        }
+        Ok(next)
     }
 
     fn seed(&self) -> u64 {

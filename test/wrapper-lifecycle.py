@@ -250,6 +250,84 @@ def command_statuses(base):
     assert not invoke(env, 'list').stdout
 
 
+UNSTARTABLE = {  # kind: (command, status, reason)
+    'name': ('no-such-command-xyz', 127, 'command not found'),
+    'relative': ('./missing', 127, 'command not found'),
+    'absolute': (None, 127, 'command not found'),
+    'dangling symlink': ('./dangling', 127, 'command not found'),
+    'directory': ('./directory', 126, 'Is a directory'),
+    'not executable': ('./plain', 126, 'Permission denied'),
+    'through a file': ('./plain/tool', 126, 'Not a directory'),
+    'not executable on PATH': ('plain-on-path', 126, 'Permission denied'),
+}
+
+
+def unstartable(base, kind):
+    # A command that cannot start gets one diagnostic naming the tool and the
+    # command, never the internal launcher shell or a line in it (#210).
+    env = setup(base)
+    command, status, reason = UNSTARTABLE[kind]
+    command = command or str(base / 'nonexistent' / 'tool')
+    (base / 'directory').mkdir()
+    (base / 'plain').write_text('#!/bin/sh\nexit 0\n')
+    (base / 'plain').chmod(0o644)
+    (base / 'dangling').symlink_to(base / 'gone')
+    (base / 'path').mkdir()
+    (base / 'path' / 'plain-on-path').write_text('#!/bin/sh\nexit 0\n')
+    (base / 'path' / 'plain-on-path').chmod(0o644)
+    env['PATH'] = str(base / 'path') + os.pathsep + env['PATH']
+    result = subprocess.run([CLI, 'with', '--job', 'w', '--holder', 'alice', 'x.md', '--', command],
+                            check=False, env=env, cwd=base, text=True, capture_output=True)
+    assert result.returncode == status, result
+    lines = result.stderr.splitlines()
+    diagnostics = [line for line in lines if not line.startswith('{')]
+    assert diagnostics == [f'git-locks: {command}: {reason}'], result.stderr
+    events = rows('\n'.join(line for line in lines if line.startswith('{')))
+    assert [row['event'] for row in events] == ['claimed', 'released'], events
+    assert not invoke(env, 'list').stdout
+
+
+def symlink_loop(base):
+    # A loop is ELOOP, not a missing command: Bash's status 126 and its own
+    # message stay, as for every failure the wrapper does not classify.
+    env = setup(base)
+    (base / 'loop1').symlink_to(base / 'loop2')
+    (base / 'loop2').symlink_to(base / 'loop1')
+    for command in ('./loop1', './loop1/tool'):
+        result = subprocess.run([CLI, 'with', '--job', 'w', '--holder', 'alice', 'x.md', '--', command],
+                                check=False, env=env, cwd=base, text=True, capture_output=True)
+        assert result.returncode == 126, result
+        lines = result.stderr.splitlines()
+        diagnostics = [line for line in lines if not line.startswith('{')]
+        assert len(diagnostics) == 1 and diagnostics[0].endswith(f'{command}: Too many levels of symbolic links'), result.stderr
+        assert 'command not found' not in result.stderr, result.stderr
+        assert [row['event'] for row in rows('\n'.join(line for line in lines if line.startswith('{')))] == ['claimed', 'released']
+    assert not invoke(env, 'list').stdout
+
+
+def unclassified_statuses(base):
+    # Failures the wrapper leaves to Bash keep the status Bash itself gives
+    # them: a missing path of 256 bytes or more (127, or 126 for a name too
+    # long) and a script whose #! interpreter is missing (127 on Linux, where
+    # execve reports ENOENT). Their message is a follow-up.
+    env = setup(base)
+    (base / 'interpreted').write_text('#!/nonexistent/interpreter\n')
+    (base / 'interpreted').chmod(0o755)
+    long_missing = './' + 'd' * 200 + '/' + 'e' * 60
+    too_long = './' + 'n' * 300
+    for command in (long_missing, too_long, './interpreted'):
+        plain = subprocess.run(['bash', '--noprofile', '--norc', '-c', '"$@"', 'bash', command],
+                               check=False, env=env, cwd=base, text=True, capture_output=True)
+        assert plain.returncode in (126, 127), (command, plain)
+        result = subprocess.run([CLI, 'with', '--job', 'w', '--holder', 'alice', 'x.md', '--', command],
+                                check=False, env=env, cwd=base, text=True, capture_output=True)
+        assert result.returncode == plain.returncode, (command, plain.returncode, result)
+        lines = result.stderr.splitlines()
+        assert len([line for line in lines if not line.startswith('{')]) == 1, result.stderr
+        assert [row['event'] for row in rows('\n'.join(line for line in lines if line.startswith('{')))] == ['claimed', 'released']
+    assert not invoke(env, 'list').stdout
+
+
 def leftover_child(base):
     env = setup(base)
     pidfile = base / 'child'
@@ -1089,6 +1167,10 @@ for kind in ('path', 'sem', 'both', 'weighted'):
     case(f'stale admission race {kind}', lambda base, k=kind: admission_race(base, k))
 case('stdin and command status', pass_through)
 case('command exit statuses', command_statuses)
+for kind in UNSTARTABLE:
+    case(f'unstartable command {kind}', lambda base, k=kind: unstartable(base, k))
+case('unstartable command symlink loop', symlink_loop)
+case('unstartable command left to Bash keeps its status', unclassified_statuses)
 case('remaining command group stops before cleanup', leftover_child)
 case('blocked SIGCHLD in the caller', blocked_child_signal)
 case('launch fails closed', launch_error)

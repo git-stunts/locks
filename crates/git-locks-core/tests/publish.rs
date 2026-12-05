@@ -14,8 +14,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use git_locks_core::{
-    Backend, Backoff, Clock, Edit, GIT_BUDGET, GitCli, Publication, Random, RetryPolicy, STATE_REF,
-    SplitMix64, Store, WriteError,
+    Backend, Backoff, Clock, Edit, GIT_BUDGET, GitCli, Migration, Publication, Random, RetryPolicy,
+    STATE_REF, SplitMix64, Store, WriteError,
 };
 
 const FORMATS: [&str; 2] = ["sha1", "sha256"];
@@ -1024,6 +1024,41 @@ fn a_stalled_update_ref_is_killed_at_the_earlier_of_its_budget_and_the_deadline(
             assert_eq!(fixture.root(), Some(root), "{format} {deadline:?}");
             assert!(fixture.private_indexes().is_empty(), "{format}");
         }
+    }
+}
+
+/// A migration transaction killed after Git started may already have
+/// committed: its outcome is uncertain, not a failure that moved no ref.
+#[test]
+fn a_stalled_migration_transaction_is_uncertain_not_a_guaranteed_rollback() {
+    for format in FORMATS {
+        let fixture = Fixture::new(format);
+        let a = fixture.blob(b"a\n");
+        fixture.git(&["update-ref", "refs/locks/jobs/a", &a]);
+        let stub = Stub::new(fixture.base(), true);
+        let mut clock = FakeClock::new();
+        clock.gate = Some(stub.marker.clone());
+        let clock = Arc::new(clock);
+        let start = clock.now();
+        let backend = fixture
+            .stubbed(&stub, clock.clone())
+            .with_budget(GIT_BUDGET);
+        let outcome = backend.migrate(
+            &[put("jobs/a", &a)],
+            &[("refs/locks/jobs/a".to_owned(), a.clone())],
+        );
+        assert_eq!(
+            outcome,
+            Err(Migration::Uncertain(
+                "the Git call exceeded its 10-second budget and was terminated; whether the migration published is unknown"
+                    .into()
+            )),
+            "{format}"
+        );
+        assert_eq!(clock.now(), start + GIT_BUDGET, "{format}");
+        let pid = fs::read_to_string(&stub.marker).expect("stub pid");
+        assert!(!alive(pid.trim()), "{format}: the stalled git survived");
+        assert_eq!(fixture.root(), None, "{format}");
     }
 }
 

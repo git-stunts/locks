@@ -2908,6 +2908,73 @@ with_supervise() { # wrapper-pid work input-fd error-fd command...; fresh Bash
     kill -STOP "${BASHPID}"
     while [[ ! -e "${work}/run" ]]; do sleep 0.01; done
     exec {command_error}>&2
+    # Bash would prefix a command that cannot start with this shell'\''s name
+    # and a line in this script (#210). Report it as the tool instead, with
+    # Bash'\''s status: "git-locks: <command>: <reason>". A name PATH lookup does
+    # not find reaches the hook below. A path, or the file PATH lookup finds
+    # for a name that is not executable, is classified here before it runs,
+    # as execve would fail on it: a directory, a file without execute
+    # permission, a lookup through a file or an unsearchable directory (126),
+    # or a missing file or dangling symlink (127, "command not found"). A
+    # missing path of 256 bytes or more, where a name may be too long, a
+    # symlink loop or chain that does not resolve, and a file that fails only
+    # inside execve (a missing #! interpreter) keep Bash'\''s own message.
+    command_not_found_handle() {
+      printf "git-locks: %s: command not found\n" "$1" >&2
+      return 127
+    }
+    _git_locks_path="$1" _git_locks_reason="" _git_locks_walk=""
+    if [[ "$1" != */* ]] && ! hash -- "$1" 2>/dev/null; then
+      _git_locks_path=""
+      [[ "$(type -t -- "$1")" != file ]] || _git_locks_path="$(type -P -- "$1")"
+    fi
+    if [[ "${_git_locks_path}" == */* ]]; then
+      if [[ -d "${_git_locks_path}" ]]; then
+        _git_locks_reason="Is a directory"
+      elif [[ -e "${_git_locks_path}" ]]; then
+        [[ -x "${_git_locks_path}" ]] || _git_locks_reason="Permission denied"
+      else
+        # A symlink that does not resolve is followed once, and only when
+        # its target is not itself a link: a loop, or a chain, keeps Bash'\''s
+        # message and status.
+        _git_locks_walk="${_git_locks_path}"
+        if [[ -L "${_git_locks_path}" ]]; then
+          _git_locks_walk=""
+          if _git_locks_target="$(readlink -- "${_git_locks_path}")"; then
+            [[ "${_git_locks_target}" == /* ]] || _git_locks_target="${_git_locks_path%/*}/${_git_locks_target}"
+            [[ -e "${_git_locks_target}" || -L "${_git_locks_target}" ]] || _git_locks_walk="${_git_locks_target}"
+          fi
+        fi
+      fi
+      if [[ -n "${_git_locks_walk}" ]] && (($(LC_ALL=C; printf %s "${#_git_locks_walk}") < 256)); then
+        # The nearest existing ancestor decides the lookup error.
+        _git_locks_parent="${_git_locks_walk}"
+        while
+          case "${_git_locks_parent}" in
+            */*)
+              _git_locks_parent="${_git_locks_parent%/*}"
+              _git_locks_parent="${_git_locks_parent:-/}"
+              ;;
+            *) _git_locks_parent=. ;;
+          esac
+          [[ ! -e "${_git_locks_parent}" && ! -L "${_git_locks_parent}" ]]
+        do :; done
+        if [[ ! -e "${_git_locks_parent}" ]]; then
+          : # a link on the way that does not resolve keeps Bash'\''s message
+        elif [[ ! -d "${_git_locks_parent}" ]]; then
+          _git_locks_reason="Not a directory"
+        elif [[ ! -x "${_git_locks_parent}" ]]; then
+          _git_locks_reason="Permission denied"
+        else
+          _git_locks_reason="command not found"
+        fi
+      fi
+    fi
+    if [[ -n "${_git_locks_reason}" ]]; then
+      printf "git-locks: %s: %s\n" "$1" "${_git_locks_reason}" >&"${command_error}"
+      [[ "${_git_locks_reason}" == "command not found" ]] && exit 127
+      exit 126
+    fi
     { "$@" 2>&"${command_error}" {command_error}>&-; } 2>/dev/null
   ' git-locks-command "${input_fd}" "${work}" "${command[@]}" <&"${input_fd}" &
   local command_pid=$!
@@ -3730,6 +3797,17 @@ doctor_slot_record() { # subject oid name job -> 0 when the record decodes as a 
   return "${bad}"
 }
 
+doctor_meta_record() { # name oid -> 0 when the record decodes as semaphore metadata; a misnamed one still counts
+  local v
+  validate_record "$2" meta || {
+    finding sem-record "$1" "meta record ${2}: ${RECORD_ERROR}"
+    return 1
+  }
+  field_v v "$2" semaphore
+  [[ "${v}" == "$1" ]] || finding sem-record "$1" "meta record names semaphore '${v}'"
+  return 0
+}
+
 doctor_hook_policy() { # VAR -> report the configured hooks without invoking any
   local configured rc directory hook executables=() _j1 _j2 joined
   # These read-only commands inspect the store's local configuration, with the
@@ -3794,7 +3872,7 @@ cmd_doctor() {
   local rows ref oid job name rest at refs_n=0 recs_n="${#BLOB[@]}" hook_policy
   doctor_hook_policy hook_policy
   local -A JOB_OID=() OID_JOBS=() PATHREF_OID=() EXPECTED_PATHREF=() JOB_OK=() LOCK_OK=()
-  local -A SEM_META=() SEM_GEN=() SEM_SLOT_OIDS=() SEM_SLOT_JOBS=() SEM_NAMES=()
+  local -A SEM_META=() SEM_BARE_META=() SEM_GEN=() SEM_SLOT_OIDS=() SEM_SLOT_JOBS=() SEM_NAMES=()
   local jobs=() sems=() pathrefs=() all_paths=() p paths
   now_v at
   rows="$(refs_under "${NS}/")" # sorted, so findings come in a stable order
@@ -3816,11 +3894,23 @@ cmd_doctor() {
       "${NS}"/sem/*)
         rest="${ref#"${NS}"/sem/}"
         name="${rest%%/*}"
-        rest="${rest#*/}"
         if [[ -z "${SEM_NAMES[${name}]+x}" ]]; then
           SEM_NAMES["${name}"]=1
           sems+=("${name}")
         fi
+        if [[ "${rest}" != */* ]]; then
+          # A bare sem/<name> entry is none of the semaphore's own entries: validate_relations reads metadata and
+          # generation only from sem/<name>/meta and sem/<name>/gen (#213). validate_snapshot's ${rest#*/} split,
+          # which returns the whole rest here, still decodes a bare sem/meta as a meta record and skips a bare
+          # sem/gen, so doctor checks that record and accepts that entry.
+          case "${rest}" in
+            meta) SEM_BARE_META["${name}"]="${oid}" ;;
+            gen) ;;
+            *) finding unknown-ref "${ref}" 'a semaphore ref that is not meta, gen or a slot' ;;
+          esac
+          continue
+        fi
+        rest="${rest#*/}"
         case "${rest}" in
           meta) SEM_META["${name}"]="${oid}" ;;
           gen) SEM_GEN["${name}"]="${oid}" ;;
@@ -3915,18 +4005,15 @@ cmd_doctor() {
   # Semaphores: meta and gen exist, records decode, live slots fit the capacity.
   local cap live sjob soid slot_oids slot_jobs exp count
   for name in "${sems[@]}"; do
+    cap=''
     if [[ -z "${SEM_META[${name}]+x}" ]]; then
       finding sem-meta "${name}" 'no meta ref: the semaphore has no capacity'
-      cap=''
-    else
-      if ! validate_record "${SEM_META[${name}]}" meta; then
-        finding sem-record "${name}" "meta record ${SEM_META[${name}]}: ${RECORD_ERROR}"
-        cap=''
-      else
-        field_v cap "${SEM_META[${name}]}" capacity
-        field_v rest "${SEM_META[${name}]}" semaphore
-        [[ "${rest}" == "${name}" ]] || finding sem-record "${name}" "meta record names semaphore '${rest}'"
-      fi
+    elif doctor_meta_record "${name}" "${SEM_META[${name}]}"; then
+      field_v cap "${SEM_META[${name}]}" capacity
+    fi
+    # A bare sem/meta's record is checked, never read as the capacity.
+    if [[ -n "${SEM_BARE_META[${name}]+x}" ]]; then
+      doctor_meta_record "${name}" "${SEM_BARE_META[${name}]}" || :
     fi
     [[ -n "${SEM_GEN[${name}]+x}" ]] || finding sem-gen "${name}" 'no gen ref: acquire and release cannot compare-and-swap'
     live=0

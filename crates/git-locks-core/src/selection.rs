@@ -236,6 +236,46 @@ pub fn select_store(
     environment: &[(OsString, OsString)],
     cwd: &Path,
 ) -> Result<SelectedStore, SelectError> {
+    match select(environment, cwd, true)? {
+        Selection::Store(store) => Ok(store),
+        // A selection that may create the store never reports it missing.
+        Selection::Missing(path) => Err(read(joined(
+            "not a Git lock store: ",
+            path.as_os_str().as_bytes(),
+        ))),
+    }
+}
+
+/// What a selection that never creates a store finds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Selection {
+    /// A selected, existing and valid store.
+    Store(SelectedStore),
+    /// Nothing exists at the selected path, not even a dangling link: the
+    /// caller reports it as `store_missing` does.
+    Missing(PathBuf),
+}
+
+/// Select the caller's store as `resolve_store` does with `--no-init`, the
+/// selection of `gc` and `recover`: a missing store is reported, never
+/// created; an existing one is validated.
+///
+/// # Errors
+///
+/// Returns a [`SelectError`] as [`select_store`] does, except that nothing
+/// is created.
+pub fn select_existing_store(
+    environment: &[(OsString, OsString)],
+    cwd: &Path,
+) -> Result<Selection, SelectError> {
+    select(environment, cwd, false)
+}
+
+fn select(
+    environment: &[(OsString, OsString)],
+    cwd: &Path,
+    init: bool,
+) -> Result<Selection, SelectError> {
     let discovery = caller(
         "git",
         &["rev-parse", "--path-format=absolute", "--git-common-dir"],
@@ -324,16 +364,31 @@ pub fn select_store(
         store.pop();
     }
     let is_self = common.as_deref() == Some(&store[..]);
-    let path = path_of(store);
+    existing(path_of(store), source, is_self, init, environment, cwd)
+}
+
+/// The selected `path`, created when it is missing and `init` allows it,
+/// then validated; a missing path is reported when `init` does not.
+fn existing(
+    path: PathBuf,
+    source: StoreSource,
+    is_self: bool,
+    init: bool,
+    environment: &[(OsString, OsString)],
+    cwd: &Path,
+) -> Result<Selection, SelectError> {
     if !present(&path) {
+        if !init {
+            return Ok(Selection::Missing(path));
+        }
         create(&path, environment, cwd)?;
     }
     validate(&path, is_self, environment)?;
-    Ok(SelectedStore {
+    Ok(Selection::Store(SelectedStore {
         path,
         source,
         is_self,
-    })
+    }))
 }
 
 /// Run one step of `create_store` with the caller's environment; on failure,
