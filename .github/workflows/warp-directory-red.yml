@@ -13,7 +13,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
-      WARP_HEAD: aca259fe803f2188df296a84698c8c2d369bb607
+      WARP_HEAD: b76d01f292442c6d2de318c9d1635d7f70f07cf2
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -28,13 +28,11 @@ jobs:
           test -z "$(git status --porcelain)"
           printf 'Git Warp commit: %s\n' "$actual"
           bash scripts/run-in-docker.sh npm run check:package-payload
-      - name: Verify the focused test fails for the expected capacity reason
+      - name: Run the codec, publication, selection and pagination fixtures
         run: |
           set -euo pipefail
-          log="$RUNNER_TEMP/warp-directory-red.txt"
-          status=0
-          bash scripts/run-in-docker.sh npm exec --no -- vitest run test/unit/domain/services/cone/ConeDirectoryBoundedPublication.test.ts > "$log" 2>&1 || status=$?
-          cat "$log"
-          test "$status" -eq 1
-          grep -F 'encoded directory record exceeds 384 fixture bytes' "$log"
-          grep -F '1 failed' "$log"
+          bash scripts/run-in-docker.sh npm exec --no -- vitest run \
+            test/unit/infrastructure/adapters/ConeSelectionCborWire.test.ts \
+            test/unit/domain/services/cone/ConeDirectoryBoundedPublication.test.ts \
+            test/unit/domain/services/cone/ConeSelectionIndexer.test.ts \
+            test/unit/domain/services/read/ConeNeighbourhoodPager.test.ts
