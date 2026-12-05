@@ -198,8 +198,17 @@ print(value)
     return dict(env, PATH=str(shim) + os.pathsep + env['PATH'], TIME_SAMPLES=str(samples), TIME_LOG=str(base / 'clock.log'))
 
 
+def use_clock_file(base, env, value):
+    clock = base / 'clock'
+    clock.write_text(f'{value}\n')
+    del env['GIT_LOCKS_NOW']
+    env['GIT_LOCKS_CLOCK'] = str(clock)
+    return clock
+
+
 def invalid_wait(base, value):
-    env = fake_clock(base, environment(base), ['100'])
+    env = environment(base)
+    use_clock_file(base, env, 100)
     before = refs(env)
     marker = base / 'ran'
     result = invoke(env, 'with', '--job', 'new', '--holder', 'bob', '--wait', value,
@@ -235,18 +244,21 @@ case('zero wait', lambda base: decimal_wait(base, '0000', ['100', '100']))
 case('wall clock reversal fails explicitly', lambda base: decimal_wait(base, '10', ['100', '99'], code=2))
 
 
-def invalid_system_clock(base, value):
-    env = fake_clock(base, environment(base), [value])
-    env.pop('GIT_LOCKS_NOW')
+def invalid_clock_file(base, value):
+    env = environment(base)
+    clock = use_clock_file(base, env, value)
+    if value is None:
+        clock.unlink()
     before = refs(env)
     result = invoke(env, 'claim', '--job', 'new', '--holder', 'bob', 'new.md')
-    assert result.returncode == 2 and not result.stdout
-    assert json.loads(result.stderr)['reason'] == 'clock'
+    assert result.returncode == 2 and not result.stdout, result
+    row = json.loads(result.stderr)
+    assert row['reason'] == 'usage' and 'GIT_LOCKS_CLOCK' in row['detail'], row
     assert refs(env) == before
 
 
-for value in ('-1', '+5', 'abc', str(LIMIT + 1), '!failure'):
-    case(f'invalid system clock {value}', lambda base, v=value: invalid_system_clock(base, v))
+for value in ('-1', '+5', 'abc', str(LIMIT + 1), None):
+    case(f'invalid test clock file {value!r}', lambda base, v=value: invalid_clock_file(base, v))
 
 
 def fresh_retry(base, kind, overflow=False):
