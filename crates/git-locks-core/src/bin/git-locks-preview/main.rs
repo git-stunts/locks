@@ -167,7 +167,7 @@ fn store_command(
             selected(environment)?.path,
         )),
         Request::With(request) => Ok(with::run(request, environment, selected(environment)?.path)),
-        _ => {
+        Request::List { no_init: true } => {
             environment::store_home(environment)?;
             Ok(Decision::not_available(request.command()))
         }
