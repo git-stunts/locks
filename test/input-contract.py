@@ -119,6 +119,19 @@ def matches(want, row):
                                    for key, value in want.items())
 
 
+def escaped_argument_bytes(argument):
+    """Byte length of an argument inside the diagnostic JSON string."""
+    size = 0
+    for character in argument:
+        if character in {'"', '\\', '\n', '\r', '\t'}:
+            size += 2
+        elif character < ' ' or character == '\x7f':
+            size += 6
+        else:
+            size += len(character.encode())
+    return size
+
+
 def problems(expected, observed, args):
     """Every way the observed run departs from the expected outcome; empty when it matches."""
     if 'setup_failed' in observed:
@@ -160,7 +173,7 @@ def problems(expected, observed, args):
             else:
                 if expected.get('names', '') not in row.get('detail', ''):
                     found.append(f"detail does not name {expected.get('names')!r}")
-                quoted = max((len(arg.encode()) for arg in args), default=0)
+                quoted = max((escaped_argument_bytes(arg) for arg in args), default=0)
                 if len(err[0].encode()) >= DIAGNOSTIC_LIMIT + quoted:
                     found.append(f'diagnostic is {len(err[0].encode())} bytes')
     elif kind == 'help':
