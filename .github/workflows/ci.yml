@@ -20,7 +20,7 @@ jobs:
     outputs:
       shell: ${{ steps.diff.outputs.shell }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:
           fetch-depth: 2
       - id: diff
@@ -47,18 +47,18 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
       - name: Fetch size-limited, SHA-256-pinned GNU Bash sources
         run: python3 scripts/bash-compatibility.py fetch
       - name: Build and test actual Bash 4.3 and 4.4 inside the guarded worker, keeping both interpreters
         run: python3 scripts/docker-run.py python3 scripts/bash-compatibility.py test --save-interpreters /work/artifacts/bash-interpreters
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
           name: bash-interpreters
           path: .test-results/artifacts/bash-interpreters/
           if-no-files-found: error
           retention-days: 1
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         if: always()
         with:
           name: bash-interpreters-receipts
@@ -76,8 +76,8 @@ jobs:
       matrix:
         shard: [test-shard-1, test-shard-2, test-shard-3, test-shard-4]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
         with:
           name: bash-interpreters
           path: bash-interpreters
@@ -85,7 +85,7 @@ jobs:
         env:
           SHARD: ${{ matrix.shard }}
         run: python3 scripts/docker-run.py python3 scripts/bash-compatibility.py test --interpreters bash-interpreters --full --suite-target "$SHARD"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         if: always()
         with:
           name: bash-compatibility-${{ matrix.shard }}-receipts
@@ -110,7 +110,7 @@ jobs:
           - {release: '2.38.5'}
           - {release: '2.31.0'}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
       - name: Fetch the size-limited, SHA-256-pinned Git ${{ matrix.release }} source
         run: python3 scripts/git-compatibility.py fetch --release ${{ matrix.release }}
       - name: Build Git ${{ matrix.release }} and run the operation inventory (and, on the floor, one contract suite shard) inside the guarded worker
@@ -118,7 +118,7 @@ jobs:
           RELEASE: ${{ matrix.release }}
           TARGET: ${{ matrix.target }}
         run: python3 scripts/docker-run.py python3 scripts/git-compatibility.py test --release "$RELEASE" ${TARGET:+--suite-target "$TARGET"}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         if: always()
         with:
           name: git-compatibility-${{ matrix.release }}-${{ matrix.target || 'inventory' }}-receipts
@@ -130,10 +130,10 @@ jobs:
     if: needs.changes.outputs.shell == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
       - name: Test absent en_US locale inside the isolated Docker worker
         run: python3 scripts/docker-run.py bash test/unicode-missing-locale.sh
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         if: always()
         with:
           name: unicode-docker-receipts
@@ -149,12 +149,12 @@ jobs:
       matrix:
         target: [lint-container, test-shard-1, test-shard-2, test-shard-3, test-shard-4]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
       - name: Run ${{ matrix.target }} on copied inputs without host mounts or networking
         env:
           TARGET: ${{ matrix.target }}
         run: python3 scripts/docker-run.py make "$TARGET"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         if: always()
         with:
           name: test-docker-receipts-${{ matrix.target }}
@@ -192,7 +192,7 @@ jobs:
       CARGO_TARGET_DIR: /tmp/git-locks-target
       CARGO_INCREMENTAL: '0'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
       - name: Add the lint components that flyingrobots/rust-dev adds to the same base
         run: rustup component add clippy rustfmt
       # As devrun's fetch phase: fetch the locked dependencies with network,
@@ -211,7 +211,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:
           fetch-depth: 0
       - name: Tag and release when VERSION has no tag yet
