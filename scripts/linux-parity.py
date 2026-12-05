@@ -1,0 +1,213 @@
+#!/usr/bin/env python3
+"""Run the complete tier's shared CLI suites against both Linux executables."""
+
+import subprocess
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import runpy
+import shutil
+import signal
+import sys
+
+# These suites verify the test machinery or the reference build, not the shared CLI.
+REFERENCE_ONLY = {
+    'test/docker-boundary.py': 'Docker isolation guard',
+    'test/docker-resources.py': 'Docker resource limits',
+    'test/docker-slots.py': 'Docker slot admission',
+    'test/evidence-verifier.py': 'evidence verifier',
+    'test/parity-results.py': 'parity reporting and evidence classification',
+    'test/build-help.py': 'generated Bash script help',
+    'test/git-floor-docs.py': 'Git floor documentation',
+    'test/output-doc-tables.py': 'output contract documentation',
+    'scripts/roadmap.py': 'planning graph',
+    'test/planning-graph.py': 'planning graph',
+    'test/workflow-pins.py': 'workflow policy',
+    'test/unicode-locale-calibration.sh': 'Unicode suite oracle calibration',
+    'test/root-cas-calibration.py': 'Bash publication fault calibration (#173)',
+    'test/directory-token-churn.sh': 'benchmark fixture calibration (#154)',
+    'test/observation/study.py': 'observation experiment (#173)',
+}
+TOPICS = {
+    'test/acquisition-identity.py': ['acquisition-identity', 'semaphore-slots'],
+    'test/input-contract.py': ['malformed-invocations', 'store-side-effects'],
+    'test/literal-paths.sh': ['literal-paths'],
+    'test/root-refs.py': ['packed-roots', 'symbolic-roots', 'damaged-roots'],
+    'test/state-coherence.py': ['sha1', 'sha256', 'store-interoperability'],
+    'test/store-environment.py': ['sha1', 'sha256', 'store-selection-environment'],
+    'test/store-recovery.py': ['offline-migration', 'offline-recovery'],
+    'test/store-selection.py': ['store-selection-environment'],
+    'test/test.sh': ['families', 'semaphore-slots', 'acquisition-identity'],
+    'test/unicode-locale.sh': ['unicode-paths'],
+    'test/wrapper-lifecycle.py': ['wrapper-lifecycle'],
+}
+UNAVAILABLE = re.compile(r'^([1-9][0-9]*) success fixtures are not available in this candidate yet: (.*)$', re.MULTILINE)
+UNICODE_SKIP = re.compile(r'^[0-9]+ passed, 0 failed, [1-9][0-9]* skipped$', re.MULTILINE)
+CONTRACT = 'https://github.com/git-stunts/locks/issues/169'
+CELL_TIMEOUT = 300
+
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def write_json(path, body):
+    temporary = path.with_suffix('.tmp')
+    temporary.write_text(json.dumps(body, indent=2) + '\n')
+    temporary.replace(path)
+
+
+def build_metadata(input_dir, revision):
+    candidate = input_dir / 'git-locks-preview'
+    metadata = input_dir / 'preview-build.json'
+    if not candidate.exists() and not metadata.exists():
+        return None
+    if not all(path.is_file() for path in (candidate, metadata, input_dir / 'renewal.log')) or not os.access(candidate, os.X_OK):
+        raise SystemExit('parity: the preview needs an executable and its build receipt')
+    result = json.loads(metadata.read_text())
+    if result['source_commit'] != revision or result['sha256'] != digest(candidate):
+        raise SystemExit('parity: preview build receipt does not match the source or executable')
+    return result
+
+
+def fixture_outcome(suite, code, text, differences):
+    if code != 0:
+        return 'failed', f'fixture command exited {code}'
+    if suite == 'test/input-contract.py':
+        if skipped := UNAVAILABLE.search(text):
+            return 'unrun', f'{skipped[1]} preview fixtures unavailable: {skipped[2]}'
+        if differences:
+            return 'deliberate-difference', f'registered expectations: {", ".join(differences)} ({CONTRACT})'
+    if suite == 'test/unicode-locale.sh' and UNICODE_SKIP.search(text):
+        return 'unrun', 'Unicode integration was skipped by the fixture'
+    return 'passed', None
+
+
+def run_cell(row, recipe, binary, directory, differences):
+    env = dict(os.environ)
+    env.pop('LOCKS_TEST_CANDIDATE', None)
+    if binary is not None:
+        env['LOCKS_TEST_CANDIDATE'] = str(binary)
+    log = directory / 'logs' / row['implementation'] / Path(row['fixture']).with_suffix('.log')
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with log.open('w') as stream, subprocess.Popen(['bash', '-c', recipe], cwd=ROOT, env=env, stdout=stream,
+                                                   stderr=subprocess.STDOUT, start_new_session=True) as process:
+        try:
+            code = process.wait(timeout=CELL_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            code = None
+    if code is None:
+        outcome, reason = 'failed', f'fixture exceeded the {CELL_TIMEOUT}-second runner bound'
+    else:
+        outcome, reason = fixture_outcome(row['fixture'], code, log.read_text(errors='replace'), differences)
+    row.update(outcome=outcome, reason=reason, log=log.relative_to(directory).as_posix())
+    print(f'parity {row["implementation"]} {row["fixture"]}: {outcome}', flush=True)
+
+
+def receipt(directory, revision, tools, recipes, report, input_dir, preview):
+    source = ['bin/git-locks', 'Makefile', 'Cargo.lock', 'scripts/docker/Dockerfile', 'test/input-contract.json', *recipes]
+    script_names = ['scripts/linux-parity.py', 'scripts/test-tier.py', 'test/candidate.py', 'test/candidate.sh']
+
+    def copy_to(name, group):
+        target = directory / group / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / name, target)
+        return target.relative_to(directory).as_posix(), digest(target)
+
+    source_files = dict(copy_to(name, 'source') for name in source)
+    scripts = dict(copy_to(name, 'harness') for name in (*script_names, 'scripts/git-compatibility.py'))
+    inventory = {
+        path.relative_to(directory).as_posix(): digest(path)
+        for path in (directory / 'logs').rglob('*.log')
+    }
+    inventory[report.name] = digest(report)
+    if preview:
+        inventory.update(copy_to((input_dir / name).relative_to(ROOT), 'build')
+                         for name in ('preview-build.json', 'renewal.log'))
+    write_json(directory / 'receipt.json', {
+        'schema': 'git-locks-evidence-receipt/1',
+        'implementation': 'differential',
+        'source': {'revision': revision, 'files': source_files},
+        'scripts': scripts,
+        'tools': {name: {'version': version} for name, version in tools.items()},
+        'fixture_seed': 'as declared by each retained fixture',
+        'command': ['python3', 'scripts/linux-parity.py', *sys.argv[1:]],
+        'environment': {'platform': 'linux', 'worker': 'guarded Docker'},
+        'artifacts': inventory,
+    })
+    subprocess.run([sys.executable, 'test/observation/verify-evidence.py', '--root', str(directory),
+                    '--pair', 'receipt.json', '.'], cwd=ROOT, check=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--revision', required=True)
+    parser.add_argument('--git-profile', choices=('worker', 'floor'), required=True)
+    parser.add_argument('--output', type=Path, required=True)
+    args = parser.parse_args()
+    if not re.fullmatch(r'[0-9a-f]{40}', args.revision):
+        parser.error('--revision must be a full commit SHA')
+    directory = args.output.resolve()
+    directory.mkdir(parents=True)
+    report = directory / 'matrix.json'
+    input_dir = ROOT / 'parity-input'
+    preview = build_metadata(input_dir, args.revision)
+    recipes = runpy.run_path(str(ROOT / 'scripts/test-tier.py'))['complete_tier']()
+    shared = {name: recipe for name, recipe in recipes.items() if name not in REFERENCE_ONLY}
+    git = subprocess.check_output(['git', '--version'], text=True).strip()
+    bash = subprocess.check_output(['bash', '-c', 'printf "%s" "$BASH_VERSION"'], text=True)
+    tools = {'git': git, 'bash': bash, 'python': sys.version.split()[0]}
+    if preview is not None:
+        tools['rustc'] = preview['rustc']
+    digests = {'bash': digest(ROOT / 'bin/git-locks'), 'rust': preview['sha256'] if preview else None}
+    cells = [
+        {
+            'source_commit': args.revision,
+            'implementation': implementation,
+            'fixture': name,
+            'configuration': {'platform': 'linux', 'git_profile': args.git_profile, 'topics': TOPICS.get(name, [])},
+            'tools': tools,
+            'executables_sha256': digests,
+            'outcome': 'unrun',
+            'reason': ('verified Rust preview executable unavailable' if implementation == 'rust' and not preview
+                       else 'fixture has not yet completed'),
+            'log': None,
+        }
+        for implementation in ('bash', 'rust')
+        for name in shared
+    ]
+    body = {
+        'cells': cells,
+        'reference_only': {name: reason for name, reason in REFERENCE_ONLY.items() if name in recipes},
+        'rust_only': ({**preview['renewal'], 'log': 'build/parity-input/renewal.log'} if preview
+                      else {'outcome': 'unrun', 'reason': 'Rust build receipt unavailable'}),
+    }
+    write_json(report, body)
+    catalogue = json.loads((ROOT / 'test/input-contract.json').read_text())['fixtures']
+    differences = sorted({item for fixture in catalogue for item in fixture.get('bash', {}).get('differences', [])})
+    for row in cells:
+        if row['implementation'] == 'rust' and not preview:
+            continue
+        binary = input_dir / 'git-locks-preview' if row['implementation'] == 'rust' else None
+        recipe = shared[row['fixture']]
+        if row['fixture'] == 'test/output-contract.py':
+            recipe += ' --shared'
+        run_cell(row, recipe, binary, directory, differences)
+        write_json(report, body)
+    receipt(directory, args.revision, tools, recipes, report, input_dir, preview)
+    return int(any(row['outcome'] == 'failed' for row in cells) or body['rust_only']['outcome'] == 'failed')
+
+
+if __name__ == '__main__':
+    sys.exit(main())

@@ -6,7 +6,7 @@ PREFIX ?= $(HOME)/.local
 DEVRUN ?= $(HOME)/git/devcontainers/bin/devrun
 RUST_COMMIT ?= HEAD
 
-.PHONY: build lint lint-host lint-container lint-python test test-container test-docker check-fast check-fast-container push-verified rust-test rust-dev rust-container study-observation test-observation-calibration install uninstall
+.PHONY: build lint lint-host lint-container lint-python test test-container test-docker check-fast check-fast-container push-verified rust-test rust-dev rust-container parity-linux parity-linux-floor study-observation test-observation-calibration install uninstall
 
 build: # assemble bin/git-locks from lib/*.sh and schema/git-locks.schema.json; commit the result with the lib change
 	bash scripts/build.sh
@@ -95,6 +95,7 @@ test-shard-4: # about 190 s
 	python3 test/store-integrity.py
 	python3 test/release-guards.py
 	python3 test/workflow-pins.py
+	python3 test/parity-results.py
 	python3 test/capacity.py
 	bash test/literal-paths.sh
 	bash test/directory-token-churn.sh
@@ -130,6 +131,14 @@ rust-container: # inside the guarded runner or the CI rust image only; build out
 	cargo fmt --all --check
 	cargo clippy --locked --workspace --all-targets -- -D warnings
 	cargo test --locked --workspace
+
+parity-linux: # the shared contract suites on the worker's Git
+	git diff --quiet HEAD --
+	python3 scripts/docker-run.py python3 scripts/linux-parity.py --revision "$$(git rev-parse --verify HEAD^{commit})" --git-profile worker --output /work/artifacts/parity-worker
+
+parity-linux-floor: # the same suites on the pinned upstream Git floor
+	git diff --quiet HEAD --
+	python3 scripts/docker-run.py python3 scripts/git-compatibility.py parity --release 2.39.0 --revision "$$(git rev-parse --verify HEAD^{commit})"
 
 # The study deliberately returns 1 if it exposes a production invariant hole.
 # Choose a fresh output directory; retained receipts are never overwritten.
