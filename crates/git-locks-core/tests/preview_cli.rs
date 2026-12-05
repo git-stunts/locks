@@ -1,8 +1,8 @@
 //! Drives the `git-locks-preview` binary as a caller does, beside the Bash
 //! reference `bin/git-locks`: help, version and schema match the reference;
 //! every argument error is one short `usage` line with nothing on stdout and no
-//! filesystem effect; unported commands are refused as not available; and the
-//! environment refusals give the reference's reason and exit status
+//! filesystem effect, and environment refusals give the reference's reason
+//! and exit status
 //! (git-stunts/locks#68). `test/input-contract.py` runs the whole fixture
 //! catalogue against the preview through `LOCKS_TEST_CANDIDATE`.
 
@@ -322,17 +322,6 @@ const ARGUMENT_ERRORS: &[(&[&str], &str)] = &[
     (&["schema", "--bogus"], "--bogus"),
 ];
 
-/// Valid invocations of every command whose port has not merged. `claim`
-/// and `batch` are ported; `tests/preview_claim.rs` runs them,
-/// `tests/preview_lifecycle.rs` runs `extend`, `release` and `sweep`,
-/// `tests/preview_doctor.rs` runs `doctor`, `tests/preview_with.rs` runs
-/// `with` (git-stunts/locks#265), `tests/preview_read.rs` runs `check`,
-/// `list`, `show` and `ttl`, and `tests/preview_maintenance.rs` runs
-/// `migrate`, `store --objects` and `gc` (git-stunts/locks#148);
-/// `list --no-init` is not ported. The recovery behavior has its own
-/// maintenance tests.
-const UNPORTED: &[&[&str]] = &[&["list", "--no-init"]];
-
 #[test]
 fn help_version_and_schema_match_the_reference() {
     let scratch = Scratch::new();
@@ -456,29 +445,24 @@ fn argument_errors_are_one_short_line_with_no_filesystem_effect() {
 }
 
 #[test]
-fn unported_commands_are_not_available_and_touch_nothing() {
-    for args in UNPORTED {
-        let scratch = Scratch::new();
-        let home = scratch.home();
-        let output = run(
-            Program::Preview,
-            &scratch,
-            args,
-            &[("GIT_LOCKS_HOME", &home), ("HOME", &scratch.0)],
-            b"",
-        );
-        assert_eq!(
-            (output.status.code(), reason(&output)),
-            (Some(2), "usage".to_owned()),
-            "{args:?}: {output:?}"
-        );
-        assert!(output.stdout.is_empty(), "{args:?}");
-        assert!(
-            lines(&output.stderr)[0].contains("is not available in this preview"),
-            "{args:?}: {output:?}"
-        );
-        assert_eq!(scratch.contents(), ["subject"], "{args:?}");
-    }
+fn list_no_init_leaves_a_default_store_absent() {
+    let scratch = Scratch::new();
+    let home = scratch.home();
+    let variables = [
+        ("GIT_LOCKS_HOME", home.as_path()),
+        ("HOME", scratch.0.as_path()),
+    ];
+    let args = &["list", "--no-init"];
+    let reference = run(Program::Reference, &scratch, args, &variables, b"");
+    assert_eq!(reference.status.code(), Some(1));
+    assert!(reference.stdout.is_empty());
+    assert_eq!(scratch.contents(), ["subject"]);
+
+    let preview = run(Program::Preview, &scratch, args, &variables, b"");
+    assert_eq!(preview.status.code(), reference.status.code());
+    assert_eq!(preview.stdout, reference.stdout);
+    assert_eq!(preview.stderr, reference.stderr);
+    assert_eq!(scratch.contents(), ["subject"]);
 }
 
 #[test]

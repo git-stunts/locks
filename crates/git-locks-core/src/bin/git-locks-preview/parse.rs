@@ -138,35 +138,6 @@ pub(crate) enum Request {
     Sem(Semaphore),
 }
 
-impl Request {
-    /// The command as the contract names it, with a `sem` verb when there is one.
-    pub(crate) fn command(&self) -> &'static str {
-        match self {
-            Self::Claim(_) => "claim",
-            Self::Batch => "batch",
-            Self::Release(_) => "release",
-            Self::Check(_) => "check",
-            Self::List { .. } => "list",
-            Self::Sweep => "sweep",
-            Self::Store { .. } => "store",
-            Self::Show { .. } => "show",
-            Self::Ttl { .. } => "ttl",
-            Self::Extend { .. } => "extend",
-            Self::With(_) => "with",
-            Self::Doctor => "doctor",
-            Self::Migrate => "migrate",
-            Self::Recover { .. } => "recover",
-            Self::Gc => "gc",
-            Self::Sem(Semaphore::Create { .. }) => "sem create",
-            Self::Sem(Semaphore::Acquire { .. }) => "sem acquire",
-            Self::Sem(Semaphore::Release { .. }) => "sem release",
-            Self::Sem(Semaphore::Show { .. }) => "sem show",
-            Self::Sem(Semaphore::List) => "sem list",
-            Self::Sem(Semaphore::Delete { .. }) => "sem delete",
-        }
-    }
-}
-
 /// Every command of the synopses, in their order.
 pub(crate) const COMMANDS: [&str; 19] = [
     "claim", "batch", "release", "check", "list", "sweep", "store", "show", "ttl", "extend",
