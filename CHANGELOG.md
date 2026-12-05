@@ -4,6 +4,8 @@ All notable changes to this project are recorded here. The format follows Keep a
 
 ## [Unreleased]
 
+- Use the same identifier grammar diagnostic for an empty `--job`, `--parent`, or semaphore name in the Rust preview (#311). The cutover guide documents the Bash fallback and the four migration cases covered so far.
+
 - Run the Bash and Rust preview time-arithmetic fixtures through the shared fake-clock file protocol, including decimal deadlines, invalid clock readings, and publication retries (#234).
 - The Rust preview supports `list --no-init` (#286). It prints the same inventory as `list` for an existing store. It reports an absent store on stderr with `store-missing`, exits 1, and creates nothing. The Bash reference keeps its existing behavior.
 

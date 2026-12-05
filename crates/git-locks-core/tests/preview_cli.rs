@@ -445,6 +445,82 @@ fn argument_errors_are_one_short_line_with_no_filesystem_effect() {
 }
 
 #[test]
+fn empty_identifiers_name_the_role_and_with_runs_nothing() {
+    let scratch = Scratch::new();
+    let home = scratch.home();
+    let subject = scratch.0.join("subject");
+    let marker = subject.join("command-ran");
+    let init = Command::new("git")
+        .env_clear()
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .args(["init", "-q", "-b", "main"])
+        .current_dir(subject)
+        .output()
+        .expect("initialize the subject repository");
+    assert!(init.status.success(), "{init:?}");
+    let cases: &[(&[&str], &str)] = &[
+        (&["claim", "--job", "", "--holder", "h", "p"], "job id ''"),
+        (
+            &["claim", "--job", "j", "--holder", "h", "--parent", "", "p"],
+            "parent id ''",
+        ),
+        (
+            &[
+                "with",
+                "--job",
+                "j",
+                "--holder",
+                "h",
+                "--parent",
+                "",
+                "p",
+                "--",
+                "sh",
+                "-c",
+                "touch command-ran",
+            ],
+            "parent id ''",
+        ),
+        (&["sem", "show", ""], "semaphore name ''"),
+    ];
+    for (args, name) in cases {
+        let output = run(
+            Program::Preview,
+            &scratch,
+            args,
+            &[("GIT_LOCKS_HOME", &home)],
+            b"",
+        );
+        let detail = format!("{name} must match [A-Za-z0-9][A-Za-z0-9._-]*");
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
+        assert!(output.stdout.is_empty(), "{args:?}: {output:?}");
+        assert_eq!(
+            lines(&output.stderr),
+            [format!(
+                r#"{{"event":"error","reason":"usage","detail":"{detail}"}}"#
+            )],
+            "{args:?}"
+        );
+    }
+    let output = run(
+        Program::Preview,
+        &scratch,
+        &["with", "--job", "j", "--holder", "h", "p", "--parent"],
+        &[("GIT_LOCKS_HOME", &home)],
+        b"",
+    );
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    assert_eq!(
+        lines(&output.stderr),
+        [r#"{"event":"error","reason":"usage","detail":"--parent needs a value"}"#]
+    );
+    assert!(!marker.exists(), "with launched the wrapped command");
+    assert_eq!(scratch.contents(), ["subject"]);
+}
+
+#[test]
 fn list_no_init_leaves_a_default_store_absent() {
     let scratch = Scratch::new();
     let home = scratch.home();
