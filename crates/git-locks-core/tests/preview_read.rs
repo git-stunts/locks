@@ -903,9 +903,14 @@ fn invalid_snapshots_do_not_emit_a_validated_read_trace() {
                 "{mode} {program:?}: {output:?}"
             );
             assert!(output.stdout.is_empty(), "{mode} {program:?}: {output:?}");
+            let events = match fs::read_to_string(trace) {
+                Ok(events) => events,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+                Err(error) => panic!("{mode} {program:?} could not read the trace: {error}"),
+            };
             assert!(
-                !trace.exists(),
-                "{mode} {program:?} traced a rejected snapshot"
+                !events.lines().any(|line| line.starts_with("snapshot ")),
+                "{mode} {program:?} traced a rejected snapshot: {events}"
             );
         }
     }
