@@ -17,7 +17,7 @@ use std::sync::{Arc, Barrier};
 
 #[path = "support/preview_fixture.rs"]
 mod preview_fixture;
-use preview_fixture::{Fixture, Program, base_environment};
+use preview_fixture::{Fixture, Program, base_environment, walk};
 
 /// The lease clock of every step unless a case sets another.
 const NOW: u64 = 1_000_000;
@@ -538,6 +538,8 @@ fn capacities_are_canonical_decimals_within_range() {
         "{largest}"
     );
     let root = fixture.root_oid();
+    let object_directory = fixture.store().join("objects");
+    let objects = walk(&object_directory);
     for capacity in ["9223372036854775808", "0"] {
         let output = fixture.run(
             Program::Preview,
@@ -553,6 +555,7 @@ fn capacities_are_canonical_decimals_within_range() {
         assert_eq!(stderr.lines().count(), 1, "{stderr}");
         assert!(output.stdout.is_empty());
         assert_eq!(fixture.root_oid(), root, "{capacity}");
+        assert_eq!(walk(&object_directory), objects, "{capacity}");
     }
 }
 
