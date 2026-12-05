@@ -15,6 +15,7 @@ not merged; the run counts those. Every refused fixture without setup also runs 
 GIT_LOCKS_STORE and GIT_LOCKS_HOME naming a directory that does not exist, which must still not exist after.
 """
 import subprocess
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -353,7 +354,13 @@ for command in ('claim', 'batch', 'release', 'check', 'list', 'sweep', 'store', 
 
 observed = {}
 unavailable = []
+mode = sys.argv[1:]
+if mode not in ([], ['--shared'], ['--renewal']):
+    raise SystemExit('usage: test/input-contract.py [--shared | --renewal]')
 for fixture in fixtures:
+    renewal = 'D7' in fixture.get('bash', {}).get('differences', [])
+    if (mode == ['--shared'] and renewal) or (mode == ['--renewal'] and not renewal):
+        continue
     observed[fixture['id']] = run_fixture(fixture, full_usage)
     found = verdict(fixture, observed[fixture['id']])
     for problem in found:
@@ -376,6 +383,8 @@ check('F-claim-no-paths is a registered fixture', 'bash' in by_id['F-claim-no-pa
 for fid, edit in (('F-sem-count-zero', lambda f: f['contract'].update(kind='ok')),
                   ('F-claim-no-paths', (lambda f: f['contract'].update(names='--no-such-option')) if CANDIDATE
                    else (lambda f: f.pop('bash')))):
+    if fid not in observed:
+        continue
     scratch = copy.deepcopy(by_id[fid])
     edit(scratch)
     found = verdict(scratch, observed[fid])

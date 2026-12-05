@@ -40,6 +40,39 @@ Before a pull request that changes code is marked ready, its head commit needs a
 
 A new suite always goes into a shard. Add it to `FAST_TIER` as well only if the fast tier, measured again, stays within 120 seconds. Cargo format, lint and tests (git-stunts/locks#73) and the cross-implementation parity matrix (git-stunts/locks#153) join the complete tier as CI jobs that the merge requires, in the Rust toolchain container or the guarded runner with its one capped `CARGO_TARGET_DIR`; they never join the fast tier, and they never fall back to host tools.
 
+## Linux CLI parity
+
+Run the full parity validation with `make parity-linux` for the Git shipped
+in the guarded worker, or `make parity-linux-floor` for Git 2.39.0. For the
+floor, first run `python3 scripts/git-compatibility.py fetch --release 2.39.0`
+on the host. The worker builds that pinned archive and runs with that Git
+first on `PATH`. Set `PARITY_IMPL=bash` or `PARITY_IMPL=rust` to run one
+executable. The default runs both within one worker's standard resource bound. The older releases in the Git compatibility
+workflow are below the supported floor and exercise reference refusal.
+
+The optional **Linux parity matrix** workflow builds the Rust preview from the
+exact source commit in the pinned Rust container. It passes the executable,
+build receipt, and separate renewal result to one guarded job per Git and
+implementation. Separate jobs give each executable the full worker time
+budget and retain separate evidence directories in the same workflow run. For a
+local worker run, use a clean tracked checkout and provide those files in
+`parity-input/`. The runner checks the executable digest and the source
+commit before running it. Name the renewal build log `renewal.txt` so it enters
+the guarded source copy. Without those files the Bash cells run and the Rust cells
+are recorded as `unrun`. A startup failure records its own result and log and
+leaves untouched Rust fixture cells `unrun`.
+
+Each result directory contains `matrix.json`, one log per attempted cell, and
+`receipt.json` for the [evidence verifier](../test/observation/verify-evidence.py).
+A cell identifies one shared suite on one executable and Git configuration;
+its configuration lists the object formats and fixture topics exercised by
+that suite. Cells record `passed`, `failed`, `deliberate-difference` with a
+link to the register, or `unrun` with the reason. A suite failure takes
+precedence over a registered difference. The report lists harness and
+reference-only calibrations separately, and carries the Rust-only renewal
+result outside the shared cells. The existing complete CI remains the merge
+gate. The Linux report feeds the separate cross-platform verdict (#153).
+
 ### Fast tier measurement
 
 The reference runner is one slot of the maintainer's `mac-node` Docker host (Apple silicon, 18 CPUs). Recorded 2026-12-04 from the maintainer workstation, with that daemon reached over SSH, through `scripts/docker-run.py` with `GIT_LOCKS_DOCKER_SLOT=1`. The worker had its standard limits, two CPUs and 2 GiB of memory including swap, and ran the toolchain image `sha256:e0afd87227692b22ba52532ffd07bb838e69af01a98477ecc61053c9fbdbcf84` built from this `scripts/docker/Dockerfile`. The fast tier (`scripts/docker-run.py make check-fast-container`) took 67.7 seconds of wall time from the host, of which the suites took 49.5 seconds and the worker's start-up, input copy and receipt export the rest. A second run on another slot took 50.8 seconds of suites. The fast tier runs these 28 suites, in this order:

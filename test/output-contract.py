@@ -1056,7 +1056,7 @@ PREVIEW_ONLY = {
 }
 
 
-def coverage():
+def coverage(shared_only):
     problems = []
     table = []
     for route in ROUTES:
@@ -1079,7 +1079,7 @@ def coverage():
             problems.append(f'{route.id}: no fixture produces field {name}')
         values = {(n, o[2][n]) for o in rows for n in ENUM_FIELDS if n in o[2]}
         for name, value in sorted(outcomes(route.schema) - values):
-            if not CANDIDATE and (route.id, name, value) in PREVIEW_ONLY:
+            if (not CANDIDATE or shared_only) and (route.id, name, value) in PREVIEW_ONLY:
                 print(f'PREVIEW-ONLY {route.id} {name} {value!r}: {PREVIEW_ONLY[route.id, name, value]}', flush=True)
                 continue
             problems.append(f'{route.id}: no fixture produces {name} {value!r}')
@@ -1097,12 +1097,15 @@ def coverage():
 def main():
     """Run every fixture, then the coverage check; named fixtures alone skip the coverage check."""
     checks = 0
-    only = set(sys.argv[1:])
+    shared_only = sys.argv[1:] == ['--shared']
+    only = set() if shared_only else set(sys.argv[1:])
     for problem in ROUTE_PROBLEMS:
         failures.append(problem)
         print('FAIL schema', problem, flush=True)
     for function in FIXTURES:
         name = function.__name__.replace('_', '-')
+        if shared_only and function is with_failed_renewal:
+            continue
         if only and name not in only:
             continue
         try:
@@ -1127,7 +1130,7 @@ def main():
         failures.extend(f'unknown fixture {name}' for name in sorted(unknown))
         print(f'{checks} fixtures passed; {len(failures)} failed; coverage not checked')
         raise SystemExit(bool(failures))
-    problems, table = coverage()
+    problems, table = coverage(shared_only)
     for problem in problems:
         failures.append(problem)
         print('FAIL coverage', problem, flush=True)
