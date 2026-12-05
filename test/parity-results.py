@@ -23,6 +23,10 @@ assert fixture_outcome('test/unicode-locale.sh', 0, '4 passed, 0 failed, 0 skipp
 
 with tempfile.TemporaryDirectory() as scratch:
     inputs = Path(scratch)
+    startup = runner['preview_startup'](Path('/bin/false'), inputs)
+    assert startup['outcome'] == 'failed' and 'exited 1' in startup['reason']
+    assert (inputs / startup['log']).is_file()
+    assert runner['preview_startup'](None, inputs)['outcome'] == 'unrun'
     assert runner['build_metadata'](inputs, '1' * 40) is None
     binary = inputs / 'git-locks-preview'
     binary.write_bytes(b'test candidate')

@@ -56,7 +56,8 @@ local worker run, use a clean tracked checkout and provide those files in
 `parity-input/`. The runner checks the executable digest and the source
 commit before running it. Name the renewal build log `renewal.txt` so it enters
 the guarded source copy. Without those files the Bash cells run and the Rust cells
-are recorded as `unrun`.
+are recorded as `unrun`. A startup failure records its own result and log and
+leaves untouched Rust fixture cells `unrun`.
 
 Each result directory contains `matrix.json`, one log per attempted cell, and
 `receipt.json` for the [evidence verifier](../test/observation/verify-evidence.py).

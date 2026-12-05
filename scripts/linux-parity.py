@@ -77,6 +77,25 @@ def build_metadata(input_dir, revision):
     return result
 
 
+def preview_startup(binary, directory):
+    if binary is None:
+        return {'outcome': 'unrun', 'reason': 'verified Rust preview executable unavailable', 'log': None}
+    log = directory / 'logs' / 'rust-startup.log'
+    log.parent.mkdir(parents=True, exist_ok=True)
+    reason = None
+    with log.open('w') as stream:
+        try:
+            result = subprocess.run([str(binary), 'version'], cwd=ROOT, stdout=stream,
+                                    stderr=subprocess.STDOUT, check=False, timeout=15)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            reason = f'preview version could not run: {type(error).__name__}'
+            print(error, file=stream)
+        else:
+            if result.returncode:
+                reason = f'preview version exited {result.returncode}'
+    return {'outcome': 'failed' if reason else 'passed', 'reason': reason, 'log': log.relative_to(directory).as_posix()}
+
+
 def fixture_outcome(suite, code, text, differences):
     if code != 0:
         return 'failed', f'fixture command exited {code}'
@@ -163,6 +182,9 @@ def main():
     report = directory / 'matrix.json'
     input_dir = ROOT / 'parity-input'
     preview = build_metadata(input_dir, args.revision)
+    candidate = input_dir / 'git-locks-preview' if preview else None
+    startup = preview_startup(candidate, directory)
+    rust_ready = startup['outcome'] == 'passed'
     recipes = runpy.run_path(str(ROOT / 'scripts/test-tier.py'))['complete_tier']()
     shared = {name: recipe for name, recipe in recipes.items() if name not in REFERENCE_ONLY}
     git = subprocess.check_output(['git', '--version'], text=True).strip()
@@ -180,7 +202,7 @@ def main():
             'tools': tools,
             'executables_sha256': digests,
             'outcome': 'unrun',
-            'reason': ('verified Rust preview executable unavailable' if implementation == 'rust' and not preview
+            'reason': (startup['reason'] if implementation == 'rust' and not rust_ready
                        else 'fixture has not yet completed'),
             'log': None,
         }
@@ -189,6 +211,7 @@ def main():
     ]
     body = {
         'cells': cells,
+        'rust_startup': startup,
         'reference_only': {name: reason for name, reason in REFERENCE_ONLY.items() if name in recipes},
         'rust_only': ({**preview['renewal'], 'log': 'build/parity-input/renewal.txt'} if preview
                       else {'outcome': 'unrun', 'reason': 'Rust build receipt unavailable'}),
@@ -197,24 +220,24 @@ def main():
     catalogue = json.loads((ROOT / 'test/input-contract.json').read_text())['fixtures']
     differences = sorted({item for fixture in catalogue for item in fixture.get('bash', {}).get('differences', [])} - {'D7'})
     for row in cells:
-        if row['implementation'] == 'rust' and not preview:
+        if row['implementation'] == 'rust' and not rust_ready:
             continue
-        binary = input_dir / 'git-locks-preview' if row['implementation'] == 'rust' else None
+        binary = candidate if row['implementation'] == 'rust' else None
         recipe = shared[row['fixture']]
         if row['fixture'] in ('test/input-contract.py', 'test/output-contract.py'):
             recipe += ' --shared'
         run_cell(row, recipe, binary, directory, differences)
         write_json(report, body)
     renewal_cells = []
-    if preview:
-        for name, option in (('test/input-contract.py', '--renewal'), ('test/output-contract.py', 'with-failed-renewal')):
-            row = {'fixture': name, 'implementation': 'rust-only'}
-            run_cell(row, f'{shared[name]} {option}', input_dir / 'git-locks-preview', directory, [])
-            renewal_cells.append(row)
-        body['rust_only']['cli_fixtures'] = renewal_cells
-        write_json(report, body)
+    for name, option in (('test/input-contract.py', '--renewal'), ('test/output-contract.py', 'with-failed-renewal')):
+        row = {'fixture': name, 'implementation': 'rust-only', 'outcome': 'unrun', 'reason': startup['reason'], 'log': None}
+        if rust_ready:
+            run_cell(row, f'{shared[name]} {option}', candidate, directory, [])
+        renewal_cells.append(row)
+    body['rust_only']['cli_fixtures'] = renewal_cells
+    write_json(report, body)
     receipt(directory, args.revision, tools, recipes, report, input_dir, preview)
-    return int(any(row['outcome'] == 'failed' for row in (*cells, *renewal_cells)) or body['rust_only']['outcome'] == 'failed')
+    return int(any(row['outcome'] == 'failed' for row in [startup, body['rust_only'], *cells, *renewal_cells]))
 
 
 if __name__ == '__main__':
