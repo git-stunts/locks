@@ -1,0 +1,39 @@
+name: Git Warp ordered directory refusal proof
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  exact-warp-checkout:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'proof/warp-1347-ordinal-refusal'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      WARP_HEAD: 423346303fdee9e39815c586e85d57168d35f8de
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          path: proof
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: git-stunts/git-warp
+          ref: ${{ env.WARP_HEAD }}
+          persist-credentials: false
+          path: warp
+      - name: Run the focused refusal witness on the pinned Warp source
+        working-directory: warp
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$WARP_HEAD"
+          test -z "$(git status --porcelain)"
+          git apply --check ../proof/.github/fixtures/warp-1347-ordinal-refusal.patch
+          git apply ../proof/.github/fixtures/warp-1347-ordinal-refusal.patch
+          test "$(git diff --name-only)" = test/unit/domain/services/read/ConeNeighbourhoodPager.test.ts
+          bash scripts/run-in-docker.sh npm exec --no -- vitest run \
+            test/unit/domain/services/read/ConeNeighbourhoodPager.test.ts \
+            -t 'omits a chunk still present'
