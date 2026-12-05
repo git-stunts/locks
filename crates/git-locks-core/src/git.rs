@@ -58,6 +58,9 @@ pub struct Runner {
     /// The budget of each call through [`Self::run`] and
     /// [`Self::run_with_input`]; `None` lets a call run until it ends.
     budget: Option<Budget>,
+    /// Git's working directory, as `git -C <directory>` runs; `None` keeps
+    /// this process's directory.
+    directory: Option<PathBuf>,
 }
 
 impl Runner {
@@ -73,6 +76,14 @@ impl Runner {
     /// with an error naming the budget.
     pub fn with_budget(mut self, budget: Option<Budget>) -> Self {
         self.budget = budget;
+        self
+    }
+
+    /// The same runner with `directory` as Git's working directory, so input
+    /// may name files in it by relative names. The `--git-dir` must then be
+    /// absolute.
+    pub fn in_directory(mut self, directory: &Path) -> Self {
+        self.directory = Some(directory.to_path_buf());
         self
     }
 
@@ -105,6 +116,7 @@ impl Runner {
             environment: kept,
             overrides: true,
             budget: None,
+            directory: None,
         }
     }
 
@@ -125,6 +137,9 @@ impl Runner {
             let mut git_dir = OsString::from("--git-dir=");
             git_dir.push(path);
             command.arg(git_dir);
+        }
+        if let Some(directory) = &self.directory {
+            command.current_dir(directory);
         }
         command
             .args(args)
