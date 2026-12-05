@@ -19,7 +19,7 @@ PINNED_ENTRY = re.compile(
 def fields(node: Node | None, label: str) -> dict[str, tuple[ScalarNode, Node]]:
     """Read the scalar keys of one workflow mapping."""
     if not isinstance(node, MappingNode):
-        raise ValueError(f"{label} must be a YAML mapping")
+        raise TypeError(f"{label} must be a YAML mapping")
     entries: dict[str, tuple[ScalarNode, Node]] = {}
     for key, value in node.value:
         if not isinstance(key, ScalarNode) or key.tag == "tag:yaml.org,2002:merge":
@@ -45,7 +45,7 @@ def action_entries(document: Node | None) -> list[tuple[ScalarNode, Node]]:
             continue
         steps = job_fields["steps"][1]
         if not isinstance(steps, SequenceNode):
-            raise ValueError(f"steps for job {name} must be a YAML sequence")
+            raise TypeError(f"steps for job {name} must be a YAML sequence")
         for number, step in enumerate(steps.value, start=1):
             step_fields = fields(step, f"step {number} of job {name}")
             if "uses" in step_fields:
@@ -97,10 +97,13 @@ def verify_fixtures() -> None:
             "          uses: example/action@v4",
         ), []),
         ("comment", workflow_with_steps("      # uses: example/action@v4", "      - run: echo ready"), []),
-        ("reusable workflow", "\n".join([
-            "name: provenance-check", "on: push", "jobs:", "  sample:",
-            "    uses: example/repo/.github/workflows/ci.yml@v4",
-        ]), [5]),
+        ("reusable workflow", (
+            "name: provenance-check\n"
+            "on: push\n"
+            "jobs:\n"
+            "  sample:\n"
+            "    uses: example/repo/.github/workflows/ci.yml@v4"
+        ), [5]),
     ]
     errors: list[str] = []
     for label, workflow, expected in fixtures:
@@ -129,7 +132,7 @@ def main() -> int:
             marked = error.problem_mark if isinstance(error, yaml.MarkedYAMLError) else None
             line = marked.line + 1 if marked else 1
             errors.append(f"{relative}:{line}: invalid workflow YAML")
-        except ValueError as error:
+        except (TypeError, ValueError) as error:
             errors.append(f"{relative}: {error}")
         else:
             errors.extend(f"{relative}:{line}: expected owner/repo@<40 hex SHA>  # vX.Y.Z" for line in lines)
