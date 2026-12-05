@@ -8,6 +8,7 @@ subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
 
 import json
 import os
+import stat
 import tempfile
 import unicodedata
 
@@ -201,6 +202,22 @@ print('PASS renewal guards', flush=True)
 print(f'acquisition guard contract: {cases} stored-authority/renewal cases passed')
 
 
+def store_tree(store):
+    """Record entry types, permissions, file bytes and symlink targets."""
+    entries = {}
+    for directory, dirs, files in os.walk(store, followlinks=False):
+        for name in dirs + files:
+            path = Path(directory) / name
+            mode = path.lstat().st_mode
+            contents = None
+            if stat.S_ISREG(mode):
+                contents = path.read_bytes()
+            elif stat.S_ISLNK(mode):
+                contents = os.readlink(path)
+            entries[path.relative_to(store)] = (mode, contents)
+    return entries
+
+
 def legacy_migration(directory, kind):
     """migrate --offline names the old-client repair route for a pre-0.3.1 record and writes nothing."""
     run, git, receipt = fixture(directory, kind)
@@ -209,7 +226,7 @@ def legacy_migration(directory, kind):
     original = git('cat-file', 'blob', receipt['record'])
     marker = b'acquisition: ' + receipt['acquisition'].encode() + b'\n'
     assert original.count(marker) == 1
-    # A 0.3.0 record: identical except that it has no acquisition line.
+    # A synthetic 0.3.0 record: identical except that it has no acquisition line.
     legacy = git('hash-object', '-w', '--stdin', data=original.replace(marker, b'')).decode().strip()
     # The per-ref layout such a client wrote: one ref per state entry and no root.
     for entry in git('ls-tree', '-r', before).decode().splitlines():
@@ -217,7 +234,7 @@ def legacy_migration(directory, kind):
         oid = metadata.split()[2]
         git('update-ref', 'refs/locks/' + name, legacy if oid == receipt['record'] else oid)
     git('update-ref', '-d', 'refs/locks/state', before)
-    files = {path: path.read_bytes() for path in store.rglob('*') if path.is_file()}
+    before_entries = store_tree(store)
     result = run('migrate', '--offline')
     assert result.returncode == 2 and not result.stdout, result
     error = json.loads(result.stderr)
@@ -229,8 +246,7 @@ def legacy_migration(directory, kind):
     assert any(item.get('check') == check and legacy in item['detail'] and
                item['detail'].endswith(': invalid acquisition') for item in findings), findings
     assert findings[-1]['event'] == 'doctor' and findings[-1]['healthy'] is False, findings
-    after = {path: path.read_bytes() for path in store.rglob('*') if path.is_file()}
-    assert after == files, 'a refused migration wrote to the store'
+    assert store_tree(store) == before_entries, 'a refused migration wrote to the store'
 
 
 def root_migration(directory, kind):
@@ -249,7 +265,7 @@ def root_migration(directory, kind):
             git('update-index', '--cacheinfo', '100644', legacy, name)
     damaged = git('write-tree').decode().strip()
     git('update-ref', 'refs/locks/state', damaged, before)
-    files = {path: path.read_bytes() for path in store.rglob('*') if path.is_file()}
+    before_entries = store_tree(store)
     result = run('migrate', '--offline')
     assert result.returncode == 2 and not result.stdout, result
     error = json.loads(result.stderr)
@@ -262,8 +278,7 @@ def root_migration(directory, kind):
     check = 'record-decodes' if kind == 'path' else 'sem-record'
     assert any(item.get('check') == check and legacy in item['detail'] and
                item['detail'].endswith(': invalid acquisition') for item in findings), findings
-    after = {path: path.read_bytes() for path in store.rglob('*') if path.is_file()}
-    assert after == files, 'a refused migration wrote to the store'
+    assert store_tree(store) == before_entries, 'a refused migration wrote to the store'
     assert git('rev-parse', 'refs/locks/state').decode().strip() == damaged
 
 
