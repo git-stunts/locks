@@ -572,6 +572,12 @@ fn refused_names_change_nothing() {
         &[
             "claim", "--job", "c", "--holder", "h", "--parent", ".p", "q",
         ],
+        // An explicitly empty parent is refused, never read as no parent (#211).
+        &["claim", "--job", "c", "--holder", "h", "--parent", "", "q"],
+        &[
+            "with", "--job", "w", "--holder", "h", "--parent", "", "q", "--", "true",
+        ],
+        &["claim", "--job", "c", "--holder", "h", "q", "--parent"],
     ];
     for args in refused {
         let output = fixture.run(Program::Preview, args, "", NOW);
