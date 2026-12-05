@@ -17,7 +17,7 @@ import tempfile
 import time
 
 import jsonschema
-from candidate import CLI  # bin/git-locks, or LOCKS_TEST_CANDIDATE
+from candidate import CLI, REFERENCE  # bin/git-locks, or LOCKS_TEST_CANDIDATE
 
 VALIDATOR = jsonschema.Draft202012Validator(json.loads((ROOT / 'schema/git-locks.schema.json').read_text()))
 checks = 0
@@ -1006,11 +1006,32 @@ sys.exit(result.returncode)
     env.update(PATH=str(shim) + os.pathsep + env['PATH'], GIT_LOCKS_CLOCK=str(clock), REAL_GIT=shutil.which('git'))
     gate = base / 'publication'
     during_cleanup = mode in ('cleanup', 'slot-cleanup')
+    cancelled = mode in ('cancel', 'group-cancel', 'empty-receipt-cancel')
     paused = dict(env, PUBLICATION_GATE=str(gate), PUBLICATION_TARGET='2' if during_cleanup else '1',
                   PUBLICATION_PHASE='before' if during_cleanup else 'after', PUBLICATION_COUNT=str(base / 'count'))
+    executable = CLI
+    if mode == 'empty-receipt-cancel':
+        # Recreate the Bash 4.4 result: Git publishes, TERM reaches the wrapper,
+        # and the acquisition returns success with no receipt.
+        executable = REFERENCE
+        bash_env = base / 'bash-env'
+        empty_receipt = base / 'empty-receipt'
+        bash_env.write_text(r'''printf() {
+    case "${1-}:${2-}" in
+        '%s\n:{"event":"acquired",'*)
+            : >"${EMPTY_RECEIPT_MARKER}"
+            kill -TERM "$$"
+            return 0 ;;
+        '%s\n:{"event":"claimed",'*)
+            return 0 ;;
+    esac
+    builtin printf "$@"
+}
+''')
+        paused.update(BASH_ENV=str(bash_env), EMPTY_RECEIPT_MARKER=str(empty_receipt))
     ran = base / 'ran'
     claims = ['--sem', 'gpu*2', '--sem', 'auxiliary'] if weighted else ['--sem', 'gpu']
-    process = subprocess.Popen([CLI, 'with', '--job', 'w', '--holder', 'alice', '--ttl', '5', *claims,
+    process = subprocess.Popen([executable, 'with', '--job', 'w', '--holder', 'alice', '--ttl', '5', *claims,
                                 'x.md', '--', 'touch', str(ran)], env=paused, text=True,
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
     try:
@@ -1039,9 +1060,13 @@ sys.exit(result.returncode)
         assert ran.exists() == during_cleanup
         gate.touch()
         out, err = process.communicate(timeout=5)
-        assert process.returncode == (143 if mode in ('cancel', 'group-cancel') else 125) and not out, (process.returncode, out, err)
+        assert process.returncode == (143 if cancelled else 125) and not out, (process.returncode, out, err)
+        if mode == 'empty-receipt-cancel':
+            assert empty_receipt.exists(), 'the fixture did not suppress the acquisition receipt'
         events = rows(err)
-        if mode not in ('cancel', 'group-cancel'):
+        if mode == 'empty-receipt-cancel':
+            assert [row['event'] for row in events] == ['released', 'released'], events
+        if not cancelled:
             losses = [row for row in events if row['event'] == 'lost']
             assert len(losses) == (2 if mode == 'expired' else 1), events
             assert all(row['command_status'] == (0 if during_cleanup else None) for row in losses), events
@@ -1191,6 +1216,7 @@ case('child setpgid warning: ctrl-z and fg keep the shell terminal', suspended_s
 case('exported SHELLOPTS monitor keeps the command in the foreground', exported_monitor)
 for mode in ('expired', 'superseded', 'cancel', 'group-cancel', 'cleanup'):
     case(f'publication boundary {mode}', lambda base, m=mode: publication_boundary(base, m))
+case('publication boundary cancelled with an empty receipt', lambda base: publication_boundary(base, 'empty-receipt-cancel'))
 for mode in ('slot-superseded', 'cancel', 'slot-cleanup'):
     case(f'weighted publication boundary {mode}', lambda base, m=mode: publication_boundary(base, m, weighted=True))
 case('weighted stale admission refuses late capacity', weighted_race_loses_late_capacity)
