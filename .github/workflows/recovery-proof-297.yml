@@ -55,8 +55,8 @@ jobs:
           RUSTFLAGS: -C target-feature=+crt-static
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$EXPECTED_COMMIT"
-          test -z "$(git status --porcelain --untracked-files=all)"
+          test "$(git -c safe.directory="$PWD" rev-parse HEAD)" = "$EXPECTED_COMMIT"
+          test -z "$(git -c safe.directory="$PWD" status --porcelain --untracked-files=all)"
           triple="$(rustc -vV | sed -n 's/^host: //p')"
           test "$triple" = x86_64-unknown-linux-gnu
           cargo build --locked --release --bin git-locks-preview --target "$triple"
