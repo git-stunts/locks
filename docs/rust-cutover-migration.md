@@ -6,13 +6,13 @@ The Rust cutover ([#155](https://github.com/git-stunts/locks/issues/155)) replac
 
 ### Argument errors use the `error` event (D1)
 
-Rust emits one line on stderr with `event: "error"`, `reason: "usage"`, and a `detail` that names the argument. Argument errors still exit 2. Existing explicit help remains a separate operation.
+For a recognized command, Rust emits argument errors as one line on stderr with `event: "error"`, `reason: "usage"`, and a `detail` that names the argument. Argument errors still exit 2. A missing or unknown top-level command still emits the whole `usage` object on stderr and exits 2.
 
-If your script reads error JSON, accept the one-line `error` event and `usage` reason. While you support the Bash fallback, also accept its whole `usage` object, which has no `reason`. The Bash fallback retains this behavior for as long as it is supported. Remove the legacy branch from your caller after you stop using that fallback.
+If your script reads error JSON, accept both forms. On the Bash fallback, a recognized command can still emit the whole `usage` object, which has no `reason`. The Bash fallback retains that behavior for as long as it is supported. Rust-only callers can expect the one-line `error` form once a command is recognized.
 
 ### `check` interprets `--` as an option delimiter (D4)
 
-Rust rejects an option-looking operand before `--` with a usage error. After `--`, it accepts the operands as paths and excludes the delimiter from the results. The Bash fallback continues to treat every operand as a path, including `--` itself. That behavior remains for the life of the fallback.
+In Rust, `check -h` and `check --help` print help on stdout and exit 0. Other option-looking operands before `--` cause a usage error. After `--`, Rust takes the operands as paths and excludes the delimiter from the results. When Bash reaches the `check` operand parser, it takes every operand as a path, including `--` itself. The fallback keeps that behavior for as long as it is supported.
 
 For a path called `-report`, use `git locks check -- -report` when you have selected Rust. When the same invocation must work with the Bash fallback, use a relative path such as `git locks check ./-report` so neither parser needs a delimiter.
 
@@ -30,7 +30,7 @@ Register row D8 ([#211](https://github.com/git-stunts/locks/issues/211)).
 | --- | --- | --- |
 | `claim` or `with` without `--parent` | No parent. | No parent. |
 | `--parent <id>` with a valid name | Explicit parent. | Explicit parent. |
-| `--parent ''` | No parent; exit 0 and a claim without `parent`. | Usage error naming `parent id ''`, exit 2, before the store is discovered, created or changed. |
+| `--parent ''` | Continues without a parent. A successful `claim` exits 0, and `with` reports the wrapped command's status after successful acquisition and cleanup. | Usage error naming `parent id ''`, exit 2, before the store is discovered, created or changed. |
 | `--parent` as the last argument, with no value | Usage error, exit 2. | Usage error, exit 2. |
 
 What to do: a script that passes `--parent "$PARENT"` with `PARENT` possibly empty must leave the option out when there is no parent, for example `${PARENT:+--parent "$PARENT"}` in Bash. `parent:` in a `batch` record is unaffected: an empty field there still means no parent, as for every other optional field.
