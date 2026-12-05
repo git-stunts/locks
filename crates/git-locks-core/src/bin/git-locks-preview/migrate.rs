@@ -93,6 +93,12 @@ fn migrate(environment: &Environment, path: &Path) -> Result<Decision, Decision>
                     Reason::StoreWrite,
                     &format!("offline migration failed: {detail}"),
                 ),
+                Migration::Uncertain(detail) => Decision::error(
+                    Reason::StoreWrite,
+                    &format!(
+                        "offline migration may have published; run git locks doctor: {detail}"
+                    ),
+                ),
             })?
     };
     Ok(Decision::output(format!(

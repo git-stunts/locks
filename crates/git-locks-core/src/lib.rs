@@ -271,18 +271,18 @@ impl Store {
     /// `lib/050-the-snapshot.sh`): its root as [`Self::read_state`] reads
     /// it, or, when no root exists, every legacy per-entry ref under
     /// `refs/locks/` as an entry named without that prefix, in a snapshot
-    /// with no root. Legacy entry names are not checked against the tree's
-    /// name rule; the decoder and the publisher refuse what they cannot use.
+    /// with no root. The read runs under the store's read budget
+    /// ([`Self::with_read_budget`]), as [`Self::read_state`] does.
     ///
     /// # Errors
     ///
-    /// Returns a [`ReadError`] as [`Self::read_state`] does, and
-    /// [`ReadError::Authority`] when a root and legacy refs coexist.
+    /// Returns a [`ReadError`] as [`Self::read_state`] does,
+    /// [`ReadError::Authority`] when a root and legacy refs coexist, and
+    /// [`ReadError::UnsupportedFormat`] for a legacy entry name outside the
+    /// root's entry rule, which no later read of a migrated root accepts
+    /// (the Bash reference migrates it).
     pub fn read_legacy_state(&self) -> Result<Snapshot, ReadError> {
-        read::read_legacy_state(
-            &git::Runner::new(&self.git_dir, &self.environment),
-            self.selected,
-        )
+        read::read_legacy_state(&self.runner(), self.selected)
     }
 
     /// A `git` command against the store under its isolation policy, with

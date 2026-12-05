@@ -110,15 +110,19 @@ fn root(
                     "legacy per-entry ref {name}; migrate the store before use"
                 )));
             }
+            // A name the root's entry rule refuses would publish a root that
+            // every later read refuses; the reference accepts it here.
+            let entry = name.strip_prefix(NAMESPACE).unwrap_or(name);
+            if !valid_name(entry.as_bytes()) {
+                return Err(ReadError::UnsupportedFormat(format!(
+                    "invalid legacy state entry name {entry}"
+                )));
+            }
             entries.push(Entry {
                 mode: "100644".into(),
                 kind: "blob".into(),
                 oid: (*oid).to_owned(),
-                name: name
-                    .strip_prefix(NAMESPACE)
-                    .unwrap_or(name)
-                    .as_bytes()
-                    .to_vec(),
+                name: entry.as_bytes().to_vec(),
             });
             continue;
         }
@@ -245,7 +249,7 @@ fn tree(git: &Runner, root: String) -> Result<Snapshot, ReadError> {
 /// A store's state as `migrate` reads it: its root, as [`read_state`] reads
 /// it, or, with no root, every legacy per-entry ref under `refs/locks/` as an
 /// entry named by the ref without that prefix, with no root. A root beside
-/// legacy refs is refused. Legacy ref names are kept as Git listed them.
+/// legacy refs is refused, and so is a legacy name outside the entry rule.
 pub fn read_legacy_state(git: &Runner, selected: bool) -> Result<Snapshot, ReadError> {
     let (root, entries) = root(git, selected, true)?;
     if let Some(root) = root {

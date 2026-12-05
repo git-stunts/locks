@@ -79,15 +79,19 @@ impl Publication {
     }
 }
 
-/// Why offline migration published nothing ([`GitCli::migrate`]). Both map
-/// to the `store-write` reason.
+/// Why offline migration did not report a published root
+/// ([`GitCli::migrate`]). Each maps to the `store-write` reason.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Migration {
-    /// The migrated root could not be built; Git's message is kept.
+    /// The migrated root could not be built; no ref moved. Git's message is
+    /// kept.
     Tree(String),
     /// The transaction that creates the root and deletes the legacy refs
-    /// failed; Git's message is kept.
+    /// could not start or failed with Git's message; no ref moved.
     Transaction(String),
+    /// Contact with the transaction was lost, or it was terminated at its
+    /// budget, after Git started: it may have committed.
+    Uncertain(String),
 }
 
 /// Why a blob could not be written. Maps to the `store-write` reason.
@@ -396,9 +400,12 @@ impl GitCli {
     ///
     /// # Errors
     ///
-    /// Returns [`Migration::Tree`] when the root cannot be built, and
-    /// [`Migration::Transaction`] with Git's message when the transaction
-    /// fails; then no ref has moved.
+    /// Returns [`Migration::Tree`] when the root cannot be built and
+    /// [`Migration::Transaction`] when the transaction cannot start or Git
+    /// reports its failure; then no ref has moved. Returns
+    /// [`Migration::Uncertain`] when contact is lost or the call is
+    /// terminated at its budget after Git started; then it may have
+    /// committed.
     pub fn migrate(
         &self,
         entries: &[Edit],
@@ -431,12 +438,17 @@ impl GitCli {
                 None,
             )
             .map_err(|(error, _)| match error {
-                Bounded::Spawn(error) | Bounded::Io(error) => {
+                Bounded::Spawn(error) => {
                     Migration::Transaction(format!("cannot run git update-ref: {error}"))
                 }
-                Bounded::Deadline => {
-                    Migration::Transaction("git update-ref was terminated".to_owned())
-                }
+                Bounded::Io(error) => Migration::Uncertain(format!(
+                    "lost contact with git update-ref: {error}; whether the migration published is unknown"
+                )),
+                // No caller deadline: only the budget ends the call.
+                Bounded::Deadline => Migration::Uncertain(format!(
+                    "{}; whether the migration published is unknown",
+                    self.budget_words()
+                )),
             })?;
         if !output.status.success() {
             return Err(Migration::Transaction(text(&output.stderr)));
