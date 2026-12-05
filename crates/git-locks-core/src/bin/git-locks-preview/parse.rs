@@ -407,10 +407,7 @@ impl<'a> Options<'a> {
 
 /// A `--job` value: nonempty and in the name grammar.
 fn job(text: &[u8]) -> Result<String, Usage> {
-    if text.is_empty() {
-        return Err(Usage("--job must not be empty".to_owned()));
-    }
-    Ok(name("job id", text)?)
+    name("job id", text).map_err(Usage)
 }
 
 fn holder(text: &[u8]) -> Result<String, Usage> {
@@ -1086,7 +1083,7 @@ mod tests {
         ),
         (&["claim", "--job", "j", "--holder", "a\nb", "p"], "holder"),
         (&["claim", "--job", "j", "--holder", "", "p"], "--holder"),
-        (&["claim", "--job", "", "--holder", "h", "p"], "--job"),
+        (&["claim", "--job", "", "--holder", "h", "p"], "job id ''"),
         (&["claim", "--job", ".a", "--holder", "h", "p"], ".a"),
         (
             &["claim", "--job", "c", "--holder", "h", "--parent", "", "q"],
