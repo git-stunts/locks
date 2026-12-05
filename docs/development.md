@@ -192,3 +192,7 @@ See [CHANGELOG](../CHANGELOG.md), the [observation study](studies/membership-obs
 ## Command help
 
 Edit command synopses only in `sub_usage_text` in `lib/000-prelude.sh`. The build derives the executable header and full usage from these literal strings. Keep the command reference in `docs/usage.md` in sync; `test/help-synopses.py` compares it with public help. Keep the synopses in [`docs/contract.md`](contract.md) in sync too; `test/input-contract.py` compares them with the full usage. Run the build and tests through the Docker runner, and commit the generated executable.
+
+## Output tables
+
+Keep the exit and event tables in `docs/usage.md` aligned with the `x-exit` and `x-stream` annotations in `schema/git-locks.schema.json`. The tables are checked in. If an annotation changes, update the affected rows and run `python3 scripts/docker-run.py python3 test/output-doc-tables.py`. The complete `make test` tier also runs this check and reports the affected row when the values differ.
