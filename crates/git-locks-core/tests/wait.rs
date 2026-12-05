@@ -208,6 +208,28 @@ fn a_backward_step_before_a_replan_is_a_clock_fault() {
     assert_eq!(passes, 2);
 }
 
+/// The reference compares a replan sample with the start of the pass, and
+/// does not use it as the baseline for the next sample.
+#[test]
+fn replans_keep_the_pass_clock_sample_as_the_baseline() {
+    let mut clock = Script::new(&[100, 100, 101, 104, 102, 102, 103]);
+    let mut passes = 0;
+    let waited = acquire_and_wait(10, &mut clock, &Monotonic::new(), |deadline| {
+        passes += 1;
+        match passes {
+            1 => PassEnd::Refused("held in the first pass"),
+            2 if deadline.replan() && deadline.replan() => {
+                PassEnd::Refused("held in the second pass")
+            }
+            2 => PassEnd::Failed("a replan was refused"),
+            _ => PassEnd::Admitted("admitted in the third pass"),
+        }
+    });
+
+    assert_eq!(waited, Waited::Admitted("admitted in the third pass"));
+    assert_eq!(clock.pauses, [(100, 101), (102, 103)]);
+}
+
 /// A wall clock that never moves cannot hold a waiter past `wait + 1`
 /// seconds of monotonic time.
 #[test]
