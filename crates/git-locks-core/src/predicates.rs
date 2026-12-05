@@ -701,12 +701,10 @@ mod cycle_tests {
         pub(super) static PARENT_LOOKUPS: Cell<usize> = const { Cell::new(0) };
     }
 
-    #[test]
-    fn both_relationship_modes_follow_a_long_parent_chain_once() -> Result<(), RecordProblem> {
-        const JOBS: usize = 10_000;
+    fn chain_state(jobs: usize) -> Result<State, RecordProblem> {
         let mut state = State::default();
         let mut parent = String::new();
-        for index in 0..JOBS {
+        for index in 0..jobs {
             let job = format!("job-{index:05}");
             let path = format!("{job}.md");
             let bytes = format!(
@@ -725,6 +723,17 @@ mod cycle_tests {
             ]);
             parent = format!("parent: {job}\n");
         }
+        Ok(state)
+    }
+
+    #[test]
+    fn both_relationship_modes_follow_a_long_parent_chain_once() {
+        const JOBS: usize = 10_000;
+        let state = chain_state(JOBS);
+        assert!(state.is_ok(), "invalid chain fixture: {state:?}");
+        let Ok(state) = state else {
+            return;
+        };
 
         PARENT_LOOKUPS.with(|count| count.set(0));
         assert!(validate_relations(&state, 10, str::to_owned).is_ok());
@@ -737,6 +746,5 @@ mod cycle_tests {
             [JOBS, JOBS],
             "parent lookups by mode"
         );
-        Ok(())
     }
 }
