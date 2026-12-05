@@ -1,0 +1,82 @@
+name: hosted fast-tier receipt proof
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  receipt:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'spike/318-hosted-fast-receipt'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - case: spike
+            revision: ${{ github.event.pull_request.head.sha }}
+          - case: usage-tables
+            revision: 453a3014b29d3afc364cd279346f115554ac3e39
+          - case: publication-cancellation
+            revision: cc7f4166abff6ccef805c81fc6491654ff82eba6
+    env:
+      EXPECTED_COMMIT: ${{ matrix.revision }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          ref: ${{ matrix.revision }}
+          persist-credentials: false
+      - name: Verify exact commit and cold image
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_COMMIT"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          test ! -e ".test-results/check-fast/$EXPECTED_COMMIT.json"
+          if docker image inspect git-locks-tests:local >/dev/null 2>&1; then
+            echo 'The proof requires a cold test image.' >&2
+            exit 1
+          fi
+          sha256sum scripts/docker/Dockerfile
+      - name: Confirm that a dirty checkout is refused
+        run: |
+          set -euo pipefail
+          probe="$(mktemp .hosted-fast-dirty.XXXXXX)"
+          trap 'rm -- "$probe"' EXIT
+          result=0
+          python3 scripts/check-fast.py --require-commit || result=$?
+          test "$result" = 2
+          test ! -e ".test-results/check-fast/$EXPECTED_COMMIT.json"
+      - name: Run the existing fast tier
+        run: make check-fast
+      - name: Check the receipt using the repository validator
+        run: |
+          set -euo pipefail
+          python3 - "$EXPECTED_COMMIT" <<'PY'
+          import runpy
+          import sys
+          from pathlib import Path
+
+          validator = runpy.run_path('scripts/check-fast.py')
+          expected = sys.argv[1]
+          commit, clean = validator['state']()
+          assert commit == expected and clean, (commit, clean)
+          suites = validator['fast_tier'](Path('Makefile'))
+          receipt = validator['load'](Path(f'.test-results/check-fast/{expected}.json'))
+          reusable = validator['reusable']
+          assert reusable(receipt, expected, True, suites), 'exact clean receipt rejected'
+          other = ('1' if expected.startswith('0') else '0') + expected[1:]
+          assert not reusable(receipt, other, True, suites), 'receipt accepted for another commit'
+          assert not reusable(receipt, expected, False, suites), 'receipt accepted for a dirty checkout'
+          assert receipt['image'] and receipt['source_archive_sha256']
+          print(f"{expected} {receipt['summary']} ({receipt['wall_seconds']} s wall)")
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: fast-receipt-${{ matrix.case }}-${{ matrix.revision }}
+          path: .test-results/check-fast/${{ matrix.revision }}.json
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
