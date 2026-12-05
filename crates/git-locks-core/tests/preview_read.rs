@@ -547,6 +547,146 @@ fn read_commands_fit_the_git_process_budget() {
 // ------------------------------------------------------------------ edges
 
 #[test]
+fn check_distinguishes_the_exact_key_from_its_directory_key() {
+    let fixture = Fixture::new();
+    fixture.reference(
+        &["claim", "--job", "prefix", "--holder", "pat", "tree/"],
+        CLAIMED,
+    );
+    fixture.reference(
+        &["claim", "--job", "exact", "--holder", "eli", "tree"],
+        CLAIMED,
+    );
+
+    let answer = fixture.agree(&["check", "tree", "tree/", "tree/x"], NOW);
+    assert_eq!(answer.exit, Some(1));
+    assert!(answer.stderr.is_empty());
+    let lines: Vec<_> = answer.stdout.lines().collect();
+    assert_eq!(lines.len(), 3);
+    assert!(lines[0].contains(r#""path":"tree","state":"held""#));
+    assert!(lines[0].contains(r#""job":"exact""#));
+    assert!(!lines[0].contains(r#""via":"#));
+    assert!(lines[1].contains(r#""path":"tree/","state":"held""#));
+    assert!(lines[1].contains(r#""job":"prefix""#));
+    assert!(!lines[1].contains(r#""via":"#));
+    assert!(lines[2].contains(r#""job":"prefix","via":"tree/""#));
+}
+
+#[test]
+fn check_reports_a_live_prefix_over_an_expired_exact_record() {
+    let fixture = Fixture::new();
+    fixture.reference(
+        &[
+            "claim", "--job", "exact", "--holder", "eli", "--ttl", "100", "old/x",
+        ],
+        CLAIMED,
+    );
+    fixture.reference(
+        &["claim", "--job", "prefix", "--holder", "pat", "tree/"],
+        NOW,
+    );
+    // Admission would evict the expired job if it already named tree/x.
+    // Construct both records with their correct path index to pin the reader.
+    let mut entries = fixture.entries();
+    fixture.rewrite(&mut entries, "jobs/exact", ("old/x", "tree/x"));
+    let exact = entries
+        .remove(&fixture.path_entry("old/x"))
+        .expect("the expired path's index entry");
+    assert!(
+        entries
+            .insert(fixture.path_entry("tree/x"), exact)
+            .is_none()
+    );
+    fixture.publish(&entries);
+
+    let answer = fixture.agree(&["check", "tree/x"], NOW);
+    assert_eq!(answer.exit, Some(1));
+    assert!(answer.stderr.is_empty());
+    assert_eq!(answer.stdout.lines().count(), 1);
+    assert!(answer.stdout.contains(r#""path":"tree/x","state":"held""#));
+    assert!(answer.stdout.contains(r#""job":"prefix","via":"tree/""#));
+}
+
+#[test]
+fn list_no_init_reads_present_stores_without_writing() {
+    let fixture = Fixture::new();
+    fixture.reference(&["store"], NOW);
+    let empty = fixture.agree(&["list", "--no-init"], NOW);
+    assert_eq!(
+        (empty.exit, empty.stdout.as_str(), empty.stderr.as_str()),
+        (Some(0), "", "")
+    );
+
+    let fixture = fixture_store();
+    assert_eq!(
+        fixture.agree(&["list", "--no-init"], NOW),
+        fixture.agree(&["list"], NOW),
+    );
+}
+
+#[test]
+fn list_no_init_reports_a_missing_store_without_creating_it() {
+    let fixture = Fixture::new();
+    let args = &["list", "--no-init"];
+    let reference = fixture.run(Program::Reference, args, NOW);
+    assert_eq!(reference.status.code(), Some(1));
+    assert!(reference.stdout.is_empty());
+    assert_eq!(
+        std::str::from_utf8(&reference.stderr).expect("UTF-8 stderr"),
+        format!(
+            "{{\"event\":\"store-missing\",\"store\":\"{}\"}}\n",
+            fixture.store().display()
+        )
+    );
+    assert!(!fixture.store().exists());
+
+    let preview = fixture.run(Program::Preview, args, NOW);
+    assert!(!fixture.store().exists());
+    assert_eq!(preview.status.code(), reference.status.code());
+    assert_eq!(preview.stdout, reference.stdout);
+    assert_eq!(preview.stderr, reference.stderr);
+}
+
+#[test]
+fn list_no_init_reports_unusable_store_paths_without_creating_them() {
+    let fixture = Fixture::new();
+    let file = fixture.root.join("file");
+    fs::write(&file, b"ordinary file").expect("create a regular file");
+    let missing = fixture.root.join("missing");
+    for (path, cause) in [
+        (file.join("store"), "Not a directory"),
+        (missing.join("a".repeat(300)), "File name too long"),
+    ] {
+        for program in [Program::Reference, Program::Preview] {
+            let output = fixture.run_with(
+                program,
+                &["list", "--no-init"],
+                NOW,
+                &[("GIT_LOCKS_STORE", &path)],
+            );
+            let answer = Answer {
+                exit: output.status.code(),
+                stdout: String::from_utf8(output.stdout).expect("UTF-8 stdout"),
+                stderr: String::from_utf8(output.stderr).expect("UTF-8 stderr"),
+            };
+            assert_eq!(answer.exit, Some(2), "{program:?} {path:?}: {answer:?}");
+            assert!(answer.stdout.is_empty(), "{program:?} {answer:?}");
+            assert_eq!(
+                answer.reason(),
+                Some("store-read"),
+                "{program:?} {answer:?}"
+            );
+            assert!(answer.stderr.contains(cause), "{program:?} {answer:?}");
+            assert!(!missing.exists(), "{program:?} {path:?}");
+            assert_eq!(
+                fs::read(&file).expect("read regular file"),
+                b"ordinary file"
+            );
+        }
+    }
+}
+
+#[test]
 fn empty_and_semaphore_only_stores_answer_alike() {
     let fixture = Fixture::new();
     fixture.reference(&["store"], NOW);
