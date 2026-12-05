@@ -39,6 +39,7 @@ ELSEWHERE = {
     'test/bash-floor-suite.py': 'scripts/bash-compatibility.py --full (bash-compatibility job)',
     'test/bash-input-integrity.py': 'scripts/bash-compatibility.py (bash-compatibility job)',
     'test/candidate.py': 'a module the suites import',
+    'test/candidate.sh': 'a module the Bash suites source',
     'test/child-setpgid-evidence.py': 'test/test.sh',
     'test/cooperating-workers.py': 'test/test.sh',
     'test/family-model.py': 'test/family-replacement.sh',
