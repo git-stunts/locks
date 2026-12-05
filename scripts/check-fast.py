@@ -14,11 +14,11 @@ a pass.
 """
 import json
 import os
-from pathlib import Path
 import re
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 RECEIPTS = ROOT / '.test-results' / 'check-fast'
@@ -34,7 +34,7 @@ def git(*args):
 
 
 def fast_tier(makefile):
-    declared = re.search(r'^FAST_TIER := (.+)$', makefile.read_text(), re.M)
+    declared = re.search(r'^FAST_TIER := (.+)$', makefile.read_text(), re.MULTILINE)
     if not declared:
         raise SystemExit('check-fast: the Makefile declares no FAST_TIER')
     return declared.group(1).split()

@@ -14,8 +14,8 @@ preview's "not available in this preview" usage error, with no store effect, for
 not merged; the run counts those. Every refused fixture without setup also runs once more with no
 GIT_LOCKS_STORE and GIT_LOCKS_HOME naming a directory that does not exist, which must still not exist after.
 """
-from pathlib import Path
 import subprocess
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
@@ -27,8 +27,8 @@ import re
 import tempfile
 
 import jsonschema
-
 from candidate import CANDIDATE, CLI, REFERENCE  # bin/git-locks, or LOCKS_TEST_CANDIDATE
+
 CATALOGUE = json.loads((ROOT / 'test/input-contract.json').read_text())
 CONTRACT_DOC = ROOT / 'docs/contract.md'
 SCHEMA = json.loads((ROOT / 'schema/git-locks.schema.json').read_text())
@@ -85,14 +85,14 @@ def run_fixture(fixture, full_usage, home_only=False):
             env['GIT_LOCKS_HOME'] = str(locks_home)
         for step in fixture.get('setup', []):
             done = subprocess.run([REFERENCE, *step], env=env, cwd=subject, capture_output=True,
-                                  stdin=subprocess.DEVNULL)
+                                  stdin=subprocess.DEVNULL, check=False)
             if done.returncode != 0:
                 return {'setup_failed': step, 'detail': done.stderr.decode('utf-8', 'replace')}
         before = store_state(store)
         stdin = fixture.get('stdin')
         done = subprocess.run([CLI, *fixture['args']], env=env, cwd=subject, capture_output=True,
                               input=None if stdin is None else stdin.encode(),
-                              stdin=subprocess.DEVNULL if stdin is None else None)
+                              stdin=subprocess.DEVNULL if stdin is None else None, check=False)
         after = store_state(store)
         if home_only:
             return {'home_created': locks_home.exists(), 'rc': done.returncode}
@@ -252,7 +252,7 @@ def catalogue_shape(fixtures, register):
 
 
 def section(text, heading):
-    parts = re.split(r'^## ', text, flags=re.M)
+    parts = re.split(r'^## ', text, flags=re.MULTILINE)
     for part in parts[1:]:
         title, _, body = part.partition('\n')
         if title.strip() == heading:
@@ -306,7 +306,7 @@ def document_checks(fixtures, register, synopses):
     for change in POLICY_CHANGES:
         row = next((r for r in policy if change in r.lower()), '')
         check(f'version policy classifies {change}', bool(re.search(r'\b(Additive|Breaking)\b', row)))
-    block = re.search(r'```text\n(.*?)```', bodies['Synopses'], flags=re.S)
+    block = re.search(r'```text\n(.*?)```', bodies['Synopses'], flags=re.DOTALL)
     listed = [line for line in (block.group(1).splitlines() if block else []) if line.strip()]
     check('contract lists synopses', bool(listed))
     for line in listed:
@@ -316,7 +316,7 @@ def document_checks(fixtures, register, synopses):
 
 def help_line(*args):
     done = subprocess.run([CLI, *args], capture_output=True, stdin=subprocess.DEVNULL,
-                          env=dict(BASE, HOME=tempfile.gettempdir()))
+                          env=dict(BASE, HOME=tempfile.gettempdir()), check=False)
     assert done.returncode == 0 and not done.stderr, done
     return json.loads(done.stdout)['usage']
 
@@ -330,7 +330,7 @@ for command in COMMANDS[:-1] if CANDIDATE else COMMANDS[:-3]:
     check(f'{command} --help prints its synopsis', help_line(command, '--help').removeprefix('usage: ') in synopses)
 if CANDIDATE:
     # `git locks schema` is byte for byte the repository schema on one line, as `jq -c .` prints it.
-    schema_line = subprocess.run([CLI, 'schema'], capture_output=True, stdin=subprocess.DEVNULL, env=BASE).stdout
+    schema_line = subprocess.run([CLI, 'schema'], capture_output=True, stdin=subprocess.DEVNULL, env=BASE, check=False).stdout
     compact = json.dumps(SCHEMA, separators=(',', ':'), ensure_ascii=False) + '\n'
     check('schema prints the repository schema on one line', schema_line == compact.encode())
 fixtures = CATALOGUE['fixtures']

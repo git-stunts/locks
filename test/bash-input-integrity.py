@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Reject corrupt cached Bash archives even when Python assertions are disabled."""
-from pathlib import Path
 import subprocess
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
@@ -32,7 +32,7 @@ for optimized in (False, True):
             env.pop('PYTHONOPTIMIZE', None)
             command = [sys.executable, *(['-O'] if optimized else []),
                        str(ROOT / 'scripts/bash-compatibility.py'), 'fetch', '--sources', str(base)]
-            result = subprocess.run(command, env=env, capture_output=True)
+            result = subprocess.run(command, env=env, capture_output=True, check=False)
             assert result.returncode == 1, (optimized, kind, 'corrupt cache was accepted', result)
             detail = b'archive SHA-256 mismatch' if kind == 'digest' else b'invalid archive type or size'
             assert detail in result.stderr, (optimized, kind, result.stderr)

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Renewal preserves live acquisition identity and rechecks after root contention."""
-from pathlib import Path
 import subprocess
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
@@ -13,13 +13,13 @@ import tempfile
 import time
 
 import jsonschema
-
 from candidate import CLI  # bin/git-locks, or LOCKS_TEST_CANDIDATE
+
 VALIDATOR = jsonschema.Draft202012Validator(json.loads((ROOT / 'schema/git-locks.schema.json').read_text()))
 
 
 def run(env, *args):
-    result = subprocess.run([CLI, *args], env=env, text=True, capture_output=True, timeout=10)
+    result = subprocess.run([CLI, *args], env=env, text=True, capture_output=True, timeout=10, check=False)
     for line in (result.stdout + result.stderr).splitlines():
         VALIDATOR.validate(json.loads(line))
     return result
@@ -133,7 +133,7 @@ def case(label, body):
         with tempfile.TemporaryDirectory(prefix='locks-renew-') as tmp:
             body(Path(tmp))
         checks += 1
-    except Exception as error:
+    except Exception as error:  # noqa: BLE001 - report every case, then fail the suite
         failures.append((label, str(error)))
         print(f'FAIL renewal ({label}): {error}', flush=True)
 

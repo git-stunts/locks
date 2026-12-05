@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Doctor must distinguish an unreadable record from a proven index defect."""
-from pathlib import Path
+"""Doctor must distinguish an unreadable record from a proven index defect, and report a finding exactly when the
+writers refuse a root with a bare sem/meta or sem/gen entry (#213)."""
 import subprocess
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
@@ -12,8 +13,8 @@ import tempfile
 from collections import Counter
 
 import jsonschema
-
 from candidate import CLI  # bin/git-locks, or LOCKS_TEST_CANDIDATE
+
 BASE = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
 VALIDATOR = jsonschema.Draft202012Validator(json.loads((ROOT / 'schema/git-locks.schema.json').read_text()))
 
@@ -52,7 +53,7 @@ def exercise(base, mode):
     env = dict(BASE, GIT_LOCKS_STORE=str(store))
     for job in ('a', 'b'):
         result = subprocess.run([CLI, 'claim', '--job', job, '--holder', 'alice',
-                                 '--ttl', '300', job + '.md'], env=env, capture_output=True, timeout=10)
+                                 '--ttl', '300', job + '.md'], env=env, capture_output=True, timeout=10, check=False)
         assert result.returncode == 0, result
     entries = {line.split(b'\t')[1].decode(): line.split()[2]
                for line in git(store, 'ls-tree', '-r', 'refs/locks/state').splitlines()}
@@ -92,7 +93,7 @@ def exercise(base, mode):
         expected.append(('job-ref-name', 'alias'))
     before = publish(store, entries)
     objects = git(store, 'cat-file', '--batch-all-objects', '--batch-check=%(objectname)')
-    result = subprocess.run([CLI, 'doctor'], env=env, capture_output=True, timeout=10)
+    result = subprocess.run([CLI, 'doctor'], env=env, capture_output=True, timeout=10, check=False)
     assert result.returncode == int(bool(expected)) and not result.stderr, result
     rows = [json.loads(line) for line in result.stdout.decode('utf-8', errors='strict').splitlines()]
     for row in rows:
@@ -106,6 +107,81 @@ def exercise(base, mode):
     assert git(store, 'cat-file', '--batch-all-objects', '--batch-check=%(objectname)') == objects, 'doctor wrote objects'
 
 
+def sem_meta(name):
+    return b'schema: git-locks-sem/1\nsemaphore: ' + name + b'\ncapacity: 1\ncreated: 1\n'
+
+
+GEN = b'generation 1 1 1\n'
+# A bare sem/<entry> beside a sem/<entry>/ directory of the same name: no writer builds one, but a hand-built or
+# corrupt root can (#213). Each case: the root's entries; the list refusal's detail ('' for any store-read detail,
+# None for a root list accepts); the doctor findings as (check, subject). doctor reads a semaphore's metadata and
+# generation only from sem/<name>/meta and sem/<name>/gen, as validate_relations does, and still decodes a bare
+# sem/meta as validate_snapshot does.
+BARE_SEM_CASES = {
+    'bare-meta-beside-gen': ([('sem/meta', sem_meta(b'meta')), ('sem/meta/gen', GEN)],
+                             'semaphore meta: missing capacity metadata', [('sem-meta', 'meta')]),
+    'bare-gen-beside-meta': ([('sem/gen', GEN), ('sem/gen/meta', sem_meta(b'gen'))],
+                             'semaphore gen: missing generation', [('sem-gen', 'gen')]),
+    'bare-meta-alone': ([('sem/meta', sem_meta(b'meta'))],
+                        'semaphore meta: missing capacity metadata', [('sem-meta', 'meta'), ('sem-gen', 'meta')]),
+    'bare-meta-undecodable': ([('sem/meta', b'not a semaphore record\n'), ('sem/meta/meta', sem_meta(b'meta')),
+                               ('sem/meta/gen', GEN)], '', [('sem-record', 'meta')]),
+    'nested-meta-and-gen': ([('sem/meta/meta', sem_meta(b'meta')), ('sem/meta/gen', GEN)], None, []),
+}
+
+
+def bare_sem(base, fmt, case):
+    rows, refusal, expected = BARE_SEM_CASES[case]
+    store = base / 'store.git'
+    subprocess.run(['git', 'init', '-q', '--bare', '--object-format=' + fmt, str(store)], env=BASE, check=True)
+
+    def store_git(*args, data=None):
+        return subprocess.run(['git', '--git-dir=' + str(store), *args], input=data, env=BASE,
+                              capture_output=True, check=True).stdout.strip()
+
+    def tree(entries):
+        # git mktree, not an index: an index cannot hold sem/meta as both a blob and a directory.
+        leaves, dirs = [], {}
+        for name, oid in entries:
+            head, slash, tail = name.partition('/')
+            if slash:
+                dirs.setdefault(head, []).append((tail, oid))
+            else:
+                leaves.append(b'100644 blob ' + oid + b'\t' + head.encode() + b'\n')
+        for head, inner in dirs.items():
+            leaves.append(b'040000 tree ' + tree(inner) + b'\t' + head.encode() + b'\n')
+        return store_git('mktree', data=b''.join(leaves))
+
+    root = tree([(name, store_git('hash-object', '-w', '--stdin', data=data)) for name, data in rows])
+    store_git('update-ref', 'refs/locks/state', root.decode())
+    objects = store_git('cat-file', '--batch-all-objects', '--batch-check=%(objectname)')
+    env = dict(BASE, GIT_LOCKS_STORE=str(store), GIT_LOCKS_TEST_HOOKS='1', GIT_LOCKS_NOW='1000000')
+
+    listed = subprocess.run([CLI, 'list'], cwd=base, env=env, capture_output=True, check=False)
+    if refusal is None:
+        assert listed.returncode == 0 and not listed.stderr, listed
+    else:
+        assert listed.returncode == 2 and not listed.stdout, listed
+        error = json.loads(listed.stderr)
+        VALIDATOR.validate(error)
+        assert error['event'] == 'error' and error['reason'] == 'store-read', error
+        assert refusal == '' or error['detail'] == refusal, (error, refusal)
+
+    result = subprocess.run([CLI, 'doctor'], cwd=base, env=env, capture_output=True, check=False)
+    assert result.returncode == int(bool(expected)) and not result.stderr, result
+    lines = [json.loads(line) for line in result.stdout.decode('utf-8', errors='strict').splitlines()]
+    for line in lines:
+        VALIDATOR.validate(line)
+    assert lines[-1]['event'] == 'doctor', lines
+    actual = Counter((line['check'], line['subject']) for line in lines[:-1])
+    assert actual == Counter(expected), (case, fmt, actual, expected)
+    assert lines[-1]['findings'] == len(expected) and lines[-1]['healthy'] == (not expected), lines[-1]
+    # The writers refuse the root exactly when doctor reports a finding (none of these is parent-expired).
+    assert (refusal is not None) == bool(expected), (case, refusal, expected)
+    assert store_git('rev-parse', 'refs/locks/state') == root, 'doctor changed the root'
+    assert store_git('cat-file', '--batch-all-objects', '--batch-check=%(objectname)') == objects, 'doctor wrote objects'
+
+
 failures = []
 modes = ('healthy', 'malformed', 'utf8', 'no-paths', 'bad-time', 'bad-alias',
          'stray', 'orphan', 'mixed', 'valid-alias')
@@ -114,8 +190,18 @@ for mode in modes:
         try:
             exercise(Path(tmp), mode)
             print('PASS', mode, flush=True)
-        except Exception as error:
+        except Exception as error:  # noqa: BLE001 - report every case, then fail the suite
             failures.append((mode, repr(error)))
             print('FAIL', mode, repr(error), flush=True)
+bare_cases = [(fmt, case) for fmt in ('sha1', 'sha256') for case in BARE_SEM_CASES]
+for fmt, case in bare_cases:
+    with tempfile.TemporaryDirectory(prefix='locks-doctor-') as tmp:
+        try:
+            bare_sem(Path(tmp), fmt, case)
+            print('PASS', fmt, case, flush=True)
+        except Exception as error:  # noqa: BLE001 - report every case, then fail the suite
+            failures.append((fmt + ' ' + case, repr(error)))
+            print('FAIL', fmt, case, repr(error), flush=True)
+modes = modes + tuple(bare_cases)
 print(f'doctor findings: {len(modes) - len(failures)} passed; {len(failures)} failed')
 raise SystemExit(bool(failures))

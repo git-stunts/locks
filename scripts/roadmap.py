@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Validate task cards and derive their graph. No third-party modules required."""
-from pathlib import Path
 import argparse
 import hashlib
 import json
 import re
 import sys
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 LANES = ['contract', 'operations', 'state', 'assurance', 'performance', 'product']
@@ -82,7 +82,7 @@ def load():
         require(prompt.startswith(prefix + '\nTask: ' + task['id'] + ' — '), 'prompt prefix or task id drift')
         require('Read docs/tasks/' + task['id'] + '.md.' in prompt, 'prompt reads another task')
         for number in range(1, 10):
-            require(len(re.findall(r'^## ' + str(number) + r'\. ', body, re.M)) == 1,
+            require(len(re.findall(r'^## ' + str(number) + r'\. ', body, re.MULTILINE)) == 1,
                     task['id'] + ' missing or duplicate template section ' + str(number))
         for source in task['sources']:
             require((ROOT / source).exists(), task['id'] + ' source path missing: ' + source)

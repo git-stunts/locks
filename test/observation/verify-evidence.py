@@ -10,18 +10,19 @@ path is not a normalized relative path inside the target, or when a subdirectory
 include staged and uncommitted changes, are the evidence. Exit 0 when every target verifies, 1 otherwise.
 """
 
-from pathlib import Path as _GuardPath
 import subprocess as _guard_subprocess
+from pathlib import Path as _GuardPath
+
 _guard_subprocess.run(["node", str(_GuardPath(__file__).resolve().parents[2] / "scripts/require-docker.mjs")], check=True)
 
 import argparse
 import hashlib
 import json
 import os
-from pathlib import Path, PurePosixPath
 import re
 import stat
 import sys
+from pathlib import Path, PurePosixPath
 
 import jsonschema
 

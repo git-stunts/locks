@@ -6,18 +6,18 @@ successful commands must match the model's whole job set. Removing either the
 descendants check or the cycle check breaks the fixed seeds.
 """
 
-from pathlib import Path as _GuardPath
 import subprocess as _guard_subprocess
+from pathlib import Path as _GuardPath
+
 _guard_subprocess.run(["node", str(_GuardPath(__file__).resolve().parents[1] / "scripts/require-docker.mjs")], check=True)
 
 import json
 import os
-from pathlib import Path
 import random
 import subprocess
 import sys
 import tempfile
-
+from pathlib import Path
 
 binary = str(Path(sys.argv[1]).resolve())
 for seed in (34, 1701, 20260922):
@@ -27,8 +27,8 @@ for seed in (34, 1701, 20260922):
         jobs = {}
         acquisitions = {}
 
-        def call(*args):
-            return subprocess.run([binary, *args], cwd=tmp, env=env, text=True, capture_output=True, timeout=15)
+        def call(*args, tmp=tmp, env=env):
+            return subprocess.run([binary, *args], cwd=tmp, env=env, text=True, capture_output=True, timeout=15, check=False)
 
         def refs():
             store = Path(tmp, "store.git")

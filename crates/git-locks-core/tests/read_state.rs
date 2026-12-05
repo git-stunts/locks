@@ -619,7 +619,7 @@ fn tree_of(fixture: &Fixture, rows: &[(Vec<u8>, String)]) -> String {
 /// table's detail or accepts it, its `doctor` reports the table's codes, and
 /// the Rust mutation and diagnosis modes reach the same verdicts. Bash refuses
 /// a root exactly when its `doctor` reports a finding other than
-/// `parent-expired`, except on the rows that record a known `doctor` bug.
+/// `parent-expired`.
 #[test]
 fn bash_and_both_rust_modes_agree_on_every_relationship_fixture() {
     for format in FORMATS {
@@ -659,18 +659,12 @@ fn bash_and_both_rust_modes_agree_on_every_relationship_fixture() {
                 }
             }
             let doctor = doctor_codes(&fixture);
+            assert_eq!(doctor, relation.codes, "{label}: the Bash doctor");
             assert_eq!(
-                doctor,
-                relation.doctor.unwrap_or(relation.codes),
-                "{label}: the Bash doctor"
+                bash.is_some(),
+                doctor.iter().any(|code| code != "parent-expired"),
+                "{label}: the Bash writers and doctor disagree"
             );
-            if relation.doctor.is_none() {
-                assert_eq!(
-                    bash.is_some(),
-                    doctor.iter().any(|code| code != "parent-expired"),
-                    "{label}: the Bash writers and doctor disagree"
-                );
-            }
 
             let state = decode(&fixture.read().expect("read")).expect("decode");
             assert_eq!(
@@ -1210,8 +1204,8 @@ fn case_distinct_nested_entry_names_and_unicode_bytes_are_read() {
 }
 
 /// Every entry the Bash `snapshot` refuses during its read
-/// (`lib/050-the-snapshot.sh`) is refused here too. Names with leading or
-/// trailing spaces are refused although Bash strips the spaces and accepts them.
+/// (`lib/050-the-snapshot.sh`) is refused here too, including names with
+/// leading or trailing spaces.
 #[test]
 fn entries_outside_the_entry_rule_are_refused() {
     for format in FORMATS {
@@ -1220,8 +1214,8 @@ fn entries_outside_the_entry_rule_are_refused() {
             ("symlink mode", "120000", "record", b"x"),
             ("unicode name", "100644", "record", "ünïcødé".as_bytes()),
             ("space in name", "100644", "record", b"a b"),
-            // Bash strips these spaces before its name check and accepts the entry
-            // under another name (git-stunts/locks#202); refuse them.
+            // Bash once stripped these spaces before its name check and accepted
+            // the entry under another name (git-stunts/locks#202).
             ("leading space", "100644", "record", b" x"),
             ("trailing space", "100644", "record", b"x "),
             (

@@ -1,18 +1,19 @@
 #!/usr/bin/env python3
 """Behavior tests for the runnable demo, using its real launchers and Git store."""
 
-from pathlib import Path as _GuardPath
 import subprocess as _guard_subprocess
+from pathlib import Path as _GuardPath
+
 _guard_subprocess.run(["node", str(_GuardPath(__file__).resolve().parents[1] / "scripts/require-docker.mjs")], check=True)
 
 import argparse
 import json
 import os
-from pathlib import Path
 import signal
 import subprocess
 import tempfile
 import time
+from pathlib import Path
 
 import jsonschema
 
@@ -185,7 +186,8 @@ def stopped_demo_leaves_no_workers(output):
             time.sleep(.02)
         assert not session_members(proc.pid), "stopped demo left a process in its session"
         result = subprocess.run([str(ROOT / 'bin/git-locks'), 'list'], text=True, capture_output=True, timeout=5,
-                                env=dict(os.environ, GIT_LOCKS_STORE=str(output / 'store.git'), GIT_LOCKS_TEST_HOOKS='1', GIT_LOCKS_NOW='1000000'))
+                                env=dict(os.environ, GIT_LOCKS_STORE=str(output / 'store.git'), GIT_LOCKS_TEST_HOOKS='1', GIT_LOCKS_NOW='1000000'),
+                                check=False)
         assert result.returncode == 0 and not result.stdout, result
     finally:
         stop_demo(proc)
