@@ -1,9 +1,9 @@
-//! Offline recovery selects without initializing, verifies the backup before
-//! removing stale lock files, and then checks that the store is healthy.
-//! Repairs that change the root remain unavailable until their planner is
-//! ported.
+//! Offline recovery inspects one authority, requires a verified backup
+//! before a repair, then removes permitted stale lock files and publishes
+//! planned repairs against that authority.
 
 mod backup;
+mod index;
 mod locks;
 mod receipt;
 
@@ -13,8 +13,12 @@ use std::io::ErrorKind;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 
-use git_locks_core::{STATE_REF, Selection, Snapshot, Store, diagnose, select_existing_store};
+use git_locks_core::{
+    Backend, Edit, GitCli, Publication, RetryPolicy, STATE_REF, Selection, Snapshot, Store,
+    diagnose, select_existing_store,
+};
 
+use crate::claim::test_gate;
 use crate::decision::{Decision, Reason, Stream};
 use crate::doctor;
 use crate::environment::Environment;
@@ -56,8 +60,7 @@ fn inspect(environment: &Environment, backup: &OsStr, now: u64) -> Result<Decisi
     let paths = backup_destination(backup, &physical)?;
     let is_self = selected.is_self || subject(environment).is_some_and(|common| common == physical);
 
-    // A partial port must never call a damaged store clean. Until the root
-    // repair path is available, retain the preview's refusal for those stores.
+    // Keep refusing damage classes whose recovery logic is still unported.
     let unavailable = || Decision::not_available("recover");
     if environment
         .get("GIT_LOCKS_DOCTOR_APPEND")
@@ -73,12 +76,24 @@ fn inspect(environment: &Environment, backup: &OsStr, now: u64) -> Result<Decisi
         diagnose(&snapshot, now, |paths| store.hash_paths(paths)).map_err(|_| unavailable())?;
     if findings
         .iter()
-        .any(|finding| finding.check != "parent-expired")
+        .any(|finding| !matches!(finding.check, "parent-expired" | "path-ref-missing"))
     {
         return Err(unavailable());
     }
+    let edits = if findings
+        .iter()
+        .any(|finding| finding.check == "path-ref-missing")
+    {
+        let edits = index::missing_paths(&store, &snapshot)?;
+        if edits.is_empty() {
+            return Err(unavailable());
+        }
+        edits
+    } else {
+        Vec::new()
+    };
     let locks = locks::scan(&store, &physical, is_self)?;
-    if !locks.is_empty() {
+    if !locks.is_empty() || !edits.is_empty() {
         return Recovery {
             environment,
             store,
@@ -86,10 +101,11 @@ fn inspect(environment: &Environment, backup: &OsStr, now: u64) -> Result<Decisi
             paths,
             is_self,
         }
-        .remove_residue(&Basis {
+        .repair(&Basis {
             refs,
             snapshot,
             locks,
+            edits,
         });
     }
     let root = snapshot
@@ -182,20 +198,29 @@ struct Basis {
     refs: Vec<u8>,
     snapshot: Snapshot,
     locks: Vec<StoreLock>,
+    edits: Vec<Edit>,
 }
 
 impl Recovery<'_> {
-    fn remove_residue(&self, basis: &Basis) -> Result<Decision, Decision> {
+    fn repair(&self, basis: &Basis) -> Result<Decision, Decision> {
         let proof = self
             .paths
             .make(self.environment, &self.store, &self.physical)
             .map_err(|error| refused(Class::Backup, &error.subject, &error.detail))?;
         let root = basis.snapshot.root.as_deref();
+        let mut classes = Vec::new();
+        if !basis.locks.is_empty() {
+            classes.push(Class::LockResidue);
+        }
+        if !basis.edits.is_empty() {
+            classes.push(Class::PathIndex);
+        }
         let receipt = Receipt {
             physical: &self.physical,
             backup: &self.paths,
             before: root,
             proof: &proof,
+            classes: &classes,
         };
         receipt.write(Status::Pending)?;
         let changed = !authority(&self.store).is_ok_and(|refs| refs == basis.refs)
@@ -218,6 +243,8 @@ impl Recovery<'_> {
                 ));
             }
         }
+        let repaired = self.publish(basis, &receipt)?;
+        let root = repaired.as_deref().or(root);
         if !doctor::healthy(self.environment, &self.physical) {
             receipt.write(Status::FailedAfter { root })?;
             return Err(Decision::error(
@@ -230,6 +257,37 @@ impl Recovery<'_> {
             lines: Vec::new(),
             exit: 0,
         })
+    }
+
+    fn publish(&self, basis: &Basis, receipt: &Receipt<'_>) -> Result<Option<String>, Decision> {
+        if basis.edits.is_empty() {
+            return Ok(None);
+        }
+        let backend = GitCli::new(&self.store).with_lock_retry(RetryPolicy {
+            attempts: 1,
+            ..RetryPolicy::LOCK_BUSY
+        });
+        test_gate(self.environment, "GIT_LOCKS_PAUSE_BEFORE_COMMIT");
+        match backend.publish(basis.snapshot.root.as_deref(), &basis.edits, None) {
+            Publication::Published(root) => Ok(Some(root)),
+            Publication::RootMismatch(detail) => {
+                receipt.write(Status::Refused)?;
+                Err(refused(
+                    Class::ConcurrentWriter,
+                    STATE_REF,
+                    &format!("the root moved during the repair; nothing was published: {detail}"),
+                ))
+            }
+            Publication::LockBusy(detail)
+            | Publication::Failed(detail)
+            | Publication::Uncertain(detail) => {
+                receipt.write(Status::Failed)?;
+                Err(Decision::error(
+                    Reason::StoreWrite,
+                    &format!("could not publish the repaired root: {detail}"),
+                ))
+            }
+        }
     }
 }
 
@@ -258,17 +316,27 @@ fn authority(store: &Store) -> Result<Vec<u8>, Decision> {
 
 #[derive(Clone, Copy)]
 enum Class {
+    AmbiguousOwnership,
     Backup,
     ConcurrentWriter,
     LockResidue,
+    PathIndex,
+}
+
+impl Class {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::AmbiguousOwnership => "ambiguous-ownership",
+            Self::Backup => "backup",
+            Self::ConcurrentWriter => "concurrent-writer",
+            Self::LockResidue => "lock-residue",
+            Self::PathIndex => "path-index",
+        }
+    }
 }
 
 fn refused(class: Class, subject: &str, detail: &str) -> Decision {
-    let class = match class {
-        Class::Backup => "backup",
-        Class::ConcurrentWriter => "concurrent-writer",
-        Class::LockResidue => "lock-residue",
-    };
+    let class = class.name();
     let line = format!(
         "{{\"event\":\"refused\",\"reason\":\"recovery\",\"class\":\"{class}\",\"subject\":{},\"detail\":{}}}",
         json_string(subject),

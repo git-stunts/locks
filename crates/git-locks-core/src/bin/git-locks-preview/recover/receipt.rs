@@ -9,6 +9,7 @@ use std::path::Path;
 use crate::decision::{Decision, Reason};
 use crate::text::{display, json_string};
 
+use super::Class;
 use super::backup::{BackupPaths, Proof};
 
 pub(super) struct Receipt<'a> {
@@ -16,6 +17,7 @@ pub(super) struct Receipt<'a> {
     pub(super) backup: &'a BackupPaths,
     pub(super) before: Option<&'a str>,
     pub(super) proof: &'a Proof,
+    pub(super) classes: &'a [Class],
 }
 
 #[derive(Clone, Copy)]
@@ -46,8 +48,14 @@ impl Receipt<'_> {
         let files = self.proof.files;
         let bytes = self.proof.bytes;
         let manifest = json_string(&self.proof.digest);
+        let classes = self
+            .classes
+            .iter()
+            .map(|class| json_string(class.name()))
+            .collect::<Vec<_>>()
+            .join(",");
         let row = format!(
-            "{{\"event\":\"recovery\",\"status\":\"{status}\",\"store\":{store},\"backup\":{backup},\"receipt\":{receipt},\"root\":{root},\"files\":{files},\"bytes\":{bytes},\"manifest\":{manifest},\"classes\":[\"lock-residue\"]{repaired}}}"
+            "{{\"event\":\"recovery\",\"status\":\"{status}\",\"store\":{store},\"backup\":{backup},\"receipt\":{receipt},\"root\":{root},\"files\":{files},\"bytes\":{bytes},\"manifest\":{manifest},\"classes\":[{classes}]{repaired}}}"
         );
         replace(&self.backup.receipt, &row).map_err(|_| {
             Decision::error(
