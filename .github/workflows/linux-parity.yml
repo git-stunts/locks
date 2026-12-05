@@ -14,9 +14,9 @@ jobs:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    # Match the pinned toolchain in the ordinary rust-core job.
+    # Use the same Rust release as rust-core, on the guarded worker's Bookworm ABI.
     container:
-      image: rust@sha256:58fe97504a0e4cbba5d85599619a589923d3e779472a6fb0840d58d1c4ba99d7
+      image: rust@sha256:5e2214abe154fe26e39f64488952e5c991eeed1d6d6da7cc8381ae83927f0cfc
     env:
       CARGO_TARGET_DIR: /tmp/git-locks-parity
       CARGO_INCREMENTAL: '0'
