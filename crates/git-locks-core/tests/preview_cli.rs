@@ -45,11 +45,14 @@ fn diagnostic_fits(line: &str, args: &[&str]) -> bool {
         .strip_prefix(r#"{"event":"error","reason":"usage","detail":""#)
         .and_then(|value| value.strip_suffix("\"}"))
         .unwrap_or_default();
-    // The preview delimits echoed arguments with single quotes inside detail.
+    // Quotes around the value can be literal apostrophes or JSON-escaped double quotes.
     let quoted = args
         .iter()
         .map(|argument| escaped_argument(argument))
-        .filter(|encoded| detail.contains(&format!("'{encoded}'")))
+        .filter(|encoded| {
+            detail.contains(&format!("'{encoded}'"))
+                || detail.contains(&format!(r#"\"{encoded}\""#))
+        })
         .map(|encoded| encoded.len())
         .max()
         .unwrap_or(0);

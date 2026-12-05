@@ -128,11 +128,12 @@ def escaped_argument(argument):
 
 
 def diagnostic_fits(line, args):
-    # Inspect the serialized detail, where the reference single-quotes echoed arguments.
+    # Count the value inside either literal apostrophes or JSON-escaped double quotes.
     match = re.search(r'"detail"\s*:\s*"((?:[^"\\]|\\.)*)"', line)
     detail = match[1] if match else ''
     encoded_args = map(escaped_argument, args)
-    quoted = max((len(value.encode()) for value in encoded_args if f"'{value}'" in detail), default=0)
+    quoted = max((len(value.encode()) for value in encoded_args
+                  if f"'{value}'" in detail or rf'\"{value}\"' in detail), default=0)
     return len(line.encode()) < DIAGNOSTIC_LIMIT + quoted
 
 
