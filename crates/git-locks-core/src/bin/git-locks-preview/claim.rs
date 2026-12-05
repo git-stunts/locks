@@ -15,6 +15,7 @@ use std::fs::OpenOptions;
 use std::io::Write as _;
 use std::os::unix::fs::FileTypeExt;
 use std::path::PathBuf;
+use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use git_locks_core::{
@@ -173,7 +174,8 @@ impl Planner for Writer<'_> {
 /// `test_gate`: with the test hooks on and the gate set to a file, announce
 /// the pause in `<file>.ready` and wait until the file exists. A FIFO the test
 /// made gets one `ready` line and the wait has no cap; otherwise the marker
-/// is created and the wait ends after 600 checks 50 ms apart.
+/// is created and the wait ends after 600 checks. Each pause uses the same
+/// `sleep 0.05` command as Bash so a fixture can supply its own pause.
 pub(crate) fn test_gate(environment: &Environment, name: &str) {
     test_gate_until(environment, name, &|| false);
 }
@@ -202,9 +204,19 @@ pub(crate) fn test_gate_until(environment: &Environment, name: &str, stop: &dyn 
     } else {
         let _ = std::fs::File::create(&ready);
     }
+    let mut pause = Command::new("sleep");
+    pause
+        .arg("0.05")
+        .env_clear()
+        .envs(environment.variables().iter().cloned())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
     let mut checks = 0_u32;
     while !file.exists() && (fifo || checks < 600) && !stop() {
-        std::thread::sleep(Duration::from_millis(50));
+        if pause.status().is_err() {
+            std::thread::sleep(Duration::from_millis(50));
+        }
         checks = checks.saturating_add(1);
     }
 }
