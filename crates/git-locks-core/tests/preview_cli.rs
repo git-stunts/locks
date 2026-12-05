@@ -18,8 +18,19 @@ type Variables<'a> = Vec<(&'a str, &'a Path)>;
 
 const PREVIEW: &str = env!("CARGO_BIN_EXE_git-locks-preview");
 
-/// The contract's bound on a diagnostic, besides any argument value it quotes.
+/// The contract's bound on a diagnostic, besides the escaped value it quotes.
 const DIAGNOSTIC_LIMIT: usize = 512;
+
+fn escaped_argument_bytes(argument: &str) -> usize {
+    argument
+        .chars()
+        .map(|character| match character {
+            '"' | '\\' | '\n' | '\r' | '\t' => 2,
+            '\0'..='\x1f' | '\x7f' => 6,
+            _ => character.len_utf8(),
+        })
+        .sum()
+}
 
 /// A private directory, removed when dropped, holding an empty `subject`
 /// directory that commands run in. Nothing else may appear in it.
@@ -357,10 +368,13 @@ fn schema_is_the_repository_schema_on_one_line() {
 
 #[test]
 fn argument_errors_are_one_short_line_with_no_filesystem_effect() {
+    let escaped_job = "\u{1}".repeat(200);
+    let escaped_job_args = ["claim", "--job", &escaped_job, "--holder", "h", "p"];
     let mut cases: Vec<(&[&str], &str, &[u8])> = ARGUMENT_ERRORS
         .iter()
         .map(|(args, names)| (*args, *names, &b""[..]))
         .collect();
+    cases.push((&escaped_job_args, "job id", b""));
     cases.push((&["batch"], "records", b""));
     cases.push((&["batch", "extra"], "extra", b""));
     cases.push((
@@ -382,7 +396,12 @@ fn argument_errors_are_one_short_line_with_no_filesystem_effect() {
         assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
         assert!(output.stdout.is_empty(), "{args:?}: {output:?}");
         assert_eq!(reason(&output), "usage", "{args:?}");
-        let quoted = args.iter().map(|arg| arg.len()).max().unwrap_or(0);
+        let quoted = args
+            .iter()
+            .copied()
+            .map(escaped_argument_bytes)
+            .max()
+            .unwrap_or(0);
         assert!(
             stderr[0].contains(names),
             "{args:?} does not name {names:?}: {}",
