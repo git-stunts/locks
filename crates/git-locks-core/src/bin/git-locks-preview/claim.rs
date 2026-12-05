@@ -239,6 +239,13 @@ impl Traced<'_> {
         }
     }
 
+    /// The offline recovery reader, with the same traced snapshot event.
+    pub(crate) fn read_recovery_state(&self) -> Result<Snapshot, ReadError> {
+        let snapshot = self.store.read_recovery_state()?;
+        self.note(&snapshot);
+        Ok(snapshot)
+    }
+
     /// [`Store::read_legacy_state`], traced as every read is.
     pub(crate) fn read_legacy_state(&self) -> Result<Snapshot, ReadError> {
         let snapshot = self.store.read_legacy_state()?;
