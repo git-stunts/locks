@@ -434,6 +434,7 @@ fn maintain(environment: &Environment) -> Result<Decision, Decision> {
     let now = environment::clocks(environment)?.lease;
     validated(&store, &snapshot, now)
         .map_err(|error| Decision::error(Reason::StoreRead, &error.to_string()))?;
+    source.note_validated_snapshot(&snapshot);
     if snapshot.root != next {
         return Err(Decision::error(
             Reason::StoreWrite,

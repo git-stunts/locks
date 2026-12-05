@@ -46,7 +46,7 @@ use crate::lifecycle::{
 };
 use crate::semaphore::{
     SemAcquire, SemClaim, SemDecision, SemPlanError, SemRefusal, SemRelease, SlotGrant,
-    plan_sem_acquire, plan_sem_release, rewrite_slot_expiry,
+    plan_sem_acquire, plan_sem_cleanup, rewrite_slot_expiry,
 };
 use crate::{Plan, PlanConflict, Record, State, is_live, lease_expiry, renewed_expiry};
 
@@ -557,7 +557,7 @@ pub fn plan_cleanup(
             generation: generation(),
         };
         let planned =
-            plan_sem_release(state, &request, now, hash).map_err(AdmissionError::Semaphore)?;
+            plan_sem_cleanup(state, &request, now, hash).map_err(AdmissionError::Semaphore)?;
         merge(&mut plan, &planned.plan)?;
         blobs.extend(planned.blobs);
         slots.push(planned.decision);

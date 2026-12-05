@@ -95,6 +95,9 @@ pub trait Source {
     /// Returns a [`ReadError`] when the root cannot be read whole.
     fn read_state(&self) -> Result<Snapshot, ReadError>;
 
+    /// Observe a snapshot after its records and relations pass the commit reader's checks.
+    fn note_validated_snapshot(&self, _snapshot: &Snapshot) {}
+
     /// The object ID of a blob holding exactly `bytes`, without writing it
     /// (`git hash-object --stdin`).
     ///
@@ -306,6 +309,7 @@ pub fn commit<P: Planner>(
         let checked = validate_relations(&state, now, |path| hash(path.as_bytes()));
         hasher.check().map_err(CommitError::Read)?;
         checked.map_err(CommitError::Read)?;
+        source.note_validated_snapshot(&snapshot);
         planner.gate(Gate::AfterRead);
         let pass = planner.plan(&state, now, &hash);
         hasher.check().map_err(CommitError::Read)?;

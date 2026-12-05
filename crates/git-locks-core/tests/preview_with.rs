@@ -934,6 +934,52 @@ fn a_cancellation_while_the_launch_gate_is_closed_restores_the_terminal() {
     );
 }
 
+#[test]
+fn cleanup_preserves_another_jobs_expired_slot() {
+    for preview in [false, true] {
+        let fixture = Fixture::new().with_clock_file();
+        fixture.ok(&["sem", "create", "pool", "--capacity", "2"]);
+        fixture.ok(&[
+            "sem", "acquire", "pool", "--job", "other", "--holder", "bob", "--ttl", "1",
+        ]);
+        let clock = fixture.path("clock");
+        let args = [
+            "--job",
+            "own",
+            "--holder",
+            "alice",
+            "--ttl",
+            "60",
+            "--sem",
+            "pool",
+            "--",
+            "sh",
+            "-c",
+            "printf '1000002\\n' > \"$1\"",
+            "move-clock",
+            clock.to_str().expect("UTF-8 clock path"),
+        ];
+        let output = if preview {
+            fixture.with(&args).output().expect("run preview with")
+        } else {
+            let arguments = ["with"].into_iter().chain(args).collect::<Vec<_>>();
+            fixture.reference(&arguments)
+        };
+        assert!(output.status.success(), "preview {preview}: {output:?}");
+        assert_eq!(
+            fixture.store_git(&[
+                "ls-tree",
+                "-r",
+                "--name-only",
+                "refs/locks/state",
+                "sem/pool/slots"
+            ]),
+            "sem/pool/slots/other",
+            "preview {preview} changed another job's expired slot"
+        );
+    }
+}
+
 // ------------------------------------------------- with --renew (#78)
 //
 // Every renewal test runs on the test clock with TTL 3, so a cycle falls due
