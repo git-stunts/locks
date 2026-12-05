@@ -221,8 +221,9 @@ pub(crate) fn test_gate_until(environment: &Environment, name: &str, stop: &dyn 
     }
 }
 
-/// A store whose every successful root read appends `snapshot <entries>` to
-/// `GIT_LOCKS_TRACE` under the test hooks, as `snapshot` does.
+/// A store whose validated root reads append `snapshot <entries>` to
+/// `GIT_LOCKS_TRACE` under the test hooks. Diagnostic reads trace the captured
+/// snapshot before diagnosing it, as the Bash reference does.
 pub(crate) struct Traced<'s> {
     store: &'s Store,
     trace: Option<PathBuf>,
@@ -267,6 +268,13 @@ impl Traced<'_> {
         }
     }
 
+    /// Capture and trace the snapshot that `doctor` will diagnose.
+    pub(crate) fn read_diagnostic_state(&self) -> Result<Snapshot, ReadError> {
+        let snapshot = self.read_state()?;
+        self.note(&snapshot);
+        Ok(snapshot)
+    }
+
     /// The offline recovery reader, with the same traced snapshot event.
     pub(crate) fn read_recovery_state(&self) -> Result<Snapshot, ReadError> {
         let snapshot = self.store.read_recovery_state()?;
@@ -294,8 +302,11 @@ impl Source for Traced<'_> {
                 "cannot prepare record capture in TMPDIR: {error}"
             )));
         }
-        self.note(&snapshot);
         Ok(snapshot)
+    }
+
+    fn note_validated_snapshot(&self, snapshot: &Snapshot) {
+        self.note(snapshot);
     }
 
     fn hash(&self, bytes: &[u8]) -> Result<String, ReadError> {
