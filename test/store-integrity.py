@@ -194,7 +194,7 @@ for mode, rename in SPACED.items():
                 assert git(store, 'cat-file', '--batch-all-objects', '--batch-check=%(objectname)') == before_objects, 'objects were written before refusing a misnamed entry'
                 assert not marker.exists(), 'wrapped command ran'
                 checks += 1
-            except Exception as error:
+            except Exception as error:  # noqa: BLE001 - report every case, then fail the suite
                 failures.append((mode, args[0], str(error)))
                 print('FAIL', mode, args, str(error), flush=True)
         print('checked', mode, flush=True)
