@@ -134,7 +134,7 @@ def run_cell(row, recipe, binary, directory, differences):
     print(f'parity {row["implementation"]} {row["fixture"]}: {outcome}', flush=True)
 
 
-def receipt(directory, revision, tools, recipes, report, input_dir, preview):
+def receipt(directory, revision, tools, recipes, report, input_dir, preview, implementation):
     source = ['bin/git-locks', 'Makefile', 'Cargo.lock', 'scripts/docker/Dockerfile', 'test/input-contract.json', *recipes]
     script_names = ['scripts/linux-parity.py', 'scripts/test-tier.py', 'test/candidate.py', 'test/candidate.sh']
 
@@ -156,7 +156,7 @@ def receipt(directory, revision, tools, recipes, report, input_dir, preview):
                          for name in ('preview-build.json', 'renewal.txt'))
     write_json(directory / 'receipt.json', {
         'schema': 'git-locks-evidence-receipt/1',
-        'implementation': 'differential',
+        'implementation': {'both': 'differential', 'bash': 'bash-reference', 'rust': 'rust-candidate'}[implementation],
         'source': {'revision': revision, 'files': source_files},
         'scripts': scripts,
         'tools': {name: {'version': version} for name, version in tools.items()},
@@ -239,7 +239,7 @@ def main():
         renewal_cells.append(row)
     body['rust_only']['cli_fixtures'] = renewal_cells
     write_json(report, body)
-    receipt(directory, args.revision, tools, recipes, report, input_dir, preview)
+    receipt(directory, args.revision, tools, recipes, report, input_dir, preview, args.implementation)
     return int(any(row['outcome'] == 'failed' for row in [startup, body['rust_only'], *cells, *renewal_cells]))
 
 
