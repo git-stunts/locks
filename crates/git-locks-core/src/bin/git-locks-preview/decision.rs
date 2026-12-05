@@ -102,15 +102,6 @@ impl Decision {
         Self::error(Reason::StoreRead, &detail)
     }
 
-    /// A command whose port has not merged yet: a stable usage error that
-    /// touches no store.
-    pub(crate) fn not_available(command: &str) -> Self {
-        Self::error(
-            Reason::Usage,
-            &format!("{command} is not available in this preview; use bin/git-locks"),
-        )
-    }
-
     /// The reason and detail of a decision that is exactly one error line.
     #[cfg(test)]
     pub(crate) fn only_error(&self) -> Option<(Reason, String)> {
@@ -170,11 +161,6 @@ mod tests {
         assert_eq!(Decision::error(Reason::StoreRead, "x").exit, 2);
         assert_eq!(Decision::error(Reason::Clock, "x").exit, 2);
         assert_eq!(Decision::error(Reason::Failed, "x").exit, 1);
-        let unavailable = Decision::not_available("sem create");
-        assert_eq!(
-            unavailable.only_error().map(|(reason, _)| reason),
-            Some(Reason::Usage)
-        );
     }
 
     #[test]
