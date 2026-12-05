@@ -112,6 +112,8 @@ All notable changes to this project are recorded here. The format follows Keep a
 
 - `with` runs its command when the system `ps` cannot be executed (#125). On macOS `/bin/ps` is setuid, and a sandbox that forbids setuid exec, such as the Codex `workspace-write` seatbelt, made `with` report `with-failed` with reason `launch` and exit 125 without running the command. It now supervises the command without the terminal foreground handoff, as it already did for a caller outside the terminal's foreground group: it forwards INT and TERM, releases its reservations and returns the command's status. The fallback applies only when `ps` returns status 126 or 127, which the shell reports when it cannot execute it; any other nonzero status, or groups `with` cannot parse, still fails closed. In the fallback Ctrl-Z/resume does not work: after Ctrl-Z and `fg` a command that does not read the terminal stays stopped until Ctrl-C ends the wrapper, and a command that reads the terminal stops again on every resume until the wrapper is ended with `kill %1` (or TERM followed by CONT); `docs/wrapper-lifetime.md` describes both. `ps` is now needed only for the foreground handoff, not required.
 
+- Document the exit statuses and per-event output routes in the usage guide (#82). The complete test tier checks both tables against the public schema and reports any mismatched row.
+
 ## [0.9.0] - 2026-12-03
 
 ### Added
