@@ -1,0 +1,138 @@
+name: disposable input contract proof 286
+
+on:
+  pull_request:
+    branches: [main]
+    paths: [.github/workflows/input-contract-proof-286.yml]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+env:
+  EXPECTED_COMMIT: 262995b0eea694e85a214c44bf24940acdec071e
+  IMPLEMENTATION_PR: '339'
+
+jobs:
+  preflight:
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.head.ref == 'proof/286-hosted-input-contract'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Verify the live same-repository candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$IMPLEMENTATION_PR" |
+            jq -e --arg repo "$GITHUB_REPOSITORY" --arg head "$EXPECTED_COMMIT" \
+              '.state == "open" and .base.ref == "main" and .base.repo.full_name == $repo and .head.repo.full_name == $repo and .head.sha == $head' >/dev/null
+          printf 'Testing PR %s commit %s\n' "$IMPLEMENTATION_PR" "$EXPECTED_COMMIT"
+
+  build:
+    needs: preflight
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    container:
+      image: rust@sha256:58fe97504a0e4cbba5d85599619a589923d3e779472a6fb0840d58d1c4ba99d7
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_TARGET_DIR: /tmp/input-contract-proof-target
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          ref: ${{ env.EXPECTED_COMMIT }}
+          persist-credentials: false
+      - name: Fetch locked dependencies
+        run: cargo fetch --locked
+      - name: Build the pinned static Linux preview offline
+        shell: bash
+        env:
+          CARGO_NET_OFFLINE: 'true'
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: |
+          set -euo pipefail
+          test "$(git -c safe.directory="$PWD" rev-parse HEAD)" = "$EXPECTED_COMMIT"
+          test -z "$(git -c safe.directory="$PWD" status --porcelain --untracked-files=all)"
+          triple="$(rustc -vV | sed -n 's/^host: //p')"
+          test "$triple" = x86_64-unknown-linux-gnu
+          cargo build --locked --release --bin git-locks-preview --target "$triple"
+          mkdir candidate-proof-artifact
+          install -m 0755 "$CARGO_TARGET_DIR/$triple/release/git-locks-preview" candidate-proof-artifact/git-locks-preview
+          cd candidate-proof-artifact
+          printf '%s\n' "$EXPECTED_COMMIT" >commit.txt
+          rustc -vV >rustc.txt
+          sha256sum git-locks-preview >sha256.txt
+          cat commit.txt rustc.txt sha256.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: input-contract-candidate-${{ env.EXPECTED_COMMIT }}
+          path: candidate-proof-artifact/
+          if-no-files-found: error
+          retention-days: 7
+
+  rehearse:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          ref: ${{ env.EXPECTED_COMMIT }}
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          name: input-contract-candidate-${{ env.EXPECTED_COMMIT }}
+          path: ${{ runner.temp }}/input-contract-candidate
+      - name: Run reference and exact preview in the canonical offline test worker
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_COMMIT"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          mkdir "$RUNNER_TEMP/input-contract-proof"
+          (
+            cd "$RUNNER_TEMP/input-contract-candidate"
+            test "$(cat commit.txt)" = "$EXPECTED_COMMIT"
+            sha256sum -c sha256.txt
+            cat commit.txt rustc.txt sha256.txt
+            cp commit.txt rustc.txt sha256.txt "$RUNNER_TEMP/input-contract-proof/"
+          )
+          sha256sum scripts/docker/Dockerfile test/input-contract.py test/input-contract.json >>"$RUNNER_TEMP/input-contract-proof/sha256.txt"
+          reference=0
+          python3 scripts/docker-run.py python3 test/input-contract.py || reference=$?
+          printf 'reference=%s\n' "$reference" | tee "$RUNNER_TEMP/input-contract-proof/exits.txt"
+          mv .test-results "$RUNNER_TEMP/input-contract-proof/reference"
+          test "$reference" -eq 0
+          mkdir preview-candidate
+          install -m 0755 "$RUNNER_TEMP/input-contract-candidate/git-locks-preview" preview-candidate/git-locks-preview
+          preview=0
+          python3 scripts/docker-run.py env LOCKS_TEST_CANDIDATE=/work/source/preview-candidate/git-locks-preview \
+            python3 test/input-contract.py || preview=$?
+          printf 'preview=%s\n' "$preview" | tee -a "$RUNNER_TEMP/input-contract-proof/exits.txt"
+          mv .test-results "$RUNNER_TEMP/input-contract-proof/preview"
+          test "$preview" -eq 0
+          for implementation in reference preview; do
+            log="$RUNNER_TEMP/input-contract-proof/$implementation/latest.log"
+            grep -Fx 'PASS F-list-no-init' "$log"
+            grep -E '^[1-9][0-9]* passed; 0 failed$' "$log"
+          done
+          grep -E '^0 success fixtures are not available in this candidate yet: *$' "$RUNNER_TEMP/input-contract-proof/preview/latest.log"
+      - name: Verify the implementation PR still points to the tested commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$IMPLEMENTATION_PR" |
+            jq -e --arg repo "$GITHUB_REPOSITORY" --arg head "$EXPECTED_COMMIT" \
+              '.state == "open" and .base.ref == "main" and .base.repo.full_name == $repo and .head.repo.full_name == $repo and .head.sha == $head' >/dev/null
+          printf 'PR %s still points to %s\n' "$IMPLEMENTATION_PR" "$EXPECTED_COMMIT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        if: always()
+        with:
+          name: input-contract-results-${{ env.EXPECTED_COMMIT }}
+          path: ${{ runner.temp }}/input-contract-proof/
+          if-no-files-found: error
+          retention-days: 7
