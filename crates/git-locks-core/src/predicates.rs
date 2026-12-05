@@ -55,7 +55,7 @@
     clippy::unwrap_used
 )]
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, hash_map::Entry};
 use std::fmt;
 use std::ops::ControlFlow;
 
@@ -414,6 +414,12 @@ struct Semaphore<'a> {
     slots: Vec<&'a SlotRecord>,
 }
 
+enum ParentVisit {
+    OnChain(usize),
+    Finished,
+    CycleMember,
+}
+
 /// A state root's records, keyed for the relationship checks.
 struct Index<'a> {
     /// `jobs/` records by the entry's job.
@@ -560,17 +566,60 @@ impl Index<'_> {
         ControlFlow::Continue(())
     }
 
-    /// Every parent chain ends.
+    /// Walk each parent chain once, then report the cycle members in byte order.
     fn cycles(&self, report: Report<'_>) -> ControlFlow<Violation> {
-        let parent_of = |job: &str| self.locks.get(job).and_then(|lock| lock.parent());
-        for job in self.locks.keys() {
-            if on_parent_cycle(job, parent_of, self.locks.len()) {
+        let parents = self
+            .locks
+            .iter()
+            .filter_map(|(&job, lock)| lock.parent().map(|parent| (job, parent)))
+            .collect::<HashMap<_, _>>();
+        let mut visits = HashMap::with_capacity(self.locks.len());
+        let mut chain = Vec::new();
+
+        for &job in self.locks.keys() {
+            let mut current = Some(job);
+            let mut cycle_start = None;
+            while let Some(job) = current {
+                match visits.entry(job) {
+                    Entry::Occupied(visit) => {
+                        if let ParentVisit::OnChain(start) = visit.get() {
+                            cycle_start = Some(*start);
+                        }
+                        break;
+                    }
+                    Entry::Vacant(visit) => {
+                        visit.insert(ParentVisit::OnChain(chain.len()));
+                        chain.push(job);
+                        current = Self::parent_of(&parents, job);
+                    }
+                }
+            }
+            // Only the suffix after re-entering the current chain is on a cycle.
+            for (offset, job) in chain.drain(..).enumerate() {
+                let visit = if cycle_start.is_some_and(|start| offset >= start) {
+                    ParentVisit::CycleMember
+                } else {
+                    ParentVisit::Finished
+                };
+                visits.insert(job, visit);
+            }
+        }
+
+        // Report in byte order regardless of where a walk entered a cycle.
+        for &job in self.locks.keys() {
+            if matches!(visits.get(job), Some(ParentVisit::CycleMember)) {
                 report(Violation::FamilyCycle {
-                    job: (*job).to_owned(),
+                    job: job.to_owned(),
                 })?;
             }
         }
         ControlFlow::Continue(())
+    }
+
+    fn parent_of<'a>(parents: &HashMap<&str, &'a str>, job: &str) -> Option<&'a str> {
+        #[cfg(test)]
+        cycle_tests::PARENT_LOOKUPS.with(|count| count.set(count.get().saturating_add(1)));
+        parents.get(job).copied()
     }
 
     /// Every semaphore has metadata and a generation, and its live slots fit.
@@ -683,4 +732,63 @@ pub fn diagnose_relations(
     // `collect` never breaks, so every violation is in `found`.
     let _ = evaluate(state, now, &path_hash, &mut collect);
     found
+}
+
+#[cfg(test)]
+mod cycle_tests {
+    use std::cell::Cell;
+
+    use super::{Record, State, diagnose_relations, validate_relations};
+    use crate::decode::{RecordProblem, StateEntry, lock_record};
+
+    thread_local! {
+        pub(super) static PARENT_LOOKUPS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    fn chain_state(jobs: usize) -> Result<State, RecordProblem> {
+        let mut state = State::default();
+        let mut parent = String::new();
+        for index in 0..jobs {
+            let job = format!("job-{index:05}");
+            let path = format!("{job}.md");
+            let bytes = format!(
+                "schema: git-locks/1\njob: {job}\nholder: h\nclaimed: 1\nexpires: 100\nacquisition: a\n{parent}paths:\n{path}"
+            );
+            let lock = lock_record(format!("{index:040x}"), bytes.into_bytes())?;
+            state.entries.extend([
+                StateEntry {
+                    name: format!("jobs/{job}").into_bytes(),
+                    record: Record::Lock(lock.clone()),
+                },
+                StateEntry {
+                    name: format!("paths/{path}").into_bytes(),
+                    record: Record::Lock(lock),
+                },
+            ]);
+            parent = format!("parent: {job}\n");
+        }
+        Ok(state)
+    }
+
+    #[test]
+    fn both_relationship_modes_follow_a_long_parent_chain_once() {
+        const JOBS: usize = 10_000;
+        let state = chain_state(JOBS);
+        assert!(state.is_ok(), "invalid chain fixture: {state:?}");
+        let Ok(state) = state else {
+            return;
+        };
+
+        PARENT_LOOKUPS.with(|count| count.set(0));
+        assert!(validate_relations(&state, 10, str::to_owned).is_ok());
+        let mutation = PARENT_LOOKUPS.with(|count| count.replace(0));
+        assert!(diagnose_relations(&state, 10, str::to_owned).is_empty());
+        let diagnosis = PARENT_LOOKUPS.with(|count| count.replace(0));
+
+        assert_eq!(
+            [mutation, diagnosis],
+            [JOBS, JOBS],
+            "parent lookups by mode"
+        );
+    }
 }

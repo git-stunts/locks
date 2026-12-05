@@ -388,6 +388,26 @@ fn every_job_on_a_cycle_is_diagnosed_and_the_first_refuses() {
     let (mutation, diagnosis) = both_modes("sha1", &state("sha1", &rows_of("sha1", &rows)));
     assert_eq!(codes(&diagnosis), ["family-cycle", "family-cycle"]);
     assert_eq!(
+        diagnosis,
+        [
+            Violation::FamilyCycle { job: "a".into() },
+            Violation::FamilyCycle { job: "b".into() },
+        ]
+    );
+
+    // The earlier job enters the cycle at b. Neither that entry point nor
+    // the tail may change the first refusal or the order of the cycle members.
+    let tail = "schema: git-locks/1\njob: 0\nholder: h\nclaimed: 1\nexpires: 2000000\nacquisition: a\nparent: b\npaths:\n0.md";
+    let rows_with_tail = [
+        rows.as_slice(),
+        &[("jobs/0", tail), ("paths/<h:0.md>", tail)],
+    ]
+    .concat();
+    let (mutation_with_tail, diagnosis_with_tail) =
+        both_modes("sha1", &state("sha1", &rows_of("sha1", &rows_with_tail)));
+    assert_eq!(mutation_with_tail, mutation);
+    assert_eq!(diagnosis_with_tail, diagnosis);
+    assert_eq!(
         mutation.map_err(|error| error.to_string()),
         Err("inconsistent state: job a: cycle through parent a".to_owned())
     );
