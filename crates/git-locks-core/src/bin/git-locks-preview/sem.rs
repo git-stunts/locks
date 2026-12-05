@@ -17,7 +17,6 @@
 //! The snapshot read and the planner's hashing of new record bytes are not
 //! yet bounded, as in the reference.
 
-use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -39,10 +38,7 @@ use crate::text::json_string;
 /// Run `request` against `store`, which store selection has validated.
 pub(crate) fn run(request: &Semaphore, environment: &Environment, store: PathBuf) -> Decision {
     let store = Store::with_environment(store, environment.variables().iter().cloned()).selected();
-    if let Some(refusal) = missing_record_capture_directory(&store, environment) {
-        return refusal;
-    }
-    let source = Traced::new(&store, environment);
+    let source = Traced::for_semaphore(&store, environment);
     let mut writer = Writer {
         request,
         environment,
@@ -64,24 +60,6 @@ pub(crate) fn run(request: &Semaphore, environment: &Environment, store: PathBuf
     match outcome {
         Ok(Committed::Published { value, .. } | Committed::Refused(value)) => value,
         Err(error) => failure(error),
-    }
-}
-
-/// A nonempty Bash snapshot uses `TMPDIR` for its record capture. Refuse a
-/// missing directory before a semaphore command can write any objects.
-fn missing_record_capture_directory(store: &Store, environment: &Environment) -> Option<Decision> {
-    let temporary = environment.get("TMPDIR").filter(|path| !path.is_empty())?;
-    let error = std::fs::metadata(temporary).err()?;
-    if error.kind() != ErrorKind::NotFound {
-        return None;
-    }
-    match store.read_state() {
-        Ok(snapshot) if snapshot.entries.is_empty() => None,
-        Ok(_) => Some(Decision::error(
-            Reason::StoreRead,
-            &format!("cannot prepare record capture in TMPDIR: {error}"),
-        )),
-        Err(error) => Some(Decision::reference_store_read(&error)),
     }
 }
 
