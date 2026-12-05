@@ -295,6 +295,73 @@ with_supervise() { # wrapper-pid work input-fd error-fd command...; fresh Bash
     kill -STOP "${BASHPID}"
     while [[ ! -e "${work}/run" ]]; do sleep 0.01; done
     exec {command_error}>&2
+    # Bash would prefix a command that cannot start with this shell'\''s name
+    # and a line in this script (#210). Report it as the tool instead, with
+    # Bash'\''s status: "git-locks: <command>: <reason>". A name PATH lookup does
+    # not find reaches the hook below. A path, or the file PATH lookup finds
+    # for a name that is not executable, is classified here before it runs,
+    # as execve would fail on it: a directory, a file without execute
+    # permission, a lookup through a file or an unsearchable directory (126),
+    # or a missing file or dangling symlink (127, "command not found"). A
+    # missing path of 256 bytes or more, where a name may be too long, a
+    # symlink loop or chain that does not resolve, and a file that fails only
+    # inside execve (a missing #! interpreter) keep Bash'\''s own message.
+    command_not_found_handle() {
+      printf "git-locks: %s: command not found\n" "$1" >&2
+      return 127
+    }
+    _git_locks_path="$1" _git_locks_reason="" _git_locks_walk=""
+    if [[ "$1" != */* ]] && ! hash -- "$1" 2>/dev/null; then
+      _git_locks_path=""
+      [[ "$(type -t -- "$1")" != file ]] || _git_locks_path="$(type -P -- "$1")"
+    fi
+    if [[ "${_git_locks_path}" == */* ]]; then
+      if [[ -d "${_git_locks_path}" ]]; then
+        _git_locks_reason="Is a directory"
+      elif [[ -e "${_git_locks_path}" ]]; then
+        [[ -x "${_git_locks_path}" ]] || _git_locks_reason="Permission denied"
+      else
+        # A symlink that does not resolve is followed once, and only when
+        # its target is not itself a link: a loop, or a chain, keeps Bash'\''s
+        # message and status.
+        _git_locks_walk="${_git_locks_path}"
+        if [[ -L "${_git_locks_path}" ]]; then
+          _git_locks_walk=""
+          if _git_locks_target="$(readlink -- "${_git_locks_path}")"; then
+            [[ "${_git_locks_target}" == /* ]] || _git_locks_target="${_git_locks_path%/*}/${_git_locks_target}"
+            [[ -e "${_git_locks_target}" || -L "${_git_locks_target}" ]] || _git_locks_walk="${_git_locks_target}"
+          fi
+        fi
+      fi
+      if [[ -n "${_git_locks_walk}" ]] && (($(LC_ALL=C; printf %s "${#_git_locks_walk}") < 256)); then
+        # The nearest existing ancestor decides the lookup error.
+        _git_locks_parent="${_git_locks_walk}"
+        while
+          case "${_git_locks_parent}" in
+            */*)
+              _git_locks_parent="${_git_locks_parent%/*}"
+              _git_locks_parent="${_git_locks_parent:-/}"
+              ;;
+            *) _git_locks_parent=. ;;
+          esac
+          [[ ! -e "${_git_locks_parent}" && ! -L "${_git_locks_parent}" ]]
+        do :; done
+        if [[ ! -e "${_git_locks_parent}" ]]; then
+          : # a link on the way that does not resolve keeps Bash'\''s message
+        elif [[ ! -d "${_git_locks_parent}" ]]; then
+          _git_locks_reason="Not a directory"
+        elif [[ ! -x "${_git_locks_parent}" ]]; then
+          _git_locks_reason="Permission denied"
+        else
+          _git_locks_reason="command not found"
+        fi
+      fi
+    fi
+    if [[ -n "${_git_locks_reason}" ]]; then
+      printf "git-locks: %s: %s\n" "$1" "${_git_locks_reason}" >&"${command_error}"
+      [[ "${_git_locks_reason}" == "command not found" ]] && exit 127
+      exit 126
+    fi
     { "$@" 2>&"${command_error}" {command_error}>&-; } 2>/dev/null
   ' git-locks-command "${input_fd}" "${work}" "${command[@]}" <&"${input_fd}" &
   local command_pid=$!
