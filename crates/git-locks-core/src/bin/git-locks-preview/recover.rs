@@ -2,8 +2,8 @@
 //! before a repair, then removes permitted stale lock files and publishes
 //! planned repairs against that authority.
 
+mod authority;
 mod backup;
-mod index;
 mod locks;
 mod receipt;
 
@@ -14,11 +14,12 @@ use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 
 use git_locks_core::{
-    Backend, Edit, GitCli, Publication, RetryPolicy, STATE_REF, Selection, Snapshot, Store,
-    diagnose, select_existing_store,
+    Backend, Edit, GitCli, Publication, Random as _, RecoveryDecision, RecoveryPlan,
+    RecoveryProblem, RetryPolicy, STATE_REF, Selection, Snapshot, SplitMix64, Store, plan_recovery,
+    select_existing_store,
 };
 
-use crate::claim::test_gate;
+use crate::claim::{Traced, test_gate};
 use crate::decision::{Decision, Reason, Stream};
 use crate::doctor;
 use crate::environment::Environment;
@@ -60,52 +61,41 @@ fn inspect(environment: &Environment, backup: &OsStr, now: u64) -> Result<Decisi
     let paths = backup_destination(backup, &physical)?;
     let is_self = selected.is_self || subject(environment).is_some_and(|common| common == physical);
 
-    // Keep refusing damage classes whose recovery logic is still unported.
-    let unavailable = || Decision::not_available("recover");
-    if environment
-        .get("GIT_LOCKS_DOCTOR_APPEND")
-        .is_some_and(|path| !path.is_empty())
-    {
-        return Err(unavailable());
-    }
     let store =
         Store::with_environment(&physical, environment.variables().iter().cloned()).selected();
-    let refs = authority(&store)?;
-    let snapshot = store.read_state().map_err(|_| unavailable())?;
-    let findings =
-        diagnose(&snapshot, now, |paths| store.hash_paths(paths)).map_err(|_| unavailable())?;
-    if findings
-        .iter()
-        .any(|finding| !matches!(finding.check, "parent-expired" | "path-ref-missing"))
+    let source = Traced::new(&store, environment);
+    let (refs, snapshot) = authority::planning_read(&store, &source)?;
+    check_doctor_input(environment)?;
+    let plan = match plan_recovery(&snapshot, now, |paths| store.hash_paths(paths))
+        .map_err(|error| Decision::error(Reason::StoreRead, &error.to_string()))?
     {
-        return Err(unavailable());
-    }
-    let edits = if findings
-        .iter()
-        .any(|finding| finding.check == "path-ref-missing")
-    {
-        let edits = index::missing_paths(&store, &snapshot)?;
-        if edits.is_empty() {
-            return Err(unavailable());
+        RecoveryDecision::Plan(plan) => plan,
+        RecoveryDecision::Refused(findings) => {
+            return Err(refusals(findings.into_iter().map(|finding| {
+                let class = match finding.problem {
+                    RecoveryProblem::AmbiguousOwnership => Class::AmbiguousOwnership,
+                    RecoveryProblem::MalformedRecord => Class::MalformedRecord,
+                    RecoveryProblem::Other => Class::Other,
+                };
+                Finding::new(class, finding.subject, finding.detail)
+            })));
         }
-        edits
-    } else {
-        Vec::new()
     };
     let locks = locks::scan(&store, &physical, is_self)?;
-    if !locks.is_empty() || !edits.is_empty() {
+    if !locks.is_empty() || !plan.edits.is_empty() || !plan.renew_generations.is_empty() {
         return Recovery {
             environment,
             store,
             physical,
             paths,
             is_self,
+            now,
         }
         .repair(&Basis {
             refs,
             snapshot,
             locks,
-            edits,
+            plan,
         });
     }
     let root = snapshot
@@ -192,13 +182,14 @@ struct Recovery<'a> {
     physical: PathBuf,
     paths: BackupPaths,
     is_self: bool,
+    now: u64,
 }
 
 struct Basis {
     refs: Vec<u8>,
     snapshot: Snapshot,
     locks: Vec<StoreLock>,
-    edits: Vec<Edit>,
+    plan: RecoveryPlan,
 }
 
 impl Recovery<'_> {
@@ -212,7 +203,10 @@ impl Recovery<'_> {
         if !basis.locks.is_empty() {
             classes.push(Class::LockResidue);
         }
-        if !basis.edits.is_empty() {
+        if basis.plan.malformed_removed {
+            classes.push(Class::MalformedRecord);
+        }
+        if basis.plan.path_index_repaired {
             classes.push(Class::PathIndex);
         }
         let receipt = Receipt {
@@ -223,7 +217,7 @@ impl Recovery<'_> {
             classes: &classes,
         };
         receipt.write(Status::Pending)?;
-        let changed = !authority(&self.store).is_ok_and(|refs| refs == basis.refs)
+        let changed = !authority::refs(&self.store).is_ok_and(|refs| refs == basis.refs)
             || !locks::scan(&self.store, &self.physical, self.is_self)
                 .is_ok_and(|locks| locks == basis.locks);
         if changed {
@@ -260,15 +254,34 @@ impl Recovery<'_> {
     }
 
     fn publish(&self, basis: &Basis, receipt: &Receipt<'_>) -> Result<Option<String>, Decision> {
-        if basis.edits.is_empty() {
+        if basis.plan.edits.is_empty() && basis.plan.renew_generations.is_empty() {
             return Ok(None);
         }
         let backend = GitCli::new(&self.store).with_lock_retry(RetryPolicy {
             attempts: 1,
             ..RetryPolicy::LOCK_BUSY
         });
+        let mut edits = basis.plan.edits.clone();
+        let mut random = SplitMix64::from_entropy();
+        for semaphore in &basis.plan.renew_generations {
+            let nonce = random.next_u64();
+            let token = format!("generation {} {} {nonce}\n", self.now, std::process::id());
+            match backend.write_blob(token.as_bytes(), None) {
+                Ok(blob) => edits.push(Edit::Put {
+                    path: format!("sem/{semaphore}/gen"),
+                    blob,
+                }),
+                Err(error) => {
+                    receipt.write(Status::Failed)?;
+                    return Err(Decision::error(
+                        Reason::StoreWrite,
+                        &format!("could not write a semaphore generation token: {error}"),
+                    ));
+                }
+            }
+        }
         test_gate(self.environment, "GIT_LOCKS_PAUSE_BEFORE_COMMIT");
-        match backend.publish(basis.snapshot.root.as_deref(), &basis.edits, None) {
+        match backend.publish(basis.snapshot.root.as_deref(), &edits, None) {
             Publication::Published(root) => Ok(Some(root)),
             Publication::RootMismatch(detail) => {
                 receipt.write(Status::Refused)?;
@@ -291,27 +304,33 @@ impl Recovery<'_> {
     }
 }
 
-fn authority(store: &Store) -> Result<Vec<u8>, Decision> {
-    let output = store
-        .git_command(&[
-            "for-each-ref",
-            "--format=%(refname) %(objectname)",
-            "refs/locks/",
-        ])
-        .output()
-        .map_err(|error| {
-            Decision::error(Reason::StoreRead, &format!("for-each-ref failed: {error}"))
-        })?;
-    if !output.status.success() || !output.stderr.is_empty() {
-        return Err(Decision::error(
-            Reason::StoreRead,
+fn check_doctor_input(environment: &Environment) -> Result<(), Decision> {
+    let Some(path) = environment
+        .get("GIT_LOCKS_DOCTOR_APPEND")
+        .filter(|path| !path.is_empty())
+    else {
+        return Ok(());
+    };
+    let input = fs::read(path).map_err(|_| {
+        Decision::error(
+            Reason::Usage,
+            "GIT_LOCKS_DOCTOR_APPEND must name a readable file",
+        )
+    })?;
+    if let Some(line) = input
+        .split(|byte| *byte == b'\n')
+        .find(|line| line.starts_with(b"{\"event\":\"finding\""))
+    {
+        return Err(refused(
+            Class::Other,
+            "doctor",
             &format!(
-                "for-each-ref failed: {}",
-                display(output.stderr.trim_ascii_end())
+                "unreadable or unaddressed doctor finding: {}",
+                display(line)
             ),
         ));
     }
-    Ok(output.stdout)
+    Ok(())
 }
 
 #[derive(Clone, Copy)]
@@ -319,7 +338,11 @@ enum Class {
     AmbiguousOwnership,
     Backup,
     ConcurrentWriter,
+    IncompleteMigration,
     LockResidue,
+    MalformedRecord,
+    MissingObject,
+    Other,
     PathIndex,
 }
 
@@ -329,21 +352,49 @@ impl Class {
             Self::AmbiguousOwnership => "ambiguous-ownership",
             Self::Backup => "backup",
             Self::ConcurrentWriter => "concurrent-writer",
+            Self::IncompleteMigration => "incomplete-migration",
             Self::LockResidue => "lock-residue",
+            Self::MalformedRecord => "malformed-record",
+            Self::MissingObject => "missing-object",
+            Self::Other => "other",
             Self::PathIndex => "path-index",
         }
     }
 }
 
+struct Finding {
+    class: Class,
+    subject: String,
+    detail: String,
+}
+
+impl Finding {
+    fn new(class: Class, subject: impl Into<String>, detail: impl Into<String>) -> Self {
+        Self {
+            class,
+            subject: subject.into(),
+            detail: detail.into(),
+        }
+    }
+
+    fn line(&self) -> (Stream, String) {
+        let class = self.class.name();
+        let line = format!(
+            "{{\"event\":\"refused\",\"reason\":\"recovery\",\"class\":\"{class}\",\"subject\":{},\"detail\":{}}}",
+            json_string(&self.subject),
+            json_string(&self.detail),
+        );
+        (Stream::Stderr, line)
+    }
+}
+
 fn refused(class: Class, subject: &str, detail: &str) -> Decision {
-    let class = class.name();
-    let line = format!(
-        "{{\"event\":\"refused\",\"reason\":\"recovery\",\"class\":\"{class}\",\"subject\":{},\"detail\":{}}}",
-        json_string(subject),
-        json_string(detail),
-    );
+    refusals([Finding::new(class, subject, detail)])
+}
+
+fn refusals(findings: impl IntoIterator<Item = Finding>) -> Decision {
     Decision {
-        lines: vec![(Stream::Stderr, line)],
+        lines: findings.into_iter().map(|finding| finding.line()).collect(),
         exit: 1,
     }
 }

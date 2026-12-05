@@ -44,6 +44,7 @@ mod plan;
 mod predicates;
 mod publish;
 mod read;
+mod recovery;
 mod retry;
 mod selection;
 mod semaphore;
@@ -89,6 +90,9 @@ pub use predicates::{
     remaining, renewed_expiry, validate_relations, within_capacity,
 };
 pub use publish::{Backend, Edit, GIT_BUDGET, GitCli, Migration, Publication, WriteError};
+pub use recovery::{
+    RecoveryDecision, RecoveryFinding, RecoveryPlan, RecoveryProblem, plan_recovery,
+};
 pub use retry::{Backoff, Clock, Random, RetryPolicy, SplitMix64, SystemClock};
 pub use semaphore::{
     SemAcquire, SemClaim, SemCreate, SemDecision, SemPlanError, SemPlanned, SemRefusal, SemRelease,
@@ -283,6 +287,17 @@ impl Store {
     /// (the Bash reference migrates it).
     pub fn read_legacy_state(&self) -> Result<Snapshot, ReadError> {
         read::read_legacy_state(&self.runner(), self.selected)
+    }
+
+    /// Read authority for offline recovery, preserving the raw record bytes
+    /// so the recovery command can report why a normal text read would refuse.
+    ///
+    /// # Errors
+    /// Returns the same authority and Git read errors as [`Self::read_legacy_state`].
+    pub fn read_recovery_state(&self) -> Result<Snapshot, ReadError> {
+        let runner = git::Runner::new(&self.git_dir, &self.environment)
+            .with_budget(self.read_budget.clone());
+        read::read_recovery_state(&runner, self.selected)
     }
 
     /// A `git` command against the store under its isolation policy, with
