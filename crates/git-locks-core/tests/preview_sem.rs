@@ -616,15 +616,16 @@ fn semaphore_commands_on_an_existing_store_with_a_missing_tmpdir() {
     let missing = fixture.root.join("missing-tmpdir");
     let root = fixture.root_oid();
     let objects = fixture.store_git(&["count-objects", "-v"], None, None);
-    for (args, preview_error) in [
-        (&["sem", "show", "gpu"][..], None),
-        (&["sem", "list"][..], None),
-        (ACQUIRE_A.args, Some("store-write")),
-    ] {
-        for (program, error) in [
-            (Program::Reference, Some("store-read")),
-            (Program::Preview, preview_error),
-        ] {
+    let commands: &[&[&str]] = &[
+        &["sem", "show", "gpu"],
+        &["sem", "list"],
+        &["sem", "create", "other", "--capacity", "1"],
+        ACQUIRE_A.args,
+        &["sem", "release", "gpu", "--job", "a"],
+        &["sem", "delete", "gpu"],
+    ];
+    for args in commands {
+        for program in [Program::Reference, Program::Preview] {
             let output = fixture
                 .command(program)
                 .env("GIT_LOCKS_NOW", NOW.to_string())
@@ -632,28 +633,18 @@ fn semaphore_commands_on_an_existing_store_with_a_missing_tmpdir() {
                 .args(args)
                 .output()
                 .expect("run a semaphore command");
-            if let Some(reason) = error {
-                let stderr = String::from_utf8_lossy(&output.stderr);
-                assert_eq!(
-                    output.status.code(),
-                    Some(2),
-                    "{program:?} {args:?}: {output:?}"
-                );
-                assert!(output.stdout.is_empty(), "{program:?} {args:?}: {output:?}");
-                assert_eq!(stderr.lines().count(), 1, "{program:?} {args:?}: {stderr}");
-                assert!(
-                    stderr.starts_with(&format!("{{\"event\":\"error\",\"reason\":\"{reason}\",")),
-                    "{program:?} {args:?}: {stderr}"
-                );
-            } else {
-                let without_override = fixture.run(program, args, NOW);
-                assert!(output.status.success(), "{program:?} {args:?}: {output:?}");
-                assert_eq!(
-                    output.stdout, without_override.stdout,
-                    "{program:?} {args:?}"
-                );
-                assert!(output.stderr.is_empty(), "{program:?} {args:?}: {output:?}");
-            }
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(
+                output.status.code(),
+                Some(2),
+                "{program:?} {args:?}: {output:?}"
+            );
+            assert!(output.stdout.is_empty(), "{program:?} {args:?}: {output:?}");
+            assert_eq!(stderr.lines().count(), 1, "{program:?} {args:?}: {stderr}");
+            assert!(
+                stderr.starts_with("{\"event\":\"error\",\"reason\":\"store-read\","),
+                "{program:?} {args:?}: {stderr}"
+            );
             assert_eq!(fixture.root_oid(), root, "{program:?} {args:?}");
             assert_eq!(
                 fixture.store_git(&["count-objects", "-v"], None, None),
