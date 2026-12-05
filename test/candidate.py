@@ -5,8 +5,8 @@ empty, every suite drives `bin/git-locks` exactly as before. A relative path is 
 directory, and a candidate that is not an executable file stops the suite at once. Suites that read the Bash
 script's text, such as its generated header, keep reading `bin/git-locks` itself.
 """
-from pathlib import Path
 import subprocess
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 # Like every file under test/, refuse to run outside the isolated worker (test/docker-boundary.py).

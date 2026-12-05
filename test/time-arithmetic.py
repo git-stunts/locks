@@ -5,8 +5,8 @@ No case reads the wall clock, sleeps, or bounds anything by elapsed real time: t
 clock is GIT_LOCKS_NOW or a fake `date`, a publication race is forced at a FIFO gate,
 and every other wait is for process exit.
 """
-from pathlib import Path
 import subprocess
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
@@ -19,8 +19,8 @@ import tempfile
 import threading
 
 import jsonschema
-
 from candidate import CLI  # bin/git-locks, or LOCKS_TEST_CANDIDATE
+
 LIMIT = 2**63 - 1
 VALIDATOR = jsonschema.Draft202012Validator(json.loads((ROOT / 'schema/git-locks.schema.json').read_text()))
 checks = 0
@@ -101,7 +101,7 @@ def case(label, body):
         with tempfile.TemporaryDirectory(prefix='locks-time-') as tmp:
             body(Path(tmp))
         checks += 1
-    except Exception as error:
+    except Exception as error:  # noqa: BLE001 - report every case, then fail the suite
         detail = error.message if isinstance(error, jsonschema.ValidationError) else str(error)
         failures.append((label, detail))
         print(f'FAIL {label}: {detail}', flush=True)

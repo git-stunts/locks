@@ -8,8 +8,8 @@ listed reservations, and accept a guarded claim, extend and release. A refusal m
 change no root, object or ref. Time is GIT_LOCKS_NOW; the interruption cases synchronize on the commit
 gate's readiness FIFO and on process exit. Nothing here sleeps or bounds a step by elapsed real time.
 """
-from pathlib import Path
 import subprocess
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
@@ -24,8 +24,8 @@ import tempfile
 import threading
 
 import jsonschema
-
 from candidate import CLI  # bin/git-locks, or LOCKS_TEST_CANDIDATE
+
 VALIDATOR = jsonschema.Draft202012Validator(json.loads((ROOT / 'schema/git-locks.schema.json').read_text()))
 ENV = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
 ARTIFACTS = Path('/work/artifacts')
@@ -41,7 +41,7 @@ def git(store, *args, data=None):
 
 def locks(env, args, cwd=None):
     result = subprocess.run([CLI, *args], env=env, text=True, capture_output=True, cwd=cwd,
-                            stdin=subprocess.DEVNULL)
+                            stdin=subprocess.DEVNULL, check=False)
     for stream in (result.stdout, result.stderr):
         for line in stream.splitlines():
             VALIDATOR.validate(json.loads(line))
@@ -249,7 +249,7 @@ def case(name):
             function()
             checks += 1
             print('PASS', name, flush=True)
-        except Exception as error:  # report every case, then fail the suite
+        except Exception as error:  # noqa: BLE001 - report every case, then fail the suite
             failures.append(name)
             print('FAIL', name, repr(error), flush=True)
         return function
@@ -401,13 +401,13 @@ def _assert(condition, detail):
 for fmt in ('sha1', 'sha256'):
     for name, mode, clock, jobs in REPAIRS:
         @case(f'{name} ({fmt})')
-        def _():
+        def _(fmt=fmt, name=name, mode=mode, clock=clock, jobs=jobs):
             with tempfile.TemporaryDirectory(prefix='locks-recovery-') as tmp:
                 fixture = Fixture(Path(tmp), fmt)
                 repaired(fixture, f'{name}-{fmt}', fixture.damage(mode), clock, jobs, index_check(name))
 
     @case(f'combined ({fmt})')
-    def _():
+    def _(fmt=fmt):
         with tempfile.TemporaryDirectory(prefix='locks-recovery-') as tmp:
             fixture = Fixture(Path(tmp), fmt)
             damaged_root = fixture.damage('legacy-030')
@@ -421,12 +421,12 @@ for fmt in ('sha1', 'sha256'):
 
     for name, mode, clock, classes in REFUSALS:
         @case(f'{name} ({fmt}) is refused')
-        def _():
+        def _(fmt=fmt, name=name, mode=mode, clock=clock, classes=classes):
             with tempfile.TemporaryDirectory(prefix='locks-recovery-') as tmp:
                 refused(Fixture(Path(tmp), fmt), f'{name}-{fmt}', mode, clock, classes)
 
     @case(f'self mode repairs only the lock store ({fmt})')
-    def _():
+    def _(fmt=fmt):
         with tempfile.TemporaryDirectory(prefix='locks-recovery-') as tmp:
             fixture = Fixture(Path(tmp), fmt, self_mode=True)
             git(fixture.store, 'branch', 'feature')
@@ -441,7 +441,7 @@ for fmt in ('sha1', 'sha256'):
             assert {name: (fixture.store / name).read_bytes() for name in keep} == keep
 
     @case(f'self-packed-lock is refused ({fmt})')
-    def _():
+    def _(fmt=fmt):
         with tempfile.TemporaryDirectory(prefix='locks-recovery-') as tmp:
             refused(Fixture(Path(tmp), fmt, self_mode=True), f'self-packed-lock-{fmt}', 'packed-refs-lock', 100,
                     ['lock-residue'])
@@ -612,7 +612,7 @@ def shimmed(fixture, name, script):
 for tool, script in (('du', '#!/bin/sh\necho "du: cannot measure"\n'),
                      ('df', '#!/bin/sh\necho "Filesystem 1024-blocks Used Available"\necho "x y z unknown"\n')):
     @case(f'an unreadable free-space check ({tool}) is a refusal')
-    def _():
+    def _(tool=tool, script=script):
         with tempfile.TemporaryDirectory(prefix='locks-recovery-') as tmp:
             fixture = Fixture(Path(tmp), 'sha1')
             fixture.damage('legacy-030')
@@ -636,7 +636,7 @@ for label, line in (
         ('a clean plan that doctor does not confirm',
          '{"event":"finding","check":"path-ref-stray","subject":"paths/x","detail":"not repaired by any plan"}\n')):
     @case(f'{label} is a refusal')
-    def _():
+    def _(line=line):
         with tempfile.TemporaryDirectory(prefix='locks-recovery-') as tmp:
             fixture = Fixture(Path(tmp), 'sha1')
             before = (authority(fixture.store), tree_state(fixture.store))

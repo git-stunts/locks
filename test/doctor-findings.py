@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Doctor must distinguish an unreadable record from a proven index defect."""
-from pathlib import Path
 import subprocess
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
@@ -12,8 +12,8 @@ import tempfile
 from collections import Counter
 
 import jsonschema
-
 from candidate import CLI  # bin/git-locks, or LOCKS_TEST_CANDIDATE
+
 BASE = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
 VALIDATOR = jsonschema.Draft202012Validator(json.loads((ROOT / 'schema/git-locks.schema.json').read_text()))
 
@@ -52,7 +52,7 @@ def exercise(base, mode):
     env = dict(BASE, GIT_LOCKS_STORE=str(store))
     for job in ('a', 'b'):
         result = subprocess.run([CLI, 'claim', '--job', job, '--holder', 'alice',
-                                 '--ttl', '300', job + '.md'], env=env, capture_output=True, timeout=10)
+                                 '--ttl', '300', job + '.md'], env=env, capture_output=True, timeout=10, check=False)
         assert result.returncode == 0, result
     entries = {line.split(b'\t')[1].decode(): line.split()[2]
                for line in git(store, 'ls-tree', '-r', 'refs/locks/state').splitlines()}
@@ -92,7 +92,7 @@ def exercise(base, mode):
         expected.append(('job-ref-name', 'alias'))
     before = publish(store, entries)
     objects = git(store, 'cat-file', '--batch-all-objects', '--batch-check=%(objectname)')
-    result = subprocess.run([CLI, 'doctor'], env=env, capture_output=True, timeout=10)
+    result = subprocess.run([CLI, 'doctor'], env=env, capture_output=True, timeout=10, check=False)
     assert result.returncode == int(bool(expected)) and not result.stderr, result
     rows = [json.loads(line) for line in result.stdout.decode('utf-8', errors='strict').splitlines()]
     for row in rows:
@@ -114,7 +114,7 @@ for mode in modes:
         try:
             exercise(Path(tmp), mode)
             print('PASS', mode, flush=True)
-        except Exception as error:
+        except Exception as error:  # noqa: BLE001 - report every case, then fail the suite
             failures.append((mode, repr(error)))
             print('FAIL', mode, repr(error), flush=True)
 print(f'doctor findings: {len(modes) - len(failures)} passed; {len(failures)} failed')

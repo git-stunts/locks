@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run the full suite, or one of its shards, with the production CLI selected through real Bash 4.4."""
-from pathlib import Path
 import subprocess
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
@@ -9,8 +9,8 @@ subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
 import argparse
 import os
 import re
-import shutil
 import shlex
+import shutil
 import signal
 import tempfile
 

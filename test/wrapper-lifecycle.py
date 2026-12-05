@@ -1,24 +1,24 @@
 #!/usr/bin/env python3
 """Wrapper admission, owned cleanup, expiry, and process-group cancellation."""
-from pathlib import Path
 import subprocess
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
 
 import fnmatch
 import json
-import sys
 import os
 import pty
 import select
 import signal
+import sys
 import tempfile
 import time
 
 import jsonschema
-
 from candidate import CLI  # bin/git-locks, or LOCKS_TEST_CANDIDATE
+
 VALIDATOR = jsonschema.Draft202012Validator(json.loads((ROOT / 'schema/git-locks.schema.json').read_text()))
 checks = 0
 failures = []
@@ -35,7 +35,7 @@ def setup(base, weighted=False):
 
 
 def invoke(env, *args):
-    return subprocess.run([CLI, *args], env=env, text=True, capture_output=True, timeout=10)
+    return subprocess.run([CLI, *args], env=env, text=True, capture_output=True, timeout=10, check=False)
 
 
 def rows(text):
@@ -64,7 +64,7 @@ def stop(process, base):
     identity = base / 'identity'
     if identity.exists():
         data = json.loads(identity.read_text())
-        for pgid in set((data['group'], data['supervisor'], process.pid)):
+        for pgid in {data['group'], data['supervisor'], process.pid}:
             if pgid != os.getpgrp():
                 try:
                     os.killpg(pgid, signal.SIGKILL)
@@ -99,7 +99,7 @@ sys.exit(int(sys.argv[2]))
         args += ['x.md']
     process = subprocess.Popen([*args, '--', 'python3', str(script), str(base), str(code), 'stubborn' if stubborn else 'normal'],
                                env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                               start_new_session=not background, preexec_fn=os.setpgrp if background else None)
+                               start_new_session=not background, process_group=0 if background else None)
     try:
         if wait_ready:
             await_file(ready, process)
@@ -233,7 +233,7 @@ def atomic_wait(base):
 def pass_through(base):
     env = setup(base)
     result = subprocess.run([CLI, 'with', '--job', 'w', '--holder', 'alice', 'x.md', '--', 'sh', '-c', 'cat; exit 17'],
-                            env=env, input='preserve input\n', text=True, capture_output=True, timeout=10)
+                            env=env, input='preserve input\n', text=True, capture_output=True, timeout=10, check=False)
     assert result.returncode == 17 and result.stdout == 'preserve input\n', result
     rows(result.stderr)
     assert not invoke(env, 'list').stdout
@@ -268,7 +268,7 @@ def blocked_child_signal(base):
     # A caller that blocks SIGCHLD must not leave the wrapper waiting forever.
     env = setup(base)
     result = subprocess.run([CLI, 'with', '--job', 'w', '--holder', 'alice', 'x.md', '--', 'sh', '-c', 'exit 5'],
-                            env=env, text=True, capture_output=True, timeout=10,
+                            env=env, text=True, capture_output=True, timeout=10, check=False,
                             preexec_fn=lambda: signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGCHLD}))
     assert result.returncode == 5, result
     assert [row['event'] for row in rows(result.stderr)] == ['claimed', 'released'], result
@@ -774,7 +774,7 @@ def terminal_background(base):
     if pid == 0:
         process, _ = start(base, env, background=True, wait_ready=False)
         (base / 'wrapper.pid').write_text(str(process.pid))
-        out, err = process.communicate(timeout=10)
+        process.communicate(timeout=10)
         os._exit(process.returncode)
     status = None
     try:
@@ -1067,7 +1067,7 @@ def case(label, body):
         with tempfile.TemporaryDirectory(prefix='locks-wrapper-') as tmp:
             body(Path(tmp))
         checks += 1
-    except Exception as error:
+    except Exception as error:  # noqa: BLE001 - report every case, then fail the suite
         failures.append((label, str(error)))
         print(f'FAIL wrapper ({label}): {error}', flush=True)
 
