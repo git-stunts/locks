@@ -690,6 +690,31 @@ pub fn plan_sem_release(
     now: u64,
     hash: impl Fn(&[u8]) -> String,
 ) -> Result<SemPlanned, SemPlanError> {
+    plan_sem_release_with(state, request, now, hash, ExpiredSlots::Evict)
+}
+
+/// Plan the wrapper's guarded release of its own slot, as Bash `with_cleanup` does.
+pub(crate) fn plan_sem_cleanup(
+    state: &State,
+    request: &SemRelease,
+    now: u64,
+    hash: impl Fn(&[u8]) -> String,
+) -> Result<SemPlanned, SemPlanError> {
+    plan_sem_release_with(state, request, now, hash, ExpiredSlots::Retain)
+}
+
+enum ExpiredSlots {
+    Evict,
+    Retain,
+}
+
+fn plan_sem_release_with(
+    state: &State,
+    request: &SemRelease,
+    now: u64,
+    hash: impl Fn(&[u8]) -> String,
+    expired: ExpiredSlots,
+) -> Result<SemPlanned, SemPlanError> {
     let name = request.semaphore.as_str();
     let job = request.job.as_str();
     let semaphore = Semaphore::read(state, name);
@@ -726,7 +751,9 @@ pub fn plan_sem_release(
         .checked_sub(own_live)
         .ok_or_else(|| SemPlanError::Overflow(name.to_owned()))?;
     let generation = planning.generation(&request.generation);
-    semaphore.evict_expired(&mut planning.plan, job, now)?;
+    if matches!(expired, ExpiredSlots::Evict) {
+        semaphore.evict_expired(&mut planning.plan, job, now)?;
+    }
     planning
         .plan
         .set(&slot_entry(name, job), Some(own.raw().oid()), After::Delete)?;
