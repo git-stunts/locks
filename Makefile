@@ -72,6 +72,7 @@ test-shard-3: # about 188 s
 	python3 test/test-clock.py
 	python3 test/nul-streams.py
 	python3 test/help-synopses.py
+	python3 test/output-doc-tables.py
 	python3 test/build-help.py
 	python3 test/git-floor-docs.py
 	python3 scripts/roadmap.py --check
