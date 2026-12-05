@@ -1,0 +1,116 @@
+name: hosted fast-tier receipt
+
+on:
+  workflow_dispatch:
+    inputs:
+      pull-request:
+        description: Open pull request targeting main in this repository
+        required: true
+        type: number
+      head:
+        description: Exact 40-character lowercase head SHA
+        required: true
+        type: string
+  pull_request:
+    branches: [main]
+    paths: [.github/workflows/hosted-fast.yml]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  receipt:
+    if: >-
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Verify the live pull request before checkout
+        id: preflight
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ inputs.pull-request || github.event.pull_request.number }}
+          EXPECTED_COMMIT: ${{ inputs.head || github.event.pull_request.head.sha }}
+          PR_POLICY: >-
+            .state == "open" and .base.ref == "main" and .base.repo.full_name == $repo
+            and .head.repo.full_name == $repo and .head.sha == $head
+        run: |
+          set -euo pipefail
+          [[ "$PR_NUMBER" =~ ^[1-9][0-9]{0,8}$ ]] || { echo "Invalid pull request number" >&2; exit 1; }
+          [[ "$EXPECTED_COMMIT" =~ ^[a-f0-9]{40}$ ]] || { echo "Invalid head SHA" >&2; exit 1; }
+          current="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER")"
+          check() {
+            jq -e --arg repo "$GITHUB_REPOSITORY" --arg head "$EXPECTED_COMMIT" "$PR_POLICY" >/dev/null
+          }
+          check <<<"$current" || { echo "Pull request is closed, external, targets another base, or changed its head" >&2; exit 1; }
+
+          # Validate the policy against altered versions of the actual API response.
+          reject() {
+            local altered status
+            altered="$(jq "$2" <<<"$current")"
+            if check <<<"$altered"; then
+              echo "Policy unexpectedly accepted $1" >&2
+              return 1
+            else
+              status=$?
+              [[ "$status" == 1 ]] || return "$status"
+            fi
+            printf 'Policy rejected %s\n' "$1"
+          }
+          reject 'a closed pull request' '.state = "closed"'
+          reject 'another base branch' '.base.ref = "other"'
+          reject 'another base repository' '.base.repo.full_name = "other/repository"'
+          reject 'a fork' '.head.repo.full_name = "other/repository"'
+          reject 'a changed head' '.head.sha = "0000000000000000000000000000000000000000"'
+
+          printf 'pull_request=%s\ncommit=%s\npolicy=%s\n' \
+            "$PR_NUMBER" "$EXPECTED_COMMIT" "$PR_POLICY" >>"$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          ref: ${{ steps.preflight.outputs.commit }}
+          persist-credentials: false
+      - name: Run and verify the clean-head fast tier
+        env:
+          EXPECTED_COMMIT: ${{ steps.preflight.outputs.commit }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_COMMIT"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          printf 'Testing commit %s\n' "$EXPECTED_COMMIT"
+          sha256sum scripts/docker/Dockerfile
+          make check-fast
+          python3 - "$EXPECTED_COMMIT" <<'PY'
+          import runpy
+          import sys
+          from pathlib import Path
+
+          validator = runpy.run_path('scripts/check-fast.py')
+          commit, clean = validator['state']()
+          expected = sys.argv[1]
+          if commit != expected:
+              raise SystemExit(f'expected {expected}, checked out {commit}')
+          suites = validator['fast_tier'](Path('Makefile'))
+          receipt = validator['load'](Path(f'.test-results/check-fast/{expected}.json'))
+          if not validator['reusable'](receipt, expected, clean, suites):
+              raise SystemExit('fast receipt missing or does not match the clean commit and suite list')
+          PY
+      - name: Verify the pull request head before upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ steps.preflight.outputs.pull_request }}
+          EXPECTED_COMMIT: ${{ steps.preflight.outputs.commit }}
+          PR_POLICY: ${{ steps.preflight.outputs.policy }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" |
+            jq -e --arg repo "$GITHUB_REPOSITORY" --arg head "$EXPECTED_COMMIT" "$PR_POLICY" >/dev/null
+          printf 'PR #%s still points to %s\n' "$PR_NUMBER" "$EXPECTED_COMMIT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: fast-receipt-${{ steps.preflight.outputs.commit }}
+          path: .test-results/check-fast/${{ steps.preflight.outputs.commit }}.json
+          include-hidden-files: true
+          if-no-files-found: error
