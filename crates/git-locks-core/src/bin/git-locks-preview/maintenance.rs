@@ -170,7 +170,7 @@ fn count_lines(store: &Store, args: &[&str]) -> Result<u64, Decision> {
 /// `store_missing`: a selected store that does not exist, reported with
 /// exit 1 once its nearest existing ancestor is a searchable directory and
 /// no missing component's name is too long. Nothing is created.
-fn missing(path: &Path) -> Decision {
+pub(crate) fn missing(path: &Path) -> Decision {
     let read = |detail: String| Decision::error(Reason::StoreRead, &detail);
     let present = |path: &Path| fs::symlink_metadata(path).is_ok();
     match fs::metadata(path) {
@@ -279,7 +279,7 @@ fn shell_quoted(text: &[u8]) -> String {
 /// Every `*.lock` under `directory`, as `find` lists them: depth first, in
 /// directory order, without following links. The first, relative to the
 /// store and quoted, is enough for `gc`.
-fn first_lock(store: &Path, directory: &Path) -> Result<Option<String>, ()> {
+pub(crate) fn first_lock(store: &Path, directory: &Path) -> Result<Option<String>, ()> {
     for entry in fs::read_dir(directory).map_err(|_| ())? {
         let entry = entry.map_err(|_| ())?;
         let path = entry.path();

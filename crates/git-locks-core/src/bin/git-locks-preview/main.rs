@@ -25,6 +25,7 @@ mod lifecycle;
 mod maintenance;
 mod migrate;
 mod parse;
+mod recover;
 mod sem;
 mod supervise;
 mod text;
@@ -104,6 +105,7 @@ fn store_command(
     match request {
         Request::Store { objects } => store(environment, *objects),
         Request::Migrate => Ok(migrate::run(environment, &selected(environment)?.path)),
+        Request::Recover { backup } => Ok(recover::run(environment, backup, clocks.lease)),
         Request::Gc => Ok(maintenance::gc(environment)),
         Request::Claim(one) => Ok(claim::run(
             std::slice::from_ref(one),

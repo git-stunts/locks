@@ -4,11 +4,10 @@ use std::fs;
 
 use super::{BOTH, Fixture, Program, populated, same};
 
-/// `recover --offline` is not ported (#297): the preview must fail closed
-/// with the "not available" usage error before it selects, reads or writes
-/// the store, and must create neither the backup nor a missing store.
+/// The preview must refuse before store selection when the operator does not
+/// assert quiescence, leaving any store and the backup path untouched.
 #[test]
-fn recover_is_not_available_and_touches_neither_store_nor_backup() {
+fn recover_without_offline_touches_neither_store_nor_backup() {
     for populated_store in [true, false] {
         let fixture = Fixture::new(false);
         if populated_store {
@@ -18,12 +17,7 @@ fn recover_is_not_available_and_touches_neither_store_nor_backup() {
         let backup = fixture.root.join("backup");
         let run = fixture.run(
             Program::Preview,
-            &[
-                "recover",
-                "--offline",
-                "--backup",
-                backup.to_str().expect("UTF-8"),
-            ],
+            &["recover", "--backup", backup.to_str().expect("UTF-8")],
             &[],
         );
         assert_eq!(
@@ -33,7 +27,7 @@ fn recover_is_not_available_and_touches_neither_store_nor_backup() {
         );
         assert!(run.stdout.is_empty(), "{run:?}");
         assert!(
-            run.stderr.contains("is not available in this preview"),
+            run.stderr.contains("recovery requires stopped clients"),
             "{run:?}"
         );
         assert!(!backup.exists(), "the backup was created");
