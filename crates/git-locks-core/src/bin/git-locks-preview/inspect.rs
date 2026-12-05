@@ -23,8 +23,8 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use git_locks_core::{
-    CommitError, Committed, GitCli, LockRecord, Pass, Planner, Record, RetryPolicy, SplitMix64,
-    State, Store, SystemClock, ancestors, commit, is_live, remaining,
+    CommitError, Committed, GitCli, LockRecord, Pass, Planner, ReadError, Record, RetryPolicy,
+    SplitMix64, State, Store, SystemClock, Violation, ancestors, commit, is_live, remaining,
 };
 
 use crate::claim::{Traced, test_gate};
@@ -69,6 +69,11 @@ pub(crate) fn run(request: Inspect<'_>, environment: &Environment, store: PathBu
             },
         )
         | Err(CommitError::Plan(decision)) => decision,
+        Err(CommitError::Read(
+            error @ ReadError::Relation(
+                Violation::SemaphoreMeta { .. } | Violation::SemaphoreGeneration { .. },
+            ),
+        )) if matches!(request, Inspect::List) => Decision::reference_store_read(&error),
         Err(CommitError::Read(error)) => Decision::error(Reason::StoreRead, &error.to_string()),
         // A reader never plans a publication, so neither can happen.
         Err(CommitError::Write(detail) | CommitError::Transaction(detail)) => {
