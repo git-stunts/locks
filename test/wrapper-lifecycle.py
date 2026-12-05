@@ -308,15 +308,16 @@ def symlink_loop(base):
 def unclassified_statuses(base):
     # Failures the wrapper leaves to Bash keep the status Bash itself gives
     # them: a missing path of 256 bytes or more (127, or 126 for a name too
-    # long) and a script whose #! interpreter is missing (127 on Linux, where
-    # execve reports ENOENT). Their message is a follow-up.
+    # long) and a script whose #! interpreter is missing (126 or 127,
+    # depending on the Bash version). Their message is a follow-up.
     env = setup(base)
+    comparison_bash = os.environ.get('GIT_LOCKS_TEST_WRAPPER_BASH', 'bash')
     (base / 'interpreted').write_text('#!/nonexistent/interpreter\n')
     (base / 'interpreted').chmod(0o755)
     long_missing = './' + 'd' * 200 + '/' + 'e' * 60
     too_long = './' + 'n' * 300
     for command in (long_missing, too_long, './interpreted'):
-        plain = subprocess.run(['bash', '--noprofile', '--norc', '-c', '"$@"', 'bash', command],
+        plain = subprocess.run([comparison_bash, '--noprofile', '--norc', '-c', '"$@"', 'bash', command],
                                check=False, env=env, cwd=base, text=True, capture_output=True)
         assert plain.returncode in (126, 127), (command, plain)
         result = subprocess.run([CLI, 'with', '--job', 'w', '--holder', 'alice', 'x.md', '--', command],

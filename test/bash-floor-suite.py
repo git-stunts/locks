@@ -45,7 +45,8 @@ with tempfile.TemporaryDirectory(prefix='locks-bash-selector-') as scratch:
                         'fi\n'
                         'exec "$selected" "$@"\n')
     selector.chmod(0o700)
-    env = dict(os.environ, PATH=str(directory) + os.pathsep + os.environ['PATH'])
+    env = dict(os.environ, PATH=str(directory) + os.pathsep + os.environ['PATH'],
+               GIT_LOCKS_TEST_WRAPPER_BASH=str(interpreter))
     process = subprocess.Popen(['make', args.target], cwd=ROOT, env=env, start_new_session=True)
     try:
         code = process.wait()  # no deadline; the CI job's timeout bounds a hang
