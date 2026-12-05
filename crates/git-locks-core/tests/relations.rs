@@ -282,24 +282,6 @@ fn every_bash_refusal_and_doctor_code_has_a_fixture() {
             "no fixture for {refusal}"
         );
     }
-    // The rows recording the known `doctor` bug are refused roots whose Rust
-    // diagnosis says why; the Bash `doctor` reports less there.
-    for relation in RELATIONS {
-        if let Some(doctor) = relation.doctor {
-            assert!(
-                relation.label.starts_with("bare sem/"),
-                "{}",
-                relation.label
-            );
-            assert!(relation.bash.is_some(), "{}", relation.label);
-            assert!(
-                doctor.iter().all(|code| relation.codes.contains(code)),
-                "{}",
-                relation.label
-            );
-            assert!(doctor.len() < relation.codes.len(), "{}", relation.label);
-        }
-    }
     let mut seen: Vec<&str> = RELATIONS
         .iter()
         .flat_map(|relation| relation.codes.iter().copied())

@@ -545,6 +545,110 @@ fn undecodable_and_index_findings_match() {
     }
 }
 
+/// The tree of `(entry, blob)` rows, built with `git mktree`: an index cannot
+/// hold an entry that is both a blob and a directory.
+fn mktree(fixture: &Fixture, rows: &[(&str, String)]) -> String {
+    let mut input = String::new();
+    let mut directories: BTreeMap<&str, Vec<(&str, String)>> = BTreeMap::new();
+    for (name, oid) in rows {
+        match name.split_once('/') {
+            None => writeln!(input, "100644 blob {oid}\t{name}").expect("write to a String"),
+            Some((head, tail)) => directories
+                .entry(head)
+                .or_default()
+                .push((tail, oid.clone())),
+        }
+    }
+    for (head, inner) in &directories {
+        let tree = mktree(fixture, inner);
+        writeln!(input, "040000 tree {tree}\t{head}").expect("write to a String");
+    }
+    fixture.store_git(&["mktree"], None, Some(input.as_bytes()))
+}
+
+/// A bare `sem/` case's name, its `(entry, record)` rows and the expected
+/// checks.
+type BareCase = (
+    &'static str,
+    Vec<(&'static str, String)>,
+    &'static [&'static str],
+);
+
+/// The bare `sem/` roots of `bare_sem` in `test/doctor-findings.py` (#213), in
+/// both hash formats: metadata and generation come only from
+/// `sem/<name>/meta` and `sem/<name>/gen`, and a bare `sem/meta` is still
+/// decoded as a meta record.
+#[test]
+fn bare_semaphore_entries_report_the_same_findings() {
+    let meta = |name: &str| {
+        format!("schema: git-locks-sem/1\nsemaphore: {name}\ncapacity: 1\ncreated: 1\n")
+    };
+    let generation = || "generation 1 1 1\n".to_owned();
+    let cases: [BareCase; 5] = [
+        (
+            "bare-meta-beside-gen",
+            vec![("sem/meta", meta("meta")), ("sem/meta/gen", generation())],
+            &["sem-meta"],
+        ),
+        (
+            "bare-gen-beside-meta",
+            vec![("sem/gen", generation()), ("sem/gen/meta", meta("gen"))],
+            &["sem-gen"],
+        ),
+        (
+            "bare-meta-alone",
+            vec![("sem/meta", meta("meta"))],
+            &["sem-gen", "sem-meta"],
+        ),
+        (
+            "bare-meta-undecodable",
+            vec![
+                ("sem/meta", "not a semaphore record\n".to_owned()),
+                ("sem/meta/meta", meta("meta")),
+                ("sem/meta/gen", generation()),
+            ],
+            &["sem-record"],
+        ),
+        (
+            "nested-meta-and-gen",
+            vec![
+                ("sem/meta/meta", meta("meta")),
+                ("sem/meta/gen", generation()),
+            ],
+            &[],
+        ),
+    ];
+    for format in ["sha1", "sha256"] {
+        for (case, rows, expected) in &cases {
+            let case = format!("{format} {case}");
+            let fixture = Fixture::new();
+            let store = fixture.store();
+            let init = git(
+                &[
+                    "init",
+                    "-q",
+                    "--bare",
+                    &format!("--object-format={format}"),
+                    store.to_str().expect("UTF-8 store"),
+                ],
+                &fixture.root,
+                None,
+                None,
+            );
+            assert!(init.status.success(), "{case}: {init:?}");
+            let rows: Vec<(&str, String)> = rows
+                .iter()
+                .map(|(name, record)| (*name, fixture.blob(record.as_bytes())))
+                .collect();
+            let tree = mktree(&fixture, &rows);
+            fixture.store_git(&["update-ref", "refs/locks/state", &tree], None, None);
+            let report = fixture.agree(&case, 1_000_000);
+            assert_eq!(checks(&report), *expected, "{case}: {report:?}");
+            assert_eq!(report.exit, Some(i32::from(!expected.is_empty())), "{case}");
+        }
+    }
+}
+
 // ------------------------------------------------ test/doctor-operational.py
 
 const OPERATIONAL_NOW: u64 = 1000;
