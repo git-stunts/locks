@@ -13,7 +13,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
-      WARP_HEAD: f245a9ab911582953bda287ecf5cbb0bc5f06924
+      WARP_HEAD: b6ee751a76aeaddfa53666530bd53a072daa3b80
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
