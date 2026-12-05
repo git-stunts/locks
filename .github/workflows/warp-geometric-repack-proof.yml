@@ -1,0 +1,35 @@
+name: Git Warp geometric repack proof
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  exact-warp-checkout:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'proof/warp-1100-geometric-repack'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      WARP_HEAD: 38b23615698af76f5838cd151ca017afd72fce83
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: git-stunts/git-warp
+          ref: ${{ env.WARP_HEAD }}
+          persist-credentials: false
+      - name: Verify the pinned source and check its package payload
+        run: |
+          set -euo pipefail
+          actual=$(git rev-parse HEAD)
+          test "$actual" = "$WARP_HEAD"
+          test -z "$(git status --porcelain)"
+          printf 'Git Warp commit: %s\n' "$actual"
+          bash scripts/run-in-docker.sh npm run check:package-payload
+      - name: Run the geometric repack integration fixture
+        run: |
+          set -euo pipefail
+          bash scripts/run-in-docker.sh npx --no-install vitest run \
+            test/integration/infrastructure/adapters/GitPlumbingRuntimeAdapter.repack.integration.test.ts
