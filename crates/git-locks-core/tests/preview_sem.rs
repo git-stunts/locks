@@ -10,47 +10,17 @@
 //! `GIT_LOCKS_NOW` or the `GIT_LOCKS_CLOCK` file; no test sleeps or measures
 //! time.
 
-use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier};
 
-const PREVIEW: &str = env!("CARGO_BIN_EXE_git-locks-preview");
+#[path = "support/preview_fixture.rs"]
+mod preview_fixture;
+use preview_fixture::{Fixture, Program, base_environment};
 
 /// The lease clock of every step unless a case sets another.
 const NOW: u64 = 1_000_000;
-
-/// Which executable runs.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Program {
-    Preview,
-    Reference,
-}
-
-/// A subject repository and its store under a private directory, removed
-/// when dropped.
-struct Fixture {
-    root: PathBuf,
-}
-
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.root);
-    }
-}
-
-/// The parent's environment minus every `GIT_*` variable and `HOME`.
-fn base_environment() -> Vec<(OsString, OsString)> {
-    let mut environment: Vec<(OsString, OsString)> = std::env::vars_os()
-        .filter(|(name, _)| !name.as_encoded_bytes().starts_with(b"GIT_") && name != "HOME")
-        .collect();
-    environment.push(("GIT_CONFIG_NOSYSTEM".into(), "1".into()));
-    environment.push(("GIT_CONFIG_GLOBAL".into(), "/dev/null".into()));
-    environment.push(("LC_ALL".into(), "C".into()));
-    environment
-}
 
 fn git(args: &[&str], cwd: &Path, index: Option<&Path>, input: Option<&[u8]>) -> Output {
     let mut command = Command::new("git");
@@ -83,53 +53,11 @@ fn git(args: &[&str], cwd: &Path, index: Option<&Path>, input: Option<&[u8]>) ->
 }
 
 impl Fixture {
-    fn new() -> Self {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let base = fs::canonicalize(std::env::temp_dir()).expect("resolve the temporary directory");
-        let root = base.join(format!(
-            "git-locks-sem-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(root.join("subject")).expect("create the subject");
-        let fixture = Self { root };
-        let init = git(
-            &["init", "-q", "-b", "main"],
-            &fixture.subject(),
-            None,
-            None,
-        );
-        assert!(init.status.success(), "{init:?}");
-        fixture
-    }
-
-    fn subject(&self) -> PathBuf {
-        self.root.join("subject")
-    }
-
-    fn store(&self) -> PathBuf {
-        self.root.join("store")
-    }
-
     /// `program ARGS` in the subject at lease clock `now`.
     fn run(&self, program: Program, args: &[&str], now: u64) -> Output {
-        let mut command = match program {
-            Program::Preview => Command::new(PREVIEW),
-            Program::Reference => {
-                let mut bash = Command::new("bash");
-                bash.arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../bin/git-locks"));
-                bash
-            }
-        };
-        command
-            .env_clear()
-            .envs(base_environment())
-            .env("GIT_LOCKS_TEST_HOOKS", "1")
+        self.command(program)
             .env("GIT_LOCKS_NOW", now.to_string())
-            .env("GIT_LOCKS_STORE", self.store())
             .args(args)
-            .current_dir(self.subject())
             .stdin(Stdio::null())
             .output()
             .expect("run a CLI")
@@ -342,6 +270,15 @@ const CASES: &[Case] = &[
         name: "acquire past capacity",
         setup: &[CREATE, ACQUIRE_A, ACQUIRE_B],
         step: at(&["sem", "acquire", "gpu", "--job", "c", "--holder", "hc"]),
+        exit: 1,
+        publishes: false,
+    },
+    Case {
+        name: "acquire past capacity with zero wait",
+        setup: &[CREATE, ACQUIRE_A, ACQUIRE_B],
+        step: at(&[
+            "sem", "acquire", "gpu", "--job", "c", "--holder", "hc", "--wait", "0",
+        ]),
         exit: 1,
         publishes: false,
     },
@@ -619,17 +556,15 @@ fn capacities_are_canonical_decimals_within_range() {
     }
 }
 
-/// The 256-byte name of the key grammar catalogue.
-const LONG: &str = "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx";
-
 /// For every semaphore name of the key grammar catalogue, `sem create` and
 /// `sem show` agree: an accepted name is shown after its creation, and a
 /// refused one is a usage error from both with no write.
 #[test]
 fn create_and_show_agree_on_every_catalogue_name() {
     let fixture = Fixture::new();
+    let long_name = "x".repeat(256);
     for name in [
-        "a.lock", "a..b", "a.", "a-b_c.d", "Build", "build", "0", "meta", "slots", LONG,
+        "a.lock", "a..b", "a.", "a-b_c.d", "Build", "build", "0", "meta", "slots", &long_name,
     ] {
         let created = fixture.ok(
             Program::Preview,
@@ -672,6 +607,62 @@ fn create_and_show_agree_on_every_catalogue_name() {
         objects
     );
     fixture.assert_healthy("catalogue");
+}
+
+#[test]
+fn semaphore_commands_on_an_existing_store_with_a_missing_tmpdir() {
+    let fixture = Fixture::new();
+    fixture.reference(CREATE.args, NOW);
+    let missing = fixture.root.join("missing-tmpdir");
+    let root = fixture.root_oid();
+    let objects = fixture.store_git(&["count-objects", "-v"], None, None);
+    for (args, preview_error) in [
+        (&["sem", "show", "gpu"][..], None),
+        (&["sem", "list"][..], None),
+        (ACQUIRE_A.args, Some("store-write")),
+    ] {
+        for (program, error) in [
+            (Program::Reference, Some("store-read")),
+            (Program::Preview, preview_error),
+        ] {
+            let output = fixture
+                .command(program)
+                .env("GIT_LOCKS_NOW", NOW.to_string())
+                .env("TMPDIR", &missing)
+                .args(args)
+                .output()
+                .expect("run a semaphore command");
+            if let Some(reason) = error {
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                assert_eq!(
+                    output.status.code(),
+                    Some(2),
+                    "{program:?} {args:?}: {output:?}"
+                );
+                assert!(output.stdout.is_empty(), "{program:?} {args:?}: {output:?}");
+                assert_eq!(stderr.lines().count(), 1, "{program:?} {args:?}: {stderr}");
+                assert!(
+                    stderr.starts_with(&format!("{{\"event\":\"error\",\"reason\":\"{reason}\",")),
+                    "{program:?} {args:?}: {stderr}"
+                );
+            } else {
+                let without_override = fixture.run(program, args, NOW);
+                assert!(output.status.success(), "{program:?} {args:?}: {output:?}");
+                assert_eq!(
+                    output.stdout, without_override.stdout,
+                    "{program:?} {args:?}"
+                );
+                assert!(output.stderr.is_empty(), "{program:?} {args:?}: {output:?}");
+            }
+            assert_eq!(fixture.root_oid(), root, "{program:?} {args:?}");
+            assert_eq!(
+                fixture.store_git(&["count-objects", "-v"], None, None),
+                objects,
+                "{program:?} {args:?}"
+            );
+        }
+    }
+    assert!(!missing.exists());
 }
 
 /// A slot acquired by either implementation is released by the other under
@@ -1027,16 +1018,12 @@ impl<'f> Waiter<'f> {
             .status()
             .expect("run mkfifo");
         assert!(made.success());
-        let child = Command::new(PREVIEW)
-            .env_clear()
-            .envs(base_environment())
-            .env("GIT_LOCKS_TEST_HOOKS", "1")
+        let child = fixture
+            .command(Program::Preview)
             .env("GIT_LOCKS_CLOCK", fixture.root.join("clock"))
-            .env("GIT_LOCKS_STORE", fixture.store())
             .args([
                 "sem", "acquire", "gpu", "--job", job, "--holder", "h", "--wait", wait,
             ])
-            .current_dir(fixture.subject())
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
