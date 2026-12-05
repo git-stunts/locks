@@ -562,15 +562,20 @@ impl Index<'_> {
 
     /// Every parent chain ends.
     fn cycles(&self, report: Report<'_>) -> ControlFlow<Violation> {
-        let parent_of = |job: &str| self.locks.get(job).and_then(|lock| lock.parent());
         for job in self.locks.keys() {
-            if on_parent_cycle(job, parent_of, self.locks.len()) {
+            if on_parent_cycle(job, |job| self.parent_of(job), self.locks.len()) {
                 report(Violation::FamilyCycle {
                     job: (*job).to_owned(),
                 })?;
             }
         }
         ControlFlow::Continue(())
+    }
+
+    fn parent_of(&self, job: &str) -> Option<&str> {
+        #[cfg(test)]
+        cycle_tests::PARENT_LOOKUPS.with(|count| count.set(count.get().saturating_add(1)));
+        self.locks.get(job).and_then(|lock| lock.parent())
     }
 
     /// Every semaphore has metadata and a generation, and its live slots fit.
@@ -683,4 +688,55 @@ pub fn diagnose_relations(
     // `collect` never breaks, so every violation is in `found`.
     let _ = evaluate(state, now, &path_hash, &mut collect);
     found
+}
+
+#[cfg(test)]
+mod cycle_tests {
+    use std::cell::Cell;
+
+    use super::{Record, State, diagnose_relations, validate_relations};
+    use crate::decode::{RecordProblem, StateEntry, lock_record};
+
+    thread_local! {
+        pub(super) static PARENT_LOOKUPS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    #[test]
+    fn both_relationship_modes_follow_a_long_parent_chain_once() -> Result<(), RecordProblem> {
+        const JOBS: usize = 10_000;
+        let mut state = State::default();
+        let mut parent = String::new();
+        for index in 0..JOBS {
+            let job = format!("job-{index:05}");
+            let path = format!("{job}.md");
+            let bytes = format!(
+                "schema: git-locks/1\njob: {job}\nholder: h\nclaimed: 1\nexpires: 100\nacquisition: a\n{parent}paths:\n{path}"
+            );
+            let lock = lock_record(format!("{index:040x}"), bytes.into_bytes())?;
+            state.entries.extend([
+                StateEntry {
+                    name: format!("jobs/{job}").into_bytes(),
+                    record: Record::Lock(lock.clone()),
+                },
+                StateEntry {
+                    name: format!("paths/{path}").into_bytes(),
+                    record: Record::Lock(lock),
+                },
+            ]);
+            parent = format!("parent: {job}\n");
+        }
+
+        PARENT_LOOKUPS.with(|count| count.set(0));
+        assert!(validate_relations(&state, 10, str::to_owned).is_ok());
+        let mutation = PARENT_LOOKUPS.with(|count| count.replace(0));
+        assert!(diagnose_relations(&state, 10, str::to_owned).is_empty());
+        let diagnosis = PARENT_LOOKUPS.with(|count| count.replace(0));
+
+        assert_eq!(
+            [mutation, diagnosis],
+            [JOBS, JOBS],
+            "parent lookups by mode"
+        );
+        Ok(())
+    }
 }
