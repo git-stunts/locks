@@ -7,6 +7,7 @@
 //! catalogue against the preview through `LOCKS_TEST_CANDIDATE`.
 
 use std::ffi::OsString;
+use std::fmt::Write as _;
 use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -21,22 +22,35 @@ const PREVIEW: &str = env!("CARGO_BIN_EXE_git-locks-preview");
 /// The contract's bound on a diagnostic, besides the escaped value it quotes.
 const DIAGNOSTIC_LIMIT: usize = 512;
 
-fn escaped_argument_bytes(argument: &str) -> usize {
-    argument
-        .chars()
-        .map(|character| match character {
-            '"' | '\\' | '\n' | '\r' | '\t' => 2,
-            '\0'..='\x1f' | '\x7f' => 6,
-            _ => character.len_utf8(),
-        })
-        .sum()
+fn escaped_argument(argument: &str) -> String {
+    let mut encoded = String::new();
+    for character in argument.chars() {
+        match character {
+            '"' => encoded.push_str(r#"\""#),
+            '\\' => encoded.push_str(r"\\"),
+            '\n' => encoded.push_str(r"\n"),
+            '\r' => encoded.push_str(r"\r"),
+            '\t' => encoded.push_str(r"\t"),
+            '\0'..='\x1f' | '\x7f' => {
+                write!(encoded, r"\u{:04x}", u32::from(character)).expect("write to String");
+            }
+            _ => encoded.push(character),
+        }
+    }
+    encoded
 }
 
 fn diagnostic_fits(line: &str, args: &[&str]) -> bool {
+    let detail = line
+        .strip_prefix(r#"{"event":"error","reason":"usage","detail":""#)
+        .and_then(|value| value.strip_suffix("\"}"))
+        .unwrap_or_default();
+    // The preview delimits echoed arguments with single quotes inside detail.
     let quoted = args
         .iter()
-        .copied()
-        .map(escaped_argument_bytes)
+        .map(|argument| escaped_argument(argument))
+        .filter(|encoded| detail.contains(&format!("'{encoded}'")))
+        .map(|encoded| encoded.len())
         .max()
         .unwrap_or(0);
     line.len() < DIAGNOSTIC_LIMIT + quoted

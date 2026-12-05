@@ -119,21 +119,20 @@ def matches(want, row):
                                    for key, value in want.items())
 
 
-def escaped_argument_bytes(argument):
-    """Byte length of an argument inside the diagnostic JSON string."""
-    size = 0
-    for character in argument:
-        if character in {'"', '\\', '\n', '\r', '\t'}:
-            size += 2
-        elif character < ' ' or character == '\x7f':
-            size += 6
-        else:
-            size += len(character.encode())
-    return size
+def escaped_argument(argument):
+    """The reference's JSON spelling of an argument inside its diagnostic."""
+    escapes = {'"': r'\"', '\\': r'\\', '\n': r'\n', '\r': r'\r', '\t': r'\t'}
+    return ''.join(escapes[char] if char in escapes else
+                   f'\\u{ord(char):04x}' if char < ' ' or char == '\x7f' else char
+                   for char in argument)
 
 
 def diagnostic_fits(line, args):
-    quoted = max((escaped_argument_bytes(arg) for arg in args), default=0)
+    # Inspect the serialized detail, where the reference single-quotes echoed arguments.
+    match = re.search(r'"detail"\s*:\s*"((?:[^"\\]|\\.)*)"', line)
+    detail = match[1] if match else ''
+    encoded_args = map(escaped_argument, args)
+    quoted = max((len(value.encode()) for value in encoded_args if f"'{value}'" in detail), default=0)
     return len(line.encode()) < DIAGNOSTIC_LIMIT + quoted
 
 
