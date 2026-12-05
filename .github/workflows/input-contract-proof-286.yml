@@ -10,7 +10,7 @@ permissions:
   pull-requests: read
 
 env:
-  EXPECTED_COMMIT: 262995b0eea694e85a214c44bf24940acdec071e
+  EXPECTED_COMMIT: 9079b2b9cbbda24496f17ed13602d8a68c0d8c71
   IMPLEMENTATION_PR: '339'
 
 jobs:
