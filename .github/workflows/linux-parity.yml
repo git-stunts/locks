@@ -31,23 +31,26 @@ jobs:
         shell: bash
         env:
           CARGO_NET_OFFLINE: 'true'
+          EXPECTED_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
+          source_commit=$(git -c safe.directory="$GITHUB_WORKSPACE" rev-parse --verify 'HEAD^{commit}')
+          test "$source_commit" = "$EXPECTED_COMMIT"
           cargo build --locked --bin git-locks-preview
           mkdir parity-input
           outcome=passed
-          if ! cargo test --locked --test preview_with -- renew > parity-input/renewal.log 2>&1; then
+          if ! cargo test --locked --test preview_with -- renew > parity-input/renewal.txt 2>&1; then
             outcome=failed
           fi
-          if ! grep -Eq '^test result: ok\. [1-9][0-9]* passed;' parity-input/renewal.log; then
+          if ! grep -Eq '^test result: ok\. [1-9][0-9]* passed;' parity-input/renewal.txt; then
             outcome=failed
           fi
-          cat parity-input/renewal.log
+          cat parity-input/renewal.txt
           install -m 755 "$CARGO_TARGET_DIR/debug/git-locks-preview" parity-input/git-locks-preview
           strip --strip-debug parity-input/git-locks-preview
           digest=$(sha256sum parity-input/git-locks-preview | cut -d ' ' -f 1)
-          printf '{"source_commit":"%s","sha256":"%s","rustc":"%s","renewal":{"outcome":"%s","log":"renewal.log"}}\n' \
-            "$(git rev-parse HEAD)" "$digest" "$(rustc --version)" "$outcome" > parity-input/preview-build.json
+          printf '{"source_commit":"%s","sha256":"%s","rustc":"%s","renewal":{"outcome":"%s","log":"renewal.txt"}}\n' \
+            "$source_commit" "$digest" "$(rustc --version)" "$outcome" > parity-input/preview-build.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
           name: linux-parity-preview

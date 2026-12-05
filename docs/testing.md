@@ -54,7 +54,8 @@ exact source commit in the pinned Rust container. It passes the executable,
 build receipt, and separate renewal result to both guarded worker jobs. For a
 local worker run, use a clean tracked checkout and provide those files in
 `parity-input/`. The runner checks the executable digest and the source
-commit before running it. Without them the Bash cells run and the Rust cells
+commit before running it. Name the renewal build log `renewal.txt` so it enters
+the guarded source copy. Without those files the Bash cells run and the Rust cells
 are recorded as `unrun`.
 
 Each result directory contains `matrix.json`, one log per attempted cell, and

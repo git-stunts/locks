@@ -69,7 +69,7 @@ def build_metadata(input_dir, revision):
     metadata = input_dir / 'preview-build.json'
     if not candidate.exists() and not metadata.exists():
         return None
-    if not all(path.is_file() for path in (candidate, metadata, input_dir / 'renewal.log')) or not os.access(candidate, os.X_OK):
+    if not all(path.is_file() for path in (candidate, metadata, input_dir / 'renewal.txt')) or not os.access(candidate, os.X_OK):
         raise SystemExit('parity: the preview needs an executable and its build receipt')
     result = json.loads(metadata.read_text())
     if result['source_commit'] != revision or result['sha256'] != digest(candidate):
@@ -134,7 +134,7 @@ def receipt(directory, revision, tools, recipes, report, input_dir, preview):
     inventory[report.name] = digest(report)
     if preview:
         inventory.update(copy_to((input_dir / name).relative_to(ROOT), 'build')
-                         for name in ('preview-build.json', 'renewal.log'))
+                         for name in ('preview-build.json', 'renewal.txt'))
     write_json(directory / 'receipt.json', {
         'schema': 'git-locks-evidence-receipt/1',
         'implementation': 'differential',
@@ -190,23 +190,31 @@ def main():
     body = {
         'cells': cells,
         'reference_only': {name: reason for name, reason in REFERENCE_ONLY.items() if name in recipes},
-        'rust_only': ({**preview['renewal'], 'log': 'build/parity-input/renewal.log'} if preview
+        'rust_only': ({**preview['renewal'], 'log': 'build/parity-input/renewal.txt'} if preview
                       else {'outcome': 'unrun', 'reason': 'Rust build receipt unavailable'}),
     }
     write_json(report, body)
     catalogue = json.loads((ROOT / 'test/input-contract.json').read_text())['fixtures']
-    differences = sorted({item for fixture in catalogue for item in fixture.get('bash', {}).get('differences', [])})
+    differences = sorted({item for fixture in catalogue for item in fixture.get('bash', {}).get('differences', [])} - {'D7'})
     for row in cells:
         if row['implementation'] == 'rust' and not preview:
             continue
         binary = input_dir / 'git-locks-preview' if row['implementation'] == 'rust' else None
         recipe = shared[row['fixture']]
-        if row['fixture'] == 'test/output-contract.py':
+        if row['fixture'] in ('test/input-contract.py', 'test/output-contract.py'):
             recipe += ' --shared'
         run_cell(row, recipe, binary, directory, differences)
         write_json(report, body)
+    renewal_cells = []
+    if preview:
+        for name, option in (('test/input-contract.py', '--renewal'), ('test/output-contract.py', 'with-failed-renewal')):
+            row = {'fixture': name, 'implementation': 'rust-only'}
+            run_cell(row, f'{shared[name]} {option}', input_dir / 'git-locks-preview', directory, [])
+            renewal_cells.append(row)
+        body['rust_only']['cli_fixtures'] = renewal_cells
+        write_json(report, body)
     receipt(directory, args.revision, tools, recipes, report, input_dir, preview)
-    return int(any(row['outcome'] == 'failed' for row in cells) or body['rust_only']['outcome'] == 'failed')
+    return int(any(row['outcome'] == 'failed' for row in (*cells, *renewal_cells)) or body['rust_only']['outcome'] == 'failed')
 
 
 if __name__ == '__main__':

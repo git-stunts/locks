@@ -27,7 +27,7 @@ with tempfile.TemporaryDirectory() as scratch:
     binary = inputs / 'git-locks-preview'
     binary.write_bytes(b'test candidate')
     binary.chmod(0o700)
-    (inputs / 'renewal.log').write_text('test-only receipt\n')
+    (inputs / 'renewal.txt').write_text('test-only receipt\n')
     receipt = inputs / 'preview-build.json'
     runner['write_json'](receipt, {'source_commit': '2' * 40, 'sha256': runner['digest'](binary)})
     assert runner['build_metadata'](inputs, '2' * 40)['sha256'] == runner['digest'](binary)
