@@ -7,6 +7,7 @@
 //! catalogue against the preview through `LOCKS_TEST_CANDIDATE`.
 
 use std::ffi::OsString;
+use std::fmt::Write as _;
 use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -18,8 +19,65 @@ type Variables<'a> = Vec<(&'a str, &'a Path)>;
 
 const PREVIEW: &str = env!("CARGO_BIN_EXE_git-locks-preview");
 
-/// The contract's bound on a diagnostic, besides any argument value it quotes.
+/// The contract's bound on a diagnostic, besides the escaped value it quotes.
 const DIAGNOSTIC_LIMIT: usize = 512;
+
+fn escaped_argument(argument: &str) -> String {
+    let mut encoded = String::new();
+    for character in argument.chars() {
+        match character {
+            '"' => encoded.push_str(r#"\""#),
+            '\\' => encoded.push_str(r"\\"),
+            '\n' => encoded.push_str(r"\n"),
+            '\r' => encoded.push_str(r"\r"),
+            '\t' => encoded.push_str(r"\t"),
+            '\0'..='\x1f' | '\x7f' => {
+                write!(encoded, r"\u{:04x}", u32::from(character)).expect("write to String");
+            }
+            _ => encoded.push(character),
+        }
+    }
+    encoded
+}
+
+fn diagnostic_fits(line: &str, args: &[&str]) -> bool {
+    let detail = line
+        .strip_prefix(r#"{"event":"error","reason":"usage","detail":""#)
+        .and_then(|value| value.strip_suffix("\"}"))
+        .unwrap_or_default();
+    // Quotes around the value can be literal apostrophes or JSON-escaped double quotes.
+    let quoted = args
+        .iter()
+        .map(|argument| escaped_argument(argument))
+        .filter(|encoded| {
+            detail.contains(&format!("'{encoded}'"))
+                || detail.contains(&format!(r#"\"{encoded}\""#))
+        })
+        .map(|encoded| encoded.len())
+        .max()
+        .unwrap_or(0);
+    line.len() < DIAGNOSTIC_LIMIT + quoted
+}
+
+#[test]
+fn rejects_an_oversized_diagnostic_that_quotes_no_argument() {
+    let argument = "\u{1}".repeat(200);
+    let line = format!(
+        "{{\"event\":\"error\",\"reason\":\"usage\",\"detail\":\"job id {}\"}}",
+        "x".repeat(1400),
+    );
+    assert!(!diagnostic_fits(&line, &["claim", "--job", &argument]));
+}
+
+#[test]
+fn counts_the_bytes_of_a_double_quoted_escaped_argument() {
+    let argument = "\u{1}".repeat(200);
+    let line = format!(
+        r#"{{"event":"error","reason":"usage","detail":"job id \"{}\" must match the name grammar"}}"#,
+        r"\u0001".repeat(200),
+    );
+    assert!(diagnostic_fits(&line, &["claim", "--job", &argument]));
+}
 
 /// A private directory, removed when dropped, holding an empty `subject`
 /// directory that commands run in. Nothing else may appear in it.
@@ -355,10 +413,13 @@ fn schema_is_the_repository_schema_on_one_line() {
 
 #[test]
 fn argument_errors_are_one_short_line_with_no_filesystem_effect() {
+    let escaped_job = "\u{1}".repeat(200);
+    let escaped_job_args = ["claim", "--job", &escaped_job, "--holder", "h", "p"];
     let mut cases: Vec<(&[&str], &str, &[u8])> = ARGUMENT_ERRORS
         .iter()
         .map(|(args, names)| (*args, *names, &b""[..]))
         .collect();
+    cases.push((&escaped_job_args, "job id", b""));
     cases.push((&["batch"], "records", b""));
     cases.push((&["batch", "extra"], "extra", b""));
     cases.push((
@@ -380,14 +441,13 @@ fn argument_errors_are_one_short_line_with_no_filesystem_effect() {
         assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
         assert!(output.stdout.is_empty(), "{args:?}: {output:?}");
         assert_eq!(reason(&output), "usage", "{args:?}");
-        let quoted = args.iter().map(|arg| arg.len()).max().unwrap_or(0);
         assert!(
             stderr[0].contains(names),
             "{args:?} does not name {names:?}: {}",
             stderr[0]
         );
         assert!(
-            stderr[0].len() < DIAGNOSTIC_LIMIT + quoted,
+            diagnostic_fits(&stderr[0], args),
             "{args:?}: {} bytes",
             stderr[0].len()
         );
