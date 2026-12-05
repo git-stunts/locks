@@ -6,13 +6,10 @@
 //! store. `help`, `version`, `schema`, `store` (with `--objects`), `claim`,
 //! `batch`, `sem` (with `sem acquire --wait`, git-stunts/locks#14),
 //! `extend`, `release`, `sweep`, `doctor`, `with` (without a terminal,
-//! git-stunts/locks#265), `check`, `list` (without `--no-init`), `show`,
+//! git-stunts/locks#265), `check`, `list` (including `--no-init`), `show`,
 //! `ttl`, `migrate --offline` and `gc --offline` (git-stunts/locks#148),
-//! and `recover --offline` (git-stunts/locks#297) run. `list --no-init`
-//! parses and checks its environment as the Bash reference does
-//! before store discovery, and then returns a stable "not available in this
-//! preview" error until its port merges. It is built by the guarded
-//! toolchain and not installed by `make install`.
+//! and `recover --offline` (git-stunts/locks#297) run. The preview is built
+//! by the guarded toolchain and is not installed by `make install`.
 
 mod batch;
 mod claim;
@@ -38,7 +35,9 @@ use std::process::ExitCode;
 
 use decision::{Decision, Reason};
 use environment::{Clocks, Environment};
-use git_locks_core::{SelectError, SelectedStore, Store, select_store};
+use git_locks_core::{
+    SelectError, SelectedStore, Selection, Store, select_existing_store, select_store,
+};
 use grammar::{INTEGER_MAX, past_range};
 use parse::{Invocation, Request, Semaphore, Usage};
 
@@ -84,7 +83,7 @@ fn run(args: &[OsString], environment: &Environment, input: &mut dyn std::io::Re
 }
 
 /// Everything a store command checks before store discovery, in the Bash
-/// reference's order; then the command's port, or "not available".
+/// reference's order, then run the command.
 fn store_command(
     request: &Request,
     environment: &Environment,
@@ -151,11 +150,18 @@ fn store_command(
             environment,
             selected(environment)?.path,
         )),
-        Request::List { no_init: false } => Ok(inspect::run(
-            inspect::Inspect::List,
-            environment,
-            selected(environment)?.path,
-        )),
+        Request::List { no_init } => {
+            let store = if *no_init {
+                selected_existing(environment)?
+            } else {
+                selected(environment)?
+            };
+            Ok(inspect::run(
+                inspect::Inspect::List,
+                environment,
+                store.path,
+            ))
+        }
         Request::Show { job } => Ok(inspect::run(
             inspect::Inspect::Show(job),
             environment,
@@ -167,10 +173,6 @@ fn store_command(
             selected(environment)?.path,
         )),
         Request::With(request) => Ok(with::run(request, environment, selected(environment)?.path)),
-        Request::List { no_init: true } => {
-            environment::store_home(environment)?;
-            Ok(Decision::not_available(request.command()))
-        }
     }
 }
 
@@ -180,6 +182,18 @@ fn selected(environment: &Environment) -> Result<SelectedStore, Decision> {
     let cwd = std::env::current_dir()
         .map_err(|_| Decision::error(Reason::StoreRead, "cannot resolve the working directory"))?;
     select_store(environment.variables(), &cwd).map_err(|error| selection_refusal(&error))
+}
+
+/// Select and validate the inventory store without creating it.
+fn selected_existing(environment: &Environment) -> Result<SelectedStore, Decision> {
+    let cwd = std::env::current_dir()
+        .map_err(|_| Decision::error(Reason::StoreRead, "cannot resolve the working directory"))?;
+    match select_existing_store(environment.variables(), &cwd)
+        .map_err(|error| selection_refusal(&error))?
+    {
+        Selection::Store(store) => Ok(store),
+        Selection::Missing(path) => Err(maintenance::missing(&path)),
+    }
 }
 
 /// The error line of a failed selection.
