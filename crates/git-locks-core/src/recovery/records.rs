@@ -31,10 +31,10 @@ impl Inventory {
             let name = String::from_utf8_lossy(&entry.name);
             match role(&entry.name) {
                 Ok(Role::Lock { job: Some(job) }) => {
-                    inventory.job(entry, job, bytes, now, &parents, findings)
+                    inventory.job(entry, job, bytes, now, &parents, findings);
                 }
                 Ok(Role::Slot { semaphore, job }) => {
-                    inventory.slot(entry, semaphore, job, bytes, now, findings)
+                    inventory.slot(entry, semaphore, job, bytes, now, findings);
                 }
                 Ok(Role::Meta { semaphore }) => {
                     match meta_record(entry.oid.clone(), bytes.to_vec()) {

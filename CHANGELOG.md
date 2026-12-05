@@ -21,7 +21,7 @@ All notable changes to this project are recorded here. The format follows Keep a
 
 ### Added
 
-- The Rust preview runs `recover --offline --backup <dir>` (#297). It selects an existing store, applies the offline recovery classification, verifies a backup before a repair, and publishes any repaired root only over the authority it read. The installed Bash command is unchanged.
+- The Rust preview runs `recover --offline --backup <dir>` (#297). It selects an existing store, applies the offline recovery classification, verifies a backup before a repair, and publishes any repaired root only over the authority it read.
 
 - Maintainers can request a hosted fast-tier receipt for the exact head of an open same-repository PR to `main` (#321). The ordinary complete-tier CI gate stays the same.
 
