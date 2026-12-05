@@ -898,12 +898,8 @@ fn damaged_semaphores_are_store_read() {
             &["sem", "create", "other", "--capacity", "1"],
             &["claim", "--job", "b", "--holder", "h", "held.md"],
         ] {
-            let reference = fixture.run(Program::Reference, args, NOW);
-            let preview = fixture.run(Program::Preview, args, NOW);
-            for (program, output) in [
-                (Program::Reference, &reference),
-                (Program::Preview, &preview),
-            ] {
+            let check = |program| {
+                let output = fixture.run(program, args, NOW);
                 let stderr = String::from_utf8_lossy(&output.stderr);
                 assert_eq!(
                     output.status.code(),
@@ -921,7 +917,10 @@ fn damaged_semaphores_are_store_read() {
                     objects,
                     "{program:?} {args:?}"
                 );
-            }
+                output
+            };
+            let reference = check(Program::Reference);
+            let preview = check(Program::Preview);
             assert_eq!(
                 String::from_utf8_lossy(&preview.stderr),
                 String::from_utf8_lossy(&reference.stderr),
