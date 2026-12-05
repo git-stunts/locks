@@ -703,6 +703,7 @@ pub(crate) fn plan_sem_cleanup(
     plan_sem_release_with(state, request, now, hash, ExpiredSlots::Retain)
 }
 
+#[derive(Clone, Copy)]
 enum ExpiredSlots {
     Evict,
     Retain,
