@@ -10,6 +10,7 @@
 //! is a `store-write` failure, and a transaction killed at the caller's
 //! deadline has an unknown outcome.
 
+use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs;
@@ -17,7 +18,7 @@ use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::git::{Bounded, Runner};
@@ -131,6 +132,12 @@ pub struct GitCli {
     lock_retry: RetryPolicy,
     budget: Option<Duration>,
     seeds: Mutex<SplitMix64>,
+    /// The object ID length of the store's object format, once Git has
+    /// named it: one `rev-parse --show-object-format` per backend.
+    width: OnceLock<usize>,
+    /// The blobs [`Backend::write_blob`] wrote: `hash-object -w` made each an
+    /// existing blob, so publication need not ask `cat-file` about it again.
+    written: Mutex<BTreeSet<String>>,
 }
 
 /// The Git budget of every admission, verification, renewal and cleanup call
@@ -170,6 +177,8 @@ impl GitCli {
             lock_retry: RetryPolicy::LOCK_BUSY,
             budget: None,
             seeds: Mutex::new(SplitMix64::from_entropy()),
+            width: OnceLock::new(),
+            written: Mutex::new(BTreeSet::new()),
         }
     }
 
@@ -265,8 +274,17 @@ impl GitCli {
         Ok(text(&output.stdout))
     }
 
-    /// The object ID length of the store's object format.
+    /// The object ID length of the store's object format, asked of Git once
+    /// per backend: a repository's object format does not change under it.
     fn width(&self, deadline: Option<Instant>) -> Result<usize, String> {
+        if let Some(width) = self.width.get() {
+            return Ok(*width);
+        }
+        let width = self.object_format(deadline)?;
+        Ok(*self.width.get_or_init(|| width))
+    }
+
+    fn object_format(&self, deadline: Option<Instant>) -> Result<usize, String> {
         match self
             .step(
                 "rev-parse",
@@ -319,15 +337,18 @@ impl GitCli {
     }
 
     /// Every object an edit puts must be an existing blob: a tree or commit ID
-    /// would build a root that every reader refuses.
+    /// would build a root that every reader refuses. A blob this backend
+    /// wrote is one already; one `cat-file` checks the others.
     fn blobs_exist(&self, edits: &[Edit], deadline: Option<Instant>) -> Result<(), String> {
+        let written = self.written.lock().unwrap_or_else(PoisonError::into_inner);
         let blobs: Vec<&str> = edits
             .iter()
             .filter_map(|edit| match edit {
-                Edit::Put { blob, .. } => Some(blob.as_str()),
-                Edit::Delete { .. } => None,
+                Edit::Put { blob, .. } if !written.contains(blob) => Some(blob.as_str()),
+                Edit::Put { .. } | Edit::Delete { .. } => None,
             })
             .collect();
+        drop(written);
         if blobs.is_empty() {
             return Ok(());
         }
@@ -377,6 +398,10 @@ impl Backend for GitCli {
         if !oid_of_width(&oid, width) {
             return Err(WriteError(format!("invalid blob object id {oid}")));
         }
+        self.written
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(oid.clone());
         Ok(oid)
     }
 

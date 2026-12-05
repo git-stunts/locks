@@ -281,6 +281,10 @@ impl<P: Planner> Planner for Deadlined<'_, '_, '_, P> {
         self.planner.plan(state, now, hash).map_err(Stopped::Writer)
     }
 
+    fn paths(&self) -> Vec<String> {
+        self.planner.paths()
+    }
+
     fn gate(&mut self, gate: Gate) {
         self.planner.gate(gate);
     }
