@@ -107,8 +107,19 @@ snapshot() {
     kind="$(g cat-file -t "${STATE_OID}" 2>&1)" || store_error "cannot read state root: ${kind}"
     [[ "${kind}" == tree ]] || store_error 'state root is not a tree'
     rows="$(g ls-tree -r "${STATE_OID}" 2>&1)" || store_error "cannot read state tree: ${rows}"
-    while IFS=$' \t' read -r mode kind oid path; do
-      [[ -n "${mode}" ]] || continue
+    local line meta
+    # Split on the first tab only: ls-tree does not quote spaces, so reading
+    # the name as an IFS field would strip leading and trailing spaces and
+    # accept "jobs/a " as "jobs/a" before the entry-name rule sees it.
+    while IFS= read -r line; do
+      [[ -n "${line}" ]] || continue
+      [[ "${line}" == *$'\t'* ]] || store_error 'state tree line does not parse'
+      meta="${line%%$'\t'*}"
+      path="${line#*$'\t'}"
+      mode="${meta%% *}"
+      meta="${meta#* }"
+      kind="${meta%% *}"
+      oid="${meta#* }"
       [[ "${mode}" == 100644 && "${kind}" == blob ]] || store_error 'state entries must be ordinary record blobs'
       valid_oid "${oid}" || store_error 'invalid state entry object id'
       [[ "${path}" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ && "/${path}/" != *'/../'* && "/${path}/" != *'/./'* && "${path}" != *'//'* ]] || store_error 'invalid state entry name'
