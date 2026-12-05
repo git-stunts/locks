@@ -315,3 +315,40 @@ fn recover_refuses_a_legacy_record_that_may_still_be_live() {
         assert!(!backup.exists(), "{program:?} created a backup");
     }
 }
+
+/// A refusal includes every incompatible class in the observed store, while
+/// leaving even the underlying stale lock and damaged authority untouched.
+#[test]
+fn recover_reports_both_record_and_lock_refusals_in_self_mode() {
+    let fixture = Fixture::new(true);
+    populated(&fixture);
+    let original_root = fixture.git(&["rev-parse", "refs/locks/state"]);
+    add_legacy_record(&fixture, &original_root, NOW + 50);
+    let lock = fixture.store().join("packed-refs.lock");
+    fs::write(&lock, b"subject repository is in use\n").expect("leave a self-mode lock");
+    let authority = fixture.stored();
+    let backup = fixture.root.join("backup");
+    let args = [
+        "recover",
+        "--offline",
+        "--backup",
+        backup.to_str().expect("UTF-8"),
+    ];
+    for program in BOTH {
+        let run = fixture.run(program, &args, &[]);
+        assert_eq!(run.exit, Some(1), "{program:?}: {run:?}");
+        assert!(run.stdout.is_empty(), "{program:?}: {run:?}");
+        for class in ["malformed-record", "lock-residue"] {
+            assert!(
+                run.stderr.contains(&format!("\"class\":\"{class}\"")),
+                "{program:?}: {run:?}"
+            );
+        }
+        assert_eq!(fixture.stored(), authority);
+        assert_eq!(
+            fs::read(&lock).expect("Git lock file"),
+            b"subject repository is in use\n"
+        );
+        assert!(!backup.exists());
+    }
+}
