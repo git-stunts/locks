@@ -663,6 +663,43 @@ fn a_store_whose_objects_cannot_be_written_is_store_write() {
     assert_eq!(fixture.root_oid(), root);
 }
 
+#[test]
+fn claim_gate_runs_the_sleep_shim() {
+    for program in [Program::Reference, Program::Preview] {
+        let fixture = Fixture::new();
+        let shim = fixture.root.join("shim");
+        fs::create_dir(&shim).expect("create the shim directory");
+        let sleep = shim.join("sleep");
+        fs::write(
+            &sleep,
+            b"#!/bin/sh\nprintf '%s\\n' \"$1\" >\"$GIT_LOCKS_PAUSE_BEFORE_COMMIT\"\n",
+        )
+        .expect("write the sleep shim");
+        fs::set_permissions(&sleep, fs::Permissions::from_mode(0o755))
+            .expect("chmod the sleep shim");
+        let gate = fixture.root.join("commit-gate");
+        let mut path = shim.into_os_string();
+        path.push(":");
+        path.push(std::env::var_os("PATH").expect("PATH"));
+        let output = fixture.run_with(
+            program,
+            &["claim", "--job", "job", "--holder", "holder", "path.md"],
+            "",
+            NOW,
+            &[
+                ("PATH", &path),
+                ("GIT_LOCKS_PAUSE_BEFORE_COMMIT", gate.as_os_str()),
+            ],
+        );
+        assert!(output.status.success(), "{program:?}: {output:?}");
+        assert_eq!(
+            fs::read_to_string(&gate).unwrap_or_default(),
+            "0.05\n",
+            "{program:?} did not pause through the sleep shim"
+        );
+    }
+}
+
 /// The Git processes `program ARGS` starts in `fixture`, counted by a `git`
 /// shim first on `PATH`, as `git_count` in `test/test.sh` counts them. The
 /// command must succeed.
