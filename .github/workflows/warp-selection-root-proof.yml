@@ -1,4 +1,4 @@
-name: Git Warp selection directory recovery proof
+name: Git Warp retained write cost comparison
 
 on:
   pull_request:
@@ -8,24 +8,43 @@ permissions:
   contents: read
 
 jobs:
-  exact-warp-checkout:
+  write-cost:
     if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'proof/warp-1347-missing-root'
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - scope: base
+            sha: 77d577f533c423e79c54f3e7b476e08c127ed895
+          - scope: candidate
+            sha: b6ee751a76aeaddfa53666530bd53a072daa3b80
     env:
-      WARP_HEAD: 001bbb5cd4ca3c2ad133eaa20dd0d902ea4ff526
+      WARP_HEAD: ${{ matrix.sha }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: git-stunts/git-warp
-          ref: ${{ env.WARP_HEAD }}
+          ref: ${{ matrix.sha }}
           persist-credentials: false
-      - name: Verify the pinned source and run the rebuild fixture
+      - name: Repeat the unchanged retained-write assertion
         run: |
           set -euo pipefail
           actual=$(git rev-parse HEAD)
           test "$actual" = "$WARP_HEAD"
           test -z "$(git status --porcelain)"
           printf 'Git Warp commit: %s\n' "$actual"
-          bash scripts/run-in-docker.sh npx --no-install vitest run \
-            test/integration/application/ConeLayoutRebuild.integration.test.ts
+          bash scripts/run-in-docker.sh bash -c '
+            failed=0
+            for sample in 1 2 3 4; do
+              printf "\nRetained-write sample %s\n" "$sample"
+              if npx --no-install vitest run test/integration/application/RetentionCost.integration.test.ts -t "keeps each retained write"; then
+                printf "Sample %s passed\n" "$sample"
+              else
+                printf "Sample %s failed\n" "$sample"
+                failed=1
+              fi
+            done
+            exit "$failed"
+          '
