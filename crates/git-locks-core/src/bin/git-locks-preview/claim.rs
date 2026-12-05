@@ -70,7 +70,7 @@ pub(crate) fn run(claims: &[parse::Claim], environment: &Environment, store: Pat
                 .collect(),
             exit: 1,
         },
-        Err(CommitError::Read(error)) => Decision::error(Reason::StoreRead, &error.to_string()),
+        Err(CommitError::Read(error)) => Decision::reference_store_read(&error),
         Err(CommitError::Write(detail)) => Decision::error(Reason::StoreWrite, &detail),
         Err(CommitError::Plan(decision)) => decision,
         Err(CommitError::Transaction(detail)) => Decision {
@@ -214,6 +214,7 @@ pub(crate) fn test_gate_until(environment: &Environment, name: &str, stop: &dyn 
 pub(crate) struct Traced<'s> {
     store: &'s Store,
     trace: Option<PathBuf>,
+    record_capture_directory: Option<PathBuf>,
 }
 
 impl<'s> Traced<'s> {
@@ -225,7 +226,22 @@ impl<'s> Traced<'s> {
             .get("GIT_LOCKS_TRACE")
             .filter(|file| hooks && !file.is_empty())
             .map(PathBuf::from);
-        Self { store, trace }
+        Self {
+            store,
+            trace,
+            record_capture_directory: None,
+        }
+    }
+
+    /// Keep the semaphore snapshot's temporary-directory check on the read
+    /// that supplies the records to the planner.
+    pub(crate) fn for_semaphore(store: &'s Store, environment: &Environment) -> Self {
+        let mut source = Self::new(store, environment);
+        source.record_capture_directory = environment
+            .get("TMPDIR")
+            .filter(|directory| !directory.is_empty())
+            .map(PathBuf::from);
+        source
     }
 }
 
@@ -257,6 +273,15 @@ impl Traced<'_> {
 impl Source for Traced<'_> {
     fn read_state(&self) -> Result<Snapshot, ReadError> {
         let snapshot = self.store.read_state()?;
+        if !snapshot.entries.is_empty()
+            && let Some(directory) = &self.record_capture_directory
+            && let Err(error) = std::fs::metadata(directory)
+            && error.kind() == std::io::ErrorKind::NotFound
+        {
+            return Err(ReadError::Operational(format!(
+                "cannot prepare record capture in TMPDIR: {error}"
+            )));
+        }
         self.note(&snapshot);
         Ok(snapshot)
     }

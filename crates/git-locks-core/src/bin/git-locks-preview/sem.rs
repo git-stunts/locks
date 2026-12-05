@@ -38,7 +38,7 @@ use crate::text::json_string;
 /// Run `request` against `store`, which store selection has validated.
 pub(crate) fn run(request: &Semaphore, environment: &Environment, store: PathBuf) -> Decision {
     let store = Store::with_environment(store, environment.variables().iter().cloned()).selected();
-    let source = Traced::new(&store, environment);
+    let source = Traced::for_semaphore(&store, environment);
     let mut writer = Writer {
         request,
         environment,
@@ -66,7 +66,7 @@ pub(crate) fn run(request: &Semaphore, environment: &Environment, store: PathBuf
 /// The decision a commit error prints.
 fn failure(error: CommitError<Decision>) -> Decision {
     match error {
-        CommitError::Read(error) => Decision::error(Reason::StoreRead, &error.to_string()),
+        CommitError::Read(error) => Decision::reference_store_read(&error),
         CommitError::Write(detail) => Decision::error(Reason::StoreWrite, &detail),
         CommitError::Plan(decision) => decision,
         CommitError::Transaction(detail) => Decision {
