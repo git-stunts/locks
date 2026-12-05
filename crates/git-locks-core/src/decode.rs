@@ -448,7 +448,7 @@ pub(crate) fn role(name: &[u8]) -> Result<Role<'_>, RecordProblem> {
 }
 
 /// `decimal_uint`: ASCII digits, leading zeros allowed, value in `0..=i64::MAX`.
-fn decimal(text: &str) -> Option<u64> {
+pub(crate) fn decimal(text: &str) -> Option<u64> {
     if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
     }

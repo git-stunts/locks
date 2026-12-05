@@ -12,6 +12,12 @@ use crate::batch::{self, valid_oid};
 use crate::git::Runner;
 use crate::{Entry, ReadError, STATE_REF, Snapshot};
 
+#[derive(Clone, Copy)]
+enum Bytes {
+    Text,
+    Recovery,
+}
+
 const NAMESPACE: &str = "refs/locks/";
 
 fn text(output: &[u8]) -> String {
@@ -206,13 +212,13 @@ fn entries(listing: &[u8]) -> Result<Vec<Entry>, ReadError> {
 
 pub fn read_state(git: &Runner, selected: bool) -> Result<Snapshot, ReadError> {
     match root(git, selected, false)? {
-        (Some(root), _) => tree(git, root),
+        (Some(root), _) => tree(git, root, Bytes::Text),
         (None, _) => Ok(Snapshot::default()),
     }
 }
 
 /// The entries and blobs of the tree `root`.
-fn tree(git: &Runner, root: String) -> Result<Snapshot, ReadError> {
+fn tree(git: &Runner, root: String, bytes: Bytes) -> Result<Snapshot, ReadError> {
     let kind = run(git, &["cat-file", "-t", &root])?;
     if !kind.status.success() {
         return Err(ReadError::Corrupt(format!(
@@ -238,7 +244,7 @@ fn tree(git: &Runner, root: String) -> Result<Snapshot, ReadError> {
             "state entries and root use different object formats".into(),
         ));
     }
-    let blobs = blobs(git, &entries)?;
+    let blobs = blobs(git, &entries, bytes)?;
     Ok(Snapshot {
         root: Some(root),
         entries,
@@ -253,9 +259,24 @@ fn tree(git: &Runner, root: String) -> Result<Snapshot, ReadError> {
 pub fn read_legacy_state(git: &Runner, selected: bool) -> Result<Snapshot, ReadError> {
     let (root, entries) = root(git, selected, true)?;
     if let Some(root) = root {
-        return tree(git, root);
+        return tree(git, root, Bytes::Text);
     }
-    let blobs = blobs(git, &entries)?;
+    let blobs = blobs(git, &entries, Bytes::Text)?;
+    Ok(Snapshot {
+        root: None,
+        entries,
+        blobs,
+    })
+}
+
+/// The offline read: preserve every byte so the recovery classifier can name
+/// an unreadable record without relaxing an ordinary reader's checks.
+pub fn read_recovery_state(git: &Runner, selected: bool) -> Result<Snapshot, ReadError> {
+    let (root, entries) = root(git, selected, true)?;
+    if let Some(root) = root {
+        return tree(git, root, Bytes::Recovery);
+    }
+    let blobs = blobs(git, &entries, Bytes::Recovery)?;
     Ok(Snapshot {
         root: None,
         entries,
@@ -265,7 +286,11 @@ pub fn read_legacy_state(git: &Runner, selected: bool) -> Result<Snapshot, ReadE
 
 /// The bytes of every distinct blob `entries` name, from one `cat-file
 /// --batch`, refusing a non-blob, a short read and a NUL byte.
-fn blobs(git: &Runner, entries: &[Entry]) -> Result<BTreeMap<String, Vec<u8>>, ReadError> {
+fn blobs(
+    git: &Runner,
+    entries: &[Entry],
+    policy: Bytes,
+) -> Result<BTreeMap<String, Vec<u8>>, ReadError> {
     let requested: Vec<String> = entries
         .iter()
         .map(|entry| entry.oid.clone())
@@ -288,9 +313,10 @@ fn blobs(git: &Runner, entries: &[Entry]) -> Result<BTreeMap<String, Vec<u8>>, R
         blobs = batch::parse(&output.stdout, &requested)?;
     }
     // The Bash reader cannot hold a NUL byte in a record and refuses it.
-    if let Some(oid) = blobs
-        .iter()
-        .find_map(|(oid, bytes)| bytes.contains(&0).then_some(oid))
+    if matches!(policy, Bytes::Text)
+        && let Some(oid) = blobs
+            .iter()
+            .find_map(|(oid, bytes)| bytes.contains(&0).then_some(oid))
     {
         return Err(ReadError::UnsupportedFormat(format!(
             "record {oid} contains a NUL byte"
