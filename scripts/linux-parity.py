@@ -96,13 +96,13 @@ def preview_startup(binary, directory):
     return {'outcome': 'failed' if reason else 'passed', 'reason': reason, 'log': log.relative_to(directory).as_posix()}
 
 
-def fixture_outcome(suite, code, text, differences):
+def fixture_outcome(suite, implementation, code, text, differences):
     if code != 0:
         return 'failed', f'fixture command exited {code}'
     if suite == 'test/input-contract.py':
         if skipped := UNAVAILABLE.search(text):
             return 'unrun', f'{skipped[1]} preview fixtures unavailable: {skipped[2]}'
-        if differences:
+        if implementation == 'bash' and differences:
             return 'deliberate-difference', f'registered expectations: {", ".join(differences)} ({CONTRACT})'
     if suite == 'test/unicode-locale.sh' and UNICODE_SKIP.search(text):
         return 'unrun', 'Unicode integration was skipped by the fixture'
@@ -129,7 +129,8 @@ def run_cell(row, recipe, binary, directory, differences):
     if code is None:
         outcome, reason = 'failed', f'fixture exceeded the {CELL_TIMEOUT}-second runner bound'
     else:
-        outcome, reason = fixture_outcome(row['fixture'], code, log.read_text(errors='replace'), differences)
+        outcome, reason = fixture_outcome(row['fixture'], row['implementation'], code,
+                                          log.read_text(errors='replace'), differences)
     row.update(outcome=outcome, reason=reason, log=log.relative_to(directory).as_posix())
     print(f'parity {row["implementation"]} {row["fixture"]}: {outcome}', flush=True)
 

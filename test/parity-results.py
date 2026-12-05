@@ -10,16 +10,18 @@ fixture_outcome = runner['fixture_outcome']
 input_contract = 'test/input-contract.py'
 absent = '1 success fixtures are not available in this candidate yet: F-claim\n'
 
-assert fixture_outcome(input_contract, 0, absent, ['D7']) == (
+assert fixture_outcome(input_contract, 'rust', 0, absent, ['D1']) == (
     'unrun', '1 preview fixtures unavailable: F-claim',
 )
-assert fixture_outcome(input_contract, 2, absent, ['D7']) == ('failed', 'fixture command exited 2')
-kind, reason = fixture_outcome(input_contract, 0, '0 success fixtures are not available in this candidate yet: \n', ['D7'])
-assert kind == 'deliberate-difference' and 'D7' in reason and '/issues/169' in reason
-assert fixture_outcome('test/unicode-locale.sh', 0, '4 passed, 0 failed, 1 skipped\n', []) == (
+assert fixture_outcome(input_contract, 'rust', 2, absent, ['D1']) == ('failed', 'fixture command exited 2')
+candidate_summary = '0 success fixtures are not available in this candidate yet: \n'
+assert fixture_outcome(input_contract, 'rust', 0, candidate_summary, ['D1']) == ('passed', None)
+kind, reason = fixture_outcome(input_contract, 'bash', 0, '312 passed; 0 failed\n', ['D1'])
+assert kind == 'deliberate-difference' and 'D1' in reason and '/issues/169' in reason
+assert fixture_outcome('test/unicode-locale.sh', 'rust', 0, '4 passed, 0 failed, 1 skipped\n', []) == (
     'unrun', 'Unicode integration was skipped by the fixture',
 )
-assert fixture_outcome('test/unicode-locale.sh', 0, '4 passed, 0 failed, 0 skipped\n', []) == ('passed', None)
+assert fixture_outcome('test/unicode-locale.sh', 'bash', 0, '4 passed, 0 failed, 0 skipped\n', []) == ('passed', None)
 
 with tempfile.TemporaryDirectory() as scratch:
     inputs = Path(scratch)

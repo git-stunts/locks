@@ -393,18 +393,19 @@ if CANDIDATE:
     print(f'{len(unavailable)} success fixtures are not available in this candidate yet: {" ".join(unavailable)}')
 
 # Keep the oversized argument in the invocation but omit it from the observed line.
-escaped_case = by_id['F-job-escaped-diagnostic']
-unquoted = dict(observed[escaped_case['id']], stderr=[
-    json.dumps({'event': 'error', 'reason': 'usage', 'detail': 'job id ' + 'x' * 1400}),
-])
-check('an oversized unquoted diagnostic is rejected',
-      any('diagnostic is ' in problem for problem in verdict(escaped_case, unquoted)))
-double_quoted = dict(observed[escaped_case['id']], stderr=[
-    json.dumps({'event': 'error', 'reason': 'usage',
-                'detail': f'job id "{escaped_case["args"][2]}" must match the name grammar'}),
-])
-check('a double-quoted escaped argument contributes its byte length',
-      not verdict(escaped_case, double_quoted))
+if escaped := observed.get('F-job-escaped-diagnostic'):
+    escaped_case = by_id['F-job-escaped-diagnostic']
+    unquoted = dict(escaped, stderr=[
+        json.dumps({'event': 'error', 'reason': 'usage', 'detail': 'job id ' + 'x' * 1400}),
+    ])
+    check('an oversized unquoted diagnostic is rejected',
+          any('diagnostic is ' in problem for problem in verdict(escaped_case, unquoted)))
+    double_quoted = dict(escaped, stderr=[
+        json.dumps({'event': 'error', 'reason': 'usage',
+                    'detail': f'job id "{escaped_case["args"][2]}" must match the name grammar'}),
+    ])
+    check('a double-quoted escaped argument contributes its byte length',
+          not verdict(escaped_case, double_quoted))
 
 # A scratch copy with one expected outcome edited must fail, naming the fixture: once for a parity fixture
 # (no registered difference), once for a fixture whose registered difference is dropped (for a candidate,
