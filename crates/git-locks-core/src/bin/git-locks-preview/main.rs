@@ -7,9 +7,9 @@
 //! `batch`, `sem` (with `sem acquire --wait`, git-stunts/locks#14),
 //! `extend`, `release`, `sweep`, `doctor`, `with` (without a terminal,
 //! git-stunts/locks#265), `check`, `list` (without `--no-init`), `show`,
-//! `ttl`, `migrate --offline` and `gc --offline` (git-stunts/locks#148)
-//! run; every other command
-//! parses, checks its values and the environment as the Bash reference does
+//! `ttl`, `migrate --offline` and `gc --offline` (git-stunts/locks#148),
+//! and `recover --offline` (git-stunts/locks#297) run. `list --no-init`
+//! parses and checks its environment as the Bash reference does
 //! before store discovery, and then returns a stable "not available in this
 //! preview" error until its port merges. It is built by the guarded
 //! toolchain and not installed by `make install`.
