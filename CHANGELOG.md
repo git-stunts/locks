@@ -22,6 +22,7 @@ All notable changes to this project are recorded here. The format follows Keep a
 ### Added
 
 - Run the shared CLI fixtures against the Bash executable and Rust preview on Linux (#167). The complete validation targets retain per-cell results and evidence, with Rust-only renewal reported separately.
+- The Rust preview runs `recover --offline --backup <dir>` (#297). It selects an existing store, applies the offline recovery classification, verifies a backup before a repair, and publishes any repaired root only over the authority it read.
 
 - Maintainers can request a hosted fast-tier receipt for the exact head of an open same-repository PR to `main` (#321). The ordinary complete-tier CI gate stays the same.
 
