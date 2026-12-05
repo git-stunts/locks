@@ -70,7 +70,7 @@ pub(crate) fn run(claims: &[parse::Claim], environment: &Environment, store: Pat
                 .collect(),
             exit: 1,
         },
-        Err(CommitError::Read(error)) => Decision::error(Reason::StoreRead, &error.to_string()),
+        Err(CommitError::Read(error)) => Decision::reference_store_read(&error),
         Err(CommitError::Write(detail)) => Decision::error(Reason::StoreWrite, &detail),
         Err(CommitError::Plan(decision)) => decision,
         Err(CommitError::Transaction(detail)) => Decision {

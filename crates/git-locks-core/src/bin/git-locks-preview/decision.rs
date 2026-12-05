@@ -5,6 +5,8 @@
 use std::io::Write as _;
 use std::process::ExitCode;
 
+use git_locks_core::{ReadError, RecordClass};
+
 use crate::text::json_string;
 
 /// Where a line goes.
@@ -86,6 +88,18 @@ impl Decision {
             lines: vec![(Stream::Stderr, line)],
             exit: reason.exit(),
         }
+    }
+
+    /// A store-read decision with the reference CLI's record and relation details.
+    pub(crate) fn reference_store_read(error: &ReadError) -> Self {
+        let detail = match error {
+            ReadError::Record(record) if record.problem.class() == RecordClass::Malformed => {
+                record.to_string()
+            }
+            ReadError::Relation(violation) => violation.to_string(),
+            _ => error.to_string(),
+        };
+        Self::error(Reason::StoreRead, &detail)
     }
 
     /// A command whose port has not merged yet: a stable usage error that
