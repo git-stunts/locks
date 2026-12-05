@@ -111,7 +111,10 @@ pub(crate) enum Request {
         no_init: bool,
     },
     Sweep,
-    Store,
+    /// `store`, with `--objects` when `objects` is set.
+    Store {
+        objects: bool,
+    },
     Show {
         job: String,
     },
@@ -126,6 +129,12 @@ pub(crate) enum Request {
     With(With),
     Doctor,
     Migrate,
+    /// `recover --offline --backup <dir>`: the backup directory as given.
+    Recover {
+        backup: OsString,
+    },
+    /// `gc --offline`.
+    Gc,
     Sem(Semaphore),
 }
 
@@ -139,13 +148,15 @@ impl Request {
             Self::Check(_) => "check",
             Self::List { .. } => "list",
             Self::Sweep => "sweep",
-            Self::Store => "store",
+            Self::Store { .. } => "store",
             Self::Show { .. } => "show",
             Self::Ttl { .. } => "ttl",
             Self::Extend { .. } => "extend",
             Self::With(_) => "with",
             Self::Doctor => "doctor",
             Self::Migrate => "migrate",
+            Self::Recover { .. } => "recover",
+            Self::Gc => "gc",
             Self::Sem(Semaphore::Create { .. }) => "sem create",
             Self::Sem(Semaphore::Acquire { .. }) => "sem acquire",
             Self::Sem(Semaphore::Release { .. }) => "sem release",
@@ -157,9 +168,9 @@ impl Request {
 }
 
 /// Every command of the synopses, in their order.
-pub(crate) const COMMANDS: [&str; 17] = [
+pub(crate) const COMMANDS: [&str; 19] = [
     "claim", "batch", "release", "check", "list", "sweep", "store", "show", "ttl", "extend",
-    "with", "doctor", "migrate", "sem", "version", "schema", "help",
+    "with", "doctor", "migrate", "recover", "gc", "sem", "version", "schema", "help",
 ];
 
 /// The `sem` subcommands.
@@ -188,6 +199,7 @@ fn value_options(command: &str) -> &'static [&'static str] {
         ],
         "sem create" => &["--capacity"],
         "sem acquire" => &["--job", "--holder", "--ttl", "--wait"],
+        "recover" => &["--backup"],
         _ => &[],
     }
 }
@@ -196,7 +208,8 @@ fn value_options(command: &str) -> &'static [&'static str] {
 fn flag_options(command: &str) -> &'static [&'static str] {
     match command {
         "list" => &["--no-init"],
-        "migrate" => &["--offline"],
+        "store" => &["--objects"],
+        "migrate" | "recover" | "gc" => &["--offline"],
         "with" => &["--renew"],
         _ => &[],
     }
@@ -271,7 +284,9 @@ fn request(command: &str, args: &[OsString]) -> Result<Request, Usage> {
             no_init: !flags(command, args)?.is_empty(),
         },
         "sweep" => no_arguments(command, args).map(|()| Request::Sweep)?,
-        "store" => no_arguments(command, args).map(|()| Request::Store)?,
+        "store" => Request::Store {
+            objects: !flags(command, args)?.is_empty(),
+        },
         "show" => Request::Show {
             job: job_only(command, args)?,
         },
@@ -282,6 +297,8 @@ fn request(command: &str, args: &[OsString]) -> Result<Request, Usage> {
         "with" => Request::With(with(args)?),
         "doctor" => no_arguments(command, args).map(|()| Request::Doctor)?,
         "migrate" => migrate(args)?,
+        "recover" => recover(args)?,
+        "gc" => gc(args)?,
         _ => Request::Sem(semaphore(args)?),
     })
 }
@@ -532,11 +549,74 @@ fn extend(args: &[OsString]) -> Result<Request, Usage> {
 
 fn migrate(args: &[OsString]) -> Result<Request, Usage> {
     if flags("migrate", args)?.is_empty() {
+        // `migrate_args`' line, which names the missing option.
         return Err(Usage(
-            "migrate needs --offline: stop every old reader and writer first".to_owned(),
+            "migration requires stopped writers: git locks migrate --offline".to_owned(),
         ));
     }
     Ok(Request::Migrate)
+}
+
+/// `gc_args`: every argument but `--offline` is refused by name, in order,
+/// then a missing `--offline`.
+fn gc(args: &[OsString]) -> Result<Request, Usage> {
+    if let Some(other) = args.iter().find(|arg| bytes(arg) != b"--offline") {
+        return Err(Usage(format!(
+            "gc: unknown argument {}; usage: git locks gc --offline",
+            display(bytes(other))
+        )));
+    }
+    if args.is_empty() {
+        return Err(Usage(
+            "maintenance requires stopped clients: git locks gc --offline".to_owned(),
+        ));
+    }
+    Ok(Request::Gc)
+}
+
+/// `recover_args`: `--backup` takes the next argument, which must not be
+/// empty, and may be given once; every other argument but `--offline` is
+/// refused by name, in order. Then a missing `--offline`, then a missing
+/// `--backup`.
+fn recover(args: &[OsString]) -> Result<Request, Usage> {
+    const SYNOPSIS: &str = "git locks recover --offline --backup <dir>";
+    let mut offline = false;
+    let mut backup: Option<OsString> = None;
+    let mut position = 0;
+    while let Some(argument) = args.get(position) {
+        match bytes(argument) {
+            b"--offline" => offline = true,
+            b"--backup" => {
+                let value = args
+                    .get(position + 1)
+                    .filter(|value| !value.is_empty())
+                    .ok_or_else(|| Usage("recover: --backup needs a directory".to_owned()))?;
+                if backup.replace(value.clone()).is_some() {
+                    return Err(Usage("recover: --backup given twice".to_owned()));
+                }
+                position += 1;
+            }
+            other => {
+                return Err(Usage(format!(
+                    "recover: unknown argument {}; usage: {SYNOPSIS}",
+                    display(other)
+                )));
+            }
+        }
+        position += 1;
+    }
+    if !offline {
+        return Err(Usage(format!(
+            "recovery requires stopped clients: {SYNOPSIS}"
+        )));
+    }
+    let backup = backup.ok_or_else(|| {
+        Usage(
+            "recover needs --backup <dir>: a new directory outside the store for its copy"
+                .to_owned(),
+        )
+    })?;
+    Ok(Request::Recover { backup })
 }
 
 /// `release`: each `--job` adds a job, and each guard applies to the `--job` before it.
@@ -951,6 +1031,60 @@ mod tests {
             Request::List { no_init: true }
         );
         assert_eq!(run(&["migrate", "--offline"]), Request::Migrate);
+        assert_eq!(
+            run(&["store", "--objects"]),
+            Request::Store { objects: true }
+        );
+        assert_eq!(run(&["store"]), Request::Store { objects: false });
+        assert_eq!(run(&["gc", "--offline", "--offline"]), Request::Gc);
+        assert_eq!(
+            run(&["recover", "--backup", "--offline", "--offline"]),
+            Request::Recover {
+                backup: "--offline".into()
+            }
+        );
+    }
+
+    /// `gc` and `recover` refuse with the reference's lines, in its order.
+    #[test]
+    fn maintenance_refusals_are_the_reference_lines() {
+        for (args, detail) in [
+            (
+                &["gc"][..],
+                "maintenance requires stopped clients: git locks gc --offline",
+            ),
+            (
+                &["gc", "--now", "--offline"],
+                "gc: unknown argument --now; usage: git locks gc --offline",
+            ),
+            (
+                &["migrate"],
+                "migration requires stopped writers: git locks migrate --offline",
+            ),
+            (
+                &["recover", "--backup", "b"],
+                "recovery requires stopped clients: git locks recover --offline --backup <dir>",
+            ),
+            (
+                &["recover", "--offline"],
+                "recover needs --backup <dir>: a new directory outside the store for its copy",
+            ),
+            (
+                &["recover", "--offline", "--backup", ""],
+                "recover: --backup needs a directory",
+            ),
+            (
+                &["recover", "--backup", "a", "--backup", "b"],
+                "recover: --backup given twice",
+            ),
+            (
+                &["recover", "x", "--offline"],
+                "recover: unknown argument x; usage: git locks recover --offline --backup <dir>",
+            ),
+        ] {
+            let args: Vec<OsString> = args.iter().map(OsString::from).collect();
+            assert_eq!(invocation(&args), Err(Usage(detail.to_owned())), "{args:?}");
+        }
     }
 
     /// Refused argument vectors, each with text the detail must contain.
@@ -1110,7 +1244,11 @@ mod tests {
         }
     }
 
-    const WORDS: [&str; 45] = [
+    const WORDS: [&str; 49] = [
+        "recover",
+        "gc",
+        "--backup",
+        "--objects",
         "claim",
         "batch",
         "release",

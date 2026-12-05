@@ -23,9 +23,15 @@ fn run(git: &Runner, args: &[&str]) -> Result<Output, ReadError> {
         .map_err(|error| ReadError::Operational(format!("cannot run git {}: {error}", args[0])))
 }
 
-/// The root's object ID, or `None` when the store has no root. `selected`
-/// says store selection already recognized the path as a repository.
-fn root(git: &Runner, selected: bool) -> Result<Option<String>, ReadError> {
+/// The root's object ID, or `None` when the store has no root, and every
+/// legacy per-entry ref (entry name and object ID) when `legacy` allows them,
+/// as `snapshot` reads them under `SNAP_LEGACY_ALLOWED`. `selected` says store
+/// selection already recognized the path as a repository.
+fn root(
+    git: &Runner,
+    selected: bool,
+    legacy: bool,
+) -> Result<(Option<String>, Vec<Entry>), ReadError> {
     // Only a path Git recognizes as a repository has state authority to judge:
     // a missing path, a plain file or a non-repository directory is operational.
     if !selected {
@@ -80,6 +86,7 @@ fn root(git: &Runner, selected: bool) -> Result<Option<String>, ReadError> {
     let rows = String::from_utf8(listing.stdout)
         .map_err(|_| ReadError::Authority("a ref name under refs/locks/ is not UTF-8".into()))?;
     let mut found = None;
+    let mut entries = Vec::new();
     for row in rows.lines().filter(|row| !row.is_empty()) {
         let fields: Vec<&str> = row.split(' ').collect();
         let [name, oid, symref] = fields.as_slice() else {
@@ -98,15 +105,37 @@ fn root(git: &Runner, selected: bool) -> Result<Option<String>, ReadError> {
             ));
         }
         if *name != STATE_REF {
-            return Err(ReadError::Authority(format!(
-                "legacy per-entry ref {name}; migrate the store before use"
-            )));
+            if !legacy {
+                return Err(ReadError::Authority(format!(
+                    "legacy per-entry ref {name}; migrate the store before use"
+                )));
+            }
+            // A name the root's entry rule refuses would publish a root that
+            // every later read refuses; the reference accepts it here.
+            let entry = name.strip_prefix(NAMESPACE).unwrap_or(name);
+            if !valid_name(entry.as_bytes()) {
+                return Err(ReadError::UnsupportedFormat(format!(
+                    "invalid legacy state entry name {entry}"
+                )));
+            }
+            entries.push(Entry {
+                mode: "100644".into(),
+                kind: "blob".into(),
+                oid: (*oid).to_owned(),
+                name: entry.as_bytes().to_vec(),
+            });
+            continue;
         }
         if found.replace((*oid).to_owned()).is_some() {
             return Err(ReadError::Authority("duplicate state root".into()));
         }
     }
-    Ok(found)
+    if found.is_some() && !entries.is_empty() {
+        return Err(ReadError::Authority(
+            "state root and legacy refs coexist; restore the store before use".into(),
+        ));
+    }
+    Ok((found, entries))
 }
 
 /// The entry name rule of the Bash `snapshot`: `^[A-Za-z0-9][A-Za-z0-9._/-]*$`
@@ -176,9 +205,14 @@ fn entries(listing: &[u8]) -> Result<Vec<Entry>, ReadError> {
 }
 
 pub fn read_state(git: &Runner, selected: bool) -> Result<Snapshot, ReadError> {
-    let Some(root) = root(git, selected)? else {
-        return Ok(Snapshot::default());
-    };
+    match root(git, selected, false)? {
+        (Some(root), _) => tree(git, root),
+        (None, _) => Ok(Snapshot::default()),
+    }
+}
+
+/// The entries and blobs of the tree `root`.
+fn tree(git: &Runner, root: String) -> Result<Snapshot, ReadError> {
     let kind = run(git, &["cat-file", "-t", &root])?;
     if !kind.status.success() {
         return Err(ReadError::Corrupt(format!(
@@ -204,6 +238,34 @@ pub fn read_state(git: &Runner, selected: bool) -> Result<Snapshot, ReadError> {
             "state entries and root use different object formats".into(),
         ));
     }
+    let blobs = blobs(git, &entries)?;
+    Ok(Snapshot {
+        root: Some(root),
+        entries,
+        blobs,
+    })
+}
+
+/// A store's state as `migrate` reads it: its root, as [`read_state`] reads
+/// it, or, with no root, every legacy per-entry ref under `refs/locks/` as an
+/// entry named by the ref without that prefix, with no root. A root beside
+/// legacy refs is refused, and so is a legacy name outside the entry rule.
+pub fn read_legacy_state(git: &Runner, selected: bool) -> Result<Snapshot, ReadError> {
+    let (root, entries) = root(git, selected, true)?;
+    if let Some(root) = root {
+        return tree(git, root);
+    }
+    let blobs = blobs(git, &entries)?;
+    Ok(Snapshot {
+        root: None,
+        entries,
+        blobs,
+    })
+}
+
+/// The bytes of every distinct blob `entries` name, from one `cat-file
+/// --batch`, refusing a non-blob, a short read and a NUL byte.
+fn blobs(git: &Runner, entries: &[Entry]) -> Result<BTreeMap<String, Vec<u8>>, ReadError> {
     let requested: Vec<String> = entries
         .iter()
         .map(|entry| entry.oid.clone())
@@ -234,9 +296,5 @@ pub fn read_state(git: &Runner, selected: bool) -> Result<Snapshot, ReadError> {
             "record {oid} contains a NUL byte"
         )));
     }
-    Ok(Snapshot {
-        root: Some(root),
-        entries,
-        blobs,
-    })
+    Ok(blobs)
 }
