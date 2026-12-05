@@ -63,10 +63,6 @@ impl Environment {
             .find(|(key, _)| key == name)
             .map(|(_, value)| value.clone())
     }
-
-    fn nonempty(&self, name: &str) -> bool {
-        self.get(name).is_some_and(|value| !value.is_empty())
-    }
 }
 
 /// The clocks a command's time limits use, read once.
