@@ -673,6 +673,40 @@ fn recover_is_not_available_and_touches_neither_store_nor_backup() {
     }
 }
 
+/// Offline recovery on a healthy store reports clean without making a backup
+/// or changing authority, exactly as the reference does (#297).
+#[test]
+fn recover_reports_a_healthy_store_without_changes() {
+    let fixture = Fixture::new(false);
+    populated(&fixture);
+    let before = fixture.stored();
+    let backup = fixture.root.join("backup");
+    let receipt = fixture.root.join("backup.receipt.json");
+    let args = [
+        "recover",
+        "--offline",
+        "--backup",
+        backup.to_str().expect("UTF-8"),
+    ];
+    let [reference, preview] = BOTH.map(|program| {
+        let run = fixture.run(program, &args, &[]);
+        assert_eq!(run.exit, Some(0), "{program:?}: {run:?}");
+        assert!(run.stderr.is_empty(), "{program:?}: {run:?}");
+        assert!(
+            run.stdout
+                .starts_with("{\"event\":\"recovery\",\"status\":\"clean\","),
+            "{program:?}: {run:?}"
+        );
+        assert_eq!(fixture.stored(), before, "{program:?} changed authority");
+        assert!(
+            !backup.exists() && !receipt.exists(),
+            "{program:?} wrote a backup"
+        );
+        run
+    });
+    assert_eq!(preview, reference);
+}
+
 // ----------------------------------------------------------- store --objects
 
 #[test]
