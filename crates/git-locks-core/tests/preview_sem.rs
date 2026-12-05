@@ -888,6 +888,7 @@ fn damaged_semaphores_are_store_read() {
     orphan.replace_entry("sem/gpu/meta", None);
     for fixture in [&malformed, &orphan] {
         let root = fixture.root_oid();
+        let objects = fixture.store_git(&["count-objects", "-v"], None, None);
         for args in [
             &["sem", "show", "gpu"][..],
             &["sem", "list"],
@@ -895,9 +896,14 @@ fn damaged_semaphores_are_store_read() {
             &["sem", "release", "gpu", "--job", "a"],
             &["sem", "delete", "gpu"],
             &["sem", "create", "other", "--capacity", "1"],
+            &["claim", "--job", "b", "--holder", "h", "held.md"],
         ] {
-            for program in [Program::Reference, Program::Preview] {
-                let output = fixture.run(program, args, NOW);
+            let reference = fixture.run(Program::Reference, args, NOW);
+            let preview = fixture.run(Program::Preview, args, NOW);
+            for (program, output) in [
+                (Program::Reference, &reference),
+                (Program::Preview, &preview),
+            ] {
                 let stderr = String::from_utf8_lossy(&output.stderr);
                 assert_eq!(
                     output.status.code(),
@@ -910,7 +916,17 @@ fn damaged_semaphores_are_store_read() {
                 );
                 assert!(output.stdout.is_empty(), "{program:?} {args:?}");
                 assert_eq!(fixture.root_oid(), root, "{program:?} {args:?}");
+                assert_eq!(
+                    fixture.store_git(&["count-objects", "-v"], None, None),
+                    objects,
+                    "{program:?} {args:?}"
+                );
             }
+            assert_eq!(
+                String::from_utf8_lossy(&preview.stderr),
+                String::from_utf8_lossy(&reference.stderr),
+                "{args:?}"
+            );
         }
     }
 }
