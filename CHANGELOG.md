@@ -4,6 +4,7 @@ All notable changes to this project are recorded here. The format follows Keep a
 
 ## [Unreleased]
 
+- The Rust preview's `list` uses the Bash `store-read` detail for missing semaphore metadata or generation (#344). Both implementations exit 2 and leave the store unchanged. The full refusal lines are checked in SHA-1 and SHA-256 stores.
 - Align Rust preview `claim` and `sem` diagnostics for malformed records and broken record relationships with Bash (#238). On a store with records, a missing `TMPDIR` now causes `sem` to report `store-read` before writing any objects. Both implementations exit 2 and report their own capture error detail, as recorded in [the contract](docs/contract.md#missing-temporary-directory-during-semaphore-reads). The parity tests check the complete refusal lines for all six verbs and cover a zero-wait acquisition at capacity.
 - Use the same identifier grammar diagnostic for an empty `--job`, `--parent`, or semaphore name in the Rust preview (#311). The cutover guide documents the Bash fallback and the four migration cases covered so far.
 
