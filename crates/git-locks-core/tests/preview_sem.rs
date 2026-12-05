@@ -624,7 +624,7 @@ fn semaphore_commands_on_an_existing_store_with_a_missing_tmpdir() {
         &["sem", "release", "gpu", "--job", "a"],
         &["sem", "delete", "gpu"],
     ];
-    for args in commands {
+    for &args in commands {
         for program in [Program::Reference, Program::Preview] {
             let output = fixture
                 .command(program)
