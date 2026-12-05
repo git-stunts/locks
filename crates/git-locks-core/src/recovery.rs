@@ -5,7 +5,7 @@ mod records;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::{Edit, ReadError, Snapshot, diagnose};
+use crate::{Edit, ReadError, Snapshot, diagnose, is_live};
 
 use self::records::{Inventory, expiry};
 
@@ -199,7 +199,7 @@ fn repair_paths(
                 plan.edits.push(Edit::Delete { path: name });
             }
         } else if inventory.named_jobs.contains(oid)
-            || expiry(records::blob(snapshot, entry)?).is_some_and(|expires| expires <= now)
+            || expiry(records::blob(snapshot, entry)?).is_some_and(|expires| !is_live(expires, now))
         {
             plan.edits.push(match redirected {
                 Some(blob) => Edit::Put {

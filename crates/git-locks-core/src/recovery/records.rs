@@ -4,8 +4,8 @@
 
 use std::collections::BTreeSet;
 
-use crate::decode::{Role, lock_record, meta_record, role, slot_record};
-use crate::{Edit, Entry, LockRecord, ReadError, Snapshot};
+use crate::decode::{Role, decimal, lock_record, meta_record, role, slot_record};
+use crate::{Edit, Entry, LockRecord, ReadError, Snapshot, is_live};
 
 use super::{RecoveryFinding, RecoveryPlan, RecoveryProblem};
 
@@ -95,7 +95,7 @@ impl Inventory {
         let ambiguity = if header_values(bytes, b"parent:").take(2).count() > 1 {
             Some("it has more than one parent header, so its family is ambiguous".to_owned())
         } else if let Some(expires) = expiry(bytes) {
-            if expires > now {
+            if is_live(expires, now) {
                 Some(format!(
                     "it expires at {expires}, after {now}, so it may still be live"
                 ))
@@ -141,7 +141,7 @@ impl Inventory {
                 name,
                 format!("slot record {} names another semaphore or job", entry.oid),
             )),
-            Err(_) if expiry(bytes).is_some_and(|expires| expires <= now) => {
+            Err(_) if expiry(bytes).is_some_and(|expires| !is_live(expires, now)) => {
                 self.expired_entries.insert(name);
                 self.renew_generations
                     .insert(String::from_utf8_lossy(semaphore).into_owned());
@@ -193,9 +193,8 @@ pub(super) fn expiry(bytes: &[u8]) -> Option<u64> {
     }
     let mut headers = header_values(bytes, b"expires:");
     let value = headers.next()?.strip_prefix(b" ")?;
-    if headers.next().is_some() || value.is_empty() || !value.iter().all(u8::is_ascii_digit) {
+    if headers.next().is_some() {
         return None;
     }
-    let expires: u64 = std::str::from_utf8(value).ok()?.parse().ok()?;
-    (expires <= i64::MAX.unsigned_abs()).then_some(expires)
+    decimal(std::str::from_utf8(value).ok()?)
 }
