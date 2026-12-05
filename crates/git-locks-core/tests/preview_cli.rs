@@ -66,6 +66,16 @@ fn rejects_an_oversized_diagnostic_that_quotes_no_argument() {
     assert!(!diagnostic_fits(&line, &["claim", "--job", &argument]));
 }
 
+#[test]
+fn counts_the_bytes_of_a_double_quoted_escaped_argument() {
+    let argument = "\u{1}".repeat(200);
+    let line = format!(
+        r#"{{"event":"error","reason":"usage","detail":"job id \"{}\" must match the name grammar"}}"#,
+        r"\u0001".repeat(200),
+    );
+    assert!(diagnostic_fits(&line, &["claim", "--job", &argument]));
+}
+
 /// A private directory, removed when dropped, holding an empty `subject`
 /// directory that commands run in. Nothing else may appear in it.
 struct Scratch(PathBuf);
