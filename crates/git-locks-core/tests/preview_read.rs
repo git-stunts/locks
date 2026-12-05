@@ -476,8 +476,11 @@ fn list_traces_one_parse_per_lock_blob() {
         CLAIMED,
     );
     let entries = fixture.entries();
-    assert_eq!(entries["paths/one.md"], entries["jobs/a"]);
-    assert_eq!(entries["paths/two.md"], entries["jobs/a"]);
+    let shared_paths = entries
+        .iter()
+        .filter(|(name, oid)| name.starts_with("paths/") && *oid == &entries["jobs/a"])
+        .count();
+    assert_eq!(shared_paths, 2);
     let mut expected = vec![entries["jobs/a"].as_str(), entries["jobs/b"].as_str()];
     expected.sort_unstable();
 
