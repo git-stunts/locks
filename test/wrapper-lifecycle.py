@@ -277,7 +277,7 @@ def unstartable(base, kind):
     (base / 'path' / 'plain-on-path').chmod(0o644)
     env['PATH'] = str(base / 'path') + os.pathsep + env['PATH']
     result = subprocess.run([CLI, 'with', '--job', 'w', '--holder', 'alice', 'x.md', '--', command],
-                            env=env, cwd=base, text=True, capture_output=True)
+                            check=False, env=env, cwd=base, text=True, capture_output=True)
     assert result.returncode == status, result
     lines = result.stderr.splitlines()
     diagnostics = [line for line in lines if not line.startswith('{')]
@@ -295,7 +295,7 @@ def symlink_loop(base):
     (base / 'loop2').symlink_to(base / 'loop1')
     for command in ('./loop1', './loop1/tool'):
         result = subprocess.run([CLI, 'with', '--job', 'w', '--holder', 'alice', 'x.md', '--', command],
-                                env=env, cwd=base, text=True, capture_output=True)
+                                check=False, env=env, cwd=base, text=True, capture_output=True)
         assert result.returncode == 126, result
         lines = result.stderr.splitlines()
         diagnostics = [line for line in lines if not line.startswith('{')]
@@ -317,10 +317,10 @@ def unclassified_statuses(base):
     too_long = './' + 'n' * 300
     for command in (long_missing, too_long, './interpreted'):
         plain = subprocess.run(['bash', '--noprofile', '--norc', '-c', '"$@"', 'bash', command],
-                               env=env, cwd=base, text=True, capture_output=True)
+                               check=False, env=env, cwd=base, text=True, capture_output=True)
         assert plain.returncode in (126, 127), (command, plain)
         result = subprocess.run([CLI, 'with', '--job', 'w', '--holder', 'alice', 'x.md', '--', command],
-                                env=env, cwd=base, text=True, capture_output=True)
+                                check=False, env=env, cwd=base, text=True, capture_output=True)
         assert result.returncode == plain.returncode, (command, plain.returncode, result)
         lines = result.stderr.splitlines()
         assert len([line for line in lines if not line.startswith('{')]) == 1, result.stderr
