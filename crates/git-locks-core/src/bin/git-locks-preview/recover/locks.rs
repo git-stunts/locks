@@ -11,7 +11,7 @@ use git_locks_core::Store;
 use crate::decision::{Decision, Reason};
 use crate::text::display;
 
-use super::{Class, refused};
+use super::{Class, Finding};
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct StoreLock {
@@ -24,21 +24,26 @@ pub(super) struct StoreLock {
     content: Vec<u8>,
 }
 
-pub(super) fn scan(
-    store: &Store,
-    physical: &Path,
-    is_self: bool,
-) -> Result<Vec<StoreLock>, Decision> {
+#[derive(Default)]
+pub(super) struct Census {
+    pub(super) removable: Vec<StoreLock>,
+    pub(super) refusals: Vec<Finding>,
+}
+
+pub(super) fn scan(store: &Store, physical: &Path, is_self: bool) -> Result<Census, Decision> {
     let read = || Decision::error(Reason::StoreRead, "cannot search the store for lock files");
     let mut pending = vec![PathBuf::new()];
-    let mut observed = Vec::new();
+    let mut observed = Census::default();
     while let Some(directory) = pending.pop() {
         for file in fs::read_dir(physical.join(&directory)).map_err(|_| read())? {
             let file = file.map_err(|_| read())?;
             let relative = directory.join(file.file_name());
             let metadata = fs::symlink_metadata(file.path()).map_err(|_| read())?;
             if file.file_name().as_bytes().ends_with(b".lock") {
-                observed.push(check(store, relative, &file.path(), &metadata, is_self)?);
+                match check(store, relative, &file.path(), &metadata, is_self) {
+                    Ok(lock) => observed.removable.push(lock),
+                    Err(refusal) => observed.refusals.push(refusal),
+                }
                 continue;
             }
             if metadata.is_dir() {
@@ -46,7 +51,9 @@ pub(super) fn scan(
             }
         }
     }
-    observed.sort_by(|a, b| a.relative.cmp(&b.relative));
+    observed
+        .removable
+        .sort_by(|a, b| a.relative.cmp(&b.relative));
     Ok(observed)
 }
 
@@ -56,11 +63,11 @@ fn check(
     absolute: &Path,
     metadata: &fs::Metadata,
     is_self: bool,
-) -> Result<StoreLock, Decision> {
+) -> Result<StoreLock, Finding> {
     let refuse = |detail: &str| {
-        refused(
+        Finding::new(
             Class::LockResidue,
-            &display(relative.as_os_str().as_bytes()),
+            display(relative.as_os_str().as_bytes()),
             detail,
         )
     };

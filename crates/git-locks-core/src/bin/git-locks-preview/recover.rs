@@ -14,9 +14,9 @@ use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 
 use git_locks_core::{
-    Backend, Edit, GitCli, Publication, Random as _, RecoveryDecision, RecoveryPlan,
-    RecoveryProblem, RetryPolicy, STATE_REF, Selection, Snapshot, SplitMix64, Store, plan_recovery,
-    select_existing_store,
+    Backend, Edit, GitCli, Publication, Random as _, RecoveryDecision, RecoveryFinding,
+    RecoveryPlan, RecoveryProblem, RetryPolicy, STATE_REF, Selection, Snapshot, SplitMix64, Store,
+    plan_recovery, select_existing_store,
 };
 
 use crate::claim::{Traced, test_gate};
@@ -66,22 +66,22 @@ fn inspect(environment: &Environment, backup: &OsStr, now: u64) -> Result<Decisi
     let source = Traced::new(&store, environment);
     let (refs, snapshot) = authority::planning_read(&store, &source)?;
     check_doctor_input(environment)?;
-    let plan = match plan_recovery(&snapshot, now, |paths| store.hash_paths(paths))
-        .map_err(|error| Decision::error(Reason::StoreRead, &error.to_string()))?
-    {
-        RecoveryDecision::Plan(plan) => plan,
+    let planned = plan_recovery(&snapshot, now, |paths| store.hash_paths(paths))
+        .map_err(|error| Decision::error(Reason::StoreRead, &error.to_string()))?;
+    let census = locks::scan(&store, &physical, is_self)?;
+    let plan = match planned {
+        RecoveryDecision::Plan(plan) if census.refusals.is_empty() => plan,
+        RecoveryDecision::Plan(_) => return Err(refusals(census.refusals)),
         RecoveryDecision::Refused(findings) => {
-            return Err(refusals(findings.into_iter().map(|finding| {
-                let class = match finding.problem {
-                    RecoveryProblem::AmbiguousOwnership => Class::AmbiguousOwnership,
-                    RecoveryProblem::MalformedRecord => Class::MalformedRecord,
-                    RecoveryProblem::Other => Class::Other,
-                };
-                Finding::new(class, finding.subject, finding.detail)
-            })));
+            return Err(refusals(
+                findings
+                    .into_iter()
+                    .map(Finding::from)
+                    .chain(census.refusals),
+            ));
         }
     };
-    let locks = locks::scan(&store, &physical, is_self)?;
+    let locks = census.removable;
     if !locks.is_empty() || !plan.edits.is_empty() || !plan.renew_generations.is_empty() {
         return Recovery {
             environment,
@@ -219,7 +219,7 @@ impl Recovery<'_> {
         receipt.write(Status::Pending)?;
         let changed = !authority::refs(&self.store).is_ok_and(|refs| refs == basis.refs)
             || !locks::scan(&self.store, &self.physical, self.is_self)
-                .is_ok_and(|locks| locks == basis.locks);
+                .is_ok_and(|census| census.refusals.is_empty() && census.removable == basis.locks);
         if changed {
             receipt.write(Status::Refused)?;
             return Err(refused(
@@ -385,6 +385,17 @@ impl Finding {
             json_string(&self.detail),
         );
         (Stream::Stderr, line)
+    }
+}
+
+impl From<RecoveryFinding> for Finding {
+    fn from(finding: RecoveryFinding) -> Self {
+        let class = match finding.problem {
+            RecoveryProblem::AmbiguousOwnership => Class::AmbiguousOwnership,
+            RecoveryProblem::MalformedRecord => Class::MalformedRecord,
+            RecoveryProblem::Other => Class::Other,
+        };
+        Self::new(class, finding.subject, finding.detail)
     }
 }
 
