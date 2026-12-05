@@ -4,6 +4,8 @@ All notable changes to this project are recorded here. The format follows Keep a
 
 ## [Unreleased]
 
+- Align Rust preview `claim` and `sem` diagnostics for malformed records and broken record relationships with Bash (#238). On a store with records, a missing `TMPDIR` now causes `sem` to report `store-read` before writing any objects. The parity tests cover all six verbs and a zero-wait acquisition at capacity.
+
 - Run the Bash and Rust preview time-arithmetic fixtures through the shared fake-clock file protocol, including decimal deadlines, invalid clock readings, and publication retries (#234).
 - The Rust preview supports `list --no-init` (#286). It prints the same inventory as `list` for an existing store. It reports an absent store on stderr with `store-missing`, exits 1, and creates nothing. The Bash reference keeps its existing behavior.
 

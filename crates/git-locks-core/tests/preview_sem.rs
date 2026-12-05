@@ -612,8 +612,26 @@ fn create_and_show_agree_on_every_catalogue_name() {
 #[test]
 fn semaphore_commands_on_an_existing_store_with_a_missing_tmpdir() {
     let fixture = Fixture::new();
-    fixture.reference(CREATE.args, NOW);
     let missing = fixture.root.join("missing-tmpdir");
+    let run = |program, args: &[&str]| {
+        fixture
+            .command(program)
+            .env("GIT_LOCKS_NOW", NOW.to_string())
+            .env("TMPDIR", &missing)
+            .args(args)
+            .output()
+            .expect("run a semaphore command")
+    };
+    fixture.reference(&["sem", "list"], NOW);
+    for program in [Program::Reference, Program::Preview] {
+        let output = run(program, &["sem", "list"]);
+        assert!(output.status.success(), "{program:?}: {output:?}");
+        assert!(output.stdout.is_empty(), "{program:?}: {output:?}");
+        assert!(output.stderr.is_empty(), "{program:?}: {output:?}");
+        assert_eq!(fixture.root_oid(), None, "{program:?}");
+    }
+
+    fixture.reference(CREATE.args, NOW);
     let root = fixture.root_oid();
     let objects = fixture.store_git(&["count-objects", "-v"], None, None);
     let commands: &[&[&str]] = &[
@@ -626,13 +644,7 @@ fn semaphore_commands_on_an_existing_store_with_a_missing_tmpdir() {
     ];
     for &args in commands {
         for program in [Program::Reference, Program::Preview] {
-            let output = fixture
-                .command(program)
-                .env("GIT_LOCKS_NOW", NOW.to_string())
-                .env("TMPDIR", &missing)
-                .args(args)
-                .output()
-                .expect("run a semaphore command");
+            let output = run(program, args);
             let stderr = String::from_utf8_lossy(&output.stderr);
             assert_eq!(
                 output.status.code(),
