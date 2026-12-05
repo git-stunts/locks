@@ -883,6 +883,34 @@ fn damaged_stores_are_store_read_errors_with_nothing_free_or_held() {
     }
 }
 
+#[test]
+fn invalid_snapshots_do_not_emit_a_validated_read_trace() {
+    for mode in ["undecodable", "missing-meta"] {
+        let (fixture, mut entries) = integrity_store();
+        corrupt(&fixture, &mut entries, mode);
+        fixture.publish(&entries);
+        for program in [Program::Reference, Program::Preview] {
+            let trace = fixture.root.join(format!("{program:?}.trace"));
+            let output = fixture.run_with(
+                program,
+                &["list"],
+                INTEGRITY_NOW,
+                &[("GIT_LOCKS_TRACE", &trace)],
+            );
+            assert_eq!(
+                output.status.code(),
+                Some(2),
+                "{mode} {program:?}: {output:?}"
+            );
+            assert!(output.stdout.is_empty(), "{mode} {program:?}: {output:?}");
+            assert!(
+                !trace.exists(),
+                "{mode} {program:?} traced a rejected snapshot"
+            );
+        }
+    }
+}
+
 // --------------------------------------------------------------- generated
 
 /// Seeded random stores: claims of random paths (prefixes, children of
