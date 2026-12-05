@@ -1,0 +1,32 @@
+name: Git Warp traversal basis fixture
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  exact-warp-checkout:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'proof/warp-1052-captured-basis'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      WARP_HEAD: 95357f3388fb9e78ab5a51d91a7af3dab0580ace
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: git-stunts/git-warp
+          ref: ${{ env.WARP_HEAD }}
+          persist-credentials: false
+      - name: Verify the pinned source and run the traversal fixture
+        run: |
+          set -euo pipefail
+          actual=$(git rev-parse HEAD)
+          test "$actual" = "$WARP_HEAD"
+          test -z "$(git status --porcelain)"
+          printf 'Git Warp commit: %s\n' "$actual"
+          bash scripts/run-in-docker.sh npx --no-install vitest run \
+            test/integration/application/Warp.reads.traversal.integration.test.ts \
+            -t 'authorizes each traversal page at the basis captured before a concurrent write'
