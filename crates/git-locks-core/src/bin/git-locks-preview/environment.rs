@@ -1,8 +1,6 @@
 //! The environment checks `main` in `lib/990-main.sh` makes before store
 //! discovery: the test-control opt-in, the two test clocks, and the clocks the
-//! clock-relative `--ttl` and `--wait` limits use. The store-selection check
-//! stops where the Bash reference would need `HOME` for the default store; the
-//! store itself is selected by git-stunts/locks#84.
+//! clock-relative `--ttl` and `--wait` limits use.
 
 use std::ffi::{OsStr, OsString};
 use std::fs::OpenOptions;
@@ -10,7 +8,6 @@ use std::io::Write as _;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::FileTypeExt;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -336,45 +333,6 @@ impl Clock for FileClock {
 
     fn sleep(&self, duration: Duration) {
         std::thread::sleep(duration);
-    }
-}
-
-/// Refuse, as `resolve_store` does, when the default store would be selected
-/// and neither `GIT_LOCKS_HOME` nor `HOME` names where it lives. Git runs only
-/// in that case, to read `locks.store`; nothing is created or written.
-pub(crate) fn store_home(environment: &Environment) -> Result<(), Decision> {
-    if ["GIT_LOCKS_STORE", "GIT_LOCKS_HOME", "HOME"]
-        .iter()
-        .any(|name| environment.nonempty(name))
-    {
-        return Ok(());
-    }
-    let read = Command::new("git")
-        .args(["config", "--get", "locks.store"])
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|error| {
-            Decision::error(
-                Reason::StoreRead,
-                &format!("cannot read locks.store: {error}"),
-            )
-        })?;
-    let mut said = read.stdout.clone();
-    said.extend_from_slice(&read.stderr);
-    let selector = read.stdout.strip_suffix(b"\n").unwrap_or(&read.stdout);
-    match read.status.code() {
-        Some(0) if !selector.is_empty() => Ok(()),
-        Some(0 | 1) if read.stderr.is_empty() => Err(Decision::error(
-            Reason::StoreRead,
-            "default store requires HOME or GIT_LOCKS_HOME; alternatively select a store with GIT_LOCKS_STORE or locks.store",
-        )),
-        _ => Err(Decision::error(
-            Reason::StoreRead,
-            &format!(
-                "cannot read locks.store: {}",
-                crate::text::display(&said).trim_end()
-            ),
-        )),
     }
 }
 
