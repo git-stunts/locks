@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Check the documented output tables against the public JSON Schema."""
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -10,6 +11,9 @@ SCHEMA = ROOT / 'schema/git-locks.schema.json'
 USAGE = ROOT / 'docs/usage.md'
 EXIT_HEADER = '| Exit | Meaning |'
 EVENT_HEADER = '| Event or shape | Command, stream and exit status |'
+FENCE = re.compile(r' {0,3}(`{3,}|~{3,})(.*)')
+INLINE_CODE = re.compile(r'(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)')
+HTML_COMMENT = re.compile(r'<!--.*?(?:-->|$)')
 
 
 def expected_rows(schema: dict) -> tuple[set[str], dict[str, str]]:
@@ -48,9 +52,43 @@ def expected_rows(schema: dict) -> tuple[set[str], dict[str, str]]:
     }
 
 
+def visible_lines(document: str) -> list[str]:
+    """Mask Markdown fences and HTML comments while retaining line numbers."""
+    lines = document.splitlines()
+    fence = ''
+    in_comment = False
+    for index, line in enumerate(lines):
+        marker = FENCE.fullmatch(line)
+        if fence:
+            if marker and marker[1].startswith(fence) and not marker[2].strip():
+                fence = ''
+            lines[index] = ''
+            continue
+        if not in_comment and marker and (marker[1][0] == '~' or '`' not in marker[2]):
+            fence = marker[1]
+            lines[index] = ''
+            continue
+        if in_comment:
+            lines[index] = ''
+            _, closing, line = line.partition('-->')
+            if not closing:
+                continue
+        comments = HTML_COMMENT.findall(INLINE_CODE.sub('', line))
+        in_comment = bool(comments and not comments[-1].endswith('-->'))
+        if comments:
+            lines[index] = ''
+    return lines
+
+
+def header_cells(line: str) -> list[str]:
+    """Read header labels independently of spacing and outer pipes."""
+    return [cell.strip() for cell in line.strip().removeprefix('|').removesuffix('|').split('|')]
+
+
 def read_table(lines: list[str], header: str) -> tuple[dict[str, tuple[int, str]], list[str]]:
     """Read one complete Markdown table and report physical line numbers."""
-    starts = [index for index, line in enumerate(lines) if line == header]
+    expected_header = header_cells(header)
+    starts = [index for index, line in enumerate(lines) if header_cells(line) == expected_header]
     if len(starts) != 1:
         return {}, [f'expected one table with header {header}, found {len(starts)}']
     start = starts[0]
@@ -78,7 +116,7 @@ def read_table(lines: list[str], header: str) -> tuple[dict[str, tuple[int, str]
 
 def drift(schema: dict, document: str) -> list[str]:
     """Name absent, extra, malformed or changed rows in either output table."""
-    lines = document.splitlines()
+    lines = visible_lines(document)
     section = '## Output and errors'
     if lines.count(section) != 1:
         return [f'expected one {section} section']
