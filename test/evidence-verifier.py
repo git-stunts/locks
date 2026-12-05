@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The retained-evidence verifier rejects changed, missing, unlisted and escaping paths, and checks receipts (#70)."""
-from pathlib import Path
 import subprocess
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Exercise the actual unsupported and minimum-supported Bash interpreters."""
-from pathlib import Path
 import subprocess
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)

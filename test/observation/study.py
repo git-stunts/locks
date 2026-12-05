@@ -7,23 +7,24 @@ experiment is never mistaken for the FAIL verdict. Output retains the actual
 failure, not an expected-failure test result.
 """
 
-from pathlib import Path as _GuardPath
 import subprocess as _guard_subprocess
+from pathlib import Path as _GuardPath
+
 _guard_subprocess.run(["node", str(_GuardPath(__file__).resolve().parents[2] / "scripts/require-docker.mjs")], check=True)
 
 import argparse
 import copy
-import itertools
 import hashlib
+import itertools
 import json
 import os
-from pathlib import Path
 import random
 import shutil
 import subprocess
 import sys
 import tempfile
 import traceback
+from pathlib import Path
 
 NOW = 1000000
 ROOT = Path(__file__).resolve().parents[2]
@@ -31,7 +32,7 @@ GIT = shutil.which("git")
 
 
 def execute(args, cwd, env=None, data=None):
-    return subprocess.run(args, cwd=cwd, env=env, input=data, text=True, capture_output=True, timeout=30)
+    return subprocess.run(args, cwd=cwd, env=env, input=data, text=True, capture_output=True, timeout=30, check=False)
 
 
 def git(store, *args, data=None):
@@ -281,7 +282,7 @@ def study(args, shim):
 if __name__ == "__main__":
     try:
         sys.exit(main())
-    except Exception as exc:  # any harness fault is exit 2; exit 1 is reserved for the FAIL verdict
+    except Exception as exc:  # noqa: BLE001 - any harness fault is exit 2; exit 1 is reserved for the FAIL verdict
         traceback.print_exc()
         print(f"STUDY ERROR: {exc!r}", file=sys.stderr)
         sys.exit(2)

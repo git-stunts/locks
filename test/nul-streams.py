@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """NUL bytes must not change reservation identity or escape as shell warnings."""
-from pathlib import Path
 import subprocess
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
@@ -18,8 +18,8 @@ import termios
 import time
 
 import jsonschema
-
 from candidate import CLI  # bin/git-locks, or LOCKS_TEST_CANDIDATE
+
 GIT = shutil.which('git')
 BASE = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
 VALIDATOR = jsonschema.Draft202012Validator(json.loads((ROOT / 'schema/git-locks.schema.json').read_text()))
@@ -86,7 +86,7 @@ def case(label, body):
             body(Path(tmp))
         checks += 1
         print('PASS', label, flush=True)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - report every case, then fail the suite
         failures.append(label)
         print('FAIL', label, repr(exc), flush=True)
 

@@ -17,7 +17,6 @@ import argparse
 import hashlib
 import json
 import os
-from pathlib import Path
 import platform
 import pty
 import re
@@ -25,6 +24,7 @@ import shutil
 import subprocess
 import tempfile
 import uuid
+from pathlib import Path
 
 PROFILE = '(version 1)\n(allow default)\n(allow process-exec* (with report))\n'
 COMMAND = '''import os, sys

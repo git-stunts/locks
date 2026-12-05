@@ -5,14 +5,13 @@ No case reads the wall clock, sleeps, or bounds anything by elapsed real time: t
 announces a publication attempt on a FIFO and holds it until the test releases it, retries
 are counted, and every other wait is for process exit.
 """
-from pathlib import Path
 import subprocess
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
 
 import argparse
-from collections import Counter
 import json
 import os
 import queue
@@ -20,10 +19,11 @@ import shutil
 import signal
 import tempfile
 import threading
+from collections import Counter
 
 import jsonschema
-
 from candidate import CLI  # bin/git-locks, or LOCKS_TEST_CANDIDATE
+
 GIT = shutil.which('git')
 VALIDATOR = jsonschema.Draft202012Validator(json.loads((ROOT / 'schema/git-locks.schema.json').read_text()))
 failures = []
@@ -243,7 +243,7 @@ def case(label, body):
         with tempfile.TemporaryDirectory(prefix='locks-write-') as tmp:
             body(Path(tmp))
         checks += 1
-    except Exception as error:
+    except Exception as error:  # noqa: BLE001 - report every case, then fail the suite
         detail = error.message if isinstance(error, jsonschema.ValidationError) else str(error)
         failures.append((label, detail))
         print(f'FAIL {label}: {detail}', flush=True)

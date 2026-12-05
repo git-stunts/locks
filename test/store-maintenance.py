@@ -9,8 +9,8 @@ an unsupported store, too little space) must come before any write; a failing or
 with one error line and leave a store doctor reads. Time is GIT_LOCKS_NOW; races synchronize on the commit
 gate's readiness FIFO, a shim's FIFO and process exit. Nothing here sleeps or bounds a step by real time.
 """
-from pathlib import Path
 import subprocess
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
@@ -25,8 +25,8 @@ import tempfile
 import threading
 
 import jsonschema
-
 from candidate import CLI  # bin/git-locks, or LOCKS_TEST_CANDIDATE
+
 VALIDATOR = jsonschema.Draft202012Validator(json.loads((ROOT / 'schema/git-locks.schema.json').read_text()))
 ENV = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
 REAL_GIT = shutil.which('git')
@@ -44,7 +44,7 @@ def case(name):
             function()
             checks += 1
             print('PASS', name, flush=True)
-        except Exception as error:  # report every case, then fail the suite
+        except Exception as error:  # noqa: BLE001 - report every case, then fail the suite
             failures.append(name)
             print('FAIL', name, repr(error), flush=True)
         return function
@@ -53,7 +53,7 @@ def case(name):
 
 def git(store, *args, data=None):
     result = subprocess.run([REAL_GIT, '--git-dir=' + str(store), *args], input=data, text=True, env=ENV,
-                            capture_output=True)
+                            capture_output=True, check=False)
     assert result.returncode == 0, result
     return result.stdout.strip()
 
@@ -87,7 +87,7 @@ class Store:
         if clock is not None:
             env['GIT_LOCKS_NOW'] = str(clock)
         result = subprocess.run([CLI, *args], env=env, text=True, capture_output=True, cwd=self.cwd,
-                                stdin=subprocess.DEVNULL)
+                                stdin=subprocess.DEVNULL, check=False)
         for stream in (result.stdout, result.stderr):
             for line in stream.splitlines():
                 VALIDATOR.validate(json.loads(line))
@@ -269,7 +269,7 @@ def maintained(fixture, label):
 
 for fmt in ('sha1', 'sha256'):
     @case(f'the churn fixture meets the growth bound in a {fmt} store')
-    def _():
+    def _(fmt=fmt):
         with tempfile.TemporaryDirectory(prefix='locks-maintenance-') as tmp:
             fixture = Store(Path(tmp), fmt)
             churn(fixture, 3)

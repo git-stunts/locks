@@ -8,8 +8,8 @@ The CLI is then driven through the scenarios the minimum must support. The
 caller states which families the binary must reject; any other outcome fails.
 No wall clock: no deadlines, sleeps or elapsed-time assertions.
 """
-from pathlib import Path
 import subprocess
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
@@ -37,6 +37,7 @@ parser.add_argument('--receipt', type=Path, help='write the JSON results here')
 args = parser.parse_args()
 GIT = str((args.git / 'git').resolve())
 from candidate import CLI  # bin/git-locks, or LOCKS_TEST_CANDIDATE
+
 VALIDATOR = jsonschema.Draft202012Validator(json.loads((ROOT / 'schema/git-locks.schema.json').read_text()))
 expected_rejections = {name for name in args.reject.split(',') if name}
 assert expected_rejections <= set(FAMILIES) | {ENVIRONMENT}, expected_rejections
@@ -53,7 +54,7 @@ def clean_env(home):
 
 def run(argv, env, cwd=None, data=b''):
     # No timeout: the CI job bounds a hang; the result is exit status and output.
-    return subprocess.run(argv, env=env, cwd=cwd, input=data, capture_output=True)
+    return subprocess.run(argv, env=env, cwd=cwd, input=data, capture_output=True, check=False)
 
 
 def blob_id(data):
@@ -235,7 +236,7 @@ def probe_families(base):
 
 
 def locks(env, cwd, *words):
-    result = subprocess.run([CLI, *words], env=env, cwd=cwd, capture_output=True, text=True)
+    result = subprocess.run([CLI, *words], env=env, cwd=cwd, capture_output=True, text=True, check=False)
     for line in (result.stdout + result.stderr).splitlines():
         VALIDATOR.validate(json.loads(line))
     return result
@@ -353,7 +354,7 @@ def main():
             try:
                 function(Path(scratch))
                 scenarios[name] = {'ok': True}
-            except Exception as error:  # any failure is this scenario's outcome; keep the others and the receipt
+            except Exception as error:  # noqa: BLE001 - any failure is this scenario's outcome; keep the others and the receipt
                 floor = isinstance(error, CliMismatch) and error.result.returncode == 2 and FLOOR_REFUSAL in error.result.stderr
                 scenarios[name] = {'ok': False, 'floor_refusal': floor, 'detail': f'{type(error).__name__}: {error}'[:800]}
     receipt = {'git': version, 'families': {name: {'accepted': probe.accepted, 'checks': probe.checks}

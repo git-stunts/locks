@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 """Fetch pinned Bash inputs, then build and test only in the guarded worker."""
-from pathlib import Path
 import argparse
 import hashlib
 import os
@@ -12,6 +11,7 @@ import tarfile
 import tempfile
 import time
 import urllib.request
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCES = {
@@ -128,7 +128,7 @@ def control_run(base, binaries):
     cli.write_text(old)
     cli.chmod(0o700)
     result = subprocess.run(['python3', str(ROOT / 'test/bash-compatibility.py'), '--bash43', binaries[0],
-                             '--bash44', binaries[1], '--cli', str(cli)], capture_output=True)
+                             '--bash44', binaries[1], '--cli', str(cli)], capture_output=True, check=False)
     print(result.stdout.decode(errors='replace'), end='', flush=True)
     print(result.stderr.decode(errors='replace'), end='', flush=True)
     require(result.returncode != 0, 'refusal test passed against the pre-floor check')

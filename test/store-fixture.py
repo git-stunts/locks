@@ -5,8 +5,8 @@ This is NOT on the CLI's PATH. Record-level tests use this explicit adapter
 instead of treating logical entries as physical refs. It builds trees with
 mktree, independently of production's private index implementation.
 """
-from pathlib import Path
 import subprocess
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)

@@ -19,15 +19,15 @@ import argparse
 import hashlib
 import json
 import os
-from pathlib import Path
 import pty
 import shlex
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'child-setpgid'))
-import probe as base  # noqa: E402  (the #139/#266 terminal harness)
+import probe as base  # the #139/#266 terminal harness, importable after the sys.path insert
 
 ROOT = base.ROOT
 START = 1_000_000
@@ -119,7 +119,7 @@ def attempt(run, condition):
         term.send('exit\n')
         term.drain()
         os.waitpid(pid, 0)
-    except Exception as error:  # recorded in the report; the attempt fails
+    except Exception as error:  # noqa: BLE001 - recorded in the report; the attempt fails
         report['error'] = repr(error)
     finally:
         base.reap(report, pid)

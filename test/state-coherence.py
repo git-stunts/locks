@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Black-box checks for the immutable state witness and fail-closed reads."""
-from pathlib import Path
 import subprocess
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
@@ -13,7 +13,6 @@ import tempfile
 import time
 
 import jsonschema
-
 from candidate import CLI  # bin/git-locks, or LOCKS_TEST_CANDIDATE
 
 VALIDATOR = jsonschema.Draft202012Validator(json.loads((ROOT / 'schema/git-locks.schema.json').read_text()))
@@ -24,7 +23,7 @@ with tempfile.TemporaryDirectory(prefix='locks-state-') as tmp:
     env.update(GIT_LOCKS_STORE=str(store), GIT_LOCKS_TEST_HOOKS='1', GIT_LOCKS_NOW='1000000')
 
     def locks(*args, expected=0):
-        result = subprocess.run([CLI, *args], cwd=tmp, env=env, text=True, capture_output=True, timeout=20)
+        result = subprocess.run([CLI, *args], cwd=tmp, env=env, text=True, capture_output=True, timeout=20, check=False)
         assert result.returncode == expected, (args, result.returncode, result.stdout, result.stderr)
         for line in (result.stdout + result.stderr).splitlines():
             VALIDATOR.validate(json.loads(line))
@@ -149,7 +148,7 @@ with tempfile.TemporaryDirectory(prefix='locks-state-') as tmp:
     # before planning. It must emit a structured read error and preserve authority.
     result = subprocess.run([CLI, 'claim', '--job', 'failed', '--holder', 'alice', 'failed.md'],
                             cwd=tmp, env=dict(env, TMPDIR=str(Path(tmp) / 'missing-dir')),
-                            text=True, capture_output=True, timeout=10)
+                            text=True, capture_output=True, timeout=10, check=False)
     assert result.returncode == 2 and not result.stdout, result
     error = json.loads(result.stderr)
     VALIDATOR.validate(error)
