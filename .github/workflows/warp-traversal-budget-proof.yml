@@ -13,7 +13,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
-      WARP_HEAD: 9984f13400c43a2208ffff6d2d2b26c510e4a049
+      WARP_HEAD: 28a8e693d8809a708e353d79fd95ac9d6ce1e503
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -27,4 +27,13 @@ jobs:
           test "$actual" = "$WARP_HEAD"
           test -z "$(git status --porcelain)"
           printf 'Git Warp commit: %s\n' "$actual"
-          bash scripts/run-in-docker.sh npm exec --no -- vitest run test/unit/domain/services/read/ConeReadExecutor.traversal.test.ts
+          log="$RUNNER_TEMP/warp-traversal-labels.txt"
+          status=0
+          bash scripts/run-in-docker.sh npm exec --no -- vitest run test/unit/domain/api/TraversalAperture.test.ts > "$log" 2>&1 || status=$?
+          cat "$log"
+          test "$status" -eq 1
+          grep -F 'rejects a label list with a missing entry' "$log"
+          grep -F '1 failed' "$log"
+      - name: Run the public traversal witness with all whole-state traps
+        run: |
+          bash scripts/run-in-docker.sh npm exec --no -- vitest run test/integration/application/Warp.reads.traversal.integration.test.ts
