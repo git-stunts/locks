@@ -105,6 +105,7 @@ No reservation can undo writes after ownership loss. See [wrapper lifetime](wrap
 ## Families and batches
 
 `claim --parent <job>` creates a child reservation under a live parent with the same holder.
+Leave `--parent` out for a reservation without a parent: an empty value, `--parent ''`, is an invalid name under the [contract](contract.md#key-grammar), although the Bash reference still reads it as no parent until the Rust cutover ([migration guide](rust-cutover-migration.md#an-empty---parent-is-a-usage-error)).
 A parent's release or removal through expiry also removes its descendants in the same publication.
 Children keep their own expiry; they do not inherit the parent's expiry.
 A parent's expiry ends the family's authority.
