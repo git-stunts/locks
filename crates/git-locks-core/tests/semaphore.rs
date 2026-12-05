@@ -290,7 +290,7 @@ fn each_bash_semaphore_line_has_a_fixture_with_the_matching_decision() {
             let label = format!("{format} {}", case.label);
             let state = state(format, case.sems);
             let (exit, actual, planned) = run(format, &state, &case.command);
-            // An extra line is compared against "", so it fails the case.
+            // Pad the expected iterator so the vector comparison sees every extra line.
             let actual: Vec<String> = actual
                 .iter()
                 .zip(case.lines.iter().copied().chain(std::iter::repeat("")))
@@ -493,8 +493,8 @@ fn an_expired_slot_is_evicted_in_the_plan_that_admits_a_new_one() {
     }
 }
 
-/// With capacity N, N live slots admit no new job, at every N the table
-/// does not already cover, up to the integer limit.
+/// Full semaphores at capacities 1, 2 and 5 refuse a new job.
+/// An empty semaphore at maximum capacity accepts the maximum slot count.
 #[test]
 fn n_live_slots_admit_no_new_job_at_capacity_n() {
     for capacity in [1_u64, 2, 5] {
