@@ -59,6 +59,11 @@ class Run:
         assert kind == 'ready', f'exited {result.returncode} before writing {fifo.name}: {result.stderr!r}'
         return result
 
+    def exit_without_wait(self, fifo):
+        kind, result = self.next(fifo)
+        assert kind == 'exit', f'expected exit, but the clock announced another wait at {result!r}'
+        return result
+
     def finish(self):
         while self.events.get()[0] != 'exit':
             pass
@@ -220,10 +225,7 @@ def decimal_wait(base, value, seconds, code=1):
     before = refs(env)
     waiter = Run(env, 'with', '--job', 'new', '--holder', 'bob', '--wait', value,
                  'held.md', '--', 'touch', str(base / 'ran'))
-    if seconds == 0:
-        kind, result = waiter.next(ready)
-        assert kind == 'exit', f'a zero wait announced another attempt at {result!r}'
-    else:
+    if seconds != 0:
         assert waiter.ready(ready) == '101\n'
         if code == 2:
             set_clock(clock, 99)
@@ -232,8 +234,7 @@ def decimal_wait(base, value, seconds, code=1):
             set_clock(clock, deadline - 1)
             assert waiter.ready(ready) == f'{deadline}\n', 'the penultimate second must still allow another attempt'
             set_clock(clock, deadline)
-        result = waiter.finish()
-    checked(result)
+    result = checked(waiter.exit_without_wait(ready))
     assert result.returncode == code and not result.stdout, result
     assert refs(env) == before and not (base / 'ran').exists()
     row = json.loads(result.stderr)
@@ -313,7 +314,7 @@ def clock_failure_cleanup(base):
                  '--sem', 'gpu', 'held.md', '--', 'touch', str(base / 'ran'))
     assert waiter.ready(ready) == '101\n'
     clock.unlink()
-    result = checked(waiter.finish())
+    result = checked(waiter.exit_without_wait(ready))
     assert result.returncode == 2 and not result.stdout, result
     events = [json.loads(line) for line in result.stderr.splitlines()]
     assert [row.get('event') for row in events] == ['error'], events
