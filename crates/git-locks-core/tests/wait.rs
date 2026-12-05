@@ -208,6 +208,46 @@ fn a_backward_step_before_a_replan_is_a_clock_fault() {
     assert_eq!(passes, 2);
 }
 
+/// Bash keeps the start of the pass as its baseline. Rust checks each
+/// sample against the immediately preceding one (#251).
+#[test]
+fn backwards_sample_between_replans_is_a_registered_difference() {
+    let mut clock = Script::new(&[100, 100, 101, 104, 102]);
+    let mut passes = 0;
+    let waited = acquire_and_wait(10, &mut clock, &Monotonic::new(), |deadline| {
+        passes += 1;
+        if passes == 1 {
+            return PassEnd::Refused("held");
+        }
+        assert!(deadline.replan(), "the first replan samples 104");
+        assert!(!deadline.replan(), "the second replan samples 102");
+        PassEnd::Failed("stopped")
+    });
+    assert_eq!(waited, Waited::Clock(ClockFault::Backwards));
+    assert_eq!(passes, 2);
+
+    let reference = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lib/160-with.sh");
+    let bash = std::process::Command::new("bash")
+        .args([
+            "-c",
+            r#"source "$1"
+PASS_DEADLINE=110
+PASS_PREVIOUS=101
+samples=(104 102)
+system_now_v() {
+  printf -v "$1" '%s' "${samples[0]}"
+  samples=("${samples[@]:1}")
+}
+clock_backwards() { exit 2; }
+replan_allowed && replan_allowed"#,
+            "wait-replans",
+        ])
+        .arg(reference)
+        .output()
+        .expect("run the Bash reference's replan check");
+    assert!(bash.status.success(), "Bash refused a replan: {bash:?}");
+}
+
 /// A wall clock that never moves cannot hold a waiter past `wait + 1`
 /// seconds of monotonic time.
 #[test]
