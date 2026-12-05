@@ -16,12 +16,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - case: spike
-            revision: ${{ github.event.pull_request.head.sha }}
-          - case: usage-tables
-            revision: 453a3014b29d3afc364cd279346f115554ac3e39
-          - case: publication-cancellation
-            revision: cc7f4166abff6ccef805c81fc6491654ff82eba6
+          - case: parent-cycles
+            revision: 70bb1132d666ad349136cc4b2f515d70ca7372ac
     env:
       EXPECTED_COMMIT: ${{ matrix.revision }}
     steps:
