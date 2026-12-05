@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 """Fetch pinned Git sources, then build and test one release only in the guarded worker."""
-from pathlib import Path
 import argparse
 import hashlib
 import os
@@ -12,6 +11,7 @@ import sys
 import tarfile
 import tempfile
 import urllib.request
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 # The minimum Git CLI. README.md and docs/git-compatibility.md must name it;
@@ -163,7 +163,8 @@ def suite(selected, receipts):
     outcomes = []
     missing_option = []
     for line in lines:
-        result = subprocess.run(['sh', '-c', line], cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        result = subprocess.run(['sh', '-c', line], cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                check=False)
         sys.stdout.buffer.write(result.stdout)
         code = result.returncode
         outcomes.append((line, code))

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Bound one copied workload and measure its temporary filesystems."""
-from pathlib import Path
 import subprocess
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
@@ -140,7 +140,7 @@ def main(command=None, evidence=Path('/evidence')):
                     sys.stdout.buffer.write(data)
                     sys.stdout.buffer.flush()
         return process.wait()
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - any guard fault fails closed with exit 2 and a message
         error = str(exc)
         print(f'Docker resource guard: {error}', file=sys.stderr, flush=True)
         return 2

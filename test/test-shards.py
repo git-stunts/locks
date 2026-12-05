@@ -4,20 +4,21 @@
 The complete tier is make test-container (every shard). The fast tier (make check-fast) is FAST_TIER,
 a subset of the complete tier's suites that no CI job and no git hook runs; the hooks run on the host
 without Docker. Test entry points carry an executable bit exactly when they start with a shebang."""
-from pathlib import Path
 import subprocess
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
 
 import importlib.util
+import os
 import re
 import shutil
 import tempfile
 import textwrap
 
 GUARD = 'node scripts/require-docker.mjs'
-FLOOR = re.search(r"^FLOOR = '([^']+)'$", (ROOT / 'scripts/git-compatibility.py').read_text(), re.M).group(1)
+FLOOR = re.search(r"^FLOOR = '([^']+)'$", (ROOT / 'scripts/git-compatibility.py').read_text(), re.MULTILINE).group(1)
 # The lint-and-test step script, exactly: any edit, such as `|| true` after the test, could let a shard fail unseen.
 GATE_SCRIPT = '''set -euo pipefail
 printf 'suite results: %s\\n' "${RESULTS}"
@@ -25,6 +26,13 @@ printf 'suite results: %s\\n' "${RESULTS}"
 for result in ${RESULTS}; do
   [ "${result}" = success ]
 done'''
+# The Python lint, exactly, after its Docker guard: ruff must be on PATH (the toolchain image pins it), or the
+# target fails naming ruff; it never skips, never ignores a finding and never runs on the host.
+LINT_PYTHON = [
+    ("command -v ruff >/dev/null || { echo 'lint-python: ruff is not on PATH; the guarded toolchain image"
+     " (scripts/docker/Dockerfile) pins it. The Python lint never skips and never runs on the host.' >&2; exit 1; }"),
+    'ruff check',
+]
 # Top-level test entry points that are deliberately in no shard, and where each one runs instead.
 ELSEWHERE = {
     'test/bash-compatibility.py': 'scripts/bash-compatibility.py (bash-compatibility job)',
@@ -47,14 +55,25 @@ def recipe(makefile, target):
     return [line for line in lines if line != GUARD]
 
 
+def python_lint(makefile):
+    """Return an error unless lint-python is exactly the guarded ruff check and lint-container runs it first."""
+    done = subprocess.run(['make', '-f', str(makefile), '-s', '-n', 'lint-python'], cwd=ROOT, text=True,
+                          capture_output=True, check=False)
+    if done.returncode or done.stdout.splitlines() != [GUARD, *LINT_PYTHON]:
+        return ['lint-python is not the Docker guard followed by the guarded ruff check']
+    if recipe(makefile, 'lint-container')[:len(LINT_PYTHON)] != LINT_PYTHON:
+        return ['lint-container does not run lint-python first']
+    return []
+
+
 def job(workflow_text, name):
     """The text of one top-level job in the workflow, from its key to the next job's key."""
-    match = re.search(rf'^  {re.escape(name)}:\n(.*?)(?=^  \S|\Z)', workflow_text, re.M | re.S)
+    match = re.search(rf'^  {re.escape(name)}:\n(.*?)(?=^  \S|\Z)', workflow_text, re.MULTILINE | re.DOTALL)
     return match.group(1) if match else ''
 
 
 def matrix(job_text, key):
-    match = re.search(rf'^\s+{re.escape(key)}: \[([^\]]*)\]$', job_text, re.M)
+    match = re.search(rf'^\s+{re.escape(key)}: \[([^\]]*)\]$', job_text, re.MULTILINE)
     return [item.strip() for item in match.group(1).split(',')] if match else None
 
 
@@ -66,13 +85,13 @@ def suite_file(line):
 
 def run_script(job_text):
     """The run: | block of a job's single step, dedented, or None when the job has no such block."""
-    match = re.search(r'^        run: \|\n((?:          .*\n|\n)*)', job_text, re.M)
+    match = re.search(r'^        run: \|\n((?:          .*\n|\n)*)', job_text, re.MULTILINE)
     return textwrap.dedent(match.group(1)).strip('\n') if match else None
 
 
 def floor_targets(job_text):
     """The suite targets of the git-compatibility matrix entries for the floor release, in order."""
-    entries = re.findall(r"^\s+- \{release: '([^']+)'(?:, target: ([\w-]+))?\}$", job_text, re.M)
+    entries = re.findall(r"^\s+- \{release: '([^']+)'(?:, target: ([\w-]+))?\}$", job_text, re.MULTILINE)
     return [target for release, target in entries if release == FLOOR]
 
 
@@ -103,7 +122,7 @@ def hook_errors(hooks):
 def fast_tier(makefile, workflow, hooks, complete):
     """Return every error in the fast tier: its suites, its targets, and its absence from CI and the git hooks."""
     errors = []
-    declared = re.search(r'^FAST_TIER := (.+)$', makefile.read_text(), re.M)
+    declared = re.search(r'^FAST_TIER := (.+)$', makefile.read_text(), re.MULTILINE)
     if not declared:
         return ['Makefile declares no FAST_TIER']
     suites = declared.group(1).split()
@@ -151,7 +170,7 @@ def modes(root):
 def check(makefile, workflow, tests, hooks=None):
     """Return every coverage and gate error for one Makefile, workflow, test directory and hook directory."""
     errors = []
-    declared = re.search(r'^TEST_SHARDS := (.+)$', makefile.read_text(), re.M)
+    declared = re.search(r'^TEST_SHARDS := (.+)$', makefile.read_text(), re.MULTILINE)
     if not declared:
         return ['Makefile declares no TEST_SHARDS']
     shards = declared.group(1).split()
@@ -186,6 +205,7 @@ def check(makefile, workflow, tests, hooks=None):
     errors.extend(fast_tier(makefile, workflow, hooks or HOOKS, set(runs)))
     if 'python3 test/test-shards.py' not in recipe(makefile, 'lint-container'):
         errors.append('lint-container does not run test/test-shards.py')
+    errors.extend(python_lint(makefile))
 
     text = workflow.read_text()
     suite = job(text, 'suite')
@@ -196,9 +216,9 @@ def check(makefile, workflow, tests, hooks=None):
     if 'name: test-docker-receipts-${{ matrix.target }}' not in suite:
         errors.append('the suite job does not upload receipts under one artifact name per target')
     gate = job(text, 'lint-and-test')
-    if not re.search(r'^    needs: suite$', gate, re.M):
+    if not re.search(r'^    needs: suite$', gate, re.MULTILINE):
         errors.append('lint-and-test does not need the suite job')
-    if not re.search(r'^    if: always\(\)$', gate, re.M):
+    if not re.search(r'^    if: always\(\)$', gate, re.MULTILINE):
         errors.append('lint-and-test does not run with if: always(), so a failed or cancelled shard could skip it')
     if 'RESULTS: ${{ join(needs.*.result, \' \') }}' not in gate or run_script(gate) != GATE_SCRIPT:
         errors.append('lint-and-test does not require every needed result to be success')
@@ -212,7 +232,7 @@ def check(makefile, workflow, tests, hooks=None):
     interpreters = job(text, 'bash-interpreters')
     if ('--save-interpreters /work/artifacts/bash-interpreters' not in interpreters
             or 'name: bash-interpreters\n' not in interpreters
-            or not re.search(r'^    needs: \[changes, bash-interpreters\]$', bash, re.M)
+            or not re.search(r'^    needs: \[changes, bash-interpreters\]$', bash, re.MULTILINE)
             or 'name: bash-interpreters\n' not in bash or '--interpreters bash-interpreters' not in bash
             or 'bash-compatibility.py fetch' in bash):
         errors.append('the bash-compatibility shards do not reuse the interpreters the bash-interpreters job builds once')
@@ -253,7 +273,7 @@ with tempfile.TemporaryDirectory(prefix='git-locks-test-shards-') as tmp:
     dropped = mutated(scratch, 'dropped.mk', MAKEFILE, '\tpython3 test/capacity.py\n', '')
     expect(check(dropped, WORKFLOW, TESTS), 'test/capacity.py is in no shard')
     # A suite in two shards is reported (test.sh and capacity.py are in different shards).
-    shards = re.search(r'^TEST_SHARDS := (.+)$', MAKEFILE.read_text(), re.M).group(1).split()
+    shards = re.search(r'^TEST_SHARDS := (.+)$', MAKEFILE.read_text(), re.MULTILINE).group(1).split()
     twice = mutated(scratch, 'twice.mk', MAKEFILE, '\tbash test/test.sh\n', '\tbash test/test.sh\n\tpython3 test/capacity.py\n')
     expect(check(twice, WORKFLOW, TESTS), 'test/capacity.py runs more than once')
     # The same suite file in two shards with different arguments is reported too, not only an identical line.
@@ -301,7 +321,7 @@ with tempfile.TemporaryDirectory(prefix='git-locks-test-shards-') as tmp:
     expect(check(MAKEFILE, shared, TESTS), 'the git-compatibility job does not upload receipts under one artifact name per entry')
 
     # A fast-tier suite that the complete tier does not run is reported, so the fast tier never covers more.
-    fast = re.search(r'^FAST_TIER := (.+)$', MAKEFILE.read_text(), re.M).group(1).split()
+    fast = re.search(r'^FAST_TIER := (.+)$', MAKEFILE.read_text(), re.MULTILINE).group(1).split()
     extra = mutated(scratch, 'extra.mk', MAKEFILE, 'FAST_TIER := ', 'FAST_TIER := test/unicode-missing-locale.sh ')
     expect(check(extra, WORKFLOW, TESTS), 'test/unicode-missing-locale.sh is in the fast tier but not in the complete tier')
     doubled = mutated(scratch, 'doubled.mk', MAKEFILE, 'FAST_TIER := ', f'FAST_TIER := {fast[0]} ')
@@ -365,5 +385,44 @@ with tempfile.TemporaryDirectory(prefix='git-locks-test-shards-') as tmp:
     expect(mode_errors, 'test/bare.sh starts with #! but is not executable')
     expect(mode_errors, 'scripts/module.py is executable but does not start with #!')
 
+    # A Python lint that ignores ruff's findings, skips when ruff is missing, drops its Docker guard or is not run
+    # by lint-container is reported.
+    for name, old, new, needle in (
+            ('ignored', '\truff check\n', '\truff check || true\n', 'lint-python is not the Docker guard'),
+            ('skipped', 'exit 1; }\n\truff check', 'exit 0; }\n\truff check', 'lint-python is not the Docker guard'),
+            ('unguarded', '\tnode scripts/require-docker.mjs\n\t@command -v ruff', '\t@command -v ruff',
+             'lint-python is not the Docker guard'),
+            ('unrun', 'lint-container: lint-python\n', 'lint-container:\n', 'lint-container does not run lint-python')):
+        expect(check(mutated(scratch, f'lint-python-{name}.mk', MAKEFILE, old, new), WORKFLOW, TESTS), needle)
+    # The real lint-python target, run with only bash and node on PATH: without ruff it fails naming ruff and runs
+    # nothing; a ruff that reports findings fails it; a clean ruff passes, called exactly as `ruff check`.
+    make = shutil.which('make')
+    tools = scratch / 'lint-python-bin'
+    tools.mkdir()
+    for tool in ('bash', 'node'):
+        (tools / tool).symlink_to(shutil.which(tool))
+    calls = scratch / 'ruff-calls'
+
+    def lint_python(status=None):
+        ruff = tools / 'ruff'
+        if status is None:
+            ruff.unlink(missing_ok=True)
+        else:
+            ruff.write_text(f'#!/bin/sh\nprintf "%s\\n" "$*" >>"{calls}"\nexit {status}\n')
+            ruff.chmod(0o755)
+        return subprocess.run([make, '-f', str(MAKEFILE), '-s', 'lint-python'], cwd=ROOT, env=dict(os.environ, PATH=str(tools)),
+                              text=True, capture_output=True, check=False)
+
+    missing = lint_python()
+    assert missing.returncode != 0, missing
+    assert 'lint-python: ruff is not on PATH' in missing.stderr, missing
+    assert not calls.exists(), 'a missing ruff ran something'
+    findings = lint_python(1)
+    assert findings.returncode != 0, findings
+    clean = lint_python(0)
+    assert clean.returncode == 0, clean
+    assert calls.read_text() == 'check\ncheck\n', calls.read_text()
+
 print(f'Fast tier: {len(fast)} suites, all in the complete tier and none in CI or a git hook; entry-point modes match their shebangs')
 print(f'Test shards: {len(shards)} shards cover every suite exactly once; lint-and-test requires all of them')
+print('Python lint: lint-container runs the pinned ruff check, which fails naming ruff when ruff is missing')

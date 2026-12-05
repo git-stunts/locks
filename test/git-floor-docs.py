@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """README.md and the Git compatibility evidence must state the floor the matrix tests."""
-from pathlib import Path
 import subprocess
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)

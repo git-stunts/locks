@@ -12,7 +12,6 @@ import argparse
 import hashlib
 import json
 import os
-from pathlib import Path
 import platform
 import pty
 import re
@@ -20,8 +19,8 @@ import shlex
 import shutil
 import signal
 import subprocess
-import sys
 import tempfile
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 PROMPT = rb'@@P@@ '
@@ -194,7 +193,7 @@ class Run:
         text = transcript.decode(errors='replace')
         report['warning_lines'] = [line.strip() for line in text.splitlines() if WARNING.search(line)]
         report['job_control_lines'] = [line.strip() for line in text.splitlines() if JOB_CONTROL_TEXT.search(line)]
-        report['events'] = [json.loads(line) for line in re.findall(r'^\{"event".*\}(?=\s*$)', text, re.M)]
+        report['events'] = [json.loads(line) for line in re.findall(r'^\{"event".*\}(?=\s*$)', text, re.MULTILINE)]
         report['command_status'] = [event.get('command_status') for event in report['events'] if 'command_status' in event]
         if (self.base / 'identity').exists():
             report['descendant_survived'] = alive(json.loads((self.base / 'identity').read_text())['child'])
@@ -329,7 +328,7 @@ def interactive(run, condition):
         term.drain()
         os.waitpid(pid, 0)
         return run.finish(report, term.data)
-    except Exception as error:
+    except Exception as error:  # noqa: BLE001 - any probe fault is recorded in the report, which is still written
         report['error'] = repr(error)
         return run.finish(report, term.data)
     finally:
@@ -357,7 +356,7 @@ def job_control_script(run, condition):
         term.drain()
         os.waitpid(pid, 0)
         return run.finish(report, term.data)
-    except Exception as error:
+    except Exception as error:  # noqa: BLE001 - any probe fault is recorded in the report, which is still written
         report['error'] = repr(error)
         return run.finish(report, term.data)
     finally:

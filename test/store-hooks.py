@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Store Git hooks remain inert; doctor discloses their configured presence."""
-from pathlib import Path
 import subprocess
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
@@ -11,8 +11,8 @@ import os
 import tempfile
 
 import jsonschema
-
 from candidate import CLI  # bin/git-locks, or LOCKS_TEST_CANDIDATE
+
 VALIDATOR = jsonschema.Draft202012Validator(json.loads((ROOT / 'schema/git-locks.schema.json').read_text()))
 
 
@@ -59,7 +59,7 @@ def exercise(base, mode):
     log.unlink()
 
     def locks(*args):
-        result = subprocess.run([CLI, *args], cwd=repo, env=env, text=True, capture_output=True, timeout=10)
+        result = subprocess.run([CLI, *args], cwd=repo, env=env, text=True, capture_output=True, timeout=10, check=False)
         assert result.returncode == 0 and not result.stderr, (args, result)
         assert not log.exists(), (args, 'a Git hook executed', log.read_text() if log.exists() else '')
         rows = [json.loads(line) for line in result.stdout.splitlines()]
@@ -94,7 +94,7 @@ for mode in modes:
     try:
         with tempfile.TemporaryDirectory(prefix='locks-hooks-') as tmp:
             exercise(Path(tmp), mode)
-    except Exception as error:
+    except Exception as error:  # noqa: BLE001 - report every mode, then fail the suite
         failures.append((mode, str(error)))
         print(f'FAIL store hooks ({mode}): {error}', flush=True)
 print(f'store hooks: {len(modes) - len(failures)} modes passed; {len(failures)} failed')

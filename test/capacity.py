@@ -1,21 +1,23 @@
 #!/usr/bin/env python3
 """Exercise decimal capacity through the CLI with an independent integer oracle."""
-from pathlib import Path as _GuardPath
 import subprocess as _guard_subprocess
+from pathlib import Path as _GuardPath
+
 _guard_subprocess.run(["node", str(_GuardPath(__file__).resolve().parents[1] / "scripts/require-docker.mjs")], check=True)
 
 import concurrent.futures
 import json
 import os
-from pathlib import Path
 import random
 import subprocess
 import tempfile
+from pathlib import Path
 
 import jsonschema
 
 ROOT = Path(__file__).resolve().parents[1]
 from candidate import CLI  # bin/git-locks, or LOCKS_TEST_CANDIDATE
+
 SCHEMA = json.loads((ROOT / 'schema/git-locks.schema.json').read_text())
 VALIDATOR = jsonschema.Draft202012Validator(SCHEMA)
 SEED = 3507
@@ -38,7 +40,7 @@ with tempfile.TemporaryDirectory(prefix='git-locks-capacity-') as tmp:
 
     def run(*args, expected=0):
         result = subprocess.run([str(CLI), *args], cwd=tmp, env=env,
-                                text=True, capture_output=True, timeout=45)
+                                text=True, capture_output=True, timeout=45, check=False)
         check(result.returncode == expected,
               f'{args}: exit {result.returncode}, expected {expected}: {result.stderr}')
         data = []
@@ -114,7 +116,7 @@ with tempfile.TemporaryDirectory(prefix='git-locks-capacity-') as tmp:
     def contender(index):
         result = subprocess.run([str(CLI), 'sem', 'acquire', 'race', '--job', f'r{index}',
                                  '--holder', f'h{index}'], cwd=tmp, env=env, text=True,
-                                capture_output=True, timeout=45)
+                                capture_output=True, timeout=45, check=False)
         assert result.returncode in (0, 1), result
         for line in (result.stdout + result.stderr).splitlines():
             VALIDATOR.validate(json.loads(line))

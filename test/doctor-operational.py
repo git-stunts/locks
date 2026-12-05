@@ -8,8 +8,8 @@ inode, modification time and bytes are compared before and after. The active-loc
 `refs/locks/state.lock` with `git update-ref --stdin` and synchronizes on its `prepare: ok` line.
 Nothing here sleeps or bounds a step by elapsed real time.
 """
-from pathlib import Path
 import subprocess
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
@@ -19,8 +19,8 @@ import os
 import tempfile
 
 import jsonschema
-
 from candidate import CLI  # bin/git-locks, or LOCKS_TEST_CANDIDATE
+
 BASE = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
 VALIDATOR = jsonschema.Draft202012Validator(json.loads((ROOT / 'schema/git-locks.schema.json').read_text()))
 # Words doctor must not use about a lock file: it cannot know the owner is gone and never advises removal.
@@ -38,7 +38,7 @@ class Store:
         self.env = dict(BASE, GIT_LOCKS_STORE=str(self.store), GIT_LOCKS_TEST_HOOKS='1', GIT_LOCKS_NOW='1000')
         for args in (['claim', '--job', 'a', '--holder', 'alice', '--ttl', '300', 'a.md'],
                      ['sem', 'create', 'gpu', '--capacity', '1']):
-            result = subprocess.run([CLI, *args], env=self.env, capture_output=True)
+            result = subprocess.run([CLI, *args], env=self.env, capture_output=True, check=False)
             assert result.returncode == 0, result
 
     def authority(self):
@@ -47,7 +47,7 @@ class Store:
 
     def doctor(self, status=0):
         before = self.authority()
-        result = subprocess.run([CLI, 'doctor'], env=self.env, capture_output=True)
+        result = subprocess.run([CLI, 'doctor'], env=self.env, capture_output=True, check=False)
         assert result.returncode == status and not result.stderr, result
         rows = [json.loads(line) for line in result.stdout.decode('utf-8', errors='strict').splitlines()]
         for row in rows:
@@ -82,7 +82,7 @@ def case(name):
                 function(Store(Path(tmp)))
                 checks += 1
                 print('PASS', name, flush=True)
-            except Exception as error:  # report every case, then fail the suite
+            except Exception as error:  # noqa: BLE001 - report every case, then fail the suite
                 failures.append(name)
                 print('FAIL', name, repr(error), flush=True)
         return function
