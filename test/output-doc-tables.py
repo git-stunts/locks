@@ -12,8 +12,9 @@ USAGE = ROOT / 'docs/usage.md'
 EXIT_HEADER = '| Exit | Meaning |'
 EVENT_HEADER = '| Event or shape | Command, stream and exit status |'
 FENCE = re.compile(r' {0,3}(`{3,}|~{3,})(.*)')
-INLINE_CODE = re.compile(r'(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)')
-HTML_COMMENT = re.compile(r'<!--.*?(?:-->|$)')
+INLINE_MARKUP = re.compile(
+    r'(?<!`)(?P<ticks>`+)(?!`).*?(?<!`)(?P=ticks)(?!`)|(?P<comment><!--.*?(?:-->|$))'
+)
 
 
 def expected_rows(schema: dict) -> tuple[set[str], dict[str, str]]:
@@ -69,14 +70,20 @@ def visible_lines(document: str) -> list[str]:
             lines[index] = ''
             continue
         if in_comment:
-            lines[index] = ''
             _, closing, line = line.partition('-->')
             if not closing:
+                lines[index] = ''
                 continue
-        comments = HTML_COMMENT.findall(INLINE_CODE.sub('', line))
-        in_comment = bool(comments and not comments[-1].endswith('-->'))
-        if comments:
-            lines[index] = ''
+            in_comment = False
+        parts = []
+        cursor = 0
+        for markup in INLINE_MARKUP.finditer(line):
+            if comment := markup['comment']:
+                parts.append(line[cursor:markup.start()])
+                cursor = markup.end()
+                in_comment = not comment.endswith('-->')
+        parts.append(line[cursor:])
+        lines[index] = ''.join(parts)
     return lines
 
 
@@ -98,7 +105,7 @@ def read_table(lines: list[str], header: str) -> tuple[dict[str, tuple[int, str]
     errors = []
     for index in range(start + 2, len(lines)):
         line = lines[index]
-        if not line:
+        if not line.strip():
             break
         cells = line.split('|')
         if len(cells) != 4 or cells[0] or cells[-1] or not all(cell.strip() for cell in cells[1:3]):
