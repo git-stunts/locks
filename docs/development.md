@@ -54,7 +54,8 @@ git ls-remote https://github.com/actions/checkout refs/tags/v4.4.0 'refs/tags/v4
 Use the peeled commit when Git prints a `^{}` row. Otherwise use the commit on
 the tag row. Set each matching workflow entry to `owner/repo@FULL_COMMIT_SHA`
 followed by two spaces and `# vX.Y.Z`. Record the tag and SHA output in the
-pull request. The complete test tier checks this form and rejects mutable
+pull request. The complete test tier reads the job and step action fields from
+the workflow YAML. It checks the single-line pin form and rejects mutable
 references, local actions, and action subpaths.
 
 ## Rust core crate
