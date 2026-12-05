@@ -234,7 +234,7 @@ pub(crate) fn missing(path: &Path) -> Decision {
 /// `printf %q` of `text` in the C locale: `$'…'` quoting when a byte is a
 /// control character or not ASCII, otherwise a backslash before each byte
 /// the shell would read specially.
-fn shell_quoted(text: &[u8]) -> String {
+pub(crate) fn shell_quoted(text: &[u8]) -> String {
     if text.is_empty() {
         return "''".to_owned();
     }
@@ -279,7 +279,7 @@ fn shell_quoted(text: &[u8]) -> String {
 /// Every `*.lock` under `directory`, as `find` lists them: depth first, in
 /// directory order, without following links. The first, relative to the
 /// store and quoted, is enough for `gc`.
-pub(crate) fn first_lock(store: &Path, directory: &Path) -> Result<Option<String>, ()> {
+fn first_lock(store: &Path, directory: &Path) -> Result<Option<String>, ()> {
     for entry in fs::read_dir(directory).map_err(|_| ())? {
         let entry = entry.map_err(|_| ())?;
         let path = entry.path();
@@ -298,7 +298,7 @@ pub(crate) fn first_lock(store: &Path, directory: &Path) -> Result<Option<String
 
 /// `space_kib_v`: the KiB `du -sk` reports for `measured` and the KiB `df
 /// -Pk` reports free where `target` lives; on failure, what each printed.
-fn space(
+pub(crate) fn space(
     environment: &Environment,
     measured: &Path,
     target: &Path,
@@ -343,7 +343,7 @@ fn space(
 
 /// The subject's common Git directory, resolved physically, as
 /// `recover_self` reads it; `None` outside a repository.
-fn subject(environment: &Environment) -> Option<PathBuf> {
+pub(crate) fn subject(environment: &Environment) -> Option<PathBuf> {
     let output = Command::new("git")
         .env_clear()
         .envs(environment.variables().iter().cloned())

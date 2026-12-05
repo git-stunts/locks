@@ -1,19 +1,29 @@
-//! The read-only entrance to offline recovery: select without initializing,
-//! validate the backup destination, and distinguish a clean store from work
-//! that would require a verified backup and a guarded write.
+//! Offline recovery selects without initializing, verifies the backup before
+//! removing stale lock files, and then checks that the store is healthy.
+//! Repairs that change the root remain unavailable until their planner is
+//! ported.
+
+mod backup;
+mod locks;
+mod receipt;
 
 use std::ffi::OsStr;
 use std::fs;
 use std::io::ErrorKind;
 use std::os::unix::ffi::OsStrExt as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use git_locks_core::{Selection, Store, diagnose, select_existing_store};
+use git_locks_core::{STATE_REF, Selection, Snapshot, Store, diagnose, select_existing_store};
 
-use crate::decision::{Decision, Reason};
+use crate::decision::{Decision, Reason, Stream};
+use crate::doctor;
 use crate::environment::Environment;
-use crate::maintenance::{first_lock, missing};
+use crate::maintenance::{missing, subject};
 use crate::text::{display, json_string};
+
+use backup::BackupPaths;
+use locks::StoreLock;
+use receipt::{Receipt, Status};
 
 pub(crate) fn run(environment: &Environment, backup: &OsStr, now: u64) -> Decision {
     inspect(environment, backup, now).unwrap_or_else(|refusal| refusal)
@@ -43,10 +53,11 @@ fn inspect(environment: &Environment, backup: &OsStr, now: u64) -> Result<Decisi
             "the physical store path must not contain a newline",
         ));
     }
-    backup_destination(backup, &physical)?;
+    let paths = backup_destination(backup, &physical)?;
+    let is_self = selected.is_self || subject(environment).is_some_and(|common| common == physical);
 
-    // A partial port must never call a damaged store clean. Until the repair
-    // path is available, retain the preview's refusal for those stores.
+    // A partial port must never call a damaged store clean. Until the root
+    // repair path is available, retain the preview's refusal for those stores.
     let unavailable = || Decision::not_available("recover");
     if environment
         .get("GIT_LOCKS_DOCTOR_APPEND")
@@ -56,15 +67,30 @@ fn inspect(environment: &Environment, backup: &OsStr, now: u64) -> Result<Decisi
     }
     let store =
         Store::with_environment(&physical, environment.variables().iter().cloned()).selected();
+    let refs = authority(&store)?;
     let snapshot = store.read_state().map_err(|_| unavailable())?;
     let findings =
         diagnose(&snapshot, now, |paths| store.hash_paths(paths)).map_err(|_| unavailable())?;
     if findings
         .iter()
         .any(|finding| finding.check != "parent-expired")
-        || !matches!(first_lock(&physical, &physical), Ok(None))
     {
         return Err(unavailable());
+    }
+    let locks = locks::scan(&store, &physical, is_self)?;
+    if !locks.is_empty() {
+        return Recovery {
+            environment,
+            store,
+            physical,
+            paths,
+            is_self,
+        }
+        .remove_residue(Basis {
+            refs,
+            snapshot,
+            locks,
+        });
     }
     let root = snapshot
         .root
@@ -76,7 +102,7 @@ fn inspect(environment: &Environment, backup: &OsStr, now: u64) -> Result<Decisi
     )))
 }
 
-fn backup_destination(request: &OsStr, store: &Path) -> Result<(), Decision> {
+fn backup_destination(request: &OsStr, store: &Path) -> Result<BackupPaths, Decision> {
     let given = request.as_bytes();
     let usage = |detail: &str| Decision::error(Reason::Usage, detail);
     let newline = || usage("recover: the backup path must not contain a newline");
@@ -138,5 +164,118 @@ fn backup_destination(request: &OsStr, store: &Path) -> Result<(), Decision> {
     if backup.starts_with(store) {
         return Err(usage("recover: the backup must be outside the store"));
     }
-    Ok(())
+    Ok(BackupPaths {
+        directory: backup,
+        receipt: PathBuf::from(receipt),
+    })
+}
+
+struct Recovery<'a> {
+    environment: &'a Environment,
+    store: Store,
+    physical: PathBuf,
+    paths: BackupPaths,
+    is_self: bool,
+}
+
+struct Basis {
+    refs: Vec<u8>,
+    snapshot: Snapshot,
+    locks: Vec<StoreLock>,
+}
+
+impl Recovery<'_> {
+    fn remove_residue(self, basis: Basis) -> Result<Decision, Decision> {
+        let proof = self
+            .paths
+            .make(self.environment, &self.store, &self.physical)
+            .map_err(|error| refused(Class::Backup, &error.subject, &error.detail))?;
+        let root = basis.snapshot.root.as_deref();
+        let receipt = Receipt {
+            physical: &self.physical,
+            backup: &self.paths,
+            before: root,
+            proof: &proof,
+        };
+        receipt.write(Status::Pending, None)?;
+        let changed = !authority(&self.store).is_ok_and(|refs| refs == basis.refs)
+            || !locks::scan(&self.store, &self.physical, self.is_self)
+                .is_ok_and(|locks| locks == basis.locks);
+        if changed {
+            receipt.write(Status::Refused, None)?;
+            return Err(refused(
+                Class::ConcurrentWriter,
+                STATE_REF,
+                "the root or a lock file changed after the backup: a client is still running",
+            ));
+        }
+        for lock in &basis.locks {
+            if fs::remove_file(self.physical.join(&lock.relative)).is_err() {
+                receipt.write(Status::Failed, None)?;
+                return Err(Decision::error(
+                    Reason::StoreWrite,
+                    "cannot remove a stale lock file",
+                ));
+            }
+        }
+        if !doctor::healthy(self.environment, &self.physical) {
+            receipt.write(Status::Failed, Some(root))?;
+            return Err(Decision::error(
+                Reason::StoreWrite,
+                "the repaired store does not pass git locks doctor; restore the backup",
+            ));
+        }
+        receipt.write(Status::Repaired, Some(root))?;
+        Ok(Decision {
+            lines: Vec::new(),
+            exit: 0,
+        })
+    }
+}
+
+fn authority(store: &Store) -> Result<Vec<u8>, Decision> {
+    let output = store
+        .git_command(&[
+            "for-each-ref",
+            "--format=%(refname) %(objectname)",
+            "refs/locks/",
+        ])
+        .output()
+        .map_err(|error| {
+            Decision::error(Reason::StoreRead, &format!("for-each-ref failed: {error}"))
+        })?;
+    if !output.status.success() || !output.stderr.is_empty() {
+        return Err(Decision::error(
+            Reason::StoreRead,
+            &format!(
+                "for-each-ref failed: {}",
+                display(output.stderr.trim_ascii_end())
+            ),
+        ));
+    }
+    Ok(output.stdout)
+}
+
+#[derive(Clone, Copy)]
+enum Class {
+    Backup,
+    ConcurrentWriter,
+    LockResidue,
+}
+
+fn refused(class: Class, subject: &str, detail: &str) -> Decision {
+    let class = match class {
+        Class::Backup => "backup",
+        Class::ConcurrentWriter => "concurrent-writer",
+        Class::LockResidue => "lock-residue",
+    };
+    let line = format!(
+        "{{\"event\":\"refused\",\"reason\":\"recovery\",\"class\":\"{class}\",\"subject\":{},\"detail\":{}}}",
+        json_string(subject),
+        json_string(detail),
+    );
+    Decision {
+        lines: vec![(Stream::Stderr, line)],
+        exit: 1,
+    }
 }

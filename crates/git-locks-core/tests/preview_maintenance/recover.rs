@@ -108,7 +108,7 @@ fn recover_retains_a_copy_before_removing_stale_state_lock() {
     fs::write(&store_lock, b"interrupted write\n").expect("leave a stale lock");
     let before = fixture.stored();
     fixture.save();
-    for program in BOTH {
+    let [reference, preview] = BOTH.map(|program| {
         fixture.restore();
         let backup = fixture.root.join(format!("backup-{program:?}"));
         let run = fixture.run(
@@ -135,7 +135,21 @@ fn recover_retains_a_copy_before_removing_stale_state_lock() {
             fs::read(backup.join(lock_name)).expect("backup lock"),
             b"interrupted write\n"
         );
+        let receipt = fixture
+            .root
+            .join(format!("backup-{program:?}.receipt.json"));
+        assert_eq!(
+            fs::read_to_string(receipt).expect("completed receipt"),
+            format!("{}\n", lines.last().expect("the repaired line")),
+            "{program:?}: the emitted receipt differs from its disk copy"
+        );
         assert!(!store_lock.exists(), "{program:?} left the stale lock");
         assert_eq!(fixture.stored(), before, "{program:?} changed authority");
-    }
+        run.stdout
+            .replace(backup.to_str().expect("UTF-8"), "<backup>")
+    });
+    assert_eq!(
+        preview, reference,
+        "receipts must match for the same preserved input"
+    );
 }
