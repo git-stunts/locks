@@ -357,10 +357,13 @@ fn schema_is_the_repository_schema_on_one_line() {
 
 #[test]
 fn argument_errors_are_one_short_line_with_no_filesystem_effect() {
+    let escaped_job = "\u{1}".repeat(200);
+    let escaped_job_args = ["claim", "--job", &escaped_job, "--holder", "h", "p"];
     let mut cases: Vec<(&[&str], &str, &[u8])> = ARGUMENT_ERRORS
         .iter()
         .map(|(args, names)| (*args, *names, &b""[..]))
         .collect();
+    cases.push((&escaped_job_args, "job id", b""));
     cases.push((&["batch"], "records", b""));
     cases.push((&["batch", "extra"], "extra", b""));
     cases.push((
