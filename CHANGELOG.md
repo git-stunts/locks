@@ -4,6 +4,8 @@ All notable changes to this project are recorded here. The format follows Keep a
 
 ## [Unreleased]
 
+- Synchronize the wrapper lifecycle, renewal, cooperating-worker, and NUL-stream tests on process and pipe events and the shared test clock (#180).
+
 - Rust preview `with` retains other jobs' expired semaphore slots during its guarded cleanup, matching Bash (#251). Preview test gates use the reference pause shim, and regular snapshot traces are recorded after validation.
 - The Rust preview's `list` uses the Bash `store-read` detail for missing semaphore metadata or generation (#344). Both implementations exit 2 and leave the store unchanged. The full refusal lines are checked in SHA-1 and SHA-256 stores.
 - Align Rust preview `claim` and `sem` diagnostics for malformed records and broken record relationships with Bash (#238). On a store with records, a missing `TMPDIR` now causes `sem` to report `store-read` before writing any objects. Both implementations exit 2 and report their own capture error detail, as recorded in [the contract](docs/contract.md#missing-temporary-directory-during-semaphore-reads). The parity tests check the complete refusal lines for all six verbs and cover a zero-wait acquisition at capacity.
