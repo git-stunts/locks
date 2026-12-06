@@ -2,9 +2,45 @@
 //! `lib/100-batch.sh` does: blank-line separated `job:`, `holder:`, `ttl:`,
 //! `parent:`, `note:` and `paths:` lines, then one path per line.
 
+use std::io::Read;
+use std::path::{Path, PathBuf};
+
+use crate::decision::{Decision, Reason};
+use crate::doctor::{Access, access};
+use crate::environment::Environment;
 use crate::grammar::{DEFAULT_TTL, decimal, is_name, line, nonempty_line, path};
 use crate::parse::{Claim, Usage};
 use crate::text::display;
+
+/// Read and validate the batch before discovering a store or writing objects.
+pub(crate) fn read(
+    input: &mut dyn Read,
+    environment: &Environment,
+) -> Result<Vec<Claim>, Decision> {
+    let temporary = environment
+        .get("TMPDIR")
+        .filter(|value| !value.is_empty())
+        .map_or_else(|| PathBuf::from("/tmp"), PathBuf::from);
+    input_directory(&temporary)?;
+    let mut bytes = Vec::new();
+    input.read_to_end(&mut bytes).map_err(|error| {
+        Decision::error(Reason::Usage, &format!("batch: cannot read stdin: {error}"))
+    })?;
+    records(&bytes).map_err(|Usage(detail)| Decision::error(Reason::Usage, &detail))
+}
+
+fn input_directory(path: &Path) -> Result<(), Decision> {
+    if path.is_dir() && access(Access::Create, &[path]).is_ok_and(|answers| answers == [true]) {
+        return Ok(());
+    }
+    Err(Decision::error(
+        Reason::Usage,
+        &format!(
+            "batch: cannot prepare input diagnostics: TMPDIR is not a writable, searchable directory: {}",
+            path.display()
+        ),
+    ))
+}
 
 /// The fields of one record as read, before they are checked.
 #[derive(Default)]
