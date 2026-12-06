@@ -22,7 +22,7 @@ import threading
 from collections import Counter
 
 import jsonschema
-from candidate import CLI  # bin/git-locks, or LOCKS_TEST_CANDIDATE
+from candidate import CANDIDATE, CLI  # bin/git-locks, or LOCKS_TEST_CANDIDATE
 
 GIT = shutil.which('git')
 VALIDATOR = jsonschema.Draft202012Validator(json.loads((ROOT / 'schema/git-locks.schema.json').read_text()))
@@ -151,7 +151,7 @@ printf '%s\\n' "$*" >>"$SLEEP_LOG"
 '''
 
 
-def lockfile(base, transient=False):
+def lockfile(base, *, transient, retry_clock):
     env = setup(base)
     (base / 'shim' / 'sleep').write_text(FAKE_SLEEP)
     (base / 'shim' / 'sleep').chmod(0o755)
@@ -200,15 +200,17 @@ def lockfile(base, transient=False):
         if transient:
             assert result.returncode == 0 and not result.stderr, result
             assert len(writes(env)) == 2, f'expected one failed attempt and one retry, got {writes(env)}'
-            assert pauses == ['0.02'], f'expected one 20 ms pause before the retry, got {pauses}'
+            retry_count = 1
         else:
             assert_error(result)
             assert roots(env) == before
             assert lock.read_text() == 'owned by another writer\n'
             # Six attempts on the same candidate, then a store error: never replanned as stale state.
             assert len(writes(env)) == 6, f'abandoned lock: expected 6 bounded attempts, got {len(writes(env))}'
-            # Five 20 ms pauses between them: the whole wait on an abandoned lock is bounded at 100 ms.
-            assert pauses == ['0.02'] * 5, f'abandoned lock: expected five 20 ms pauses, got {pauses}'
+            retry_count = 5
+        # Rust's in-process pauses are measured at the backend's injected clock in tests/publish.rs.
+        expected_pauses = ['0.02'] * retry_count if retry_clock == 'subprocess' else []
+        assert pauses == expected_pauses, f'expected subprocess pauses {expected_pauses}, got {pauses}'
         print(f'root lock: transient={transient}, attempts={len(writes(env))}, new_blobs=1')
     finally:
         if process.poll() is None:
@@ -295,13 +297,17 @@ def packed_lock(base):
 
 parser = argparse.ArgumentParser()
 parser.add_argument('--red', action='store_true', help='only the initial permanent-error and abandoned-lock reproductions')
+parser.add_argument('--retry-clock', choices=('subprocess', 'in-process'), default='subprocess',
+                    help='where the candidate schedules publication pauses')
 args = parser.parse_args()
+if args.retry_clock == 'in-process' and not CANDIDATE:
+    parser.error('--retry-clock in-process requires LOCKS_TEST_CANDIDATE')
 kinds = ('claim',) if args.red else ('claim', 'batch', 'extend', 'release', 'sweep', 'with', 'sem-create', 'sem-acquire', 'sem-release', 'sem-delete')
 for kind in kinds:
     case(f'{kind}: permanent publication failure', lambda base, k=kind: permanent(base, k))
-case('abandoned root lock', lockfile)
+case('abandoned root lock', lambda base: lockfile(base, transient=False, retry_clock=args.retry_clock))
 if not args.red:
-    case('transient root lock', lambda base: lockfile(base, True))
+    case('transient root lock', lambda base: lockfile(base, transient=True, retry_clock=args.retry_clock))
     case('read-only refs', lambda base: readonly(base, 'refs'))
     case('read-only objects', lambda base: readonly(base, 'objects'))
     case('failed offline migration', migration_failure)
