@@ -292,20 +292,48 @@ impl Clock for FakeClock {
     }
 }
 
-/// A fake clock that releases a planted ref lock on its first pause, as a
-/// finishing publisher would.
-struct Releasing {
+/// Records each pause alongside the number of publication attempts so far.
+/// Optionally releases a planted lock on the first pause.
+struct RetryClock {
     inner: FakeClock,
-    lock: PathBuf,
+    call_log: PathBuf,
+    lock: Option<PathBuf>,
+    pauses: Mutex<Vec<(usize, Duration)>>,
 }
 
-impl Clock for Releasing {
+impl RetryClock {
+    fn new(stub: &Stub, lock: Option<PathBuf>) -> Self {
+        Self {
+            inner: FakeClock::new(),
+            call_log: stub.log.clone(),
+            lock,
+            pauses: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn pauses(&self) -> Vec<(usize, Duration)> {
+        self.pauses.lock().expect("retry pauses").clone()
+    }
+}
+
+impl Clock for RetryClock {
     fn now(&self) -> Instant {
         self.inner.now()
     }
 
     fn sleep(&self, duration: Duration) {
-        let _ = fs::remove_file(&self.lock);
+        let attempts = fs::read_to_string(&self.call_log)
+            .expect("publication attempts")
+            .lines()
+            .filter(|line| *line == "update-ref")
+            .count();
+        self.pauses
+            .lock()
+            .expect("retry pauses")
+            .push((attempts, duration));
+        if let Some(lock) = &self.lock {
+            let _ = fs::remove_file(lock);
+        }
         self.inner.sleep(duration);
     }
 }
@@ -649,7 +677,7 @@ fn a_held_ref_lock_retries_the_same_candidate_then_is_lock_busy_and_stays() {
         let lock = fixture.store.join(format!("{STATE_REF}.lock"));
         fs::write(&lock, b"").expect("plant lock");
         let stub = Stub::new(fixture.base(), false);
-        let clock = Arc::new(FakeClock::new());
+        let clock = Arc::new(RetryClock::new(&stub, None));
         let policy = RetryPolicy::LOCK_BUSY;
         let backend = fixture.stubbed(&stub, clock.clone()).with_seed(11);
         let b = fixture.blob(b"b\n");
@@ -676,7 +704,8 @@ fn a_held_ref_lock_retries_the_same_candidate_then_is_lock_busy_and_stays() {
         let inputs = stub.inputs();
         assert_eq!(inputs.len(), attempts, "{format}");
         assert!(inputs.windows(2).all(|pair| pair[0] == pair[1]), "{format}");
-        assert_eq!(clock.sleeps(), [Duration::from_millis(20); 5], "{format}");
+        let expected_pauses = [1, 2, 3, 4, 5].map(|attempt| (attempt, Duration::from_millis(20)));
+        assert_eq!(clock.pauses(), expected_pauses, "{format}");
         assert!(fixture.private_indexes().is_empty(), "{format}");
     }
 }
@@ -691,11 +720,8 @@ fn a_lock_released_during_the_retry_publishes_the_same_candidate() {
     );
     let lock = fixture.store.join(format!("{STATE_REF}.lock"));
     fs::write(&lock, b"").expect("plant lock");
-    let clock = Arc::new(Releasing {
-        inner: FakeClock::new(),
-        lock: lock.clone(),
-    });
     let stub = Stub::new(fixture.base(), false);
+    let clock = Arc::new(RetryClock::new(&stub, Some(lock)));
     let b = fixture.blob(b"b\n");
     let next = published(
         fixture
@@ -704,7 +730,7 @@ fn a_lock_released_during_the_retry_publishes_the_same_candidate() {
         "sha1",
     );
     assert_eq!(fixture.root(), Some(next));
-    assert_eq!(clock.inner.sleeps(), [Duration::from_millis(20)]);
+    assert_eq!(clock.pauses(), [(1, Duration::from_millis(20))]);
     assert_eq!(
         stub.calls()
             .iter()
