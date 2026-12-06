@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """An opt-in wrapper owns one existing store across directory changes."""
-from pathlib import Path
 import subprocess
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
@@ -28,7 +28,7 @@ def wrap(store, env, *command, cwd=None, options=()):
     return subprocess.run(
         [CLI, 'with', *options, '--existing-store', store, '--job', 'bound', '--holder', 'fixture',
          '--sem', 'gpu*2', 'artifact', '--', *command],
-        cwd=cwd or store, env=env, text=True, capture_output=True,
+        cwd=cwd or store, env=env, text=True, capture_output=True, check=False,
     )
 
 
@@ -94,7 +94,7 @@ def assert_no_grant(store, env):
     listing_env = {**env, 'GIT_LOCKS_STORE': str(store), 'TMPDIR': '/tmp'}
     for args in (('list',), ('sem', 'show', 'gpu')):
         result = subprocess.run([CLI, *args], cwd=store, env=listing_env,
-                                capture_output=True, text=True)
+                                capture_output=True, text=True, check=False)
         assert result.returncode == 0, result
         if args[0] == 'list':
             assert not result.stdout, result
