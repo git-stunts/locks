@@ -155,7 +155,7 @@ MALFORMED = (
     (['batch', 'extra'], USAGE),
     (['store', 'extra'], USAGE),
     (['migrate'], refusal('migration requires stopped writers: git locks migrate --offline')),
-    # Checks that planning made after the store was read, and that now run first (GIT_LOCKS_NOW=1000000).
+    # These checks now run before store access with the lease and wait clocks fixed at CLOCK.
     (['claim', '--job', 'a', '--holder', 'b', '/abs'], refusal('/abs: paths are repo-relative')),
     (['check', 'ok.md', '/abs'], refusal('/abs: paths are repo-relative')),
     (['extend', '--job', 'a', '--ttl', str(PAST_RANGE)], TTL_RANGE),
