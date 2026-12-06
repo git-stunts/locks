@@ -4,7 +4,7 @@ All notable changes to this project are recorded here. The format follows Keep a
 
 ## [Unreleased]
 
-- The Rust preview's `batch` refuses an unavailable temporary directory with `usage` before reading input or writing Git objects (#353).
+- The Rust preview's `batch` refuses a missing directory named by `TMPDIR` with `usage` before reading input or writing Git objects (#353).
 
 - Rust preview `with` retains other jobs' expired semaphore slots during its guarded cleanup, matching Bash (#251). Preview test gates use the reference pause shim, and regular snapshot traces are recorded after validation.
 - The Rust preview's `list` uses the Bash `store-read` detail for missing semaphore metadata or generation (#344). Both implementations exit 2 and leave the store unchanged. The full refusal lines are checked in SHA-1 and SHA-256 stores.

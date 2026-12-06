@@ -3,7 +3,7 @@
 //! `parent:`, `note:` and `paths:` lines, then one path per line.
 
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use crate::decision::{Decision, Reason};
 use crate::doctor::{Access, access};
@@ -17,11 +17,9 @@ pub(crate) fn read(
     input: &mut dyn Read,
     environment: &Environment,
 ) -> Result<Vec<Claim>, Decision> {
-    let temporary = environment
-        .get("TMPDIR")
-        .filter(|value| !value.is_empty())
-        .map_or_else(|| PathBuf::from("/tmp"), PathBuf::from);
-    input_directory(&temporary)?;
+    if let Some(temporary) = environment.get("TMPDIR").filter(|value| !value.is_empty()) {
+        input_directory(Path::new(&temporary))?;
+    }
     let mut bytes = Vec::new();
     input.read_to_end(&mut bytes).map_err(|error| {
         Decision::error(Reason::Usage, &format!("batch: cannot read stdin: {error}"))
