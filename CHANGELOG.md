@@ -4,6 +4,7 @@ All notable changes to this project are recorded here. The format follows Keep a
 
 ## [Unreleased]
 
+- Synchronize the wrapper lifecycle, renewal, cooperating-worker, and NUL-stream tests on process and pipe events and the shared test clock (#180).
 - The Rust preview's `batch` refuses a missing directory named by `TMPDIR` with `usage` before reading input or writing Git objects (#353).
 
 - Rust preview `with` retains other jobs' expired semaphore slots during its guarded cleanup, matching Bash (#251). Preview test gates use the reference pause shim, and regular snapshot traces are recorded after validation.
