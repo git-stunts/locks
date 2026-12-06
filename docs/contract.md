@@ -160,6 +160,16 @@ Each row is a place where the Bash reference intentionally does not meet the con
 
 The [difference register](https://github.com/git-stunts/locks/issues/169) permits one operational diagnostic detail to differ for `sem` on a store with records when `TMPDIR` names a missing directory ([#238](https://github.com/git-stunts/locks/issues/238)). Both implementations write one `error` line with reason `store-read` to stderr, exit 2, and leave the store unchanged. Bash reports its `mktemp` capture failure after `cat-file --batch exited 2: cannot prepare text capture:`. Rust reports its filesystem error after `operational failure: cannot prepare record capture in TMPDIR:`. The detail identifies the failed operation in each implementation and can include platform-specific text. `semaphore_commands_on_an_existing_store_with_a_missing_tmpdir` in `crates/git-locks-core/tests/preview_sem.rs` checks both complete lines for all six verbs.
 
+### Missing temporary directory during batch input
+
+When `TMPDIR` names a missing directory, `batch` exits 2 with one `error`
+record with reason `usage` on stderr and empty stdout. Both implementations
+refuse before reading the batch or writing store objects. Bash reports the
+input capture error from `mktemp`. The Rust preview names the directory
+that failed the preflight check. The shared `test/nul-streams.py` fixture
+verifies the stable error fields, root, and object inventory on an
+initialized empty store ([#353](https://github.com/git-stunts/locks/issues/353)).
+
 ### Backward clock samples between admission replans
 
 The [difference register](https://github.com/git-stunts/locks/issues/169) permits this clock behavior during the cutover. For `with --wait` and `sem acquire --wait`, the [Bash reference](../lib/160-with.sh) checks each replan's waiting-clock sample against the sample at the start of that pass. In a pass that starts at 101 with a deadline of 110, Bash permits replans at 104 and 102. The Rust preview rejects the sample at 102 with a `clock` error and exit 2 before another replan, following the [reservation lifecycle decision](decisions/reservation-lifecycle.md#clocks). The Bash behavior stays supported during the cutover ([#251](https://github.com/git-stunts/locks/issues/251)). `backwards_sample_between_replans_is_a_registered_difference` in `crates/git-locks-core/tests/wait.rs` checks both outcomes.
