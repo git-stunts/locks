@@ -66,7 +66,7 @@ def command_fifos(base):
 
 
 def release_command(gate):
-    with gate.open('wb') as stream:
+    with os.fdopen(os.open(gate, os.O_WRONLY | os.O_NONBLOCK), 'wb') as stream:
         stream.write(b'go\n')
 
 
@@ -100,8 +100,8 @@ if sys.argv[3] == 'stubborn':
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
 child = subprocess.Popen([sys.executable, '-c', 'import signal; signal.pause()'])
 (base / 'identity').write_text(json.dumps({'pid': os.getpid(), 'child': child.pid, 'group': os.getpgrp(), 'supervisor': os.getppid()}))
-(base / 'ready').write_bytes(b'ready\\n')
-with (base / 'gate').open('rb') as release:
+with os.fdopen(os.open(base / 'gate', os.O_RDWR), 'rb') as release:
+    (base / 'ready').write_bytes(b'ready\\n')
     release.readline()
 child.terminate()
 child.wait()
@@ -817,7 +817,8 @@ sys.exit(17)
                 chunk = b''  # PTY EIO: the shell exited
             assert chunk, ('terminal closed before', marker, output)
             output += chunk
-        output = output.split(marker, 1)[1]
+        before, output = output.split(marker, 1)
+        return before
 
     try:
         expect(b'@@P@@ ')
@@ -830,12 +831,18 @@ sys.exit(17)
             identity = json.loads((base / 'identity').read_text())
             assert os.tcgetpgrp(fd) == identity['group'], 'the foreground command does not own the terminal'
             os.write(fd, b'\x1a')
+            expect(b'@@P@@ ')
         else:
             # In the background the command's read stops it with SIGTTIN, and the wrapper stops with it.
             os.write(fd, line.encode() + b' &\n')
             expect(b'TERMINAL READY')
             identity = json.loads((base / 'identity').read_text())
-        expect(b'Stopped')
+        # The caller can regain its prompt before delivering an asynchronous
+        # notification. Query the stopped job after Bash observes its status.
+        os.write(fd, b'wait %1; jobs -s; echo JOBS-$((2+3))\n')
+        stopped = expect(b'JOBS-5')
+        assert b'Stopped' in stopped, ('caller did not see the stopped job', stopped)
+        expect(b'@@P@@ ')
         os.write(fd, b'echo ALIVE-$((2+3))\n')
         expect(b'ALIVE-5')
         expect(b'@@P@@ ')
