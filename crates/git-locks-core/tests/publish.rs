@@ -676,17 +676,7 @@ fn a_held_ref_lock_retries_the_same_candidate_then_is_lock_busy_and_stays() {
         let inputs = stub.inputs();
         assert_eq!(inputs.len(), attempts, "{format}");
         assert!(inputs.windows(2).all(|pair| pair[0] == pair[1]), "{format}");
-        // Five jittered pauses, each inside its window.
-        let sleeps = clock.sleeps();
-        assert_eq!(sleeps.len(), attempts - 1, "{format}");
-        let windows = Backoff::new(policy, SplitMix64::new(0), clock.now());
-        for (retry, pause) in sleeps.iter().enumerate() {
-            let (lower, upper) = windows.window(u32::try_from(retry).expect("retry"));
-            assert!(
-                lower <= *pause && *pause <= upper,
-                "{format} {retry}: {pause:?}"
-            );
-        }
+        assert_eq!(clock.sleeps(), [Duration::from_millis(20); 5], "{format}");
         assert!(fixture.private_indexes().is_empty(), "{format}");
     }
 }
@@ -714,7 +704,7 @@ fn a_lock_released_during_the_retry_publishes_the_same_candidate() {
         "sha1",
     );
     assert_eq!(fixture.root(), Some(next));
-    assert_eq!(clock.inner.sleeps().len(), 1);
+    assert_eq!(clock.inner.sleeps(), [Duration::from_millis(20)]);
     assert_eq!(
         stub.calls()
             .iter()
