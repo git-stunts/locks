@@ -45,6 +45,12 @@ Use test mode only with an isolated test store. See [test controls](testing.md#t
 
 `GIT_LOCKS_CLOCK=<file>` is the Bash reference's moving test clock. It also requires `GIT_LOCKS_TEST_HOOKS=1`, uses the same decimal parser on the file's contents, and cannot be combined with `GIT_LOCKS_NOW`. It replaces the system clock for both lease time and wait time: the `--wait` deadline and its one-second retry interval are measured on the file's value, so a test decides when time passes. See [tests do not use wall clocks](testing.md#tests-do-not-use-wall-clocks).
 
+When `GIT_LOCKS_NOW` is unset, the Bash reference samples the lease clock
+during argument checks for `claim`, `batch`, `extend`, and `sem acquire` before
+it opens the store. `with` checks the wait clock first and then the lease clock,
+also before it opens the store. The snapshot may sample lease time again for
+its own decisions.
+
 ## Renewal
 
 `extend` requires the selected reservation to be live at the snapshot's clock:
