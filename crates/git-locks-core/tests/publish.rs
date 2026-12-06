@@ -241,7 +241,6 @@ fn published(publication: Publication, what: &str) -> String {
 struct FakeClock {
     base: Instant,
     offset: Mutex<Duration>,
-    sleeps: Mutex<Vec<Duration>>,
     /// Advance only once this file exists; until then a sleep yields and
     /// leaves the time unchanged, so the clock follows the stub's progress.
     gate: Option<PathBuf>,
@@ -255,17 +254,9 @@ impl FakeClock {
         Self {
             base: Instant::now(),
             offset: Mutex::new(Duration::ZERO),
-            sleeps: Mutex::new(Vec::new()),
             gate: None,
             released: None,
         }
-    }
-
-    fn sleeps(&self) -> Vec<Duration> {
-        self.sleeps
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
     }
 }
 
@@ -280,10 +271,6 @@ impl Clock for FakeClock {
             return;
         }
         *self.offset.lock().unwrap_or_else(PoisonError::into_inner) += duration;
-        self.sleeps
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(duration);
         if let Some(lock) = &self.released {
             while lock.exists() {
                 thread::yield_now();
