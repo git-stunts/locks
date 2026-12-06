@@ -462,6 +462,52 @@ fn list_show_and_ttl_answer_as_the_reference_does() {
     }
 }
 
+#[test]
+fn list_traces_each_blob_it_parses_before_rendering() {
+    let fixture = Fixture::new();
+    fixture.reference(
+        &[
+            "claim", "--job", "a", "--holder", "alice", "one.md", "two.md",
+        ],
+        CLAIMED,
+    );
+    fixture.reference(
+        &["claim", "--job", "b", "--holder", "bob", "three.md"],
+        CLAIMED,
+    );
+    // Metadata is parsed during snapshot validation but never rendered by list.
+    fixture.reference(&["sem", "create", "pool", "--capacity", "1"], CLAIMED);
+    let entries = fixture.entries();
+    let shared_paths = entries
+        .iter()
+        .filter(|(name, oid)| name.starts_with("paths/") && *oid == &entries["jobs/a"])
+        .count();
+    assert_eq!(shared_paths, 2);
+    let mut expected = [
+        entries["jobs/a"].as_str(),
+        entries["jobs/b"].as_str(),
+        entries["sem/pool/meta"].as_str(),
+    ];
+    expected.sort_unstable();
+
+    for (program, filename) in [
+        (Program::Reference, "reference.trace"),
+        (Program::Preview, "preview.trace"),
+    ] {
+        let trace = fixture.root.join(filename);
+        let output = fixture.run_with(program, &["list"], NOW, &[("GIT_LOCKS_TRACE", &trace)]);
+        assert!(output.status.success(), "{program:?}: {output:?}");
+        assert_eq!(String::from_utf8_lossy(&output.stdout).lines().count(), 2);
+        let trace = fs::read_to_string(&trace).expect("a trace");
+        let mut parsed: Vec<_> = trace
+            .lines()
+            .filter_map(|line| line.strip_prefix("parse "))
+            .collect();
+        parsed.sort_unstable();
+        assert_eq!(parsed, expected, "{program:?}: {trace}");
+    }
+}
+
 /// One root read per invocation, as `snapshot` traces it.
 #[test]
 fn each_command_reads_one_root() {

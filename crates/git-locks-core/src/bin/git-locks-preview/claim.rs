@@ -261,10 +261,14 @@ impl<'s> Traced<'s> {
 impl Traced<'_> {
     /// Append `snapshot <entries>` to the trace, when there is one.
     fn note(&self, snapshot: &Snapshot) {
+        self.trace_line(format_args!("snapshot {}", snapshot.entries.len()));
+    }
+
+    fn trace_line(&self, line: std::fmt::Arguments<'_>) {
         if let Some(trace) = &self.trace
             && let Ok(mut file) = OpenOptions::new().create(true).append(true).open(trace)
         {
-            let _ = writeln!(file, "snapshot {}", snapshot.entries.len());
+            let _ = writeln!(file, "{line}");
         }
     }
 
@@ -303,6 +307,10 @@ impl Source for Traced<'_> {
             )));
         }
         Ok(snapshot)
+    }
+
+    fn note_record_parse(&self, oid: &str) {
+        self.trace_line(format_args!("parse {oid}"));
     }
 
     fn note_validated_snapshot(&self, snapshot: &Snapshot) {
