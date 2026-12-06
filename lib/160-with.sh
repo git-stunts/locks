@@ -171,7 +171,7 @@ cmd_with() {
   ttl_in_range "${W_TTL}"
 
   local caller_tmpdir="${TMPDIR-}" caller_has_tmpdir="${TMPDIR+x}"
-  if ((! use_existing)); then
+  if ((use_existing == 0)); then
     resolve_store
   else
     bind_existing_store "${existing_store}"
