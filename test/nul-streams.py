@@ -6,7 +6,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
 
-import array
 import fcntl
 import json
 import os
@@ -14,8 +13,6 @@ import shlex
 import shutil
 import signal
 import tempfile
-import termios
-import time
 
 import jsonschema
 from candidate import CLI  # bin/git-locks, or LOCKS_TEST_CANDIDATE
@@ -246,38 +243,17 @@ case('batch input read errors remain structured and do not publish', batch_io_fa
 def parent_cancel(base, sig):
     env = setup(base)
     before, before_objects = root(env), objects(env)
-    ready, cat_pid = base / 'read-ready', base / 'cat-pid'
-    # A test-only handshake proves that batch_args, which reads stdin before the store is resolved, entered its input reader.
-    # The cat shim also observes the old command-substitution implementation.
-    startup = base / 'startup.sh'
-    startup.write_text('read() {\n'
-                       '  if [[ "${FUNCNAME[1]:-}" == batch_args ]]; then printf ready >"$READ_READY"; fi\n'
-                       '  builtin read "$@"\n}\n')
-    shim = base / 'shim'
-    shim.mkdir()
-    cat = shim / 'cat'
-    cat.write_text('#!/bin/bash\nprintf "%s\\n" "${BASHPID}" >"$CAT_PID"\nexec /usr/bin/cat\n')
-    cat.chmod(0o755)
-    env.update(PATH=str(shim) + os.pathsep + env['PATH'], BASH_ENV=str(startup),
-               READ_READY=str(ready), CAT_PID=str(cat_pid))
     input_read, input_write = os.pipe()
+    capacity = fcntl.fcntl(input_write, fcntl.F_GETPIPE_SZ)
+    # A write larger than the pipe can return in full only after the CLI read
+    # some input. Keep stdin open so there is still no NUL or EOF to end the read.
+    partial = b'job: partial\nholder: alice\npaths:\n'.ljust(capacity + 1, b' ')
     process = subprocess.Popen([CLI, 'batch'], env=env, stdin=input_read, stdout=subprocess.PIPE,
                                stderr=subprocess.PIPE, start_new_session=True)
+    os.close(input_read)
     try:
-        os.write(input_write, b'job: partial\nholder: alice\npaths:\n')
-        deadline = time.monotonic() + 3
-        while True:
-            assert process.poll() is None, 'CLI exited before reading input'
-            queued = array.array('i', [0])
-            fcntl.ioctl(input_read, termios.FIONREAD, queued, True)
-            # A marker alone precedes read. Draining the pipe proves the reader
-            # entered read; without NUL or EOF its input operation cannot finish.
-            if (ready.exists() or cat_pid.exists()) and queued[0] == 0:
-                break
-            assert time.monotonic() < deadline, 'input reader did not consume partial input'
-            time.sleep(.01)
-        os.close(input_read)
-        input_read = None
+        assert os.write(input_write, partial) == len(partial), 'CLI exited before reading partial input'
+        assert process.poll() is None, 'CLI exited before cancellation'
         process.send_signal(sig)  # Signal only the CLI PID. Keep the input pipe open.
         assert process.wait(timeout=2) in (-sig, 128 + sig)
         # With the parent's read fd closed, EPIPE proves all child reader fds
@@ -291,8 +267,6 @@ def parent_cancel(base, sig):
         clean_capture(env)
         assert root(env) == before and objects(env) == before_objects
     finally:
-        if input_read is not None:
-            os.close(input_read)
         os.close(input_write)
         try:
             os.killpg(process.pid, signal.SIGKILL)

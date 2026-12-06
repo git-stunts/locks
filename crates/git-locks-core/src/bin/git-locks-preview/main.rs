@@ -90,11 +90,7 @@ fn store_command(
     input: &mut dyn std::io::Read,
 ) -> Result<Decision, Decision> {
     let records = if *request == Request::Batch {
-        let mut bytes = Vec::new();
-        input.read_to_end(&mut bytes).map_err(|error| {
-            Decision::error(Reason::Usage, &format!("batch: cannot read stdin: {error}"))
-        })?;
-        batch::records(&bytes).map_err(|Usage(detail)| Decision::error(Reason::Usage, &detail))?
+        batch::read(input, environment)?
     } else {
         Vec::new()
     };
@@ -385,6 +381,19 @@ mod tests {
         .unwrap();
         assert_eq!(reason, Reason::Usage);
         assert!(detail.contains("GIT_LOCKS_TEST_HOOKS=1"), "{detail}");
+    }
+
+    #[test]
+    fn batch_refuses_a_file_as_tmpdir_before_parsing_input() {
+        let tmpdir = concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml");
+        let (reason, detail) = decide(&["batch"], &[("TMPDIR", tmpdir)], "")
+            .only_error()
+            .unwrap();
+        assert_eq!(reason, Reason::Usage);
+        assert!(
+            detail.starts_with("batch: cannot prepare input diagnostics:"),
+            "{detail}"
+        );
     }
 
     #[test]
