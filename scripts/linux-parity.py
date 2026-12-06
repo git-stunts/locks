@@ -109,6 +109,14 @@ def fixture_outcome(suite, implementation, code, text, differences):
     return 'passed', None
 
 
+def shared_recipe(fixture, recipe, implementation):
+    if fixture in ('test/input-contract.py', 'test/output-contract.py'):
+        return f'{recipe} --shared'
+    if fixture == 'test/store-failures.py' and implementation == 'rust':
+        return f'{recipe} --retry-clock in-process'
+    return recipe
+
+
 def run_cell(row, recipe, binary, directory, differences):
     env = dict(os.environ)
     env.pop('LOCKS_TEST_CANDIDATE', None)
@@ -227,9 +235,7 @@ def main():
         if row['implementation'] == 'rust' and not rust_ready:
             continue
         binary = candidate if row['implementation'] == 'rust' else None
-        recipe = shared[row['fixture']]
-        if row['fixture'] in ('test/input-contract.py', 'test/output-contract.py'):
-            recipe += ' --shared'
+        recipe = shared_recipe(row['fixture'], shared[row['fixture']], row['implementation'])
         run_cell(row, recipe, binary, directory, differences)
         write_json(report, body)
     renewal_cells = []

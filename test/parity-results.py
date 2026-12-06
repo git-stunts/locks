@@ -7,8 +7,18 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 runner = runpy.run_path(str(ROOT / 'scripts/linux-parity.py'))
 fixture_outcome = runner['fixture_outcome']
+shared_recipe = runner['shared_recipe']
 input_contract = 'test/input-contract.py'
 absent = '1 success fixtures are not available in this candidate yet: F-claim\n'
+
+store_failures = 'test/store-failures.py'
+store_recipe = f'python3 {store_failures}'
+assert shared_recipe(store_failures, store_recipe, 'bash') == store_recipe
+assert shared_recipe(store_failures, store_recipe, 'rust') == f'{store_recipe} --retry-clock in-process'
+for fixture in (input_contract, 'test/output-contract.py'):
+    recipe = f'python3 {fixture}'
+    for implementation in ('bash', 'rust'):
+        assert shared_recipe(fixture, recipe, implementation) == f'{recipe} --shared'
 
 assert fixture_outcome(input_contract, 'rust', 0, absent, ['D1']) == (
     'unrun', '1 preview fixtures unavailable: F-claim',
