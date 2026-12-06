@@ -77,13 +77,19 @@ See [time and integer boundaries](time.md).
 ## Command wrappers
 
 ```text
-git locks with --job <id> --holder <name> [--ttl <s>] [--wait <s>]
+git locks with --job <id> --holder <name> [--existing-store <path>] [--ttl <s>] [--wait <s>]
   [--sem <name[*count]>]... [--parent <id>] [--note <text>] [<path>...] -- <command>...
 ```
 
 Put the actual command on one shell line, or use shell continuation characters.
 `with` acquires all paths and all named semaphore slots in one publication. Repeat `--sem` for distinct names and append `*COUNT` to request multiple slots.
 A live job or slot with the same name causes refusal. The wrapper checks ownership before it starts the command.
+
+`--existing-store <path>` requires an absolute path to the standalone bare repository already open as the process's current directory. In this mode Git Locks skips store discovery and initialization. It starts store operations from the inherited directory. Do not move the store while a Git ref update is in flight. The wrapped command inherits the same working directory. The mode refuses linked Git metadata and alternate object stores that can redirect operations outside the opened directory.
+
+Git Locks checks the path before publication and just before the command starts. A mismatch detected before launch prevents the command from running. A move that races a store update can briefly leave a reservation in the original directory. Git Locks attempts exact cleanup there and reports exit 125 for a mismatch detected after admission. A signal retains its usual exit status. The wrapper uses private scratch under `/tmp` in this mode. The wrapped command still receives the caller's `TMPDIR`.
+
+Freeze admissions and drain every client before renaming or replacing a store. Git can retain absolute lockfile paths after preparing a ref update. A directory move during that interval can interrupt cleanup or let the in-flight update reach a replacement. [Git Locks #200](https://github.com/git-stunts/locks/issues/200)
 
 `--wait N` keeps retrying a refused admission once a second until the deadline, N seconds after the command checked its arguments, which it does before it reads the store: the first attempt always runs to its end, and no later attempt or replan starts in a second past the deadline. Each admission publication has a 10-second Git budget; a publication terminated at it is a `store-write` error with exit 2 ([Time](time.md#waiting)). A failed attempt holds no partial reservation. [Deadline tracking](https://github.com/git-stunts/locks/issues/151)
 Without it, refusal exits immediately and the command does not start.
@@ -189,7 +195,7 @@ The [public input contract](contract.md) states which names, option values and a
 | `extend --job <id> --ttl <s> [--acquisition <id>]` | Renew a live reservation. |
 | `release --job <id> [--record <oid>] [--acquisition <id>] [--job <id>...]` | Release jobs and descendants. Conditions apply to the preceding job; both must match if both are supplied. |
 | `batch < records` | Acquire the input records together, or none. |
-| `with --job <id> --holder <name> [--ttl <s>] [--wait <s>] [--sem <name[*count]>]... [--parent <id>] [--note <text>] [<path>...] -- <command>...` | Acquire, run, and attempt release. See the wrapper syntax above. The Rust preview also takes `--renew` (TTL at least 3): it renews every member while the command runs and stops the command when one is lost ([wrapper lifetime](wrapper-lifetime.md#renewal-with---renew)); the Bash reference refuses it. |
+| `with --job <id> --holder <name> [--existing-store <path>] [--ttl <s>] [--wait <s>] [--sem <name[*count]>]... [--parent <id>] [--note <text>] [<path>...] -- <command>...` | Acquire, run, and attempt release. See the wrapper syntax above. The Rust preview also takes `--renew` (TTL at least 3): it renews every member while the command runs and stops the command when one is lost ([wrapper lifetime](wrapper-lifetime.md#renewal-with---renew)); the Bash reference refuses it. |
 | `sweep` | Remove expired path reservations and their descendants. Expired semaphore slots stay until a later `sem acquire` or `sem release` on that semaphore evicts them. An expired lock that was removed or replaced before sweep could delete it, or whose deletion kept losing to concurrent writers, is reported as `skipped` on stderr; sweep still exits 0. |
 | `store [--objects]` | Report the resolved store location, the selector that chose it (`source`), and whether it is the subject's own Git directory (`self`). With `--objects`, also report its loose, packed and unreachable object counts and its size in KiB, the basis for deciding when to maintain it. |
 | `doctor` | Check one snapshot without repair. Report findings and the inspected basis. List impediments to writing the store (Git lock files, directories the caller cannot write, executable hooks) in `operational`; they do not change `healthy` or the exit status. See [diagnosis](state-integrity.md#diagnosis-and-recovery). |

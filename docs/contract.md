@@ -36,7 +36,7 @@ git locks store [--objects]
 git locks show --job <id>
 git locks ttl --job <id>
 git locks extend --job <id> --ttl <seconds> [--acquisition <id>]
-git locks with --job <id> --holder <name> [--ttl <seconds>] [--wait <seconds>] [--sem <name[*count]>]... [--parent <id>] [--note <text>] [<path>...] -- <command>...
+git locks with --job <id> --holder <name> [--existing-store <path>] [--ttl <seconds>] [--wait <seconds>] [--sem <name[*count]>]... [--parent <id>] [--note <text>] [<path>...] -- <command>...
 git locks doctor
 git locks migrate --offline
 git locks recover --offline --backup <dir>
@@ -64,6 +64,8 @@ A valid invocation of each synopsis is accepted:
 | `version`, `schema`, `help` | `F-version`, `F-version-alias`, `F-schema`, `F-help` |
 
 `--version` is accepted as an alias of `version` (`F-version-alias`). It is not a synopsis of its own.
+
+`with --existing-store <path>` requires an absolute, UTF-8 path on one line (`F-with-existing-store-relative`, `F-with-existing-store-missing`, `F-with-existing-store-empty`, `F-with-existing-store-help-value`, `F-with-existing-store-delimiter-value`). The path must identify the standalone bare repository already open as the process's current directory. Discovery or initialization does not run in this mode. The store's active metadata directories must reside in that repository without symbolic links or alternate object stores. The process-level cases in [`test/with-existing-store.py`](../test/with-existing-store.py) verify admission and cleanup when the pathname is removed or replaced.
 
 ## Key grammar
 

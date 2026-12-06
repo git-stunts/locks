@@ -32,6 +32,8 @@ All notable changes to this project are recorded here. The format follows Keep a
 
 ### Added
 
+- Add `with --existing-store <path>` to bind reservations to the bare repository already open as the current directory. The wrapper skips initialization, refuses to launch when it detects a pathname mismatch, and attempts exact cleanup in the originally opened directory (#200).
+
 - The Rust preview runs `recover --offline --backup <dir>` (#297). It selects an existing store, applies the offline recovery classification, verifies a backup before a repair, and publishes any repaired root only over the authority it read.
 
 - Maintainers can request a hosted fast-tier receipt for the exact head of an open same-repository PR to `main` (#321). The ordinary complete-tier CI gate stays the same.

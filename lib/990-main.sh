@@ -60,11 +60,26 @@ main() {
     claim | batch | release | check | list | sweep | store | show | ttl | extend | with | sem | doctor | migrate | recover | gc) ;;
     *) usage ;;
   esac
+  local with_option=''
   for a in "$@"; do
+    if [[ "${with_option}" == --existing-store ]]; then
+      with_option=''
+      continue
+    fi
     [[ "${a}" == '--' ]] && break # what follows belongs to the wrapped command
     if [[ "${a}" == '--help' || "${a}" == '-h' ]]; then
       sub_usage "${cmd}"
       exit 0
+    fi
+    if [[ "${cmd}" == with ]]; then
+      if [[ -n "${with_option}" ]]; then
+        with_option=''
+      else
+        case "${a}" in
+          --job | --holder | --ttl | --wait | --parent | --sem | --note | --existing-store) with_option="${a}" ;;
+          *) ;;
+        esac
+      fi
     fi
   done
   if [[ "${cmd}" == list ]]; then

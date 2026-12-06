@@ -94,6 +94,7 @@ test-shard-4: # about 190 s
 	python3 test/input-contract.py
 	python3 test/store-integrity.py
 	python3 test/release-guards.py
+	python3 test/with-existing-store.py
 	python3 test/workflow-pins.py
 	python3 test/capacity.py
 	bash test/literal-paths.sh
