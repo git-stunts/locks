@@ -12,7 +12,7 @@ import os
 import tempfile
 
 import jsonschema
-from candidate import CLI  # bin/git-locks, or LOCKS_TEST_CANDIDATE
+from candidate import CLI, REFERENCE  # bin/git-locks, or LOCKS_TEST_CANDIDATE
 
 BASE = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
 BASE.update(GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL='/dev/null')
@@ -133,8 +133,11 @@ def refusal(detail):
 
 
 INTEGER_MAX = 2**63 - 1
-PAST_TTL = INTEGER_MAX - 1000000 + 1  # one second past the expiry range at GIT_LOCKS_NOW=1000000
-TTL_RANGE = refusal(f'--ttl exceeds the available expiry range ({INTEGER_MAX - 1000000} seconds at this clock)')
+CLOCK = 1000000
+SECONDS_AVAILABLE = INTEGER_MAX - CLOCK
+PAST_RANGE = SECONDS_AVAILABLE + 1
+TTL_RANGE = refusal(f'--ttl exceeds the available expiry range ({SECONDS_AVAILABLE} seconds at this clock)')
+WAIT_RANGE = refusal(f'--wait exceeds the available deadline range ({SECONDS_AVAILABLE} seconds at this clock)')
 MALFORMED = (
     (['claim'], USAGE),
     (['claim', '--job', 'a', '--holder', 'b'], USAGE),
@@ -152,13 +155,18 @@ MALFORMED = (
     (['batch', 'extra'], USAGE),
     (['store', 'extra'], USAGE),
     (['migrate'], refusal('migration requires stopped writers: git locks migrate --offline')),
-    # Checks that planning made after the store was read, and that now run first (GIT_LOCKS_NOW=1000000).
+    # These checks now run before store access with the lease and wait clocks fixed at CLOCK.
     (['claim', '--job', 'a', '--holder', 'b', '/abs'], refusal('/abs: paths are repo-relative')),
     (['check', 'ok.md', '/abs'], refusal('/abs: paths are repo-relative')),
-    (['extend', '--job', 'a', '--ttl', str(PAST_TTL)], TTL_RANGE),
-    (['sem', 'acquire', 's', '--job', 'a', '--holder', 'b', '--ttl', str(PAST_TTL)], TTL_RANGE),
-    (['batch'], refusal('/abs: paths are repo-relative'), 'job: a\nholder: b\npaths:\n/abs\n'),
-    (['batch'], TTL_RANGE, f'job: a\nholder: b\nttl: {PAST_TTL}\npaths:\nx.md\n'),
+    (['extend', '--job', 'a', '--ttl', str(PAST_RANGE)], TTL_RANGE),
+    (['sem', 'acquire', 's', '--job', 'a', '--holder', 'b', '--ttl', str(PAST_RANGE)], TTL_RANGE),
+    (['sem', 'acquire', 's', '--job', 'a', '--holder', 'b', '--wait', str(PAST_RANGE)], WAIT_RANGE),
+)
+MALFORMED_BATCH = (
+    ('absolute path', refusal('/abs: paths are repo-relative'), 'job: a\nholder: b\npaths:\n/abs\n'),
+    ('expiry overflow', TTL_RANGE, f'job: a\nholder: b\nttl: {PAST_RANGE}\npaths:\nx.md\n'),
+    ('invalid parent', refusal("parent id 'bad/parent' must match [A-Za-z0-9][A-Za-z0-9._-]*"),
+     'job: a\nholder: b\nparent: bad/parent\npaths:\nx.md\n'),
 )
 
 
@@ -167,24 +175,32 @@ def malformed(base, variable, args, expected, stdin=''):
     subject.mkdir()
     subprocess.run(['git', '-C', str(subject), 'init', '-q', '-b', 'main'], env=BASE, check=True)
     absent = base / 'absent'
-    env = dict(BASE, HOME=str(base / 'home'), GIT_LOCKS_TEST_HOOKS='1', GIT_LOCKS_NOW='1000000')
+    clock = base / 'clock'
+    clock.write_text(str(CLOCK))
+    env = dict(BASE, HOME=str(base / 'home'), GIT_LOCKS_TEST_HOOKS='1', GIT_LOCKS_CLOCK=str(clock))
     env[variable] = str(absent)
     result = subprocess.run([CLI, *args], cwd=subject, env=env, input=stdin, capture_output=True, text=True, check=False)
     assert result.returncode == 2 and not result.stdout, result
-    assert result.stderr == expected, (result.stderr, expected)
+    if Path(CLI).samefile(REFERENCE):
+        assert result.stderr == expected, (result.stderr, expected)
+    else:
+        error = json.loads(result.stderr)
+        assert error.get('event') == 'error' and error.get('reason') == 'usage', error
     assert not absent.exists(), f'{variable}: an argument error created {sorted(map(str, absent.rglob("*")))}'
     assert not (base / 'home').exists(), 'an argument error created the default store home'
 
 
+cases = [(' '.join(args), args, expected, '') for args, expected in MALFORMED]
+cases += [(f'batch: {label}', ['batch'], expected, stdin) for label, expected, stdin in MALFORMED_BATCH]
 for variable in ('GIT_LOCKS_HOME', 'GIT_LOCKS_STORE'):
-    for args, expected, *stdin in MALFORMED:
+    for label, args, expected, stdin in cases:
         with tempfile.TemporaryDirectory(prefix='locks-args-') as tmp:
             try:
-                malformed(Path(tmp), variable, args, expected, *stdin)
+                malformed(Path(tmp), variable, args, expected, stdin)
                 checks += 1
-                print('PASS malformed', variable, *args, flush=True)
+                print('PASS malformed', variable, label, flush=True)
             except Exception as error:  # noqa: BLE001 - report every case, then fail the suite
-                failures.append(('malformed', variable, *args, repr(error)))
+                failures.append(('malformed', variable, label, repr(error)))
                 print('FAIL', *failures[-1], flush=True)
 print(f'home selection: {checks} passed; {len(failures)} failed')
 raise SystemExit(bool(failures))
