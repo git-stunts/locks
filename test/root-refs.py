@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Root absence and publication must not follow hidden symbolic authority."""
-from pathlib import Path
 import subprocess
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
@@ -14,8 +14,8 @@ import tempfile
 import time
 
 import jsonschema
+from candidate import CLI  # bin/git-locks, or LOCKS_TEST_CANDIDATE
 
-CLI = str(ROOT / 'bin/git-locks')
 GIT = shutil.which('git')
 ENV = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
 VALIDATOR = jsonschema.Draft202012Validator(json.loads((ROOT / 'schema/git-locks.schema.json').read_text()))
@@ -25,7 +25,7 @@ TARGET = 'refs/private/target'
 
 def git(store, *args, data=None, status=0):
     result = subprocess.run([GIT, '--git-dir=' + str(store), *args], env=ENV, input=data,
-                            text=True, capture_output=True, timeout=10)
+                            text=True, capture_output=True, timeout=10, check=False)
     assert result.returncode == status, result
     return result.stdout.strip()
 
@@ -37,7 +37,7 @@ def setup(base):
 
 
 def locks(env, args):
-    result = subprocess.run([CLI, *args], env=env, text=True, capture_output=True, timeout=15)
+    result = subprocess.run([CLI, *args], env=env, text=True, capture_output=True, timeout=15, check=False)
     for line in (result.stdout + result.stderr).splitlines():
         VALIDATOR.validate(json.loads(line))
     return result
@@ -83,7 +83,7 @@ def damaged(base, mode):
             assert json.loads(result.stderr)['reason'] == 'store-read', result.stderr
             assert files(store) == before, 'damaged store or target was modified'
             assert not marker.exists(), 'wrapped command executed'
-        except Exception as error:
+        except Exception as error:  # noqa: BLE001 - check every verb, then assert that none failed
             errors.append((args[0], str(error)))
     assert not errors, errors
 
@@ -173,7 +173,7 @@ def case(label, body):
             body(Path(tmp))
         checks += 1
         print('PASS', label, flush=True)
-    except Exception as error:
+    except Exception as error:  # noqa: BLE001 - report every case, then fail the suite
         failures.append((label, str(error)))
         print('FAIL', label, str(error), flush=True)
 

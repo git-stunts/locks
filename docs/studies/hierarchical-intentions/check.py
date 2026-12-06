@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
 """Bounded differential/index and Git reachability experiments, Docker only."""
 
-from pathlib import Path
 import subprocess
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
 
+import argparse
 import json
 import random
 import tempfile
-import argparse
-from prototype import EMPTY, GitTrees, conflict, node, update
+
+from prototype import EMPTY, GitTrees, conflict, update
 
 
 def oracle(records, wanted, now):

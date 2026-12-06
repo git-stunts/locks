@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Missing HOME must not crash or select a root-level default authority."""
-from pathlib import Path
 import subprocess
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
@@ -12,8 +12,8 @@ import os
 import tempfile
 
 import jsonschema
+from candidate import CLI  # bin/git-locks, or LOCKS_TEST_CANDIDATE
 
-CLI = str(ROOT / 'bin/git-locks')
 BASE = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
 BASE.update(GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL='/dev/null')
 VALIDATOR = jsonschema.Draft202012Validator(json.loads((ROOT / 'schema/git-locks.schema.json').read_text()))
@@ -30,7 +30,7 @@ def inventory(base):
 
 
 def run(cwd, env, *args):
-    return subprocess.run([CLI, *args], cwd=cwd, env=env, capture_output=True, text=True, timeout=10)
+    return subprocess.run([CLI, *args], cwd=cwd, env=env, capture_output=True, text=True, timeout=10, check=False)
 
 
 def exercise(base, layout, home, selector):
@@ -120,8 +120,71 @@ for layout in ('outside', 'normal', 'linked'):
                 exercise(Path(tmp), layout, home, selector)
                 checks += 1
                 print('PASS', layout, home, selector, flush=True)
-            except Exception as error:
+            except Exception as error:  # noqa: BLE001 - report every case, then fail the suite
                 failures.append((layout, home, selector, repr(error)))
+                print('FAIL', *failures[-1], flush=True)
+
+# git-stunts/locks#145: an argument error is reported before the store is discovered, created or read.
+USAGE = subprocess.run([CLI, 'help'], cwd=ROOT, env=BASE, capture_output=True, text=True, check=True).stdout
+
+
+def refusal(detail):
+    return json.dumps({'event': 'error', 'reason': 'usage', 'detail': detail}, separators=(',', ':')) + '\n'
+
+
+INTEGER_MAX = 2**63 - 1
+PAST_TTL = INTEGER_MAX - 1000000 + 1  # one second past the expiry range at GIT_LOCKS_NOW=1000000
+TTL_RANGE = refusal(f'--ttl exceeds the available expiry range ({INTEGER_MAX - 1000000} seconds at this clock)')
+MALFORMED = (
+    (['claim'], USAGE),
+    (['claim', '--job', 'a', '--holder', 'b'], USAGE),
+    (['sem'], USAGE),
+    (['sem', 'acquire', 's'], USAGE),
+    (['sem', 'create', 's'], refusal('--capacity is a decimal integer from 1 through 9223372036854775807')),
+    (['with', '--job', 'a', '--holder', 'b', 'x.md'], USAGE),
+    (['extend', '--job', 'a'], refusal('--ttl is a positive number of seconds')),
+    (['release'], USAGE),
+    (['show'], USAGE),
+    (['ttl'], USAGE),
+    (['check'], USAGE),
+    (['sweep', 'extra'], USAGE),
+    (['doctor', 'extra'], USAGE),
+    (['batch', 'extra'], USAGE),
+    (['store', 'extra'], USAGE),
+    (['migrate'], refusal('migration requires stopped writers: git locks migrate --offline')),
+    # Checks that planning made after the store was read, and that now run first (GIT_LOCKS_NOW=1000000).
+    (['claim', '--job', 'a', '--holder', 'b', '/abs'], refusal('/abs: paths are repo-relative')),
+    (['check', 'ok.md', '/abs'], refusal('/abs: paths are repo-relative')),
+    (['extend', '--job', 'a', '--ttl', str(PAST_TTL)], TTL_RANGE),
+    (['sem', 'acquire', 's', '--job', 'a', '--holder', 'b', '--ttl', str(PAST_TTL)], TTL_RANGE),
+    (['batch'], refusal('/abs: paths are repo-relative'), 'job: a\nholder: b\npaths:\n/abs\n'),
+    (['batch'], TTL_RANGE, f'job: a\nholder: b\nttl: {PAST_TTL}\npaths:\nx.md\n'),
+)
+
+
+def malformed(base, variable, args, expected, stdin=''):
+    subject = base / 'subject'
+    subject.mkdir()
+    subprocess.run(['git', '-C', str(subject), 'init', '-q', '-b', 'main'], env=BASE, check=True)
+    absent = base / 'absent'
+    env = dict(BASE, HOME=str(base / 'home'), GIT_LOCKS_TEST_HOOKS='1', GIT_LOCKS_NOW='1000000')
+    env[variable] = str(absent)
+    result = subprocess.run([CLI, *args], cwd=subject, env=env, input=stdin, capture_output=True, text=True, check=False)
+    assert result.returncode == 2 and not result.stdout, result
+    assert result.stderr == expected, (result.stderr, expected)
+    assert not absent.exists(), f'{variable}: an argument error created {sorted(map(str, absent.rglob("*")))}'
+    assert not (base / 'home').exists(), 'an argument error created the default store home'
+
+
+for variable in ('GIT_LOCKS_HOME', 'GIT_LOCKS_STORE'):
+    for args, expected, *stdin in MALFORMED:
+        with tempfile.TemporaryDirectory(prefix='locks-args-') as tmp:
+            try:
+                malformed(Path(tmp), variable, args, expected, *stdin)
+                checks += 1
+                print('PASS malformed', variable, *args, flush=True)
+            except Exception as error:  # noqa: BLE001 - report every case, then fail the suite
+                failures.append(('malformed', variable, *args, repr(error)))
                 print('FAIL', *failures[-1], flush=True)
 print(f'home selection: {checks} passed; {len(failures)} failed')
 raise SystemExit(bool(failures))

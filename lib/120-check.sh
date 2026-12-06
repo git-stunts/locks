@@ -2,7 +2,6 @@
 
 cmd_check() {
   ensure_snapshot # in this shell, so the $(…) reads below inherit one fresh snapshot instead of each taking their own
-  (($# > 0)) || usage
   local at held=0 p n ref cur jp _j1 _j2 via jv
   now_v at
   for p in "$@"; do

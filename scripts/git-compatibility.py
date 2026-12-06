@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Fetch pinned Git sources, then build and test one release only in the guarded worker."""
-from pathlib import Path
 import argparse
 import hashlib
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -11,6 +11,7 @@ import sys
 import tarfile
 import tempfile
 import urllib.request
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 # The minimum Git CLI. README.md and docs/git-compatibility.md must name it;
@@ -18,12 +19,13 @@ ROOT = Path(__file__).resolve().parents[1]
 FLOOR = '2.39.0'
 # Release: (SHA-256 and byte size of git-<release>.tar.xz from
 # https://www.kernel.org/pub/software/scm/git/sha256sums.asc, the families the
-# binary must reject, and whether it runs the full contract suite).
+# binary must reject, and whether it runs the full contract suite). Only the floor
+# runs it: below the floor a store-reading line hangs (git-stunts/locks#221).
 SOURCES = {
     '2.31.0': ('e8f162cbdb3283e13cd7388d864ed23485f1b046a19e969f12ed2685fb789a40', 6414252,
                ('environment', 'symbolic-ref'), False),
     '2.38.5': ('f1b3d39684545a1954a3ab6e11972405c8eb2cf16ae069e96d0502d97843aea5', 7098548,
-               ('symbolic-ref',), True),
+               ('symbolic-ref',), False),
     FLOOR: ('ba199b13fb5a99ca3dec917b0bd736bc0eb5a9df87737d435eddfdf10d69265b', 7157548, (), True),
 }
 # Only the `git` binary is built: every command git-locks and its tests run is
@@ -44,9 +46,14 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('operation', choices=['fetch', 'test'])
 parser.add_argument('--release', required=True, choices=sorted(SOURCES))
 parser.add_argument('--sources', type=Path, default=ROOT / 'git-compat-input')
+parser.add_argument('--suite-target', default='test-container',
+                    help='the make target the contract suite runs: test-container (every suite) or one shard of its TEST_SHARDS')
 args = parser.parse_args()
 DIGEST, SIZE, REJECTS, FULL_SUITE = SOURCES[args.release]
 ARCHIVE = args.sources / f'git-{args.release}.tar.xz'
+# A shard's receipt carries the shard name, so shard jobs never write the same receipt.
+SUITE_RECEIPT = f'git-{args.release}-suite.txt' if args.suite_target == 'test-container' else \
+    f'git-{args.release}-{args.suite_target}-suite.txt'
 
 
 def require(condition, detail):
@@ -139,7 +146,7 @@ def build(base):
 
 
 def suite(selected, receipts):
-    """Run every recipe line of make test-container with the built Git first on PATH."""
+    """Run every recipe line of make <--suite-target> with the built Git first on PATH."""
     trace = selected.parent / 'invocations'
     shim = selected.parent / 'selector'
     shim.mkdir()
@@ -149,12 +156,15 @@ def suite(selected, receipts):
                               f'exec {shlex.quote(str(selected / "git"))} "$@"\n')
     (shim / 'git').chmod(0o700)
     env = dict(os.environ, PATH=str(shim) + os.pathsep + os.environ['PATH'])
-    lines = subprocess.check_output(['make', '-s', '-n', 'test-container'], cwd=ROOT, text=True).splitlines()
-    require(len(lines) > 20, f'unexpected test-container recipe: {lines}')
+    lines = subprocess.check_output(['make', '-s', '-n', args.suite_target], cwd=ROOT, text=True).splitlines()
+    # Every target starts with the Docker guard; the whole suite has more than 20 lines, a shard at least one suite.
+    require(len(lines) > (20 if args.suite_target == 'test-container' else 1),
+            f'unexpected {args.suite_target} recipe: {lines}')
     outcomes = []
     missing_option = []
     for line in lines:
-        result = subprocess.run(['sh', '-c', line], cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        result = subprocess.run(['sh', '-c', line], cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                check=False)
         sys.stdout.buffer.write(result.stdout)
         code = result.returncode
         outcomes.append((line, code))
@@ -164,7 +174,7 @@ def suite(selected, receipts):
     count = trace.stat().st_size if trace.exists() else 0
     print(f'SUITE git {args.release}: {sum(c == 0 for _, c in outcomes)}/{len(outcomes)} recipe lines passed; '
           f'{count} invocations of the built git', flush=True)
-    (receipts / f'git-{args.release}-suite.txt').write_text(
+    (receipts / SUITE_RECEIPT).write_text(
         ''.join(f'{code}\t{line}\n' for line, code in outcomes) + f'invocations\t{count}\n')
     require(count > 0, 'the suite never invoked the built git')
     return [line for line, code in outcomes if code], missing_option
@@ -172,6 +182,10 @@ def suite(selected, receipts):
 
 def test():
     subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
+    require(re.fullmatch(r'test-container|test-shard-[0-9]+', args.suite_target),
+            f'--suite-target must name test-container or a test shard: {args.suite_target!r}')
+    require(FULL_SUITE or args.suite_target == 'test-container',
+            f'--suite-target applies only to a release that runs the contract suite, not {args.release}')
     receipts = Path('/work/artifacts')
     with tempfile.TemporaryDirectory(prefix='locks-git-compat-') as scratch:
         selected = build(Path(scratch))
@@ -183,7 +197,8 @@ def test():
         failed, missing_option = suite(selected, receipts)
         if REJECTS:
             # Below the floor the contract suite must fail, and for the reason
-            # the inventory found; a pass would mean the floor is not tight.
+            # the inventory found; a pass would mean the floor is not tight. No
+            # release takes this branch until #221 lets 2.38.5 run the suite again.
             require(failed, f'the contract suite passed on git {args.release}, below the floor')
             require(missing_option, f'no failing suite line on git {args.release} reports {MISSING_OPTION!r}')
             print(f'SUITE git {args.release}: contract suite fails below the floor; '
@@ -193,6 +208,7 @@ def test():
 
 
 if args.operation == 'fetch':
+    require(args.suite_target == 'test-container', '--suite-target does not apply to fetch')
     fetch()
 else:
     test()

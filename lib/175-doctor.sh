@@ -4,9 +4,18 @@
 # as it is found; the last line states the basis (how many refs and records
 # were read, at what clock) and the verdict. A store that cannot be read is
 # a store-read error, exit 2, never "healthy". Diagnosis only: nothing here
-# writes, and repair, if it ever exists, is a separate explicit command.
+# writes, and repair is the separate `recover --offline` command.
+#
+# Operational observations (#75) are separate from structural findings: Git
+# lock files at the authority's locations, directories the caller's
+# permissions would not let a writer create files in, and executable hooks.
+# They go in the summary's `operational` list and change neither `healthy`
+# nor the exit status. Presence and permission bits only: no lock file is
+# opened, judged by age or removed, and no write is attempted.
 
 DOC_FINDINGS=0
+DOC_HOOKS=() # executable hooks doctor_hook_policy saw, for the operational pass
+DOC_HOOK_DIR=''
 DOC_CHECKS='"record-decodes","job-ref-name","path-ref-missing","path-ref-elsewhere","path-ref-orphan","path-ref-stray","path-overlap","parent-missing","parent-expired","parent-holder","family-cycle","sem-meta","sem-gen","sem-record","sem-capacity","unknown-ref"'
 
 finding() { # check subject detail -> one finding line on stdout
@@ -47,6 +56,17 @@ doctor_slot_record() { # subject oid name job -> 0 when the record decodes as a 
   return "${bad}"
 }
 
+doctor_meta_record() { # name oid -> 0 when the record decodes as semaphore metadata; a misnamed one still counts
+  local v
+  validate_record "$2" meta || {
+    finding sem-record "$1" "meta record ${2}: ${RECORD_ERROR}"
+    return 1
+  }
+  field_v v "$2" semaphore
+  [[ "${v}" == "$1" ]] || finding sem-record "$1" "meta record names semaphore '${v}'"
+  return 0
+}
+
 doctor_hook_policy() { # VAR -> report the configured hooks without invoking any
   local configured rc directory hook executables=() _j1 _j2 joined
   # These read-only commands inspect the store's local configuration, with the
@@ -65,21 +85,53 @@ doctor_hook_policy() { # VAR -> report the configured hooks without invoking any
   for hook in reference-transaction post-index-change; do
     if [[ -f "${directory}/${hook}" && -x "${directory}/${hook}" ]]; then
       executables+=("\"${hook}\"")
+      DOC_HOOKS+=("${hook}")
     fi
   done
+  DOC_HOOK_DIR="${directory}"
   local IFS=','
   joined="${executables[*]}"
   json_str _j2 "${directory}"
   printf -v "$1" '{"disabled":true,"fsmonitor_disabled":true,"configured_path":%s,"directory":%s,"executables":[%s]}' "${_j1}" "${_j2}" "${joined}"
 }
 
+observation() { # VAR check subject detail basis -> append one operational object to VAR
+  local _ob1 _ob2
+  json_str _ob1 "$3"
+  json_str _ob2 "$4"
+  printf -v "$1" '%s%s{"check":"%s","subject":%s,"detail":%s,"basis":"%s"}' "${!1}" "${!1:+,}" "$2" "${_ob1}" "${_ob2}" "$5"
+}
+
+doctor_operational() { # VAR -> the JSON array of operational observations; reads only file metadata
+  local _do_out='' _do_rel _do_path _do_hook
+  # Git takes these lock files with O_CREAT|O_EXCL, so any entry there, a dangling link included, stops a writer.
+  for _do_rel in refs/locks/state.lock packed-refs.lock; do
+    _do_path="${STORE}/${_do_rel}"
+    if [[ -e "${_do_path}" || -L "${_do_path}" ]]; then
+      observation _do_out lock-file "${_do_rel}" 'a Git lock file is present: a writer may be updating the store now, or one stopped without finishing; while it exists, writers that need it fail. doctor does not judge its owner or its age' observed
+    fi
+  done
+  # Writers create files in these directories (objects, the root ref and its lock); a missing refs/locks is created under refs.
+  for _do_rel in . objects refs refs/locks; do
+    _do_path="${STORE}/${_do_rel}"
+    [[ "${_do_rel}" != . ]] || _do_path="${STORE}"
+    [[ -d "${_do_path}" ]] || continue
+    if ! [[ -w "${_do_path}" && -x "${_do_path}" ]]; then
+      observation _do_out access "${_do_rel}" 'the caller lacks write or search permission on this directory, so writers that create files in it would fail; inferred from permission checks, not a guarantee: ACLs, mounts and network filesystems can decide differently' inferred
+    fi
+  done
+  for _do_hook in "${DOC_HOOKS[@]}"; do
+    observation _do_out hook-executable "${_do_hook}" "an executable ${_do_hook} hook in ${DOC_HOOK_DIR}: git-locks disables hooks for its own store operations and never runs it, but other Git commands that write this store may" observed
+  done
+  printf -v "$1" '[%s]' "${_do_out}"
+}
+
 cmd_doctor() {
-  (($# == 0)) || usage
   ensure_snapshot
   local rows ref oid job name rest at refs_n=0 recs_n="${#BLOB[@]}" hook_policy
   doctor_hook_policy hook_policy
   local -A JOB_OID=() OID_JOBS=() PATHREF_OID=() EXPECTED_PATHREF=() JOB_OK=() LOCK_OK=()
-  local -A SEM_META=() SEM_GEN=() SEM_SLOT_OIDS=() SEM_SLOT_JOBS=() SEM_NAMES=()
+  local -A SEM_META=() SEM_BARE_META=() SEM_GEN=() SEM_SLOT_OIDS=() SEM_SLOT_JOBS=() SEM_NAMES=()
   local jobs=() sems=() pathrefs=() all_paths=() p paths
   now_v at
   rows="$(refs_under "${NS}/")" # sorted, so findings come in a stable order
@@ -101,11 +153,23 @@ cmd_doctor() {
       "${NS}"/sem/*)
         rest="${ref#"${NS}"/sem/}"
         name="${rest%%/*}"
-        rest="${rest#*/}"
         if [[ -z "${SEM_NAMES[${name}]+x}" ]]; then
           SEM_NAMES["${name}"]=1
           sems+=("${name}")
         fi
+        if [[ "${rest}" != */* ]]; then
+          # A bare sem/<name> entry is none of the semaphore's own entries: validate_relations reads metadata and
+          # generation only from sem/<name>/meta and sem/<name>/gen (#213). validate_snapshot's ${rest#*/} split,
+          # which returns the whole rest here, still decodes a bare sem/meta as a meta record and skips a bare
+          # sem/gen, so doctor checks that record and accepts that entry.
+          case "${rest}" in
+            meta) SEM_BARE_META["${name}"]="${oid}" ;;
+            gen) ;;
+            *) finding unknown-ref "${ref}" 'a semaphore ref that is not meta, gen or a slot' ;;
+          esac
+          continue
+        fi
+        rest="${rest#*/}"
         case "${rest}" in
           meta) SEM_META["${name}"]="${oid}" ;;
           gen) SEM_GEN["${name}"]="${oid}" ;;
@@ -200,18 +264,15 @@ cmd_doctor() {
   # Semaphores: meta and gen exist, records decode, live slots fit the capacity.
   local cap live sjob soid slot_oids slot_jobs exp count
   for name in "${sems[@]}"; do
+    cap=''
     if [[ -z "${SEM_META[${name}]+x}" ]]; then
       finding sem-meta "${name}" 'no meta ref: the semaphore has no capacity'
-      cap=''
-    else
-      if ! validate_record "${SEM_META[${name}]}" meta; then
-        finding sem-record "${name}" "meta record ${SEM_META[${name}]}: ${RECORD_ERROR}"
-        cap=''
-      else
-        field_v cap "${SEM_META[${name}]}" capacity
-        field_v rest "${SEM_META[${name}]}" semaphore
-        [[ "${rest}" == "${name}" ]] || finding sem-record "${name}" "meta record names semaphore '${rest}'"
-      fi
+    elif doctor_meta_record "${name}" "${SEM_META[${name}]}"; then
+      field_v cap "${SEM_META[${name}]}" capacity
+    fi
+    # A bare sem/meta's record is checked, never read as the capacity.
+    if [[ -n "${SEM_BARE_META[${name}]+x}" ]]; then
+      doctor_meta_record "${name}" "${SEM_BARE_META[${name}]}" || :
     fi
     [[ -n "${SEM_GEN[${name}]+x}" ]] || finding sem-gen "${name}" 'no gen ref: acquire and release cannot compare-and-swap'
     live=0
@@ -238,10 +299,11 @@ cmd_doctor() {
     fi
   done
 
-  local _j1 healthy=true
+  local _j1 healthy=true operational
   ((DOC_FINDINGS == 0)) || healthy=false
+  doctor_operational operational
   json_str _j1 "${STORE}"
-  printf '{"event":"doctor","store":%s,"basis":{"refs":%s,"records":%s,"now":%s},"checks":[%s],"findings":%s,"healthy":%s,"hooks":%s}\n' \
-    "${_j1}" "${refs_n}" "${recs_n}" "${at}" "${DOC_CHECKS}" "${DOC_FINDINGS}" "${healthy}" "${hook_policy}"
+  printf '{"event":"doctor","store":%s,"basis":{"refs":%s,"records":%s,"now":%s},"checks":[%s],"findings":%s,"healthy":%s,"hooks":%s,"operational":%s}\n' \
+    "${_j1}" "${refs_n}" "${recs_n}" "${at}" "${DOC_CHECKS}" "${DOC_FINDINGS}" "${healthy}" "${hook_policy}" "${operational}"
   ((DOC_FINDINGS == 0))
 }

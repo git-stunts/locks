@@ -2,6 +2,8 @@
 
 **Measurement status: resource-confounded initial run; a fresh baseline is pending.** The workstation owner reported that this timing run coincided with extreme RAM and disk exhaustion on the host. No concurrent memory-pressure or swap telemetry was recorded, so that contribution cannot be quantified after the fact. The raw observations are kept as a record of this run; do not treat the latencies or ratios below as representative performance. A fresh run needs recorded host preflight and monitoring during measurement.
 
+**Historical, as recorded:** every number on this page and every file under [results/2026-09-22](results/2026-09-22/) describes that one run; none is re-measured. **Current validation:** `test/observation/verify-evidence.py`, run by `make test`, checks only that those six files still match [sha256.json](results/2026-09-22/sha256.json) and that the directory holds nothing else. It says nothing about performance today; the rerun is git-stunts/locks#91.
+
 A released store with 10,000 distinct directory tokens and 10,000 reachable records had a median `check` latency of **3.641 seconds** in this run. Empty-store controls measured **0.140 seconds before** the matrix and **0.094 seconds after** it. The store had no job or path refs. Historical directory state belongs in performance measurements alongside live-lock count.
 
 These are 135 native macOS observations: nine scenarios, five operations, three repetitions each. Every measured command exited 0, expected output-line counts matched, and every post-operation ref fingerprint matched its starting state. The raw check range for wide 10k was **3.070–6.811 seconds**; its median should not be read as a stable latency guarantee.

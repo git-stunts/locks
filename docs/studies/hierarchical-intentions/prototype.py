@@ -4,12 +4,12 @@ Inputs are normalized relative paths and already-validated reservation records.
 This indexes conflict existence, not acquisition permission or family policy.
 """
 
-from dataclasses import dataclass
-from types import MappingProxyType
 import json
 import os
-from pathlib import Path
 import subprocess
+from dataclasses import dataclass
+from pathlib import Path
+from types import MappingProxyType
 
 
 @dataclass(frozen=True)

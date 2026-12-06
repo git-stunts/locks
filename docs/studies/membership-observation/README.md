@@ -88,13 +88,15 @@ Calibration exits 0 when the fixture is working and explicitly reports `producti
 
 Every full run retains before/committed-after/final raw refs and objects, the injected refs, command stdout/stderr, read order, transaction stdin, and a result ledger. The committed evidence includes the complete 84-case ledger and representative violating/coherent cases, with [runtime and executable hashes](evidence/provenance.json). Its `fixture_sha256` identifies the `study.py` that produced the evidence, introduced in commit `211096d`; later edits that only change how harness errors are reported leave the retained receipts valid but change the current file's hash. Dynamic object IDs and acquisition IDs vary between executions; the invariant failures and ref-selection categories are the comparison points.
 
-To verify that the retained evidence is actually committed, run:
+To verify the retained evidence against its manifest, run:
 
 ```bash
 python3 scripts/docker-run.py python3 test/observation/verify-evidence.py
 ```
 
-This checks every manifest path against `git ls-files` and hashes its `HEAD` blob with `git show`. It does not accept an ignored or untracked working-tree file as evidence. The ordinary suite runs it, so CI fails if a manifest entry is missing or its committed blob changes. Raw read-order receipts use `.txt` because the repository ignores `.log` files.
+This hashes every path [sha256.json](evidence/sha256.json) lists in the copied working tree, which includes staged and uncommitted changes, and fails when a listed file is missing or differs or when the evidence directory holds a file the manifest does not list. It reads nothing from Git's `HEAD`. The same verifier checks every retained-evidence directory of the repository and prints one `Verified <n> paths in <directory>` line for each; the ordinary suite runs it, so CI fails if any of them drifts from its manifest. Raw read-order receipts use `.txt` because the repository ignores `.log` files.
+
+**Historical, as recorded:** the receipts under `evidence/` and their `provenance.json` describe the run that produced them; they are not re-executed. **Current validation:** the manifest check above, and the calibration the ordinary suite runs.
 
 ## Follow-up boundary
 

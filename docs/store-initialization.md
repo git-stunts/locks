@@ -10,6 +10,8 @@ their location; `self` selects the common Git directory. Outside a repository,
 the physical current directory is the anchor. Paths containing newlines are
 refused instead of being silently shortened by shell command substitution.
 
+Selection precedence is a nonempty `GIT_LOCKS_STORE`, then a nonempty `locks.store`, then the default store. `git locks store` reports which one chose the store as `source` (`env`, `config` or `default`); an empty `locks.store` selects nothing and reports `default`. It also reports `self`, true exactly when the selected path, after trailing slashes are removed, is the same text as the subject's common Git directory as Git reports it: `self` mode, that absolute path, or a relative selector that resolves to it, such as `locks.store=.git`. This is the comparison that lets a non-bare `self` store pass validation; in a bare subject an alias such as a symbolic link or `subject.git/.` reports `false`, and in a non-bare subject such an alias is refused as not bare (`store-read`). The provenance describes this invocation only. It cannot say whether another user or host reaches the same store, so a `default` store on two accounts is two stores; only an explicitly shared path coordinates users.
+
 Default selection uses a nonempty `GIT_LOCKS_HOME`, or `HOME/.git-stunts` when that override is absent or empty. If both variables are absent or empty, git-locks exits 2 with a structured `store-read` error before initialization. An explicit `GIT_LOCKS_STORE` or configured `locks.store` does not require `HOME`.
 
 For example, `locks.store=.reservations/store.git` in a normal repository at
@@ -28,7 +30,7 @@ or an explicit Git repository environment prevents fallback. An absent
 `locks.store` key is allowed; other configuration read errors are not treated as
 an unset key. Subject discovery continues to honor the caller's Git environment.
 
-Most commands initialize a missing store on first use, including `store`.
+Most commands initialize a missing store on first use, including `store`. An argument error never creates a store: every command checks its arguments, `batch` its stdin records, and the clock-relative `--ttl` and `--wait` limits before it discovers, creates or reads the store.
 Use an absent path for a new store. An existing destination must already be a
 valid bare Git repository, or the subject's common Git directory in `self` mode.
 An empty directory, a directory containing unrelated files, and a file named

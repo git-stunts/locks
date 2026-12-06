@@ -62,6 +62,12 @@
       "$ref": "#/$defs/migration_line"
     },
     {
+      "$ref": "#/$defs/recovery_line"
+    },
+    {
+      "$ref": "#/$defs/maintenance_line"
+    },
+    {
       "$ref": "#/$defs/lost_line"
     },
     {
@@ -93,15 +99,14 @@
     "check_line": {
       "type": "object",
       "title": "check",
-      "description": "One line per path from `git locks check`, in argument order, as each is examined. Exit 1 when any path is held; exit 2 when a later path is invalid, after the lines for the paths before it.",
+      "description": "One line per path from `git locks check`, in argument order, as each is examined. Exit 1 when any path is held. An invalid path is an argument error: it is refused before the store is read, with no check line.",
       "x-stream": {
         "check": "stdout"
       },
       "x-exit": {
         "check": [
           0,
-          1,
-          2
+          1
         ]
       },
       "required": [
@@ -714,6 +719,52 @@
               1
             ]
           }
+        },
+        {
+          "title": "refused/recovery",
+          "description": "`git locks recover --offline` refused, one line per reason, and published no new root; a refusal before the backup writes nothing at all (docs/decisions/offline-recovery.md). class names the damage class or the failed precondition: malformed-record (a record that may still be live, or one another job names as parent), missing-object, incomplete-migration (legacy refs beside the root), lock-residue (a lock file the procedure may not remove), ambiguous-ownership (two candidate owners, or an orphan path entry that may be live), other (any damage the procedure does not repair), backup (the backup could not be made or verified; a partial copy is left at the backup path), or concurrent-writer (the root or a lock file changed after the backup; the receipt says refused). subject names the state entry, job, semaphore, file or store the reason is about.",
+          "x-stream": {
+            "recover": "stderr"
+          },
+          "x-exit": {
+            "recover": [
+              1
+            ]
+          },
+          "additionalProperties": false,
+          "required": [
+            "event",
+            "reason",
+            "class",
+            "subject",
+            "detail"
+          ],
+          "properties": {
+            "event": {
+              "const": "refused"
+            },
+            "reason": {
+              "const": "recovery"
+            },
+            "class": {
+              "enum": [
+                "malformed-record",
+                "missing-object",
+                "incomplete-migration",
+                "lock-residue",
+                "ambiguous-ownership",
+                "other",
+                "backup",
+                "concurrent-writer"
+              ]
+            },
+            "subject": {
+              "type": "string"
+            },
+            "detail": {
+              "type": "string"
+            }
+          }
         }
       ]
     },
@@ -879,7 +930,7 @@
     "store_line": {
       "type": "object",
       "title": "store",
-      "description": "The single line of `git locks store`: the absolute path of the store this repository resolves to.",
+      "description": "The single line of `git locks store`: the absolute path of the store this repository resolves to, the selector that chose it, and whether it is the subject repository's own Git directory. Neither field says whether other users coordinate through the store; only an explicitly shared path does that.",
       "x-stream": {
         "store": "stdout"
       },
@@ -889,12 +940,111 @@
         ]
       },
       "required": [
-        "store"
+        "store",
+        "source",
+        "self"
       ],
       "properties": {
         "store": {
           "type": "string",
           "minLength": 1
+        },
+        "source": {
+          "description": "The selector that chose the store: `env` for a nonempty GIT_LOCKS_STORE, `config` for a nonempty locks.store, `default` for the per-user default under GIT_LOCKS_HOME or ~/.git-stunts.",
+          "enum": [
+            "env",
+            "config",
+            "default"
+          ]
+        },
+        "self": {
+          "description": "True exactly when the store path, after trailing slashes are removed, is the same text as the subject repository's common Git directory as Git reports it: `self`, that absolute path, or a relative selector that resolves to it, such as `locks.store=.git`. In a bare subject an alias such as a symbolic link or `subject.git/.` reports false; in a non-bare subject such an alias is refused as not bare, with no store line.",
+          "type": "boolean"
+        },
+        "objects": {
+          "description": "Only with `git locks store --objects`: the store's object counts and size.",
+          "$ref": "#/$defs/objects"
+        }
+      },
+      "additionalProperties": false
+    },
+    "objects": {
+      "type": "object",
+      "description": "Object counts and size of a store, the measurement basis of maintenance. loose and packed are `count` and `in-pack` of `git count-objects -v` (an object both loose and packed counts in each); unreachable is the number of distinct objects that no ref, reflog or index entry reaches, which a prune horizon of now removes; kib is the sum of `size`, `size-pack` and `size-garbage`, in KiB.",
+      "required": [
+        "loose",
+        "packed",
+        "unreachable",
+        "kib"
+      ],
+      "properties": {
+        "loose": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "packed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "unreachable": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "kib": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "maintenance_line": {
+      "type": "object",
+      "title": "maintained",
+      "description": "The single line of `git locks gc --offline` (docs/decisions/storage-lifecycle.md): the store maintained, the state root it kept (null for a store without one), how many `dirs/` entries it retired because no other entry names their object, and the object counts before any write and after `git gc --prune=now`.",
+      "x-stream": {
+        "gc": "stdout"
+      },
+      "x-exit": {
+        "gc": [
+          0
+        ]
+      },
+      "required": [
+        "event",
+        "store",
+        "root",
+        "retired",
+        "before",
+        "after"
+      ],
+      "properties": {
+        "event": {
+          "const": "maintained"
+        },
+        "store": {
+          "type": "string",
+          "minLength": 1
+        },
+        "root": {
+          "oneOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "retired": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "before": {
+          "$ref": "#/$defs/objects"
+        },
+        "after": {
+          "$ref": "#/$defs/objects"
         }
       },
       "additionalProperties": false
@@ -1378,7 +1528,7 @@
     },
     "error_line": {
       "type": "object",
-      "description": "On stderr: usage, store-read, store-write, or clock errors exit 2; a failed operation exits 1. Inside `with`, an error during verification or cleanup is followed by with-failed and exit 125. `detail` is for people and may be reworded; match `reason`.",
+      "description": "On stderr: usage, store-read, store-write, or clock errors exit 2; a failed operation exits 1. Inside `with`, an error during verification, renewal or cleanup is followed by with-failed and exit 125. `detail` is for people and may be reworded; match `reason`.",
       "oneOf": [
         {
           "title": "error/exit-2",
@@ -1562,14 +1712,15 @@
           1
         ]
       },
-      "description": "The last stdout line of `git locks doctor`: the store, the reading basis (how many refs and records one snapshot held, and the clock the liveness checks used), the checks run, the number of finding lines, and the verdict. Exit 0 when healthy, 1 with findings. An unreadable store prints an error line instead and exits 2; it is never reported healthy.",
+      "description": "The last stdout line of `git locks doctor`: the store, the reading basis (how many refs and records one snapshot held, and the clock the liveness checks used), the checks run, the number of finding lines, and the verdict. Exit 0 when healthy, 1 with findings. An unreadable store prints an error line instead and exits 2; it is never reported healthy. `operational` lists observed impediments to writing the store, separately from the structural verdict: they never change `healthy` or the exit status.",
       "required": [
         "event",
         "store",
         "basis",
         "checks",
         "findings",
-        "healthy"
+        "healthy",
+        "operational"
       ],
       "properties": {
         "event": {
@@ -1671,6 +1822,44 @@
             }
           },
           "additionalProperties": false
+        },
+        "operational": {
+          "type": "array",
+          "description": "Impediments to writing the store that doctor observed without changing it, in a fixed order: lock files, then access, then hooks. Empty when none is seen. `lock-file`: a Git lock file (a regular file, directory or symbolic link, dangling or not) exists at `refs/locks/state.lock` or `packed-refs.lock`; a live writer may hold it, and doctor neither judges its owner or age nor removes it. `access`: the caller's permission checks deny write or search on the store directory (`.`), `objects`, `refs` or `refs/locks`; this is inferred, not a guarantee in either direction. `hook-executable`: one entry per name in `hooks.executables`; git-locks never runs it, but other Git commands writing the store may. `subject` is a path relative to the store, or the hook's name.",
+          "items": {
+            "type": "object",
+            "required": [
+              "check",
+              "subject",
+              "detail",
+              "basis"
+            ],
+            "properties": {
+              "check": {
+                "enum": [
+                  "lock-file",
+                  "access",
+                  "hook-executable"
+                ]
+              },
+              "subject": {
+                "type": "string",
+                "minLength": 1
+              },
+              "detail": {
+                "type": "string",
+                "minLength": 1
+              },
+              "basis": {
+                "enum": [
+                  "observed",
+                  "inferred"
+                ],
+                "description": "observed: seen directly on the filesystem. inferred: concluded from permission bits and the caller's identity, which ACLs, mounts and network filesystems can contradict."
+              }
+            },
+            "additionalProperties": false
+          }
         }
       },
       "additionalProperties": false
@@ -1720,6 +1909,158 @@
           "minimum": 0
         }
       }
+    },
+    "recovery_line": {
+      "type": "object",
+      "description": "The stdout lines of `git locks recover --offline --backup <dir>` (docs/decisions/offline-recovery.md).",
+      "oneOf": [
+        {
+          "title": "recovery/clean",
+          "description": "The store has no damage the procedure repairs and no lock residue: nothing was backed up or written. root is the state root read, or null for a store without one.",
+          "x-stream": {
+            "recover": "stdout"
+          },
+          "x-exit": {
+            "recover": [
+              0
+            ]
+          },
+          "additionalProperties": false,
+          "required": [
+            "event",
+            "status",
+            "store",
+            "root"
+          ],
+          "properties": {
+            "event": {
+              "const": "recovery"
+            },
+            "status": {
+              "const": "clean"
+            },
+            "store": {
+              "type": "string"
+            },
+            "root": {
+              "oneOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "title": "recovery/receipt",
+          "description": "The receipt, also written to the file named by receipt (<backup>.receipt.json). It is first printed with status pending once the backup is verified, before any write to the store, and again with the final status: repaired (with repaired_root), refused or failed. A receipt left at pending marks an interrupted repair and counts as failed. root is the state root read; files, bytes and manifest describe the verified backup, manifest being the object id of its manifest of paths, types, modes and contents; classes lists the repaired damage classes.",
+          "x-stream": {
+            "recover": "stdout"
+          },
+          "x-exit": {
+            "recover": [
+              0,
+              1,
+              2
+            ]
+          },
+          "additionalProperties": false,
+          "required": [
+            "event",
+            "status",
+            "store",
+            "backup",
+            "receipt",
+            "root",
+            "files",
+            "bytes",
+            "manifest",
+            "classes"
+          ],
+          "properties": {
+            "event": {
+              "const": "recovery"
+            },
+            "status": {
+              "enum": [
+                "pending",
+                "repaired",
+                "refused",
+                "failed"
+              ]
+            },
+            "store": {
+              "type": "string"
+            },
+            "backup": {
+              "type": "string"
+            },
+            "receipt": {
+              "type": "string"
+            },
+            "root": {
+              "oneOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "files": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "bytes": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "manifest": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"
+            },
+            "classes": {
+              "type": "array",
+              "items": {
+                "enum": [
+                  "malformed-record",
+                  "path-index",
+                  "lock-residue"
+                ]
+              }
+            },
+            "repaired_root": {
+              "oneOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "if": {
+            "properties": {
+              "status": {
+                "const": "repaired"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "repaired_root"
+            ]
+          }
+        }
+      ]
     },
     "lost_line": {
       "type": "object",
@@ -1776,7 +2117,7 @@
     "with_failed_line": {
       "type": "object",
       "title": "with-failed",
-      "description": "An operational failure prevented wrapper verification, command launch, or cleanup. The lifecycle exit is 125, unless cancellation preserves exit 130 or 143.",
+      "description": "An operational failure prevented wrapper verification, command launch, renewal, or cleanup. Reason renewal is emitted only by `with --renew`, which the Rust preview implements and the Bash reference refuses (git-stunts/locks#78): a renewal cycle failed or passed its deadline, and the wrapper stopped the command. The lifecycle exit is 125, unless cancellation preserves exit 130 or 143.",
       "x-stream": {
         "with": "stderr"
       },
@@ -1801,7 +2142,8 @@
           "enum": [
             "cleanup",
             "verification",
-            "launch"
+            "launch",
+            "renewal"
           ]
         },
         "job": {
@@ -1821,12 +2163,20 @@
     "store_missing_line": {
       "type": "object",
       "title": "store-missing",
-      "description": "Reported on stderr by git locks list --no-init when the selected store is absent. Exit 1.",
+      "description": "Reported on stderr by git locks list --no-init, and by git locks recover and git locks gc, when the selected store is absent. Exit 1.",
       "x-stream": {
-        "list": "stderr"
+        "list": "stderr",
+        "recover": "stderr",
+        "gc": "stderr"
       },
       "x-exit": {
         "list": [
+          1
+        ],
+        "recover": [
+          1
+        ],
+        "gc": [
           1
         ]
       },

@@ -1,37 +1,80 @@
 #!/usr/bin/env python3
-"""CLI time boundaries, checked against Python integers and controlled clocks."""
-from pathlib import Path
+"""CLI time boundaries, checked against Python integers and controlled clocks.
+
+No case reads the wall clock, sleeps, or bounds anything by elapsed real time: the CLI's
+clock is GIT_LOCKS_NOW or GIT_LOCKS_CLOCK. The latter announces each wait through
+a FIFO. Publication races are forced at a separate FIFO gate.
+"""
 import subprocess
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
 
 import json
 import os
+import queue
 import signal
 import tempfile
-import time
+import threading
 
 import jsonschema
+from candidate import CLI  # bin/git-locks, or LOCKS_TEST_CANDIDATE
 
-CLI = str(ROOT / 'bin/git-locks')
 LIMIT = 2**63 - 1
 VALIDATOR = jsonschema.Draft202012Validator(json.loads((ROOT / 'schema/git-locks.schema.json').read_text()))
 checks = 0
 failures = []
+started = []  # every CLI process of the current case, so a failed case cannot leave one paused
+
+
+class Run:
+    """A CLI process whose exit is an event, so a readiness read cannot outlive it."""
+
+    def __init__(self, env, *args, data=None):
+        self.process = subprocess.Popen([CLI, *args], env=env, text=True, stdin=subprocess.PIPE,
+                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+        started.append(self.process)
+        self.events = queue.Queue()
+        self.result = None
+        threading.Thread(target=self._drain, args=(data,), daemon=True).start()
+
+    def _drain(self, data):
+        stdout, stderr = self.process.communicate(data)
+        self.result = subprocess.CompletedProcess(self.process.args[1:], self.process.returncode, stdout, stderr)
+        self.events.put(('exit', None))
+
+    def next(self, fifo):
+        # Return the readiness line or process exit, whichever comes first.
+        def read():
+            with open(fifo, encoding='utf-8') as stream:
+                line = stream.readline()
+            self.events.put(('ready', line))
+        threading.Thread(target=read, daemon=True).start()
+        kind, line = self.events.get()
+        return (kind, line) if kind == 'ready' else (kind, self.result)
+
+    def ready(self, fifo):
+        kind, result = self.next(fifo)
+        assert kind == 'ready', f'exited {result.returncode} before writing {fifo.name}: {result.stderr!r}'
+        return result
+
+    def exit_without_wait(self, fifo):
+        kind, result = self.next(fifo)
+        assert kind == 'exit', f'expected exit, but the clock announced another wait at {result!r}'
+        return result
+
+    def finish(self):
+        while self.events.get()[0] != 'exit':
+            pass
+        return self.result
 
 
 def invoke(env, *args, data=None):
-    process = subprocess.Popen([CLI, *args], env=env, stdin=subprocess.PIPE, text=True,
-                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
-    try:
-        stdout, stderr = process.communicate(data, timeout=15)
-    except BaseException:
-        if process.poll() is None:
-            os.killpg(process.pid, signal.SIGKILL)
-            process.wait()
-        raise
-    result = subprocess.CompletedProcess(args, process.returncode, stdout, stderr)
+    return checked(Run(env, *args, data=data).finish())
+
+
+def checked(result):
     for line in (result.stdout + result.stderr).splitlines():
         VALIDATOR.validate(json.loads(line))
     return result
@@ -71,10 +114,19 @@ def case(label, body):
         with tempfile.TemporaryDirectory(prefix='locks-time-') as tmp:
             body(Path(tmp))
         checks += 1
-    except Exception as error:
+    except Exception as error:  # noqa: BLE001 - report every case, then fail the suite
         detail = error.message if isinstance(error, jsonschema.ValidationError) else str(error)
         failures.append((label, detail))
         print(f'FAIL {label}: {detail}', flush=True)
+    finally:
+        for process in started:  # a failed case may leave a CLI paused at a gate
+            if process.poll() is None:
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                process.wait()
+        started.clear()
 
 
 def invalid_ttl(base, kind, value):
@@ -131,36 +183,24 @@ for value in ('', '+5', '-1', 'abc', '08x', '1+1', str(LIMIT + 1), '9' * 128, 'a
     case(f'invalid clock {value}', lambda base, v=value: bad_clock(base, v))
 
 
-def fake_clock(base, env, values):
-    shim = base / 'shim'
-    shim.mkdir()
-    samples = base / 'samples'
-    samples.write_text('\n'.join(values) + '\n')
-    script = '''#!/usr/bin/python3
-import os
-import sys
-from pathlib import Path
-p = Path(os.environ['TIME_SAMPLES'])
-values = p.read_text().splitlines()
-value = values[0]
-if len(values) > 1:
-    p.write_text('\\n'.join(values[1:]) + '\\n')
-with open(os.environ['TIME_LOG'], 'a') as log:
-    log.write(value + '\\n')
-if value == '!failure':
-    print('date unavailable', file=sys.stderr)
-    sys.exit(1)
-print(value)
-'''
-    (shim / 'date').write_text(script)
-    (shim / 'date').chmod(0o755)
-    (shim / 'sleep').write_text('#!/bin/sh\nexit 0\n')
-    (shim / 'sleep').chmod(0o755)
-    return dict(env, PATH=str(shim) + os.pathsep + env['PATH'], TIME_SAMPLES=str(samples), TIME_LOG=str(base / 'clock.log'))
+def set_clock(clock, value):
+    # Publish a complete sample in one rename, as the clock fixture does.
+    staged = clock.with_name(clock.name + '.next')
+    staged.write_text(f'{value}\n')
+    os.replace(staged, clock)
+
+
+def use_clock_file(base, env, value):
+    clock = base / 'clock'
+    set_clock(clock, value)
+    del env['GIT_LOCKS_NOW']
+    env['GIT_LOCKS_CLOCK'] = str(clock)
+    return clock
 
 
 def invalid_wait(base, value):
-    env = fake_clock(base, environment(base), ['100'])
+    env = environment(base)
+    use_clock_file(base, env, 100)
     before = refs(env)
     marker = base / 'ran'
     result = invoke(env, 'with', '--job', 'new', '--holder', 'bob', '--wait', value,
@@ -177,74 +217,87 @@ for value in ('-1', '+1', '1+1', str(LIMIT), str(LIMIT + 1), str(2**64 + 1), '9'
     case(f'invalid wait {value}', lambda base, v=value: invalid_wait(base, v))
 
 
-def decimal_wait(base, value, samples, code=1):
-    env = fake_clock(base, environment(base), samples)
+def decimal_wait(base, value, seconds, code=1):
+    env = environment(base)
+    clock = use_clock_file(base, env, 100)
+    ready = base / 'clock.ready'
+    os.mkfifo(ready)
     before = refs(env)
-    result = invoke(env, 'with', '--job', 'new', '--holder', 'bob', '--wait', value,
-                    'held.md', '--', 'touch', str(base / 'ran'))
-    assert result.returncode == code, (result.returncode, result.stdout, result.stderr)
-    assert (base / 'clock.log').read_text().splitlines() == samples
+    waiter = Run(env, 'with', '--job', 'new', '--holder', 'bob', '--wait', value,
+                 'held.md', '--', 'touch', str(base / 'ran'))
+    if seconds != 0:
+        assert waiter.ready(ready) == '101\n'
+        if code == 2:
+            set_clock(clock, 99)
+        else:
+            deadline = 100 + seconds
+            set_clock(clock, deadline - 1)
+            assert waiter.ready(ready) == f'{deadline}\n', 'the penultimate second must still allow another attempt'
+            set_clock(clock, deadline)
+    result = checked(waiter.exit_without_wait(ready))
+    assert result.returncode == code and not result.stdout, result
     assert refs(env) == before and not (base / 'ran').exists()
+    row = json.loads(result.stderr)
     if code == 2:
-        assert json.loads(result.stderr)['reason'] == 'clock'
+        assert row['reason'] == 'clock', row
+    else:
+        assert row['event'] == 'refused', row
 
 
-case('08 waits eight decimal seconds', lambda base: decimal_wait(base, '08', ['100', '107', '108']))
-case('010 waits ten decimal seconds', lambda base: decimal_wait(base, '010', ['100', '109', '110']))
-case('long leading-zero wait', lambda base: decimal_wait(base, '0' * 256 + '10', ['100', '109', '110']))
-case('zero wait', lambda base: decimal_wait(base, '0000', ['100', '100']))
-case('wall clock reversal fails explicitly', lambda base: decimal_wait(base, '10', ['100', '99'], code=2))
+case('08 waits eight decimal seconds', lambda base: decimal_wait(base, '08', 8))
+case('010 waits ten decimal seconds', lambda base: decimal_wait(base, '010', 10))
+case('long leading-zero wait', lambda base: decimal_wait(base, '0' * 256 + '10', 10))
+case('zero wait', lambda base: decimal_wait(base, '0000', 0))
+case('a test clock reversal fails explicitly', lambda base: decimal_wait(base, '10', 10, code=2))
 
 
-def invalid_system_clock(base, value):
-    env = fake_clock(base, environment(base), [value])
-    env.pop('GIT_LOCKS_NOW')
+def invalid_clock_file(base, value):
+    env = environment(base)
+    clock = use_clock_file(base, env, 100 if value is None else value)
+    if value is None:
+        clock.unlink()
     before = refs(env)
     result = invoke(env, 'claim', '--job', 'new', '--holder', 'bob', 'new.md')
-    assert result.returncode == 2 and not result.stdout
-    assert json.loads(result.stderr)['reason'] == 'clock'
+    assert result.returncode == 2 and not result.stdout, result
+    row = json.loads(result.stderr)
+    assert row['reason'] == 'usage' and 'GIT_LOCKS_CLOCK' in row['detail'], row
     assert refs(env) == before
 
 
-for value in ('-1', '+5', 'abc', str(LIMIT + 1), '!failure'):
-    case(f'invalid system clock {value}', lambda base, v=value: invalid_system_clock(base, v))
+for value in ('-1', '+5', 'abc', str(LIMIT + 1), None):
+    case(f'invalid test clock file {value!r}', lambda base, v=value: invalid_clock_file(base, v))
 
 
 def fresh_retry(base, kind, overflow=False):
-    env = fake_clock(base, environment(base, '100'), ['100'])
-    env.pop('GIT_LOCKS_NOW')
+    env = environment(base, '100')
+    clock = use_clock_file(base, env, 100)
     gate = base / 'gate'
+    os.mkfifo(base / 'gate.ready')
     env['GIT_LOCKS_PAUSE_BEFORE_COMMIT'] = str(gate)
     args, data = action(kind, str(LIMIT - 100) if overflow else '10', base / 'ran')
-    racer = subprocess.Popen([CLI, *args], env=env, text=True, stdout=subprocess.PIPE,
-                             stderr=subprocess.PIPE, start_new_session=True)
-    try:
-        deadline = time.monotonic() + 10
-        while not Path(str(gate) + '.ready').exists():
-            assert racer.poll() is None, racer.communicate()
-            assert time.monotonic() < deadline, 'racer did not reach commit gate'
-            time.sleep(0.02)
-        other = dict(env, GIT_LOCKS_NOW='100')
-        other.pop('GIT_LOCKS_PAUSE_BEFORE_COMMIT')
-        assert invoke(other, 'claim', '--job', 'other', '--holder', 'other', 'other.md').returncode == 0
-        Path(env['TIME_SAMPLES']).write_text('200\n')
-        gate.touch()
-        stdout, stderr = racer.communicate(timeout=10)
-        if overflow:
-            assert racer.returncode == 2 and not stdout, (stdout, stderr)
-            assert json.loads(stderr)['reason'] == 'usage'
-            if kind == 'claim':
-                assert invoke(other, 'show', '--job', 'new').returncode == 1
-            else:
-                assert json.loads(invoke(other, 'sem', 'show', 'gpu').stdout)['live'] == 0
+    racer = Run(env, *args, data=data)
+    assert racer.ready(base / 'gate.ready') == 'ready\n', 'racer did not reach commit gate'
+    other = dict(env, GIT_LOCKS_NOW='100')
+    other.pop('GIT_LOCKS_PAUSE_BEFORE_COMMIT')
+    other.pop('GIT_LOCKS_CLOCK')
+    assert invoke(other, 'claim', '--job', 'other', '--holder', 'other', 'other.md').returncode == 0
+    set_clock(clock, 200)
+    # A retry passes the gate again: without the FIFO it leaves a marker file and finds the gate open.
+    (base / 'gate.ready').unlink()
+    gate.touch()
+    result = racer.finish()
+    stdout, stderr = result.stdout, result.stderr
+    if overflow:
+        assert result.returncode == 2 and not stdout, (stdout, stderr)
+        assert json.loads(stderr)['reason'] == 'usage'
+        if kind == 'claim':
+            assert invoke(other, 'show', '--job', 'new').returncode == 1
         else:
-            assert racer.returncode == 0 and not stderr, (stdout, stderr)
-            row = json.loads(stdout)
-            assert row['claimed'] == 200 and row['expires'] == 210, row
-    finally:
-        if racer.poll() is None:
-            os.killpg(racer.pid, signal.SIGKILL)
-            racer.wait()
+            assert json.loads(invoke(other, 'sem', 'show', 'gpu').stdout)['live'] == 0
+    else:
+        assert result.returncode == 0 and not stderr, (stdout, stderr)
+        row = json.loads(stdout)
+        assert row['claimed'] == 200 and row['expires'] == 210, row
 
 
 for kind in ('claim', 'sem'):
@@ -252,14 +305,22 @@ for kind in ('claim', 'sem'):
     case(f'{kind} rechecks expiry overflow after a lost publication', lambda base, k=kind: fresh_retry(base, k, True))
 
 def clock_failure_cleanup(base):
-    env = fake_clock(base, environment(base), ['100', '100', '!failure'])
-    result = invoke(env, 'with', '--job', 'new', '--holder', 'bob', '--wait', '10',
-                    '--sem', 'gpu', 'held.md', '--', 'touch', str(base / 'ran'))
-    assert result.returncode == 2 and not result.stdout
+    env = environment(base)
+    clock = use_clock_file(base, env, 100)
+    ready = base / 'clock.ready'
+    os.mkfifo(ready)
+    before = refs(env)
+    waiter = Run(env, 'with', '--job', 'new', '--holder', 'bob', '--wait', '10',
+                 '--sem', 'gpu', 'held.md', '--', 'touch', str(base / 'ran'))
+    assert waiter.ready(ready) == '101\n'
+    clock.unlink()
+    result = checked(waiter.exit_without_wait(ready))
+    assert result.returncode == 2 and not result.stdout, result
     events = [json.loads(line) for line in result.stderr.splitlines()]
     assert [row.get('event') for row in events] == ['error'], events
-    assert events[0]['reason'] == 'clock'
-    assert not (base / 'ran').exists()
+    assert events[0]['reason'] == 'clock', events
+    assert refs(env) == before and not (base / 'ran').exists()
+    set_clock(clock, 100)
     assert json.loads(invoke(env, 'sem', 'show', 'gpu').stdout)['live'] == 0
 
 

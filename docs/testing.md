@@ -5,11 +5,14 @@ Python 3, and Git; Node and the test dependencies live in the toolchain image.
 
 ```sh
 make test
+make check-fast
 make lint
 python3 scripts/docker-run.py python3 test/capacity.py
 python3 scripts/docker-run.py bash test/unicode-missing-locale.sh
 make study-observation OBSERVATION_OUT=/work/artifacts/observation-red
 ```
+
+`make lint` runs `make lint-container` in the worker: first `lint-python`, `ruff check` with the ruff release the toolchain image pins (`scripts/docker/Dockerfile`, version and per-architecture SHA-256; `ruff.toml` requires the same version and excludes `scripts/vendor/`), then shellcheck, shfmt and `test/test-shards.py`. Without ruff on `PATH`, `lint-python` fails with a message naming ruff; it never skips and never falls back to the host. `test/test-shards.py` fails when `lint-python` is not exactly that guarded `ruff check` after the Docker guard, or when `lint-container` does not run it, and it runs the real target with only `bash` and `node` on `PATH` to show the missing-ruff failure.
 
 `make test-docker` is an alias for `make test`. CI uses this same runner, including
 the missing-locale regression. Direct test and benchmark entry points invoke
@@ -17,6 +20,78 @@ the pinned, vendored [docker-guard](../scripts/vendor/docker-guard/UPSTREAM.md)
 through a local adapter. Setting `GIT_STUNTS_DOCKER=1` or `GITHUB_ACTIONS=true`
 on the host does not bypass the adapter. Production `bin/git-locks` has no
 Docker or Node dependency.
+
+On a pull request whose changed files all lie under `crates/` or `docs/`, or are `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml` or a top-level Markdown file, CI skips the `bash-compatibility`, `git-compatibility` and `unicode-without-en-us` jobs, which exercise only `bin/git-locks` and `lib/`. `lint-and-test` and `rust-core` always run, and a push to `main` runs every job.
+
+## Test tiers
+
+Validation runs as two tiers, both inside the guarded Docker worker.
+
+- The complete tier is `make test` (`make test-container` in the worker): every suite of every `test-shard-N` target. CI runs it as the `suite` jobs, and the required check `lint-and-test` passes only when the Docker lint and every shard pass. It is the only merge gate.
+- The fast tier is `make check-fast` (`make check-fast-container` in the worker). It runs the suites listed in the `Makefile`'s `FAST_TIER` through `scripts/test-tier.py`, which prints one `SKIP <suite> (complete tier only)` line for each complete-tier suite it omits, then one `PASS <suite> <seconds> s` or `FAIL <suite> <seconds> s` line per suite, then a total. It runs every listed suite even after a failure, and exits 1 if any failed. Its budget is 120 seconds of wall time on the reference runner, one `mac-node` slot (measured below). The ordinary CI workflow and git hooks omit the fast tier. The [on-request hosted workflow](../CONTRIBUTING.md#request-a-hosted-fast-tier-receipt) can produce the same receipt. Only the complete tier satisfies the merge gate.
+
+The git hooks run on the host without Docker: `pre-commit` runs the host lint, and `pre-push` runs the host lint and the roadmap check, then prints one line naming `make check-fast` as the next step.
+
+`make check-fast` runs on the host through `scripts/check-fast.py`. When the checkout is clean (no staged, unstaged or untracked nonignored change) and the tier passes, it writes the receipt `.test-results/check-fast/<commit>.json`, which names the tested commit, the `FAST_TIER` suites, the `test-tier` total line, the image, the source-archive hash, the Docker slot, the wall time and every `SKIP`, `PASS` and `FAIL` line. Run again for the same clean commit and the same suites, it reuses that receipt, prints its total line, and runs nothing. When the runner's own receipts do not show this fast-tier run, the command fails and writes no receipt. On a dirty checkout it still runs the tier but writes no receipt, since no commit holds what it tested, and a checkout that changes during the run gets none either. A run fails if Docker cannot start the worker or the worker is busy. If runner availability prevents a passing receipt from either the local or hosted path, report fast-tier verification as pending. `make push-verified` refuses a dirty checkout, runs `make check-fast` for the commit (or reuses its receipt), fails if the checkout changed during the run, then runs `git push $(PUSH_ARGS)`.
+
+Before a pull request that changes code is marked ready, its head commit needs a passing fast-tier receipt; a work-in-progress push needs none. `CONTRIBUTING.md` and `AGENTS.md` state the rule. The complete tier in CI remains the merge gate.
+
+`FAST_TIER` holds suites of the complete tier only, chosen to finish, with the worker's start-up, within 120 seconds of wall time on the reference runner. `test/test-shards.py`, run by `make lint-container`, fails when a `FAST_TIER` suite is not in the complete tier or is listed twice, when `check-fast-container` does not run exactly `FAST_TIER` through the runner, when `check-fast` or `push-verified` does not run `scripts/check-fast.py` and it does not use the guarded worker, when a line of a script in `scripts/hooks/` names `docker` or the fast tier or runs `make` in a form the check recognizes (a heuristic over the hook text, not a proof; it does not follow the scripts a hook calls), when the last line of the `pre-push` hook is not an `echo` naming `make check-fast`, or when the ordinary `.github/workflows/ci.yml` workflow mentions the fast tier; with the shard checks below, a `test/*.py` or `test/*.sh` file in neither tier fails it too. It checks that a receipt is reused only for the clean commit it names, with the same suites, after a pass. It also fails when a `.py` or `.sh` file under `test/` or `scripts/` (outside `scripts/vendor/`) is executable without starting with `#!`, or starts with `#!` without being executable.
+
+A new suite always goes into a shard. Add it to `FAST_TIER` as well only if the fast tier, measured again, stays within 120 seconds. Cargo format, lint and tests (git-stunts/locks#73) and the cross-implementation parity matrix (git-stunts/locks#153) join the complete tier as CI jobs that the merge requires, in the Rust toolchain container or the guarded runner with its one capped `CARGO_TARGET_DIR`; they never join the fast tier, and they never fall back to host tools.
+
+### Fast tier measurement
+
+The reference runner is one slot of the maintainer's `mac-node` Docker host (Apple silicon, 18 CPUs). Recorded 2026-12-04 from the maintainer workstation, with that daemon reached over SSH, through `scripts/docker-run.py` with `GIT_LOCKS_DOCKER_SLOT=1`. The worker had its standard limits, two CPUs and 2 GiB of memory including swap, and ran the toolchain image `sha256:e0afd87227692b22ba52532ffd07bb838e69af01a98477ecc61053c9fbdbcf84` built from this `scripts/docker/Dockerfile`. The fast tier (`scripts/docker-run.py make check-fast-container`) took 67.7 seconds of wall time from the host, of which the suites took 49.5 seconds and the worker's start-up, input copy and receipt export the rest. A second run on another slot took 50.8 seconds of suites. The fast tier runs these 28 suites, in this order:
+
+| Suite | Seconds |
+| --- | --- |
+| `test/docker-boundary.py` | 1.3 |
+| `test/docker-resources.py` | 0.4 |
+| `test/docker-slots.py` | 0.0 |
+| `test/acquisition-identity.py` | 4.2 |
+| `test/state-coherence.py` | 1.4 |
+| `test/root-refs.py` | 1.5 |
+| `test/test-hooks.py` | 0.6 |
+| `test/store-hooks.py` | 1.8 |
+| `test/store-selection.py` | 1.7 |
+| `test/store-home.py` | 4.0 |
+| `test/planning-graph.py` | 0.8 |
+| `test/doctor-findings.py` | 1.1 |
+| `test/doctor-operational.py` | 0.8 |
+| `test/renewal.py` | 0.8 |
+| `test/sem-acquire-guards.py` | 1.2 |
+| `test/evidence-verifier.py` | 1.5 |
+| `test/nul-streams.py` | 3.9 |
+| `test/help-synopses.py` | 0.2 |
+| `test/build-help.py` | 0.1 |
+| `test/git-floor-docs.py` | 0.0 |
+| `test/sem-verb-options.py` | 3.0 |
+| `test/unicode-locale.sh` | 0.2 |
+| `test/unicode-locale-calibration.sh` | 0.3 |
+| `test/root-cas-calibration.py` | 2.6 |
+| `test/store-failures.py` | 4.1 |
+| `test/store-bootstrap.py` | 3.1 |
+| `test/store-environment.py` | 4.8 |
+| `test/release-guards.py` | 3.9 |
+
+The complete tier, timed suite by suite the same day in one worker (`scripts/test-tier.py` with every suite), took 346.5 seconds. The fast tier omits these 15 complete-tier suites, which took: `test/output-contract.py` 79.5, `test/test.sh` 71.8, `test/test-clock.py` 25.8, `test/store-recovery.py` 21.0, `test/wrapper-lifecycle.py` 19.8, `test/capacity.py` 13.1, `test/store-maintenance.py` 10.5, `test/store-integrity.py` 8.3, `test/input-contract.py` 8.3, `test/time-arithmetic.py` 7.7, `test/literal-paths.sh` 7.3, `test/directory-token-churn.sh` 7.3, `test/observation/study.py` 7.1, `test/utf8-json.py` 6.9 and `scripts/roadmap.py --check` 0.0 (the `pre-push` hook runs it on the host instead). Every other complete-tier suite is in the table above.
+
+Shortfall: `test/test.sh`, the core CLI suite, does not fit. It alone takes 72 to 80 seconds, which with the worker's start-up of 18 to 45 seconds leaves no room under 120 seconds for the safety suites above, so it runs in the complete tier only until it is split into files the fast tier can hold.
+
+## CI shards
+
+`make test-container` is the union of four shard targets, `test-shard-1` to `test-shard-4`, named by `TEST_SHARDS` in the `Makefile`, and runs them in order, so `make test` still runs every suite serially. CI runs the Docker lint (`lint-container`) and each shard as a parallel `suite` job through `scripts/docker-run.py`, each uploading its receipts as `test-docker-receipts-<target>`. The required check `lint-and-test` needs those jobs, runs even when one of them failed or was cancelled, and passes only when every one succeeded. The `bash-interpreters` job builds Bash 4.3 and 4.4 from the pinned sources once, runs the focused Bash checks, and uploads both interpreters as the `bash-interpreters` artifact; the `bash-compatibility` job then runs the same shards through that Bash 4.4, one job per shard, each uploading `bash-compatibility-<shard>-receipts`. The `git-compatibility` floor, Git 2.39.0, runs the contract suite as the same shards too, one matrix entry per shard, each building Git and uploading `git-compatibility-2.39.0-<shard>-receipts`; the releases below the floor run only the inventory and upload `git-compatibility-<release>-inventory-receipts`.
+
+Run one shard locally with `python3 scripts/docker-run.py make test-shard-2`.
+
+The shards are balanced by suite durations from a CI run, noted beside each target; `test/test.sh` alone sets the floor of about three minutes. To rebalance, read the per-suite start times from a `lint-and-test` job log (`gh api repos/git-stunts/locks/actions/jobs/<id>/logs --allow-escape-sequences`), then move recipe lines between shard targets. To add a shard, add its target to `TEST_SHARDS`, to the `suite` and `bash-compatibility` `matrix` lists, and as a floor entry of the `git-compatibility` matrix in `.github/workflows/ci.yml`. `test/test-shards.py`, run by `make lint-container`, fails when a suite file runs more than once, in one shard or several and with the same or different arguments, when a recipe line is not `python3 <file>` or `bash <file>`, when a top-level `test/*.py` or `test/*.sh` file is in no shard and is not listed as running elsewhere, when a file listed as running elsewhere no longer exists, when `test-container` is not the union of the shards, when the workflow does not run every shard in the `suite`, `bash-compatibility` and floor `git-compatibility` jobs, when a `bash-compatibility` shard builds its own interpreters instead of reusing the `bash-interpreters` job's, or when the `lint-and-test` step script differs in any way from the one that requires every needed result to be `success`; its negative cases mutate copies of the `Makefile`, the workflow and the test directory. A new suite goes into a shard; a new helper or a suite that runs elsewhere goes into its `ELSEWHERE` list with where it runs.
+
+## Candidate executable
+
+`LOCKS_TEST_CANDIDATE=<path>` makes `test/test.sh` (with `test/family-replacement.sh`) and every Python suite that runs the CLI drive that executable instead of `bin/git-locks` ([#68](https://github.com/git-stunts/locks/issues/68)); `test/candidate.py` holds the one switch, and `test/test.sh` puts the candidate on `PATH` as `git-locks`. A relative path is resolved against the current directory, and a value that is not an executable file stops the suite at once, so a typo never falls back to `bin/git-locks`. Unset or empty, every suite drives `bin/git-locks` exactly as before. Checks of the Bash script's own text, such as its generated header in `test/help-synopses.py` and the build comparison in `test/test.sh`, keep reading `bin/git-locks`, and so do `test/cooperating-workers.py`, which tests the shipped example whose `demo.sh` runs `bin/git-locks` itself, and the Bash-specific `test/bash-compatibility.py`, `test/bash-floor-suite.py` and `test/root-cas-calibration.py`.
+
+With a candidate, `test/input-contract.py` requires the contract outcome of every fixture, because the register rows describe the Bash reference only; fixture setup still runs `bin/git-locks`. A success fixture may instead get the Rust preview's `not available in this preview` usage error, with no store effect, while that command's port is pending; the run lists those fixtures. Every refused fixture without setup also runs with no `GIT_LOCKS_STORE` and a `GIT_LOCKS_HOME` that does not exist, which must still not exist afterwards. [Development](development.md#rust-preview-binary) shows how to build the preview for the Docker worker. Other suites expect a complete implementation and fail on commands the preview does not run yet; the same section shows a router candidate that runs the ported commands (`claim`, `batch`, every `sem` verb including a waiting `sem acquire`, `extend`, `release`, `sweep`, `doctor` and `with`) in the preview and every other command in `bin/git-locks`.
 
 ## Test controls
 
@@ -31,6 +106,7 @@ store. Never enable these controls on a shared production store.
 | `GIT_LOCKS_PAUSE_AFTER_READ` | Writes `<value>.ready` (one line when it is a FIFO), then waits for `<value>` to exist: with no cap after a FIFO line, otherwise up to 30 seconds |
 | `GIT_LOCKS_PAUSE_BEFORE_COMMIT` | Uses the same gate before each publication attempt |
 | `GIT_LOCKS_TRACE` | Appends snapshot and record-parse events to a file |
+| `GIT_LOCKS_DOCTOR_APPEND` | Names a file whose lines `recover` reads after doctor's own output when it classifies a store, so a test can show that an unreadable finding, or a finding no repair addresses, is refused |
 
 Without the literal opt-in value `1`, any supplied control, including an empty
 value, returns a structured `usage` error and exit 2. This check runs before store
@@ -46,7 +122,18 @@ preservation, explicit clock and gate operation, and normal wrapper cleanup.
 
 ### Tests do not use wall clocks
 
-The rule for tests is: never sleep, poll against a deadline, or assert on elapsed real time; move time with `GIT_LOCKS_CLOCK` and wait for events (a readiness line, a clock announcement, or process exit). `test/test-clock.py` follows it. Older test files still use wall-clock waits; git-stunts/locks#179, git-stunts/locks#180 and git-stunts/locks#181 convert them, and git-stunts/locks#182 adds the guard that keeps wall clocks out of `test/`.
+The rule for tests is: never sleep, poll against a deadline, or assert on elapsed real time; move time with `GIT_LOCKS_CLOCK` and wait for events (a readiness line, a clock announcement, or process exit). `test/test-clock.py`, `test/test.sh`, `test/store-failures.py`, `test/time-arithmetic.py` and `test/test-hooks.py` follow it. `test/test.sh` runs each background command that pauses at a gate or waits on its clock through `open_events`, `spawn` and `finish_bg` (the concurrent-racer cases only wait for exit): one FIFO per case, held open by the test, carries the command's gate and clock announcements and its exit, so an early exit fails the case and no announcement blocks. Other test files still use wall-clock waits; git-stunts/locks#180 and git-stunts/locks#181 convert them, and git-stunts/locks#182 adds the guard that keeps wall clocks out of `test/`.
+
+The store-failure suite checks the same publication attempts, candidate
+identity, and store state for Bash and Rust. For Bash it observes the
+external `sleep` calls through a subprocess shim. For a Rust candidate,
+run the suite with `--retry-clock in-process`. This mode checks that the
+shim sees no calls. The injected clock in `crates/git-locks-core/tests/publish.rs`
+checks the exact 20 ms delay, once for a transient lock and five times for
+a persistent lock. See git-stunts/locks#350 and the input contract in
+git-stunts/locks#169.
+
+`test/time-arithmetic.py` uses the same clock file with Bash and the direct Rust preview. The wait cases read `<clock>.ready` before replacing the clock file. They exercise decimal deadlines, zero wait, a backwards step, and a missing clock during an atomic path and semaphore wait. The publication-retry cases advance the file while a commit gate is held, then check the new lease time or overflow refusal. A malformed or absent file at startup is a usage error. A clock that fails during a wait is a clock error.
 
 With `GIT_LOCKS_CLOCK=<file>`, every time read uses the file's value, and every wait for time to pass (the `with --wait` and `sem acquire --wait` retry interval and deadline) waits for the file to reach the next instant instead of for real seconds. Before each such wait the CLI writes that instant, one decimal line, to `<file>.ready` if the test created it as a FIFO; the write blocks until the test reads it. The test then rewrites the clock file; replace it by rename so the CLI never reads a partial write. Moving the clock past several intervals at once allows one retry, not one per interval. A clock moved backwards during a wait is a `clock` error (`test clock moved backwards while waiting`), exit 2, raised before the next attempt, so nothing is admitted at the earlier time. The file must be a readable regular file holding one decimal epoch, optionally followed by one newline, and no NUL byte; otherwise the command exits 2 before store discovery (or with a `clock` error if the file changes during a wait). Both refusals exit 2 but differ in reason: a bad clock file found at startup is a `usage` error, and one found while waiting is a `clock` error. Setting both `GIT_LOCKS_CLOCK` and `GIT_LOCKS_NOW` is a `usage` error. Give each concurrent waiter its own clock file and FIFO: announcements from several waiters on one `<file>.ready` arrive merged in a single read.
 
@@ -56,12 +143,14 @@ With `GIT_LOCKS_CLOCK` set, a waiter that has announced its instant re-reads the
 
 ### Real-time pauses that remain in the product
 
-Each of these pauses measures no time a test observes: it is bounded by an attempt count, by another process's progress, or by a command's exit. None changes with `GIT_LOCKS_CLOCK`.
+Each of these pauses measures no time a test observes: it is bounded by an attempt count, by another process's progress, or by a command's exit. None changes with `GIT_LOCKS_CLOCK`, except that the publication budget is then counted on the test clock.
 
 | Pause | Where | Bound | Why it stays real time |
 | --- | --- | --- | --- |
 | 10 ms backoff after a lost compare-and-swap | claim (`lib/090-claim-planning.sh`), release (`lib/110-release.sh`), extend (`lib/140-extend.sh`), sweep (`lib/150-sweep.sh`), semaphore acquire, release, create and delete (`lib/170-semaphores.sh`), wrapper admission and cleanup (`lib/160-with.sh`) | `RETRIES` (200) attempts | A yield between replans; putting it on the test clock would stall every contended test until it moved the clock |
 | 20 ms retry while another publisher holds the state ref's `.lock` | `transact` (`lib/060-the-transition-plan.sh`) | 6 attempts, then a store error | Waits for a concurrent Git publication, not for time |
+| 10 ms polls of a budgeted publication, up to 1,000 of them (10 seconds) without `GIT_LOCKS_CLOCK` | `publish_within_budget` (`lib/060-the-transition-plan.sh`), for `with` and `sem acquire` | Git's exit, or the Git budget | Waits for Git; under `GIT_LOCKS_CLOCK` the budget is counted on the test clock, so a test ends a stalled call by moving the clock |
+| Up to 100 × 10 ms (one second) for a terminated publication to exit before `KILL` | `publish_within_budget` | Git's exit | A grace period after TERM so Git can remove its own ref lock |
 | 10 ms polls for the supervisor's `pid` file, the command shell's `run` file, and the supervisor's `continue` file after a resume | wrapper start-up and job control (`lib/160-with.sh`) | The supervisor's exit, or the wrapper creating the file | Synchronizes processes inside the wrapper |
 | Up to 100 × 20 ms (two seconds) for a signalled command's group to exit before `KILL` | `with_stop_child` (`lib/160-with.sh`) | The group's exit | A grace period after a signal; cases observe the exit status, not the grace |
 | 50 ms polls for a gate's release, capped at 30 seconds without a FIFO | `test_gate` (`lib/050-the-snapshot.sh`) | The test creating the gate file | Test hooks only; uncapped in FIFO mode |
@@ -89,9 +178,9 @@ tmpfs mount boundaries, and absence of network interfaces other than loopback.
 It is a guard against accidental raw execution, not a sandbox against a user
 who controls Docker or edits the guard.
 
-One stable image (`git-locks-tests:local`) and one worker (`git-locks-tests`)
-are reused. An OS lock serializes runs across checkouts; an already-running
-worker is never restarted automatically. Each run stops the worker after
+One stable image (`git-locks-tests:local`) is shared, and by default one worker (`git-locks-tests`) is reused. An OS lock in the caller's temporary directory serializes runs of a worker across checkouts, so callers that share a daemon must also share `TMPDIR` for it to serialize them. An already-running worker is never restarted automatically.
+
+A Docker daemon with room for several workers can run them side by side. Set `GIT_LOCKS_DOCKER_SLOT` to one digit from 1 to 9, and the run uses the worker `git-locks-tests-<slot>` and the lock file `git-locks-docker-tests-<slot>.lock`, so runs in different slots never wait for each other's lock or touch each other's container. Any other value exits 2 before Docker is contacted. Each slot keeps the resource limits below, so size the number of slots to the daemon's CPUs and memory. Slots still share two things. They share the image tag: each run pins the image by ID once it has checked or built it, creates its worker from that ID, and refuses if another run rebuilt the tag from a different recipe in between. And they share a checkout's `.test-results`: a checkout holds one Docker run at a time whatever its slot, and a second run in the same checkout exits 2, so receipts and the evidence budget below stay per checkout. Run slots from separate checkouts or worktrees. Each run stops the worker after
 exporting receipts, which clears its temporary filesystems. Source changes
 do not rebuild the toolchain image.
 
@@ -133,3 +222,11 @@ protocol, existing behavior, and the complete observation study. The study
 retains its original per-ref counterexamples as historical evidence and checks
 all before/after root observations for the current protocol. Passing these gates
 establishes their stated coverage, not the absence of other correctness defects.
+
+## Retained evidence
+
+`test/observation/verify-evidence.py` checks every retained-evidence directory against its manifest: `docs/studies/membership-observation/evidence/`, `docs/benchmarks/results/2026-09-22/`, `docs/studies/hierarchical-intentions/evidence/` (each with a `sha256.json`) and `examples/cooperating-workers/recorded-run.json` (with `recorded-run.sha256.json`). It reads the copied working tree, never Git's `HEAD`, so a staged or uncommitted evidence change verifies when its manifest is updated with it. A target fails when a listed file is missing, is not a regular file or has other bytes, when its directory holds a file the manifest does not list, or when a listed path is not a normalized relative path inside the directory. A subdirectory the walk cannot read fails the target. Manifest digests are SHA-1 (40 hex) or SHA-256 (64 hex), chosen by length. `make test` runs it and prints one `Verified <n> paths in <target>` line per target; `--pair MANIFEST TARGET` checks another pair and `--json` prints a report. A new evidence directory needs its manifest and an entry in the verifier's `TARGETS`.
+
+New runs write an evidence receipt in the shared format of `schema/evidence-receipt.schema.json`, for Bash-reference, Rust-candidate and differential runs alike. A receipt binds the source revision with a retained source archive or retained source copies, the scripts and tool versions, the fixture seed, the command, the environment and every exported artifact; its paths are relative to the target directory it is verified against. The verifier validates a receipt against the schema and hashes the source archive and every source copy, script and artifact it lists, so listed source bytes are checked against their recorded digests. `source.revision`, the tool versions, the fixture seed, the command and the environment are recorded metadata: the verifier checks their format, not that the revision corresponds to the retained bytes. Its report states integrity (`pass` or `fail`) separately from coverage and review, which a hash check cannot establish and which it always reports as `not evaluated`.
+
+Each evidence README labels what is **historical, as recorded** (the retained run, never re-executed) apart from what is **current validation** (what `make test` checks today). `test/evidence-verifier.py` holds the verifier's own negative tests.

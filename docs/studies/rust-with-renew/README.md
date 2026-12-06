@@ -1,0 +1,68 @@
+# The Rust preview's renewal stop-on-loss on a terminal (git-stunts/locks#78)
+
+This is the native macOS evidence that `with --renew` stops a command running in the terminal's foreground when a renewal cycle finds the reservation lost, and then returns the terminal to its caller, as [the wrapper lifetime](../../wrapper-lifetime.md#renewal-with---renew) describes. A Linux container cannot certify a macOS terminal, so the Docker suites (`tests/preview_with.rs` and the supervisor's unit tests) cover renewal without one.
+
+The owner authorized this bounded probe class (git-stunts/locks#139, #266). The probe runs only in pseudo-terminal sessions it creates itself, never in the operator's own terminals, and does no host-wide campaign.
+
+## Executable
+
+The candidate is the preview built natively with `cargo build --locked --release --bin git-locks-preview` from commit `d23b8a5`, the PR branch merged with `main`. It is run directly, with no router. The report header records:
+
+- the candidate's SHA-256 (`8ed730dd…f84616`);
+- the SHA-256 of the `bin/git-locks` Bash reference that the probe uses for the administrative release (`039c8f9a…3df9dc`);
+- the commit.
+
+In the report, `<candidate>` stands for the candidate's directory, `<run>` for each attempt's temporary directory and `~` for the home directory.
+
+- macOS 26.7.3 (25G342), arm64, kernel 25.6.0. The interactive caller is GNU Bash 5.3.20.
+
+## Procedure
+
+Command:
+
+```sh
+python3 docs/studies/rust-with-renew/probe.py --executable <candidate>/git-locks-preview --out docs/studies/rust-with-renew/evidence --repeat 3
+```
+
+The report is [evidence/native-renew-report.json](evidence/native-renew-report.json). The probe reuses the [child setpgid probe](../child-setpgid/README.md)'s terminal harness, the same one #266 used.
+
+Each attempt does the following:
+
+1. **Setup.** It gets its own repository, store and `GIT_LOCKS_CLOCK` test clock, with the test hooks on.
+2. **Launch.** It runs `with --renew --ttl 3 --job w --holder alice x.md -- python3 command.py`, so a renewal cycle falls due one clock second after admission.
+3. **The command takes the terminal.** It reports whether its own group holds the terminal's foreground, starts a `sleep` descendant, records every signal it receives, and blocks reading the terminal.
+4. **The probe snapshots and releases.** It records the process tree and the foreground group, then releases the job administratively through the Bash reference: `release --job w`.
+5. **The probe moves the clock** forward one second by renaming a new clock file into place. This is the only way time passes in the attempt.
+6. **The probe waits on the terminal** for the wrapper's `lost` line, then reads the exit status at the next prompt.
+
+Every wait is a line read from the terminal, or a process exit.
+
+There are two conditions, with 3 attempts each:
+
+- **Foreground, interactive Bash:** the wrapper is a job of an interactive Bash.
+- **Caller without job control:** the wrapper runs under a `bash -c` started from that interactive shell. Nothing but the wrapper can give that `bash -c` the terminal back, so it checks from its own group whether it holds the terminal (`caller_owns_terminal_after`).
+
+## Result
+
+All 6 attempts passed every check.
+
+| Condition | Command held the terminal | Lines | Exit | Command saw | Descendant | Store | Terminal after |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| foreground, interactive Bash | yes | `claimed`; `lost` (reason `missing`, `command_status` 143) | 125 | SIGTERM only, read nothing | ended | empty | shell |
+| caller without job control | yes | same | 125 | same | ended | empty | the `bash -c` caller, then the shell |
+
+These results match the documented stop sequence:
+
+- The cycle that falls due finds the job missing and publishes nothing.
+- The wrapper sends TERM to the command's group, and the command exits 143.
+- Cleanup finds nothing left to release, so there is no `released` line.
+- The wrapper prints one `lost` line with the command's status, and exits 125.
+
+No attempt printed `with-failed`. The process snapshot shows the command leading its own group, which was the terminal's foreground group while it ran.
+
+## Limits
+
+- Pseudo-terminals stand in for a terminal emulator, and the interactive caller is Bash, not zsh.
+- Three attempts per condition can catch a frequent race, not a rare one.
+- Only a `missing` loss on a terminal is probed natively. Other losses are covered by the Linux suite: superseded, expired, an operational failure, a stalled Git read, and a command that exits during a cycle.
+- No control build was run to show that a check fails without renewal. Without `--renew` the command blocks on the terminal and nothing stops it, so such a run waits instead of failing. The probe takes its terminal-ownership checks from #266, whose control showed that they detect a missing restore.

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """An explicit invalid release guard must never become an unguarded release."""
-from pathlib import Path
 import subprocess
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
@@ -11,8 +11,8 @@ import os
 import tempfile
 
 import jsonschema
+from candidate import CLI  # bin/git-locks, or LOCKS_TEST_CANDIDATE
 
-CLI = str(ROOT / 'bin/git-locks')
 VALIDATOR = jsonschema.Draft202012Validator(json.loads((ROOT / 'schema/git-locks.schema.json').read_text()))
 BASE = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
 # Every reservation here is live at one fixed instant; no case reads the wall clock.
@@ -20,7 +20,7 @@ FAKE_CLOCK = {'GIT_LOCKS_TEST_HOOKS': '1', 'GIT_LOCKS_NOW': '1000000'}
 
 
 def run(env, *args):
-    result = subprocess.run([CLI, *args], env=env, capture_output=True, text=True, timeout=10)
+    result = subprocess.run([CLI, *args], env=env, capture_output=True, text=True, timeout=10, check=False)
     for line in (result.stdout + result.stderr).splitlines():
         VALIDATOR.validate(json.loads(line))
     return result
@@ -85,7 +85,7 @@ for kind in ('path', 'semaphore', 'multi-job'):
                 exercise(Path(tmp), kind, value)
                 checks += 1
                 print('PASS', kind, repr(value), flush=True)
-            except Exception as error:
+            except Exception as error:  # noqa: BLE001 - report every case, then fail the suite
                 failures.append((kind, repr(value), repr(error)))
                 print('FAIL', *failures[-1], flush=True)
 def guard_pair(base, kind, mode, reverse):
@@ -133,7 +133,7 @@ for kind in ('semaphore', 'path'):
                     guard_pair(Path(tmp), kind, mode, reverse)
                     checks += 1
                     print('PASS', kind, 'guards', mode, reverse, flush=True)
-                except Exception as error:
+                except Exception as error:  # noqa: BLE001 - report every case, then fail the suite
                     failures.append((kind + ' guards', mode, reverse, repr(error)))
                     print('FAIL', *failures[-1], flush=True)
 
@@ -165,7 +165,7 @@ for kind in ('path', 'semaphore'):
             absent_guard(Path(tmp), kind)
             checks += 1
             print('PASS absent guard', kind, flush=True)
-        except Exception as error:
+        except Exception as error:  # noqa: BLE001 - report every case, then fail the suite
             failures.append(('absent guard', kind, repr(error)))
             print('FAIL', *failures[-1], flush=True)
 

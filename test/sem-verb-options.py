@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Each sem verb refuses every option its documented synopsis does not list (#188)."""
-from pathlib import Path
 import subprocess
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
@@ -11,8 +11,8 @@ import os
 import tempfile
 
 import jsonschema
+from candidate import CLI  # bin/git-locks, or LOCKS_TEST_CANDIDATE
 
-CLI = str(ROOT / 'bin/git-locks')
 VALIDATOR = jsonschema.Draft202012Validator(json.loads((ROOT / 'schema/git-locks.schema.json').read_text()))
 BASE = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
 
@@ -32,7 +32,7 @@ REFUSED = {
 
 
 def run(env, *args):
-    result = subprocess.run([CLI, *args], env=env, cwd=env['HOME'], capture_output=True, text=True)
+    result = subprocess.run([CLI, *args], env=env, cwd=env['HOME'], capture_output=True, text=True, check=False)
     for line in (result.stdout + result.stderr).splitlines():
         VALIDATOR.validate(json.loads(line))
     return result
@@ -132,7 +132,7 @@ for label, case, args in cases:
         try:
             case(Path(tmp), *args)
             print('PASS', label, flush=True)
-        except Exception as error:
+        except Exception as error:  # noqa: BLE001 - report every case, then fail the suite
             failures.append((label, repr(error)))
             print('FAIL', *failures[-1], flush=True)
 

@@ -16,8 +16,8 @@ No case reads the wall clock, sleeps, or bounds anything by elapsed real time. T
 lease clock is GIT_LOCKS_NOW, or GIT_LOCKS_CLOCK where a case moves time; cases that
 race the CLI synchronize on readiness lines it writes to FIFOs, and on process exit.
 """
-from pathlib import Path
 import subprocess
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
@@ -33,8 +33,8 @@ import tempfile
 import threading
 
 import jsonschema
+from candidate import CANDIDATE, CLI  # bin/git-locks, or LOCKS_TEST_CANDIDATE
 
-CLI = str(ROOT / 'bin/git-locks')
 SCHEMA = json.loads((ROOT / 'schema/git-locks.schema.json').read_text())
 VALIDATOR = jsonschema.Draft202012Validator(SCHEMA)
 BASE = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
@@ -45,8 +45,8 @@ ENUM_FIELDS = ('reason', 'state', 'detail')  # a value of one of these names a d
 # Every key an annotation may use: a command (a `sem` verb with its verb), `help` for an
 # explicit help request (`help`, `--help`, `-h`, `<command> --help`), and `*` for any other.
 COMMANDS = {'claim', 'batch', 'release', 'check', 'list', 'sweep', 'store', 'show', 'ttl', 'extend', 'with',
-            'doctor', 'migrate', 'sem create', 'sem acquire', 'sem release', 'sem show', 'sem list',
-            'sem delete', 'version', 'help', '*'}
+            'doctor', 'migrate', 'recover', 'gc', 'sem create', 'sem acquire', 'sem release', 'sem show',
+            'sem list', 'sem delete', 'version', 'help', '*'}
 failures = []
 
 
@@ -116,8 +116,27 @@ def acquisition_problems():
     return problems
 
 
+def store_line_problems():
+    """The store line reports its selector's source and the self indicator, and never a `shared` claim (#84)."""
+    line = SCHEMA['$defs']['store_line']
+    properties = line.get('properties', {})
+    problems = []
+    if set(line.get('required', [])) != {'store', 'source', 'self'}:
+        problems.append('store_line must require exactly store, source and self')
+    if properties.get('source', {}).get('enum') != ['env', 'config', 'default']:
+        problems.append('store_line source must be one of env, config and default')
+    if properties.get('self', {}).get('type') != 'boolean':
+        problems.append('store_line self must be a boolean')
+    if 'shared' in properties:
+        problems.append('store_line must not define shared: coordination cannot be read from a path')
+    if line.get('additionalProperties') is not False:
+        problems.append('store_line must stay closed')
+    return problems
+
+
 ROUTES, ROUTE_PROBLEMS = load_routes()
 ROUTE_PROBLEMS += acquisition_problems()
+ROUTE_PROBLEMS += store_line_problems()
 OBSERVED = []  # (route id, command, line, fixture, exit status) for every line a fixture's subject run printed
 
 
@@ -135,7 +154,8 @@ def command_key(args):
     words = list(args)
     head = words[:words.index('--')] if '--' in words else words
     if not words or words[0] not in {'claim', 'batch', 'release', 'check', 'list', 'sweep', 'store', 'show', 'ttl',
-                                     'extend', 'with', 'doctor', 'migrate', 'sem', 'version', 'schema', 'help'}:
+                                     'extend', 'with', 'doctor', 'migrate', 'recover', 'gc', 'sem', 'version',
+                                     'schema', 'help'}:
         return 'help' if words and words[0] in ('--help', '-h') else '*'
     if words[0] == 'help' or '--help' in head[1:] or '-h' in head[1:]:
         return 'help'
@@ -439,8 +459,8 @@ def claim_store_write(f):
     objects = f.store / 'objects'
     modes = {p: p.stat().st_mode for p in [objects, *objects.rglob('*')] if p.is_dir()}
     try:
-        for path in modes:
-            path.chmod(stat.S_IMODE(modes[path]) & ~0o222)
+        for path, mode in modes.items():
+            path.chmod(stat.S_IMODE(mode) & ~0o222)
         f.run('claim', '--job', 'a', '--holder', 'alice', 'x.md', expect=['error/exit-2'], status=2)
     finally:
         for path, mode in modes.items():
@@ -585,7 +605,8 @@ def check_free_exact_prefix_expired(f):
 
 @fixture
 def check_invalid_after_valid(f):
-    f.run('check', 'free.md', '/absolute', expect=['check', 'error/exit-2'], status=2)
+    # An invalid path is refused before any path is checked or the store is read (#145): no check line.
+    f.run('check', 'free.md', '/absolute', expect=['error/exit-2'], status=2)
 
 
 # sweep
@@ -686,6 +707,13 @@ def doctor_findings(f):
 
 
 @fixture
+def doctor_operational(f):
+    f.setup('claim', '--job', 'a', '--holder', 'alice', 'a.md')
+    (f.store / 'refs/locks/state.lock').write_text('left behind\n')
+    f.run('doctor', expect=['doctor'], status=0)
+
+
+@fixture
 def migrate_legacy(f):
     f.setup('claim', '--job', 'a', '--holder', 'alice', 'a.md')
     f.setup('sem', 'create', 'pool', '--capacity', '2')
@@ -695,6 +723,28 @@ def migrate_legacy(f):
         f.git('update-ref', 'refs/locks/' + name, meta.split()[2])
     f.git('update-ref', '-d', 'refs/locks/state')
     f.run('migrate', '--offline', expect=['migrated'], status=0)
+
+
+@fixture
+def recover_offline(f):
+    backup = str(f.dir / 'backup')
+    f.run('recover', '--offline', '--backup', backup, expect=['store-missing'], status=1)
+    f.setup('claim', '--job', 'a', '--holder', 'alice', 'a.md')
+    f.run('recover', '--offline', '--backup', backup, expect=['recovery/clean'], status=0)
+    (f.store / 'refs/locks/state.lock').write_text('left by a killed writer\n')
+    f.run('recover', '--offline', '--backup', backup, expect=['recovery/receipt', 'recovery/receipt'], status=0)
+    f.put('future/authority', 'unknown\n')
+    f.run('recover', '--offline', '--backup', str(f.dir / 'second'), expect=['refused/recovery'], status=1)
+
+
+@fixture
+def gc_offline(f):
+    f.run('gc', '--offline', expect=['store-missing'], status=1)
+    f.setup('claim', '--job', 'a', '--holder', 'alice', 'src/a.md')
+    f.setup('release', '--job', 'a')
+    f.run('store', '--objects', expect=['store'], status=0)
+    f.run('gc', expect=['error/exit-2'], status=2)
+    f.run('gc', '--offline', expect=['maintained'], status=0)
 
 
 # semaphores
@@ -863,7 +913,7 @@ def with_lost_superseded(f):
 
 @fixture
 def with_lost_expired_during_command(f):
-    env, clock = f.clock(NOW)
+    env, _clock = f.clock(NOW)
     script = f'printf "%s\\n" {NOW + 100} >"$GIT_LOCKS_CLOCK.next" && mv "$GIT_LOCKS_CLOCK.next" "$GIT_LOCKS_CLOCK"'
     f.run('with', '--job', 'w', '--holder', 'alice', '--ttl', '10', 'x.md', *wrapped(script), env=env,
           expect=['claimed', 'released/path', 'lost'], status=125, child={'status': 0})
@@ -918,6 +968,26 @@ def with_terminated(f):
     proc.ready(started)
     proc.process.send_signal(signal.SIGTERM)
     f.run('with', proc=proc, expect=['claimed', 'released/path'], status=143, child={})
+
+
+@fixture
+def with_failed_renewal(f):
+    """`with --renew` (#78): a stray ref makes the first renewal cycle's read fail, so the wrapper stops the
+    command and reports with-failed reason renewal; cleanup reads the same store and fails too. The Bash reference
+    does not implement --renew and refuses it as an unknown option (docs/contract.md, D7)."""
+    args = ('with', '--renew', '--ttl', '3', '--job', 'w', '--holder', 'alice', 'x.md')
+    if not CANDIDATE:
+        f.run(*args, *wrapped(CHILD_SCRIPT), expect=['usage'], status=2)
+        return
+    env, clock = f.clock(NOW)
+    started = f.fifo('started')
+    script = f'printf "started\\n" >"{started}"; while :; do sleep 300 & wait; done'
+    proc = f.start(*args, *wrapped(script), env=env)
+    proc.ready(started)
+    f.stray_ref()
+    set_clock(clock, NOW + 1)  # one renewal interval: the cycle falls due
+    f.run('with', proc=proc, expect=['claimed', 'error/exit-2', 'with-failed', 'error/exit-2', 'with-failed'],
+          status=125, child={})
 
 
 @fixture
@@ -978,6 +1048,14 @@ INVARIANT_ONLY = {
 }
 
 
+# Outcomes only the Rust preview emits, because they need an option the Bash reference refuses (docs/contract.md
+# deliberate differences). Run against the reference, each is printed instead of required; a candidate must
+# produce it.
+PREVIEW_ONLY = {
+    ('with-failed', 'reason', 'renewal'): '`with --renew` (#78); the Bash reference refuses --renew (D7)',
+}
+
+
 def coverage():
     problems = []
     table = []
@@ -1001,6 +1079,9 @@ def coverage():
             problems.append(f'{route.id}: no fixture produces field {name}')
         values = {(n, o[2][n]) for o in rows for n in ENUM_FIELDS if n in o[2]}
         for name, value in sorted(outcomes(route.schema) - values):
+            if not CANDIDATE and (route.id, name, value) in PREVIEW_ONLY:
+                print(f'PREVIEW-ONLY {route.id} {name} {value!r}: {PREVIEW_ONLY[route.id, name, value]}', flush=True)
+                continue
             problems.append(f'{route.id}: no fixture produces {name} {value!r}')
         names = sorted({o[3] for o in rows})
         streams = sorted({f'{route.stream.get(route.key(o[1]))}' for o in rows}) if rows else []
@@ -1029,7 +1110,7 @@ def main():
                 function(Case(name, Path(tmp)))
             checks += 1
             print('PASS', name, flush=True)
-        except Exception as error:
+        except Exception as error:  # noqa: BLE001 - report every case, then fail the suite
             failures.append(name)
             print('FAIL', name, repr(error), flush=True)
         finally:

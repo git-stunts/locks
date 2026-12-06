@@ -6,17 +6,17 @@ import hashlib
 import io
 import json
 import os
-from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tarfile
 import tempfile
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 IMAGE = "git-locks-tests:local"
-WORKER = "git-locks-tests"
 OWNER = "git-stunts.locks.tests"
+SLOTS = "123456789"
 PROFILE = "5"
 SOURCE_LIMIT = 64 * 1024 * 1024
 ARTIFACT_LIMIT = 80 * 1024 * 1024
@@ -27,7 +27,7 @@ def run(*args, **kwargs):
 
 
 def inspect(kind, name):
-    result = subprocess.run(["docker", kind, "inspect", name], capture_output=True, text=True)
+    result = subprocess.run(["docker", kind, "inspect", name], capture_output=True, text=True, check=False)
     if result.returncode:
         return None
     return json.loads(result.stdout)[0]
@@ -66,15 +66,29 @@ def source_archive():
     return archive.getvalue()
 
 
+def slot_names(environ):
+    """Worker container and lock file names for GIT_LOCKS_DOCKER_SLOT.
+
+    Unset keeps the single default worker. A slot 1-9 names one of several
+    workers that share a Docker daemon, each with its own container and lock.
+    """
+    if "GIT_LOCKS_DOCKER_SLOT" not in environ:
+        return "git-locks-tests", "git-locks-docker-tests.lock"
+    slot = environ["GIT_LOCKS_DOCKER_SLOT"]
+    if len(slot) != 1 or slot not in SLOTS:
+        raise RuntimeError("GIT_LOCKS_DOCKER_SLOT must be one digit from 1 to 9")
+    return f"git-locks-tests-{slot}", f"git-locks-docker-tests-{slot}.lock"
+
+
 def retained_usage(receipts):
     target = receipts / "artifacts"
     return sum(max(p.stat().st_size, p.stat().st_blocks * 512) for p in target.rglob('*')) if target.exists() else 0
 
 
-def export_artifacts(receipts):
+def export_artifacts(receipts, worker_name):
     """Retain explicitly named evidence, never overwrite an earlier receipt."""
     used = retained_usage(receipts)
-    process = subprocess.Popen(["docker", "exec", WORKER, "tar", "cf", "-", "-C", "/evidence", "artifacts"], stdout=subprocess.PIPE)
+    process = subprocess.Popen(["docker", "exec", worker_name, "tar", "cf", "-", "-C", "/evidence", "artifacts"], stdout=subprocess.PIPE)
     try:
         with tarfile.open(fileobj=process.stdout, mode="r|") as tar:
             for member in tar:
@@ -105,11 +119,12 @@ def export_artifacts(receipts):
 
 
 def main():
+    worker_name, lock_name = slot_names(os.environ)
     if shutil.disk_usage(ROOT).free < 50 * 1024**3:
         raise RuntimeError("less than 50 GiB host free space; refusing new test work")
-    # flock serializes all checkouts using this one project worker. It is held
-    # through setup, execution, receipt export, and teardown.
-    lock_path = Path(tempfile.gettempdir()) / "git-locks-docker-tests.lock"
+    # flock serializes all checkouts using this project worker (one per slot).
+    # It is held through setup, execution, receipt export, and teardown.
+    lock_path = Path(tempfile.gettempdir()) / lock_name
     with lock_path.open("a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -117,6 +132,14 @@ def main():
             raise RuntimeError("git-locks Docker worker is busy; wait for its current run") from exc
         receipts = ROOT / ".test-results"
         receipts.mkdir(exist_ok=True)
+        # Receipts and the evidence budget belong to the checkout, so a
+        # checkout runs one Docker job at a time whichever slot it uses. The
+        # lock is released when this process exits.
+        checkout_lock = (receipts / ".run.lock").open("a")
+        try:
+            fcntl.flock(checkout_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise RuntimeError("this checkout already has a Docker test run in progress; slots share its .test-results") from exc
         retained = retained_usage(receipts)
         if retained > ARTIFACT_LIMIT - 16 * 1024**2:
             raise RuntimeError("retained evidence leaves less than 16 MiB export reserve; archive owned evidence before running")
@@ -128,17 +151,21 @@ def main():
         if not image or (image["Config"].get("Labels") or {}).get(OWNER) != fingerprint:
             run("docker", "build", "--label", f"{OWNER}={fingerprint}", "--tag", IMAGE, str(recipe.parent))
             image = inspect("image", IMAGE)
-        worker = inspect("container", WORKER)
+        # Slots share the image tag: another run may retag it at any moment, so
+        # this run pins the image by ID from here on.
+        if not image or (image["Config"].get("Labels") or {}).get(OWNER) != fingerprint:
+            raise RuntimeError(f"{IMAGE} was rebuilt by another run from a different recipe; retry")
+        worker = inspect("container", worker_name)
         if worker:
             if (worker["Config"].get("Labels") or {}).get(OWNER) != "1":
-                raise RuntimeError(f"refusing to replace unowned container {WORKER}")
+                raise RuntimeError(f"refusing to replace unowned container {worker_name}")
             if worker["State"]["Running"]:
-                raise RuntimeError(f"{WORKER} is already running; inspect it before restarting")
+                raise RuntimeError(f"{worker_name} is already running; inspect it before restarting")
             if worker["Image"] != image["Id"] or worker["Config"]["Labels"].get(OWNER + ".profile") != PROFILE:
-                run("docker", "rm", WORKER)
+                run("docker", "rm", worker_name)
                 worker = None
         if worker is None:
-            run("docker", "create", "--name", WORKER, "--label", f"{OWNER}=1", "--label", f"{OWNER}.profile={PROFILE}",
+            run("docker", "create", "--name", worker_name, "--label", f"{OWNER}=1", "--label", f"{OWNER}.profile={PROFILE}",
                 "--init", "--network", "none", "--read-only", "--ipc", "private", "--shm-size", "16m", "--cpus", "2", "--memory", "2g",
                 "--memory-swap", "2g", "--pids-limit", "256", "--cap-drop", "ALL",
                 "--security-opt", "no-new-privileges", "--user", "1000:1000",
@@ -150,8 +177,10 @@ def main():
                 "--log-opt", "max-size=1m", "--log-opt", "max-file=1",
                 "--env", "GIT_AUTHOR_NAME=git-locks tests", "--env", "GIT_AUTHOR_EMAIL=tests@example.invalid",
                 "--env", "GIT_COMMITTER_NAME=git-locks tests", "--env", "GIT_COMMITTER_EMAIL=tests@example.invalid",
-                "--env", "GIT_LOCKS_TEST_REQUIRE_UTF8=1", IMAGE, stdout=subprocess.DEVNULL)
-        worker = inspect("container", WORKER)
+                "--env", "GIT_LOCKS_TEST_REQUIRE_UTF8=1", image["Id"], stdout=subprocess.DEVNULL)
+        worker = inspect("container", worker_name)
+        if worker["Image"] != image["Id"]:
+            raise RuntimeError(f"{worker_name} does not run the inspected image {image['Id']}")
         config = worker["HostConfig"]
         if (worker["Mounts"] or config["Binds"] or config["NetworkMode"] != "none"
                 or not config["ReadonlyRootfs"] or config["Privileged"] or not config["Init"]
@@ -167,30 +196,30 @@ def main():
             "source_archive_bytes": len(payload), "host_config": config,
             "mounts": worker["Mounts"], "command": sys.argv[1:] or ["make", "test-container"],
         }, indent=2) + "\n")
-        run("docker", "start", WORKER, stdout=subprocess.DEVNULL)
+        run("docker", "start", worker_name, stdout=subprocess.DEVNULL)
         try:
-            vm_df = subprocess.check_output(["docker", "exec", WORKER, "df", "-Pk", "/"], text=True)
+            vm_df = subprocess.check_output(["docker", "exec", worker_name, "df", "-Pk", "/"], text=True)
             vm_free = int(vm_df.splitlines()[-1].split()[3]) * 1024
             if vm_free < 50 * 1024**3:
                 raise RuntimeError("less than 50 GiB Docker VM free space; refusing test work")
-            run("docker", "exec", "-i", WORKER, "tar", "xf", "-", "-C", "/work", input=payload)
-            run("docker", "exec", "-w", "/work/source", WORKER,
+            run("docker", "exec", "-i", worker_name, "tar", "xf", "-", "-C", "/work", input=payload)
+            run("docker", "exec", "-w", "/work/source", worker_name,
                 "bash", "scripts/docker-entry.sh")
-            run("docker", "exec", WORKER, "mkdir", "/evidence/artifacts")
-            run("docker", "exec", WORKER, "ln", "-s", "/evidence/artifacts", "/work/artifacts")
+            run("docker", "exec", worker_name, "mkdir", "/evidence/artifacts")
+            run("docker", "exec", worker_name, "ln", "-s", "/evidence/artifacts", "/work/artifacts")
             command = sys.argv[1:] or ["make", "test-container"]
             # The inner runner monitors the VM and quota filesystems. The host
             # separately checks its own filesystem; no host path is mounted.
-            process = subprocess.Popen(["docker", "exec", "-e", f"TEST_LOG_BUDGET_BYTES={128 * 1024**2 - retained - 18 * 1024**2}", "-w", "/work/source", WORKER,
+            process = subprocess.Popen(["docker", "exec", "-e", f"TEST_LOG_BUDGET_BYTES={128 * 1024**2 - retained - 18 * 1024**2}", "-w", "/work/source", worker_name,
                                         "python3", "scripts/docker-exec.py", *command])
             host_guard = False
             while process.poll() is None:
                 if shutil.disk_usage(ROOT).free < 50 * 1024**3:
                     host_guard = True
-                    pid = subprocess.check_output(["docker", "exec", WORKER, "cat", "/evidence/runner.pid"], text=True).strip()
+                    pid = subprocess.check_output(["docker", "exec", worker_name, "cat", "/evidence/runner.pid"], text=True).strip()
                     if not pid.isdecimal() or int(pid) < 2:
                         raise RuntimeError("invalid owned workload PID")
-                    run("docker", "exec", WORKER, "kill", "-TERM", pid)
+                    run("docker", "exec", worker_name, "kill", "-TERM", pid)
                     process.wait(timeout=20)
                     break
                 try:
@@ -199,14 +228,14 @@ def main():
                     pass
             result_code = 2 if host_guard else process.returncode
             with (receipts / "latest.log").open("wb") as log:
-                run("docker", "exec", WORKER, "cat", "/evidence/test.log", stdout=log)
+                run("docker", "exec", worker_name, "cat", "/evidence/test.log", stdout=log)
             (receipts / "result.json").write_text(json.dumps({"exit_code": result_code, "host_guard": host_guard}) + "\n")
             with (receipts / "resources.json").open("wb") as receipt:
-                run("docker", "exec", WORKER, "cat", "/evidence/resources.json", stdout=receipt)
-            export_artifacts(receipts)
+                run("docker", "exec", worker_name, "cat", "/evidence/resources.json", stdout=receipt)
+            export_artifacts(receipts, worker_name)
             return result_code
         finally:
-            run("docker", "stop", "--time", "5", WORKER, stdout=subprocess.DEVNULL)
+            run("docker", "stop", "--time", "5", worker_name, stdout=subprocess.DEVNULL)
 
 
 if __name__ == "__main__":

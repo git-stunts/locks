@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Corrupt cross-index authority must never become a free resource or a repair."""
-from pathlib import Path
 import subprocess
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
@@ -11,8 +11,8 @@ import os
 import tempfile
 
 import jsonschema
+from candidate import CLI  # bin/git-locks, or LOCKS_TEST_CANDIDATE
 
-CLI = str(ROOT / 'bin/git-locks')
 VALIDATOR = jsonschema.Draft202012Validator(json.loads((ROOT / 'schema/git-locks.schema.json').read_text()))
 ENV = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
 
@@ -22,7 +22,7 @@ def git(store, *args, data=None):
 
 
 def locks(env, args, data=None):
-    return subprocess.run([CLI, *args], env=env, input=data, text=True, capture_output=True, timeout=15)
+    return subprocess.run([CLI, *args], env=env, input=data, text=True, capture_output=True, timeout=15, check=False)
 
 
 def entries(store):
@@ -75,7 +75,6 @@ def replace_record(store, values, key, before, after):
 
 def corrupt(store, values, mode):
     pa = 'paths/' + git(store, 'hash-object', '--stdin', data='src/a.md')
-    pb = 'paths/' + git(store, 'hash-object', '--stdin', data='src/b.md')
     if mode == 'missing-path':
         del values[pa]
     elif mode == 'wrong-path':
@@ -144,7 +143,7 @@ for mode in ('missing-path', 'wrong-path', 'orphan-path', 'stray-path', 'missing
                 assert git(store, 'cat-file', '--batch-all-objects', '--batch-check=%(objectname)') == before_objects, 'objects were written before refusing damaged authority'
                 assert not marker.exists(), 'wrapped command ran'
                 checks += 1
-            except Exception as error:
+            except Exception as error:  # noqa: BLE001 - report every case, then fail the suite
                 failures.append((mode, args[0], str(error)))
                 print('FAIL', mode, args, str(error), flush=True)
         git(store, 'update-ref', 'refs/locks/state', bad_root)
@@ -157,9 +156,47 @@ for mode in ('missing-path', 'wrong-path', 'orphan-path', 'stray-path', 'missing
             assert rows[-1]['healthy'] is False and rows[-1]['findings'] > 0
             assert git(store, 'rev-parse', 'refs/locks/state') == bad_root
             checks += 1
-        except Exception as error:
+        except Exception as error:  # noqa: BLE001 - report every case, then fail the suite
             failures.append((mode, 'doctor', str(error)))
             print('FAIL', mode, 'doctor', str(error), flush=True)
+        print('checked', mode, flush=True)
+
+# An entry name outside the entry rule is unreadable authority, even when
+# stripping its leading or trailing spaces would leave a valid name (#202).
+# git ls-tree does not quote spaces, so a reader that splits its line on
+# whitespace sees "jobs/a " as "jobs/a" and " jobs/a" as "jobs/a".
+SPACED = {
+    'trailing-space-leaf': lambda values: {('jobs/a ' if key == 'jobs/a' else key): oid for key, oid in values.items()},
+    'leading-space-root': lambda values: {(' ' + key if key.startswith('jobs/') else key): oid for key, oid in values.items()},
+    'trailing-space-root': lambda values: {('jobs /' + key[5:] if key.startswith('jobs/') else key): oid for key, oid in values.items()},
+    'leading-space-entry': lambda values: dict(values, **{' x': values['jobs/a']}),
+    'trailing-space-entry': lambda values: dict(values, **{'x ': values['jobs/a']}),
+}
+for mode, rename in SPACED.items():
+    with tempfile.TemporaryDirectory(prefix='locks-integrity-spaced-') as tmp:
+        base = Path(tmp)
+        env, store, values = setup(base)
+        bad_root = publish(store, rename(values))
+        names = [row.split('\t', 1)[1] for row in git(store, 'ls-tree', '-r', '-z', 'refs/locks/state').split('\0') if row]
+        assert any(' ' in name for name in names), names  # the fixture really holds a spaced name
+        marker = base / 'must-not-run'
+        for args, data in [*rejected_commands(marker), (['doctor'], None)]:
+            git(store, 'update-ref', 'refs/locks/state', bad_root)
+            marker.unlink(missing_ok=True)
+            before_objects = git(store, 'cat-file', '--batch-all-objects', '--batch-check=%(objectname)')
+            result = locks(env, args, data)
+            try:
+                assert result.returncode == 2 and not result.stdout, (result.returncode, result.stdout, result.stderr)
+                row = json.loads(result.stderr)
+                VALIDATOR.validate(row)
+                assert row['event'] == 'error' and row['reason'] == 'store-read', row
+                assert git(store, 'rev-parse', 'refs/locks/state') == bad_root, 'root changed'
+                assert git(store, 'cat-file', '--batch-all-objects', '--batch-check=%(objectname)') == before_objects, 'objects were written before refusing a misnamed entry'
+                assert not marker.exists(), 'wrapped command ran'
+                checks += 1
+            except Exception as error:  # noqa: BLE001 - report every case, then fail the suite
+                failures.append((mode, args[0], str(error)))
+                print('FAIL', mode, args, str(error), flush=True)
         print('checked', mode, flush=True)
 
 # Passing time is not structural damage. Expired parents can be swept, expired

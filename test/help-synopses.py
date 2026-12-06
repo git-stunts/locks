@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Compare public help with generated headers and the command reference."""
-from pathlib import Path
 import json
 import re
 import subprocess
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
-CLI = str(ROOT / 'bin/git-locks')
+from candidate import CLI  # bin/git-locks, or LOCKS_TEST_CANDIDATE
+
 failures = []
 checks = 0
 
@@ -21,7 +22,7 @@ def check(label, condition):
 
 
 def help_text(*args):
-    result = subprocess.run([CLI, *args], text=True, capture_output=True, timeout=10)
+    result = subprocess.run([CLI, *args], text=True, capture_output=True, timeout=10, check=False)
     assert result.returncode == 0 and not result.stderr, result
     return json.loads(result.stdout)['usage']
 
@@ -31,7 +32,7 @@ def normalize(text):
 
 
 commands = ['claim', 'batch', 'release', 'check', 'list', 'sweep', 'store',
-            'show', 'ttl', 'extend', 'with', 'sem', 'doctor', 'migrate']
+            'show', 'ttl', 'extend', 'with', 'sem', 'doctor', 'migrate', 'recover', 'gc']
 full = help_text('help')
 full_lines = [normalize(line.removeprefix('usage: ')) for line in full.split('\n\n', 1)[0].splitlines()]
 header_lines = [normalize(line[4:]) for line in (ROOT / 'bin/git-locks').read_text().splitlines()

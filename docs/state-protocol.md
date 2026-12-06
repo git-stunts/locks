@@ -150,11 +150,17 @@ git locks doctor
 ```
 
 `--offline` explicitly asserts that old clients have stopped; the tool cannot
-prove that no old process will wake up. Migration validates the records and
-doctor invariants, constructs a tree preserving their OIDs, and creates the
+prove that no old process will wake up. Migration runs doctor over the legacy
+refs first and, on any finding, refuses with doctor's output and, for a legacy
+per-ref store, the hint to repair with the old client. It then validates the records and invariants,
+constructs a tree preserving their OIDs, and creates the
 root while conditionally deleting every observed legacy ref in one transaction.
 New readers reject a mixture of old refs and a root during publication. Retrying
 migration on an already migrated healthy store returns the same root.
+
+Records written by 0.3.0 and earlier have no `acquisition`, and migration refuses them: exit 2, `store-read`, with the detail `legacy state is unhealthy; repair with the old client before migration:` followed by doctor's output, whose `record-decodes` (lock) or `sem-record` (slot) finding ends in `invalid acquisition`. Migration writes nothing. Remove these legacy records in the repair step above with a 0.3.1 to 0.7.x client: for a lock record, `git locks sweep` once it has expired, or `git locks release --job <job>` once its holder confirms the job is finished; for a semaphore slot record, `git locks sem release <name> --job <job>` once the slot has expired or its holder confirms it is finished. Do not delete refs by hand.
+
+A store that already has a root is never sent to an old client, because 0.3.0 to 0.7.x clients reject the root: if doctor finds a problem there, `migrate --offline` refuses with exit 2, `store-read` and the detail `state is unhealthy; run git locks doctor, then git locks recover --offline --backup <dir>, or restore the store:` followed by the full output from `doctor`, which names each bad entry. Migration writes nothing. [`git locks recover --offline`](state-integrity.md#offline-recovery) repairs the damage the [offline recovery decision](decisions/offline-recovery.md) accepts and refuses the rest. A root alongside legacy refs is refused by every command, including `migrate`, and `recover` refuses it as an incomplete migration; the decision also covers restoring the backup.
 
 Normal commands never silently import legacy state. Clients from 0.3.0 through
 0.7.x expect blobs at refs and reject the new tree root, but an already running

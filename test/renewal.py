@@ -1,25 +1,25 @@
 #!/usr/bin/env python3
 """Renewal preserves live acquisition identity and rechecks after root contention."""
-from pathlib import Path
 import subprocess
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
 
 import json
 import os
+import select
 import signal
 import tempfile
-import time
 
 import jsonschema
+from candidate import CLI  # bin/git-locks, or LOCKS_TEST_CANDIDATE
 
-CLI = str(ROOT / 'bin/git-locks')
 VALIDATOR = jsonschema.Draft202012Validator(json.loads((ROOT / 'schema/git-locks.schema.json').read_text()))
 
 
 def run(env, *args):
-    result = subprocess.run([CLI, *args], env=env, text=True, capture_output=True, timeout=10)
+    result = subprocess.run([CLI, *args], env=env, text=True, capture_output=True, timeout=10, check=False)
     for line in (result.stdout + result.stderr).splitlines():
         VALIDATOR.validate(json.loads(line))
     return result
@@ -87,41 +87,41 @@ def invalid_guard(base, value):
 def race(base, mode):
     env, acquisition = setup(base)
     gate = base / 'gate'
-    shim = base / 'shim'
-    shim.mkdir()
+    ready = base / 'gate.ready'
+    os.mkfifo(ready)
     clock = base / 'clock'
     clock.write_text('100')
-    date = shim / 'date'
-    date.write_text('#!/bin/sh\ncat "$CLOCK_SAMPLE"\n')
-    date.chmod(0o755)
     env.pop('GIT_LOCKS_NOW')
-    env.update(PATH=str(shim) + os.pathsep + env['PATH'], CLOCK_SAMPLE=str(clock))
+    env['GIT_LOCKS_CLOCK'] = str(clock)
     paused = dict(env, GIT_LOCKS_PAUSE_BEFORE_COMMIT=str(gate))
-    child = subprocess.Popen([CLI, 'extend', '--job', 'j', '--ttl', '20', '--acquisition', acquisition],
-                             env=paused, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                             start_new_session=True)
-    try:
-        deadline = time.monotonic() + 5
-        while not Path(str(gate) + '.ready').exists():
-            assert child.poll() is None and time.monotonic() < deadline, 'renewal did not reach publication'
-            time.sleep(0.01)
-        if mode == 'expired':
-            clock.write_text('106')
-            winner = run(env, 'claim', '--job', 'other', '--holder', 'bob', 'other.md')
-        else:
-            winner = run(env, 'claim', '--job', 'j', '--holder', 'bob', 'x.md')
-        assert winner.returncode == 0, winner
-        before = state(env)
-        gate.touch()
-        out, err = child.communicate(timeout=10)
-        result = subprocess.CompletedProcess([], child.returncode, out, err)
-        VALIDATOR.validate(json.loads(err))
-        refusal(result, mode)
-        assert state(env) == before, 'a stale renewal modified the winner'
-    finally:
-        if child.poll() is None:
-            os.killpg(child.pid, signal.SIGKILL)
-            child.wait()
+    # Keep the FIFO open for each publication pass, including any retry after release.
+    with os.fdopen(os.open(ready, os.O_RDWR), 'rb', buffering=0) as events:
+        child = subprocess.Popen([CLI, 'extend', '--job', 'j', '--ttl', '20', '--acquisition', acquisition],
+                                 env=paused, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                 start_new_session=True)
+        try:
+            readable, _, _ = select.select([events, child.stdout, child.stderr], [], [])
+            assert events in readable, 'renewal exited or wrote output before reaching publication'
+            assert events.read(len(b'ready\n')) == b'ready\n', 'renewal did not announce publication'
+            if mode == 'expired':
+                next_clock = base / 'clock.next'
+                next_clock.write_text('106')
+                next_clock.replace(clock)
+                winner = run(env, 'claim', '--job', 'other', '--holder', 'bob', 'other.md')
+            else:
+                winner = run(env, 'claim', '--job', 'j', '--holder', 'bob', 'x.md')
+            assert winner.returncode == 0, winner
+            before = state(env)
+            gate.touch()
+            out, err = child.communicate(timeout=10)
+            result = subprocess.CompletedProcess([], child.returncode, out, err)
+            VALIDATOR.validate(json.loads(err))
+            refusal(result, mode)
+            assert state(env) == before, 'a stale renewal modified the winner'
+        finally:
+            if child.poll() is None:
+                os.killpg(child.pid, signal.SIGKILL)
+                child.wait()
 
 
 failures = []
@@ -133,7 +133,7 @@ def case(label, body):
         with tempfile.TemporaryDirectory(prefix='locks-renew-') as tmp:
             body(Path(tmp))
         checks += 1
-    except Exception as error:
+    except Exception as error:  # noqa: BLE001 - report every case, then fail the suite
         failures.append((label, str(error)))
         print(f'FAIL renewal ({label}): {error}', flush=True)
 

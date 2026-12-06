@@ -1,0 +1,419 @@
+//! Git CLI plumbing under the store's isolation policy.
+//!
+//! Mirrors `store_git` and `g` in `lib/040-the-store.sh`: inherited `GIT_*`
+//! variables are removed except `GIT_LOCKS_*`; system and global configuration,
+//! replace objects, lazy fetch, protocols and prompts are disabled; hooks and
+//! fsmonitor are turned off on the command line; and `LC_ALL=C` keeps Git's
+//! output byte-oriented and untranslated.
+
+use std::ffi::{OsStr, OsString};
+use std::fmt;
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use crate::retry::Clock;
+
+/// Variables set on every store Git process, after the inherited ones are filtered.
+const ISOLATION: [(&str, &str); 7] = [
+    ("GIT_CONFIG_NOSYSTEM", "1"),
+    ("GIT_CONFIG_GLOBAL", "/dev/null"),
+    ("GIT_NO_REPLACE_OBJECTS", "1"),
+    ("GIT_NO_LAZY_FETCH", "1"),
+    ("GIT_ALLOW_PROTOCOL", ""),
+    ("GIT_TERMINAL_PROMPT", "0"),
+    ("LC_ALL", "C"),
+];
+
+/// Whether an inherited variable survives isolation.
+fn inherited(name: &OsStr) -> bool {
+    let name = name.as_encoded_bytes();
+    !name.starts_with(b"GIT_") || name.starts_with(b"GIT_LOCKS_")
+}
+
+/// The most one Git call may take, measured on a clock.
+#[derive(Clone)]
+pub struct Budget {
+    pub limit: Duration,
+    pub clock: Arc<dyn Clock>,
+}
+
+impl fmt::Debug for Budget {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Budget")
+            .field("limit", &self.limit)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Runs `git` against one store with a fixed, explicit environment.
+pub struct Runner {
+    git_dir: Option<PathBuf>,
+    environment: Vec<(OsString, OsString)>,
+    /// Whether hooks and fsmonitor are turned off on the command line.
+    overrides: bool,
+    /// The budget of each call through [`Self::run`] and
+    /// [`Self::run_with_input`]; `None` lets a call run until it ends.
+    budget: Option<Budget>,
+    /// Git's working directory, as `git -C <directory>` runs; `None` keeps
+    /// this process's directory.
+    directory: Option<PathBuf>,
+}
+
+impl Runner {
+    pub fn new(git_dir: &Path, environment: &[(OsString, OsString)]) -> Self {
+        Self {
+            git_dir: Some(git_dir.to_path_buf()),
+            ..Self::without_repository(environment)
+        }
+    }
+
+    /// The same runner, killing each call through [`Self::run`] and
+    /// [`Self::run_with_input`] that outlasts `budget`, which then fails
+    /// with an error naming the budget.
+    pub fn with_budget(mut self, budget: Option<Budget>) -> Self {
+        self.budget = budget;
+        self
+    }
+
+    /// The same runner with `directory` as Git's working directory, so input
+    /// may name files in it by relative names. The `--git-dir` must then be
+    /// absolute.
+    pub fn in_directory(mut self, directory: &Path) -> Self {
+        self.directory = Some(directory.to_path_buf());
+        self
+    }
+
+    /// The same isolation without the hook and fsmonitor overrides, so Git
+    /// reports the store's own configuration, as `doctor_hook_policy` runs
+    /// `store_git` for its read-only configuration queries.
+    pub fn configuration(git_dir: &Path, environment: &[(OsString, OsString)]) -> Self {
+        Self {
+            overrides: false,
+            ..Self::new(git_dir, environment)
+        }
+    }
+
+    /// The same isolation with no `--git-dir`, for `git init` of a new store.
+    pub fn without_repository(environment: &[(OsString, OsString)]) -> Self {
+        let mut kept: Vec<(OsString, OsString)> = environment
+            .iter()
+            .filter(|(name, _)| {
+                inherited(name) && !ISOLATION.iter().any(|(fixed, _)| name == fixed)
+            })
+            .cloned()
+            .collect();
+        kept.extend(
+            ISOLATION
+                .iter()
+                .map(|(name, value)| (OsString::from(name), OsString::from(value))),
+        );
+        Self {
+            git_dir: None,
+            environment: kept,
+            overrides: true,
+            budget: None,
+            directory: None,
+        }
+    }
+
+    pub fn command<S: AsRef<OsStr>>(&self, args: &[S]) -> Command {
+        let mut command = Command::new("git");
+        command
+            .env_clear()
+            .envs(self.environment.iter().map(|(name, value)| (name, value)));
+        if self.overrides {
+            command.args([
+                "-c",
+                "core.hooksPath=/dev/null",
+                "-c",
+                "core.fsmonitor=false",
+            ]);
+        }
+        if let Some(path) = &self.git_dir {
+            let mut git_dir = OsString::from("--git-dir=");
+            git_dir.push(path);
+            command.arg(git_dir);
+        }
+        if let Some(directory) = &self.directory {
+            command.current_dir(directory);
+        }
+        command
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        command
+    }
+
+    /// Run `git ARGS` to completion with no input, or until its budget runs out.
+    pub fn run<S: AsRef<OsStr>>(&self, args: &[S]) -> io::Result<Output> {
+        match &self.budget {
+            None => self.command(args).output(),
+            Some(budget) => self.within(args, &[], budget),
+        }
+    }
+
+    /// Run `git ARGS` with `input` on stdin, written concurrently with reading
+    /// the output so that neither pipe can fill and stall the other, until it
+    /// ends or its budget runs out.
+    pub fn run_with_input(&self, args: &[&str], input: Vec<u8>) -> io::Result<Output> {
+        if let Some(budget) = &self.budget {
+            return self.within(args, &input, budget);
+        }
+        let mut child = self.command(args).stdin(Stdio::piped()).spawn()?;
+        let mut stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| io::Error::other("git stdin is not piped"))?;
+        let writer = thread::spawn(move || stdin.write_all(&input));
+        let output = child.wait_with_output()?;
+        finish_input(writer, output)
+    }
+
+    /// Run `git ARGS` with `env` added and `input` on stdin, and kill the child
+    /// once `bound`'s clock reaches its deadline. Output is read concurrently,
+    /// as in [`Self::run_with_input`].
+    pub fn run_bounded<S: AsRef<OsStr>>(
+        &self,
+        args: &[S],
+        env: &[(&str, &OsStr)],
+        input: &[u8],
+        bound: Option<(Instant, &dyn Clock)>,
+    ) -> Result<Output, Bounded> {
+        let mut command = self.command(args);
+        command.envs(env.iter().copied()).stdin(Stdio::piped());
+        let mut child = command.spawn().map_err(Bounded::Spawn)?;
+        let pipes = (child.stdin.take(), child.stdout.take(), child.stderr.take());
+        let (Some(mut stdin), Some(stdout), Some(stderr)) = pipes else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(Bounded::Io(io::Error::other("git pipes are not set up")));
+        };
+        let input = input.to_vec();
+        let writer = thread::spawn(move || stdin.write_all(&input));
+        let stdout = thread::spawn(move || drain(stdout));
+        let stderr = thread::spawn(move || drain(stderr));
+        let status = match bound {
+            None => match child.wait() {
+                Ok(status) => status,
+                Err(error) => {
+                    // Never leave an owned child behind.
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(Bounded::Io(error));
+                }
+            },
+            Some((deadline, clock)) => loop {
+                match child.try_wait() {
+                    Ok(Some(status)) => break status,
+                    Ok(None) => {}
+                    Err(error) => {
+                        // Never leave an owned child behind.
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        return Err(Bounded::Io(error));
+                    }
+                }
+                let now = clock.now();
+                if now >= deadline {
+                    // The child is ours: kill it and reap it so that none remains.
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = (writer.join(), stdout.join(), stderr.join());
+                    return Err(Bounded::Deadline);
+                }
+                clock.sleep(POLL.min(deadline - now));
+            },
+        };
+        let joined = |reader: thread::JoinHandle<io::Result<Vec<u8>>>| {
+            reader
+                .join()
+                .map_err(|_| io::Error::other("git output reader panicked"))?
+        };
+        let output = Output {
+            status,
+            stdout: joined(stdout).map_err(Bounded::Io)?,
+            stderr: joined(stderr).map_err(Bounded::Io)?,
+        };
+        finish_input(writer, output).map_err(Bounded::Io)
+    }
+
+    /// One call under `budget`, from now on its clock. A call killed at the
+    /// budget fails with the words the backend uses for a publication
+    /// step's budget.
+    fn within<S: AsRef<OsStr>>(
+        &self,
+        args: &[S],
+        input: &[u8],
+        budget: &Budget,
+    ) -> io::Result<Output> {
+        let deadline = budget.clock.now().checked_add(budget.limit);
+        self.run_bounded(
+            args,
+            &[],
+            input,
+            deadline.map(|deadline| (deadline, &*budget.clock)),
+        )
+        .map_err(|error| match error {
+            Bounded::Spawn(error) | Bounded::Io(error) => error,
+            Bounded::Deadline => io::Error::other(format!(
+                "the Git call exceeded its {}-second budget and was terminated",
+                budget.limit.as_secs()
+            )),
+        })
+    }
+}
+
+/// How long a bounded run waits between checks of its child and its deadline.
+const POLL: Duration = Duration::from_millis(2);
+
+/// Why a bounded run returned no output.
+#[derive(Debug)]
+pub enum Bounded {
+    /// Git could not be started; it did nothing.
+    Spawn(io::Error),
+    /// Git started, and talking to it failed.
+    Io(io::Error),
+    /// Git started and was killed at the deadline.
+    Deadline,
+}
+
+fn drain(mut pipe: impl Read) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    pipe.read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+fn finish_input(writer: thread::JoinHandle<io::Result<()>>, output: Output) -> io::Result<Output> {
+    match writer
+        .join()
+        .map_err(|_| io::Error::other("git stdin writer panicked"))?
+    {
+        // Git stopped reading because it failed; its status and stderr say why.
+        Err(error) if error.kind() == io::ErrorKind::BrokenPipe && !output.status.success() => {
+            Ok(output)
+        }
+        Err(error) => Err(error),
+        Ok(()) => Ok(output),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn isolation_filters_inherited_git_variables_and_keeps_git_locks_ones() {
+        let environment: Vec<(OsString, OsString)> = [
+            ("PATH", "/bin"),
+            ("GIT_DIR", "/elsewhere"),
+            ("GIT_CONFIG_GLOBAL", "/hostile"),
+            ("GIT_LOCKS_STORE", "/store"),
+            ("LC_ALL", "en_US.UTF-8"),
+        ]
+        .iter()
+        .map(|(name, value)| (OsString::from(name), OsString::from(value)))
+        .collect();
+        let runner = Runner::new(Path::new("/store"), &environment);
+        let lookup = |wanted: &str| -> Vec<&OsString> {
+            runner
+                .environment
+                .iter()
+                .filter(|(name, _)| name == wanted)
+                .map(|(_, value)| value)
+                .collect()
+        };
+        assert_eq!(lookup("PATH"), [&OsString::from("/bin")]);
+        assert!(lookup("GIT_DIR").is_empty());
+        assert_eq!(lookup("GIT_CONFIG_GLOBAL"), [&OsString::from("/dev/null")]);
+        assert_eq!(lookup("GIT_LOCKS_STORE"), [&OsString::from("/store")]);
+        assert_eq!(lookup("LC_ALL"), [&OsString::from("C")]);
+        assert_eq!(lookup("GIT_NO_REPLACE_OBJECTS"), [&OsString::from("1")]);
+    }
+}
+
+#[cfg(test)]
+mod invocation_tests {
+    use super::*;
+
+    /// The whole invocation: an isolated environment replacing the parent's,
+    /// hooks and fsmonitor off, and the store as the only repository.
+    #[test]
+    fn command_is_the_complete_isolated_invocation() {
+        let environment: Vec<(OsString, OsString)> = [
+            ("PATH", "/bin"),
+            ("GIT_CONFIG_NOSYSTEM", "0"),
+            ("GIT_ALLOW_PROTOCOL", "file:ssh"),
+            ("GIT_LOCKS_NOW", "7"),
+        ]
+        .iter()
+        .map(|(name, value)| (OsString::from(name), OsString::from(value)))
+        .collect();
+        let command = Runner::new(Path::new("/store"), &environment).command(&["ls-tree", "-r"]);
+        let mut envs: Vec<(String, Option<String>)> = command
+            .get_envs()
+            .map(|(name, value)| {
+                (
+                    name.to_string_lossy().into_owned(),
+                    value.map(|value| value.to_string_lossy().into_owned()),
+                )
+            })
+            .collect();
+        envs.sort();
+        let mut expected: Vec<(String, Option<String>)> = [
+            ("GIT_ALLOW_PROTOCOL", ""),
+            ("GIT_CONFIG_GLOBAL", "/dev/null"),
+            ("GIT_CONFIG_NOSYSTEM", "1"),
+            ("GIT_LOCKS_NOW", "7"),
+            ("GIT_NO_LAZY_FETCH", "1"),
+            ("GIT_NO_REPLACE_OBJECTS", "1"),
+            ("GIT_TERMINAL_PROMPT", "0"),
+            ("LC_ALL", "C"),
+            ("PATH", "/bin"),
+        ]
+        .iter()
+        .map(|(name, value)| ((*name).to_owned(), Some((*value).to_owned())))
+        .collect();
+        expected.sort();
+        assert_eq!(envs, expected);
+        let args: Vec<&OsStr> = command.get_args().collect();
+        assert_eq!(
+            args,
+            [
+                "-c",
+                "core.hooksPath=/dev/null",
+                "-c",
+                "core.fsmonitor=false",
+                "--git-dir=/store",
+                "ls-tree",
+                "-r"
+            ]
+        );
+        assert_eq!(command.get_program(), "git");
+    }
+
+    /// A configuration query keeps the isolated environment but drops the
+    /// hook and fsmonitor overrides, which would hide the store's own values.
+    #[test]
+    fn configuration_queries_keep_isolation_without_overrides() {
+        let environment = [(OsString::from("GIT_DIR"), OsString::from("/elsewhere"))];
+        let command = Runner::configuration(Path::new("/store"), &environment).command(&[
+            "config",
+            "--get",
+            "core.hooksPath",
+        ]);
+        let args: Vec<&OsStr> = command.get_args().collect();
+        assert_eq!(
+            args,
+            ["--git-dir=/store", "config", "--get", "core.hooksPath"]
+        );
+        assert!(
+            command.get_envs().all(|(name, _)| name != "GIT_DIR"),
+            "inherited Git variables are removed"
+        );
+    }
+}

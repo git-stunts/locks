@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 """Reject unsafe graph claims and preserve the common prompt prefix."""
-from pathlib import Path
 import copy
+import importlib.util
 import json
 import os
-import shutil
-import tempfile
 import re
-import importlib.util
+import shutil
 import subprocess
 import sys
+import tempfile
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
@@ -101,7 +101,7 @@ with tempfile.TemporaryDirectory(prefix='roadmap-fixture-') as temporary:
     mutation('prompt text drift', card, lambda text: text.replace('```text\n', '```text\nChanged prefix.\n', 1), 'prompt prefix or task id drift')
     mutation('issue coverage drift', fixture / 'docs/planning/inventory.json',
              lambda text: json.dumps(dict(json.loads(text), issue_coverage={})), 'task missing from issue map')
-    mutation('missing source', card, lambda text: re.sub(r'^sources: .*$', 'sources: ["absent-source"]', text, flags=re.M), 'source path missing')
+    mutation('missing source', card, lambda text: re.sub(r'^sources: .*$', 'sources: ["absent-source"]', text, flags=re.MULTILINE), 'source path missing')
     mutation('missing prerequisite prose', dependent_card, lambda text: text.replace(reason_line, 'omitted'), 'extra or missing prerequisite in prose')
     mutation('unknown gate phase', fixture / 'docs/planning/inventory.json',
              lambda text: text.replace('"before-action"', '"unknown"', 1), 'unknown gate phase')
@@ -146,24 +146,24 @@ with tempfile.TemporaryDirectory(prefix='roadmap-fixture-') as temporary:
     locale = dict(os.environ, LC_ALL='C', PYTHONUTF8='0', PYTHONCOERCECLOCALE='0', PYTHONIOENCODING='ascii')
     for arguments in (['--write'], ['--prompt', 'GL-001']):
         result = subprocess.run([sys.executable, str(fixture / 'scripts/roadmap.py'), *arguments],
-                                env=locale, capture_output=True, timeout=10)
+                                env=locale, capture_output=True, timeout=10, check=False)
         assert result.returncode == 0, (arguments, result.stderr)
         if arguments[0] == '--write':
             for path, expected in projection.items():
                 assert (fixture / path).read_bytes() == expected.encode('utf-8'), path
         else:
-            assert ' — '.encode('utf-8') in result.stdout
+            assert ' — '.encode() in result.stdout
         checks += 1
     with (fixture / 'docs/tasks/DAG.md').open('ab') as stream:
         stream.write(b'stale projection\n')
     result = subprocess.run([sys.executable, str(fixture / 'scripts/roadmap.py'), '--check'],
-                            capture_output=True, timeout=10)
+                            capture_output=True, timeout=10, check=False)
     assert result.returncode != 0 and b'stale graph projection' in result.stderr
     checks += 1
 prefix = (ROOT / 'docs/tasks/PROMPT.txt').read_bytes().decode('utf-8')
 for task in tasks:
     result = subprocess.run([sys.executable, str(ROOT / 'scripts/roadmap.py'), '--prompt', task['id']],
-                            text=True, encoding="utf-8", capture_output=True, timeout=10)
+                            text=True, encoding="utf-8", capture_output=True, timeout=10, check=False)
     assert result.returncode == 0 and not result.stderr, result
     assert result.stdout.startswith(prefix + '\nTask: ' + task['id'] + ' — '), task['id']
     assert '## 7. Definition of Done' in result.stdout and '## 9. Related Issues' in result.stdout, task['id']

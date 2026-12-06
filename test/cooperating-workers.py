@@ -1,19 +1,20 @@
 #!/usr/bin/env python3
 """Behavior tests for the runnable demo, using its real launchers and Git store."""
 
-from pathlib import Path as _GuardPath
 import subprocess as _guard_subprocess
+from pathlib import Path as _GuardPath
+
 _guard_subprocess.run(["node", str(_GuardPath(__file__).resolve().parents[1] / "scripts/require-docker.mjs")], check=True)
 
 import argparse
-import hashlib
 import json
 import os
-from pathlib import Path
+import select
 import signal
 import subprocess
 import tempfile
-import time
+from contextlib import ExitStack
+from pathlib import Path
 
 import jsonschema
 
@@ -27,9 +28,10 @@ def lines(root, name):
     return [json.loads(line) for line in (root / "receipts" / name).read_text().splitlines() if line.strip()]
 
 
-def start_demo(output):
+def start_demo(output, *, env=None, pass_fds=()):
     # Its own session, so a stop reaches the background launchers and gated workers too.
-    return subprocess.Popen(["bash", str(DEMO), str(output)], cwd=ROOT, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+    return subprocess.Popen(["bash", str(DEMO), str(output)], cwd=ROOT, text=True, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, start_new_session=True, env=env, pass_fds=pass_fds)
 
 
 def group_alive(pgid):
@@ -148,6 +150,8 @@ def normalized(records, run_directory):
 def verify_recorded(root, stdout):
     # The retained run must still describe what the demo emits today.
     recorded = json.loads(RECORDED.read_text())
+    # Historical at its recorded source_revision: no source hash pin that nothing checks (#70).
+    assert "source_sha256" not in recorded, "recorded run carries an unchecked source pin"
     records = recorded["cli_records"]
     assert sorted(records) == sorted(p.name for p in (root / "receipts").glob("*.jsonl")), "recorded receipt set drifted"
     for batch in records.values():
@@ -170,24 +174,36 @@ def run(output):
 
 
 def stopped_demo_leaves_no_workers(output):
-    proc = start_demo(output)
-    try:
-        ready = output / "gates" / "build.ready"
-        deadline = time.monotonic() + 30
-        while not ready.exists():
-            assert proc.poll() is None and time.monotonic() < deadline, "demo never gated its first worker"
-            time.sleep(0.02)
-        proc.terminate()
-        assert proc.wait(timeout=8) == 143
-        deadline = time.monotonic() + 5
-        while session_members(proc.pid) and time.monotonic() < deadline:
-            time.sleep(.02)
-        assert not session_members(proc.pid), "stopped demo left a process in its session"
-        result = subprocess.run([str(ROOT / 'bin/git-locks'), 'list'], text=True, capture_output=True, timeout=5,
-                                env=dict(os.environ, GIT_LOCKS_STORE=str(output / 'store.git'), GIT_LOCKS_TEST_HOOKS='1', GIT_LOCKS_NOW='1000000'))
-        assert result.returncode == 0 and not result.stdout, result
-    finally:
-        stop_demo(proc)
+    with ExitStack() as pipes:
+        ready_reader, ready_writer = os.pipe()
+        ready = pipes.enter_context(os.fdopen(ready_reader, 'rb'))
+        announce = pipes.enter_context(os.fdopen(ready_writer, 'wb'))
+        release_reader, release_writer = os.pipe()
+        release = pipes.enter_context(os.fdopen(release_reader, 'rb'))
+        # Keep the release pipe open and empty until after termination.
+        pipes.enter_context(os.fdopen(release_writer, 'wb'))
+        session_reader, session_writer = os.pipe()
+        drained = pipes.enter_context(os.fdopen(session_reader, 'rb'))
+        lifetime = pipes.enter_context(os.fdopen(session_writer, 'wb'))
+        env = dict(os.environ, DEMO_BUILD_READY_FD=str(announce.fileno()), DEMO_BUILD_RELEASE_FD=str(release.fileno()))
+        proc = start_demo(output, env=env, pass_fds=(announce.fileno(), release.fileno(), lifetime.fileno()))
+        announce.close()
+        release.close()
+        lifetime.close()
+        try:
+            readable, _, _ = select.select([ready, proc.stdout, proc.stderr], [], [])
+            assert ready in readable and ready.readline() == b'ready\n', "demo never gated its first worker"
+            proc.terminate()
+            assert proc.wait(timeout=8) == 143
+            # EOF follows the exit of the launcher and descendants that inherited this pipe.
+            assert drained.read(1) == b''
+            assert not session_members(proc.pid), "stopped demo left a process in its session"
+            result = subprocess.run([str(ROOT / 'bin/git-locks'), 'list'], text=True, capture_output=True, timeout=5,
+                                    env=dict(os.environ, GIT_LOCKS_STORE=str(output / 'store.git'), GIT_LOCKS_TEST_HOOKS='1', GIT_LOCKS_NOW='1000000'),
+                                    check=False)
+            assert result.returncode == 0 and not result.stdout, result
+        finally:
+            stop_demo(proc)
 
 
 def write_recorded(root, stdout, output):
@@ -204,8 +220,6 @@ def write_recorded(root, stdout, output):
         'schema_validated_records': sum(len(batch) for batch in records.values()),
         'source_revision': (root / 'receipts/source-revision.txt').read_text().strip(),
         'source_revision_kind': 'synthetic copied-input commit, with no upstream history',
-        'source_sha256': {name: hashlib.sha256((ROOT / name).read_bytes()).hexdigest() for name in
-                          ('bin/git-locks', 'examples/cooperating-workers/demo.sh', 'examples/cooperating-workers/worker.sh')},
         'transcript': stdout.splitlines(),
         'worker_active_after_expiry': (root / 'receipts/worker-active-after-expiry.txt').read_text().strip() == 'yes',
     }

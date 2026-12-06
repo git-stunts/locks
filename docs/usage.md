@@ -35,6 +35,8 @@ git locks store
 An explicit shared store lets different repositories coordinate named resources.
 Relative overrides use a shared repository anchor. See [store selection and initialization](store-initialization.md) before changing an existing configuration.
 
+`git locks store` prints one line, `{"store":"<absolute path>","source":"env|config|default","self":true|false}`. `source` names the selector that chose the store: `env` for a nonempty `GIT_LOCKS_STORE`, `config` for a nonempty `locks.store`, and `default` for the per-user default store. `self` is true exactly when the store path is the same text as the subject repository's common Git directory as Git reports it: `self` mode, that absolute path, or a relative selector such as `locks.store=.git`. In a bare subject, an alias such as a symbolic link or `subject.git/.` reports `false`; in a non-bare subject such an alias is refused as not bare (`store-read`). Neither field says whether other users coordinate through the store: two users whose `source` is `default` each have their own store, and only an explicitly shared path coordinates them.
+
 ## Identity, renewal, and release
 
 A reservation has three identifiers:
@@ -89,7 +91,7 @@ Git Locks checks the path before publication and just before the command starts.
 
 Freeze admissions and drain every client before renaming or replacing a store. Git can retain absolute lockfile paths after preparing a ref update. A directory move during that interval can interrupt cleanup or let the in-flight update reach a replacement. [Git Locks #200](https://github.com/git-stunts/locks/issues/200)
 
-`--wait` checks the deadline after a refusal, then sleeps one second before retrying. A sleep can cross the deadline and start a late retry. A failed attempt holds no partial reservation. [Deadline tracking](https://github.com/git-stunts/locks/issues/151)
+`--wait N` keeps retrying a refused admission once a second until the deadline, N seconds after the command checked its arguments, which it does before it reads the store: the first attempt always runs to its end, and no later attempt or replan starts in a second past the deadline. Each admission publication has a 10-second Git budget; a publication terminated at it is a `store-write` error with exit 2 ([Time](time.md#waiting)). A failed attempt holds no partial reservation. [Deadline tracking](https://github.com/git-stunts/locks/issues/151)
 Without it, refusal exits immediately and the command does not start.
 
 The command retains stdin, stdout, and stderr. git-locks sends its lifecycle JSON to stderr.
@@ -109,6 +111,7 @@ No reservation can undo writes after ownership loss. See [wrapper lifetime](wrap
 ## Families and batches
 
 `claim --parent <job>` creates a child reservation under a live parent with the same holder.
+Leave `--parent` out for a reservation without a parent: an empty value, `--parent ''`, is an invalid name under the [contract](contract.md#key-grammar), although the Bash reference still reads it as no parent until the Rust cutover ([migration guide](rust-cutover-migration.md#an-empty---parent-is-a-usage-error)).
 A parent's release or removal through expiry also removes its descendants in the same publication.
 Children keep their own expiry; they do not inherit the parent's expiry.
 A parent's expiry ends the family's authority.
@@ -164,6 +167,18 @@ A semaphore and a path with the same name are separate resources.
 Workers must agree on one admission method for a shared resource.
 `with` can acquire both a slot and paths together when the command needs both.
 
+## Maintenance
+
+No command prunes the store by itself: every publication writes a new root tree, and the previous root and every compare-and-swap candidate that lost become unreachable objects that stay until you maintain the store. `git locks store --objects` reports the loose, packed and unreachable object counts and the size in KiB; when they grow past what you accept, maintain the store.
+
+```sh
+# Stop every client first: workers, `with` wrappers and their cleanup, and anything that retries later.
+git locks store --objects
+git locks gc --offline
+```
+
+`--offline` is your assertion that no client is running; the tool cannot detect one. Before any write, `gc` refuses self mode (it would prune the project's own objects), any `*.lock` file in the store (run `git locks recover --offline --backup <dir>` for it), a store that cannot be read or holds an entry or record schema this client does not know (`store-read`), a store `doctor` does not call healthy, and a filesystem with less free space than the objects use. It then retires each `dirs/` entry whose record no other entry of the root names, in one publication against the root it read, runs `git gc --prune=now`, checks the result with `doctor`, and prints one `maintained` line with the counts before and after. It also refuses a store that holds any ref outside `refs/locks/`, such as a project repository selected by path, because only a dedicated store is the tool's to prune. A failure, including SIGTERM, exits 2 with one error line and leaves a store `doctor` reads; run `gc --offline` again, or, if it now refuses a lock file that the interrupted `git gc` left, `recover --offline --backup <dir>` first. After it, a store the tool wrote holds exactly the objects its root reaches, at most `5 + 4S + L + D` for S semaphores, L records and D directory entries ([storage lifecycle](decisions/storage-lifecycle.md#growth-bound)).
+
 ## Command reference
 
 Reservation commands support `--help`. Use `git locks help` for the full command list. Help also uses JSON Lines.
@@ -180,11 +195,13 @@ The [public input contract](contract.md) states which names, option values and a
 | `extend --job <id> --ttl <s> [--acquisition <id>]` | Renew a live reservation. |
 | `release --job <id> [--record <oid>] [--acquisition <id>] [--job <id>...]` | Release jobs and descendants. Conditions apply to the preceding job; both must match if both are supplied. |
 | `batch < records` | Acquire the input records together, or none. |
-| `with --job <id> --holder <name> [--existing-store <path>] [--ttl <s>] [--wait <s>] [--sem <name[*count]>]... [--parent <id>] [--note <text>] [<path>...] -- <command>...` | Acquire, run, and attempt release. See the wrapper syntax above. |
+| `with --job <id> --holder <name> [--existing-store <path>] [--ttl <s>] [--wait <s>] [--sem <name[*count]>]... [--parent <id>] [--note <text>] [<path>...] -- <command>...` | Acquire, run, and attempt release. See the wrapper syntax above. The Rust preview also takes `--renew` (TTL at least 3): it renews every member while the command runs and stops the command when one is lost ([wrapper lifetime](wrapper-lifetime.md#renewal-with---renew)); the Bash reference refuses it. |
 | `sweep` | Remove expired path reservations and their descendants. Expired semaphore slots stay until a later `sem acquire` or `sem release` on that semaphore evicts them. An expired lock that was removed or replaced before sweep could delete it, or whose deletion kept losing to concurrent writers, is reported as `skipped` on stderr; sweep still exits 0. |
-| `store` | Report the resolved store location. |
-| `doctor` | Check one snapshot without repair. Report findings and the inspected basis. |
+| `store [--objects]` | Report the resolved store location, the selector that chose it (`source`), and whether it is the subject's own Git directory (`self`). With `--objects`, also report its loose, packed and unreachable object counts and its size in KiB, the basis for deciding when to maintain it. |
+| `doctor` | Check one snapshot without repair. Report findings and the inspected basis. List impediments to writing the store (Git lock files, directories the caller cannot write, executable hooks) in `operational`; they do not change `healthy` or the exit status. See [diagnosis](state-integrity.md#diagnosis-and-recovery). |
 | `migrate --offline` | Import legacy state after all old clients stop. See the [upgrade procedure](state-protocol.md#upgrade). |
+| `recover --offline --backup <dir>` | After every client stops, repair the damage that grants nothing (expired malformed records, the path index, stale lock files) and refuse the rest without writing. It first copies the store to the new directory `<dir>` and writes `<dir>.receipt.json`. See [offline recovery](state-integrity.md#offline-recovery). |
+| `gc --offline` | After every client stops, reclaim the objects the [storage lifecycle](decisions/storage-lifecycle.md) does not retain in a dedicated store: retire the `dirs/` entries that alone keep a record, then run `git gc --prune=now`. Refuses self mode, a lock file, an unreadable or unhealthy store and too little free space before any write. See [maintenance](#maintenance). |
 | `version`, `schema`, `help` | Report version, output schema, or usage. |
 
 | Semaphore command | Result |
@@ -215,9 +232,10 @@ A consumer can pin the schema at a tagged commit.
 | 1 | Refusal, a held path, a missing requested item, or doctor findings, depending on the command. |
 | 2 | Invalid input or a store/clock operation failure. |
 | 125 | Wrapper ownership loss or a failed lifecycle check. |
-| 130 / 143 | Wrapper cancellation through INT / TERM. |
+| 130 | Wrapper cancellation through INT. |
+| 143 | Wrapper cancellation through TERM. |
 
-After healthy cleanup, `with` returns its command's status, which can have any of these values.
+After healthy cleanup, `with` returns its command's status. That status can also be one of the values above.
 Inspect JSON diagnostics to distinguish wrapper failures from command failures.
 A guarded release of a superseded acquisition reports `event: nothing`, `reason: superseded`, and exits 0.
 
@@ -230,6 +248,41 @@ Holder names and notes contain one line; JSON output escapes control characters.
 TTL is a positive decimal integer; wait duration can be zero. Leading zeros do not mean octal.
 Expiry, wait deadlines, capacity, and clock values must fit `0..9223372036854775807`; capacity must be positive.
 See [numeric boundaries](time.md) for overflow checks and test-only clock controls.
+
+### Output by event
+
+The table lists each event once. Output with no `event` field uses its schema shape title, such as `check` or `lock`. When an event has several shapes, the row names each shape.
+`*` is the fallback route for commands without their own annotation. `command` is the exit status of the command run by `with` after healthy cleanup.
+
+| Event or shape | Command, stream and exit status |
+| --- | --- |
+| `acquired` | `sem acquire`: stdout (0); `with`: stderr (command, 125, 130, 143) |
+| `check` | `check`: stdout (0, 1) |
+| `claimed` | `claim`, `batch`: stdout (0); `with`: stderr (command, 125, 130, 143) |
+| `created` | `sem create`: stdout (0) |
+| `deleted` | `sem delete`: stdout (0) |
+| `doctor` | `doctor`: stdout (0, 1) |
+| `error` | `error/exit-2` — `*`: stderr (2); `with`: stderr (2, 125, 130, 143)<br>`error/failed` — `*`: stderr (1); `with`: stderr (1, 125, 130, 143) |
+| `extended` | `extend`: stdout (0) |
+| `finding` | `doctor`: stdout (1) |
+| `lock` | `list`, `show`: stdout (0) |
+| `lost` | `with`: stderr (125, 130, 143) |
+| `maintained` | `gc`: stdout (0) |
+| `migrated` | `migrate`: stdout (0) |
+| `missing` | `missing/job` — `show`, `ttl`, `extend`: stderr (1)<br>`missing/semaphore` — `sem acquire`, `sem release`, `sem show`, `sem delete`: stderr (1); `with`: stderr (1, 125, 130, 143) |
+| `nothing` | `nothing/path` — `release`: stdout (0)<br>`nothing/semaphore` — `sem release`: stdout (0) |
+| `recovery` | `recovery/clean` — `recover`: stdout (0)<br>`recovery/receipt` — `recover`: stdout (0, 1, 2) |
+| `refused` | `refused/path` — `claim`, `batch`, `with`: stderr (1)<br>`refused/transaction` — `claim`, `batch`, `release`, `extend`, `sem create`, `sem acquire`, `sem release`, `sem delete`: stderr (1); `with`: stderr (1, 125, 130, 143)<br>`refused/parent` — `claim`, `batch`, `with`: stderr (1)<br>`refused/duplicate` — `batch`: stderr (1)<br>`refused/capacity` — `sem acquire`, `with`: stderr (1)<br>`refused/exists` — `sem create`: stderr (1)<br>`refused/live` — `sem delete`: stderr (1)<br>`refused/renewal` — `extend`: stderr (1)<br>`refused/active` — `with`: stderr (1)<br>`refused/recovery` — `recover`: stderr (1) |
+| `released` | `released/path` — `release`: stdout (0); `with`: stderr (command, 125, 130, 143)<br>`released/semaphore` — `sem release`: stdout (0); `with`: stderr (command, 125, 130, 143) |
+| `sem` | `sem show`, `sem list`: stdout (0) |
+| `skipped` | `sweep`: stderr (0, 1, 2) |
+| `store-missing` | `list`, `recover`, `gc`: stderr (1) |
+| `store` | `store`: stdout (0) |
+| `swept` | `sweep`: stdout (0, 1, 2) |
+| `ttl` | `ttl`: stdout (0) |
+| `usage` | `help`: stdout (0); `*`: stderr (2) |
+| `version` | `version`: stdout (0) |
+| `with-failed` | `with`: stderr (125, 130, 143) |
 
 ## More examples and design
 

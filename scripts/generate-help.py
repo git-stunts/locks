@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Render help from literal sub_usage_text cases; never execute the source."""
-from pathlib import Path
 import re
 import sys
+from pathlib import Path
 
 
 def render(source):

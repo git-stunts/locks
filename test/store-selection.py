@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Store selection must agree across workers and fail closed on discovery errors."""
-from pathlib import Path
 import subprocess
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
@@ -12,15 +12,15 @@ import shutil
 import tempfile
 
 import jsonschema
+from candidate import CLI  # bin/git-locks, or LOCKS_TEST_CANDIDATE
 
-CLI = str(ROOT / 'bin/git-locks')
 GIT = shutil.which('git')
 ENV = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
 VALIDATOR = jsonschema.Draft202012Validator(json.loads((ROOT / 'schema/git-locks.schema.json').read_text()))
 
 
 def git(cwd, *args):
-    result = subprocess.run([GIT, '-C', str(cwd), *args], env=ENV, text=True, capture_output=True, timeout=10)
+    result = subprocess.run([GIT, '-C', str(cwd), *args], env=ENV, text=True, capture_output=True, timeout=10, check=False)
     assert result.returncode == 0, result
     return result.stdout.strip()
 
@@ -43,7 +43,7 @@ def setup(base, mode='normal'):
 
 
 def locks(cwd, env, *args):
-    result = subprocess.run([CLI, *args], cwd=cwd, env=env, text=True, capture_output=True, timeout=10)
+    result = subprocess.run([CLI, *args], cwd=cwd, env=env, text=True, capture_output=True, timeout=10, check=False)
     for line in (result.stdout + result.stderr).splitlines():
         VALIDATOR.validate(json.loads(line))
     return result
@@ -56,7 +56,7 @@ def selected(cwd, env):
 
 
 def consistent(base, mode, selector):
-    subject, common, anchor, env = setup(base, mode)
+    subject, _common, anchor, env = setup(base, mode)
     sub = subject / 'sub' / 'deep'
     sub.mkdir(parents=True)
     relative = '.reservations/store.git'
@@ -94,7 +94,7 @@ def files(base):
 
 
 def discovery_error(base, mode):
-    subject, common, anchor, env = setup(base)
+    subject, common, _anchor, env = setup(base)
     if mode == 'bad-config':
         (common / 'config').write_text('[broken\n')
     elif mode == 'unreadable-config':
@@ -162,8 +162,36 @@ def precedence(base):
     assert not (anchor / '.config-store.git').exists()
 
 
-def newline_selector(base, selection):
+def provenance(base):
+    """The store line names the selector that chose the store and whether it is the subject's own Git directory."""
     subject, common, anchor, env = setup(base)
+
+    def line(cwd, environment):
+        result = locks(cwd, environment, 'store')
+        assert result.returncode == 0 and not result.stderr, result
+        row = json.loads(result.stdout)
+        return row['store'], row['source'], row['self']
+
+    assert line(subject, env) == (str(Path(env['HOME']) / ('.git-stunts/locks' + str(anchor))), 'default', False)
+    assert line(subject, dict(env, GIT_LOCKS_STORE='self')) == (str(common), 'env', True)
+    assert line(subject, dict(env, GIT_LOCKS_STORE=str(common))) == (str(common), 'env', True)
+    explicit = base / 'explicit.git'
+    assert line(subject, dict(env, GIT_LOCKS_STORE=str(explicit) + '/')) == (str(explicit), 'env', False)
+    git(subject, 'config', 'locks.store', '.config-store.git')
+    assert line(subject, env) == (str(anchor / '.config-store.git'), 'config', False)
+    git(subject, 'config', 'locks.store', 'self')
+    assert line(subject, env) == (str(common), 'config', True)
+    assert line(subject, dict(env, GIT_LOCKS_STORE=str(explicit))) == (str(explicit), 'env', False)
+    git(subject, 'config', 'locks.store', '')
+    assert line(subject, env)[1:] == ('default', False)
+    outside_dir = base / 'outside'
+    outside_dir.mkdir()
+    assert line(outside_dir, env) == (str(Path(env['HOME']) / ('.git-stunts/locks' + str(outside_dir))), 'default', False)
+    assert 'shared' not in VALIDATOR.schema['$defs']['store_line']['properties']
+
+
+def newline_selector(base, selection):
+    subject, _common, _anchor, env = setup(base)
     if selection == 'config':
         git(subject, 'config', 'locks.store', 'wrong.git\n')
     elif selection == 'home':
@@ -202,7 +230,7 @@ def case(name, body):
             body(Path(tmp))
         passed += 1
         print('PASS', name, flush=True)
-    except Exception as error:
+    except Exception as error:  # noqa: BLE001 - report every case, then fail the suite
         failures.append((name, str(error)))
         print('FAIL', name, str(error), flush=True)
 
@@ -215,6 +243,7 @@ for mode in ('bad-config', 'unreadable-config', 'broken-head', 'broken-gitfile',
     case(mode, lambda base, mode=mode: discovery_error(base, mode))
 case('outside a repository remains supported', outside)
 case('explicit selection precedence', precedence)
+case('store provenance', provenance)
 for selector in ('environment', 'config', 'home'):
     case('newline selector: ' + selector, lambda base, selector=selector: newline_selector(base, selector))
 for repository in (False, True):

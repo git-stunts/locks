@@ -1,7 +1,6 @@
 # ---------------------------------------------------------------- sweep
 
 cmd_sweep() {
-  (($# == 0)) || usage
   local at ref oid rows rjob rholder rexpires _j1 _j2 attempt done_jobs=() still
   now_v at
   rows="$(job_refs)"

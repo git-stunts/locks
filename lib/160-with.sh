@@ -1,20 +1,48 @@
 # ---------------------------------------------------------------- with
 
-sem_acquire_with_wait() { # wait-seconds errfile -> 0 acquired (ACQUIRED_LINE set)
-  local wait="$1" errfile="$2" out rc clock deadline previous
-  system_now_v clock || return 2 # the wait clock (real time, or GIT_LOCKS_CLOCK), independent of GIT_LOCKS_NOW
-  time_sum_v deadline "${clock}" "${wait}" || {
-    path_error "--wait exceeds the available deadline range ($((INTEGER_MAX - clock)) seconds at this clock)"
+PASS_DEADLINE='' # empty in the first admission pass; afterwards the deadline D that bounds each replan
+PASS_PREVIOUS='' # the last wait-clock sample before this pass, to catch a clock that moves backwards
+
+replan_allowed() { # before a replan in a pass: 0 replan, 3 the deadline has passed, 2 clock error
+  [[ -n "${PASS_DEADLINE}" ]] || return 0
+  local _ra_clock
+  system_now_v _ra_clock || return 2
+  if ((_ra_clock < PASS_PREVIOUS)); then
+    clock_backwards
     return 2
-  }
-  previous="${clock}"
+  fi
+  ((_ra_clock > PASS_DEADLINE)) && return 3
+  return 0
+}
+
+pause_then_sample() { # deadline previous-var: pause one second, then 0 when another pass may start, 1 when past the deadline, 2 on a clock error
+  local _ps_clock
+  clock_pause 1 || return 2
+  ((${W_SIGNAL:-0} == 0)) || return 0 # a wrapper's INT or TERM: the caller ends admission
+  system_now_v _ps_clock || return 2
+  if ((_ps_clock < ${!2})); then
+    clock_backwards
+    return 2
+  fi
+  printf -v "$2" '%s' "${_ps_clock}"
+  ((_ps_clock <= $1))
+}
+
+sem_acquire_with_wait() { # errfile -> 0 acquired (ACQUIRED_LINE set); waits from WAIT_START until WAIT_DEADLINE (wait_deadline)
+  local errfile="$1" out rc clock deadline="${WAIT_DEADLINE}" previous="${WAIT_START}" last=''
+  PASS_DEADLINE='' # the first pass always runs to its end
   while :; do
     SNAP_LOADED=0 # each attempt reads afresh; a subshell cannot invalidate for us
+    PASS_PREVIOUS="${previous}"
     out="$(sem_acquire_once "${W_SEM}" "${W_JOB}" "${W_HOLDER}" "${W_TTL}" 2>"${errfile}")"
     rc=$?
     if ((rc == 0)); then
       ACQUIRED_LINE="${out}"
       return 0
+    fi
+    if ((rc == 3)); then # the deadline passed before a replan: report the refusal last observed
+      printf '%s' "${last}" >&2
+      return 1
     fi
     if ((rc != 1)); then
       cat "${errfile}" >&2
@@ -30,7 +58,15 @@ sem_acquire_with_wait() { # wait-seconds errfile -> 0 acquired (ACQUIRED_LINE se
       cat "${errfile}" >&2
       return "${rc}"
     fi
-    clock_pause 1 || return 2
+    IFS= read -r -d '' last <"${errfile}"
+    pause_then_sample "${deadline}" previous
+    rc=$?
+    ((rc != 2)) || return 2
+    if ((rc == 1)); then
+      printf '%s' "${last}" >&2
+      return 1
+    fi
+    PASS_DEADLINE="${deadline}"
   done
 }
 
@@ -130,9 +166,12 @@ cmd_with() {
   valid_ttl W_TTL "${W_TTL}" || fail '--ttl is a positive number of seconds' 2
   valid_note "${W_NOTE}" || fail '--note must be one valid UTF-8 line' 2
   [[ -z "${W_PARENT}" ]] || valid_job "${W_PARENT}" || fail "parent id '${W_PARENT}' must match [A-Za-z0-9][A-Za-z0-9._-]*" 2
+  wait_deadline "${wait}" # the wait starts here: with_wait does not sample the wait clock again before its first pass
+  paths_valid "${W_PATHS[@]}"
+  ttl_in_range "${W_TTL}"
 
   local caller_tmpdir="${TMPDIR-}" caller_has_tmpdir="${TMPDIR+x}"
-  if ((!use_existing)); then
+  if ((! use_existing)); then
     resolve_store
   else
     bind_existing_store "${existing_store}"
@@ -140,7 +179,7 @@ cmd_with() {
     local TMPDIR=/tmp
   fi
 
-  local work result rc verify_rc status=0 input_fd error_fd supervisor_body report_lost=1
+  local work result rc verify_rc status=0 input_fd error_fd supervisor_body report_lost=1 uncertain=0
   work="$(mktemp -d "${TMPDIR:-/tmp}/git-locks-with.XXXXXXXX" 2>&1)" || store_write_error "cannot prepare wrapper scratch space: ${work}"
   W_ACQUISITION=''
   W_CHILD=''
@@ -153,7 +192,8 @@ cmd_with() {
   trap 'with_signal TERM 143' TERM
   trap 'with_suspend' TSTP
 
-  with_wait "${wait}" "${work}/error"
+  PUBLISH_SCRATCH="${work}/publish" # admission and cleanup publish within the Git budget
+  with_wait "${work}/error"
   rc=$?
   if ((rc == 0)); then
     W_ADMITTED=1
@@ -164,10 +204,16 @@ cmd_with() {
     W_ADMITTED=1
     report_lost=0
     status="${W_SIGNAL}"
+  elif [[ -e "${PUBLISH_SCRATCH}.uncertain" ]]; then
+    # A publication terminated at its budget may have committed: never launch, clean up by identity, keep exit 2.
+    W_ADMITTED=1
+    report_lost=0
+    uncertain=1
+    status="${rc}"
   else
     status="${rc}"
   fi
-  if ((W_ADMITTED && W_SIGNAL == 0)); then
+  if ((W_ADMITTED && W_SIGNAL == 0 && uncertain == 0)); then
     result="$(with_verify 2>&1)"
     verify_rc=$?
     if ((verify_rc != 0)); then
@@ -237,7 +283,8 @@ cmd_with() {
     result="$(with_cleanup "${report_lost}" 2>&1)"
     rc=$?
     [[ -z "${result}" ]] || printf '%s\n' "${result}" >&2
-    if ((rc != 0)); then
+    # After an uncertain publication, 125 means nothing of this invocation was present to release.
+    if ((rc != 0)) && ! ((uncertain && rc == 125)); then
       ((rc == 125)) || with_failed cleanup
       status=125
     fi
@@ -265,8 +312,12 @@ with_supervise() { # wrapper-pid work input-fd error-fd expected-store command..
   # handoff. A wrapper started in the background may be foregrounded later.
   set -m 2>/dev/null
   # Expand arguments in the fresh command shell, after the parent's gate.
+  # It turns job control off first (#255): when the caller exports SHELLOPTS,
+  # this shell's set -m reaches the command shell through it, which would then
+  # run the command in a background group of its own.
   # shellcheck disable=SC2016
   BASH_ENV=/dev/null "${BASH}" --noprofile --norc -c '
+    set +m
     input_fd="$1"
     work="$2"
     expected_store="$3"
@@ -282,6 +333,73 @@ with_supervise() { # wrapper-pid work input-fd error-fd expected-store command..
       exit 125
     fi
     exec {command_error}>&2
+    # Bash would prefix a command that cannot start with this shell'\''s name
+    # and a line in this script (#210). Report it as the tool instead, with
+    # Bash'\''s status: "git-locks: <command>: <reason>". A name PATH lookup does
+    # not find reaches the hook below. A path, or the file PATH lookup finds
+    # for a name that is not executable, is classified here before it runs,
+    # as execve would fail on it: a directory, a file without execute
+    # permission, a lookup through a file or an unsearchable directory (126),
+    # or a missing file or dangling symlink (127, "command not found"). A
+    # missing path of 256 bytes or more, where a name may be too long, a
+    # symlink loop or chain that does not resolve, and a file that fails only
+    # inside execve (a missing #! interpreter) keep Bash'\''s own message.
+    command_not_found_handle() {
+      printf "git-locks: %s: command not found\n" "$1" >&2
+      return 127
+    }
+    _git_locks_path="$1" _git_locks_reason="" _git_locks_walk=""
+    if [[ "$1" != */* ]] && ! hash -- "$1" 2>/dev/null; then
+      _git_locks_path=""
+      [[ "$(type -t -- "$1")" != file ]] || _git_locks_path="$(type -P -- "$1")"
+    fi
+    if [[ "${_git_locks_path}" == */* ]]; then
+      if [[ -d "${_git_locks_path}" ]]; then
+        _git_locks_reason="Is a directory"
+      elif [[ -e "${_git_locks_path}" ]]; then
+        [[ -x "${_git_locks_path}" ]] || _git_locks_reason="Permission denied"
+      else
+        # A symlink that does not resolve is followed once, and only when
+        # its target is not itself a link: a loop, or a chain, keeps Bash'\''s
+        # message and status.
+        _git_locks_walk="${_git_locks_path}"
+        if [[ -L "${_git_locks_path}" ]]; then
+          _git_locks_walk=""
+          if _git_locks_target="$(readlink -- "${_git_locks_path}")"; then
+            [[ "${_git_locks_target}" == /* ]] || _git_locks_target="${_git_locks_path%/*}/${_git_locks_target}"
+            [[ -e "${_git_locks_target}" || -L "${_git_locks_target}" ]] || _git_locks_walk="${_git_locks_target}"
+          fi
+        fi
+      fi
+      if [[ -n "${_git_locks_walk}" ]] && (($(LC_ALL=C; printf %s "${#_git_locks_walk}") < 256)); then
+        # The nearest existing ancestor decides the lookup error.
+        _git_locks_parent="${_git_locks_walk}"
+        while
+          case "${_git_locks_parent}" in
+            */*)
+              _git_locks_parent="${_git_locks_parent%/*}"
+              _git_locks_parent="${_git_locks_parent:-/}"
+              ;;
+            *) _git_locks_parent=. ;;
+          esac
+          [[ ! -e "${_git_locks_parent}" && ! -L "${_git_locks_parent}" ]]
+        do :; done
+        if [[ ! -e "${_git_locks_parent}" ]]; then
+          : # a link on the way that does not resolve keeps Bash'\''s message
+        elif [[ ! -d "${_git_locks_parent}" ]]; then
+          _git_locks_reason="Not a directory"
+        elif [[ ! -x "${_git_locks_parent}" ]]; then
+          _git_locks_reason="Permission denied"
+        else
+          _git_locks_reason="command not found"
+        fi
+      fi
+    fi
+    if [[ -n "${_git_locks_reason}" ]]; then
+      printf "git-locks: %s: %s\n" "$1" "${_git_locks_reason}" >&"${command_error}"
+      [[ "${_git_locks_reason}" == "command not found" ]] && exit 127
+      exit 126
+    fi
     { "$@" 2>&"${command_error}" {command_error}>&-; } 2>/dev/null
   ' git-locks-command "${input_fd}" "${work}" "${expected_store}" "${command[@]}" <&"${input_fd}" &
   local command_pid=$!
@@ -329,8 +447,13 @@ with_supervise() { # wrapper-pid work input-fd error-fd expected-store command..
       return "${command_status}"
     fi
     kill -TSTP "${parent_pid}"
+    # Wait without job control (#139): each external here would be a foreground
+    # job that takes the terminal from the caller's shell, and on its exit Bash
+    # hands the terminal to this stopped wrapper's group.
+    set +m
     while [[ ! -e "${work}/continue" ]]; do sleep 0.01; done
     rm -f -- "${work}/continue"
+    set -m 2>/dev/null
     with_foreground
   }
   with_foreground
@@ -347,9 +470,12 @@ with_active_refusal() { # [semaphore] -> this job is already owned by a live inv
   return 1
 }
 
-with_acquire_once() { # one root publication owns every requested resource
+with_acquire_once() { # one root publication owns every requested resource: 0 admitted, 1 refused, 3 past the wait deadline before a replan
   local attempt ref oid at name sem_lines=()
   for ((attempt = 0; attempt < RETRIES; attempt++)); do
+    if ((attempt > 0)); then
+      replan_allowed || return
+    fi
     bound_store_current
     snapshot
     claim_reset
@@ -391,24 +517,25 @@ with_acquire_once() { # one root publication owns every requested resource
   return 1
 }
 
-with_wait() { # wait-seconds errfile -> complete admission or refusal, never a partial slot
-  local clock deadline previous out rc
-  system_now_v clock || return 2
-  time_sum_v deadline "${clock}" "$1" || {
-    path_error "--wait exceeds the available deadline range ($((INTEGER_MAX - clock)) seconds at this clock)"
-    return 2
-  }
-  previous="${clock}"
+with_wait() { # errfile -> complete admission or refusal, never a partial slot; waits from WAIT_START until WAIT_DEADLINE (wait_deadline)
+  local errfile="$1" clock deadline="${WAIT_DEADLINE}" previous="${WAIT_START}" out rc last=''
+  PASS_DEADLINE='' # the first pass always runs to its end
   while ((W_SIGNAL == 0)); do
-    out="$(with_acquire_once 2>"$2")"
+    PASS_PREVIOUS="${previous}"
+    out="$(with_acquire_once 2>"${errfile}")"
     rc=$?
-    if ((rc == 0)); then
+    # Bash 4.4 can report success after TERM interrupts an empty capture.
+    if ((rc == 0)) && [[ "${W_SIGNAL}" == 0 || -n "${out}" ]]; then
       ACQUIRED_LINE="${out}"
       return 0
     fi
     ((W_SIGNAL == 0)) || return "${W_SIGNAL}"
+    if ((rc == 3)); then # the deadline passed before a replan: report the refusal last observed
+      printf '%s' "${last}" >&2
+      return 1
+    fi
     if ((rc != 1)); then
-      cat "$2" >&2
+      cat "${errfile}" >&2
       return "${rc}"
     fi
     system_now_v clock || return 2
@@ -418,10 +545,19 @@ with_wait() { # wait-seconds errfile -> complete admission or refusal, never a p
     fi
     previous="${clock}"
     if ((clock >= deadline)); then
-      cat "$2" >&2
+      cat "${errfile}" >&2
       return "${rc}"
     fi
-    clock_pause 1 || return 2
+    IFS= read -r -d '' last <"${errfile}"
+    pause_then_sample "${deadline}" previous
+    rc=$?
+    ((rc != 2)) || return 2
+    ((W_SIGNAL == 0)) || return "${W_SIGNAL}"
+    if ((rc == 1)); then
+      printf '%s' "${last}" >&2
+      return 1
+    fi
+    PASS_DEADLINE="${deadline}"
   done
   return "${W_SIGNAL}"
 }

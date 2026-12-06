@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Strict UTF-8 consumers must see valid JSON without changing reservation keys."""
-from pathlib import Path
 import subprocess
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
@@ -12,8 +12,9 @@ import random
 import tempfile
 
 import jsonschema
+from candidate import CLI as CANDIDATE  # bin/git-locks, or LOCKS_TEST_CANDIDATE
 
-CLI = os.fsencode(ROOT / 'bin/git-locks')
+CLI = os.fsencode(CANDIDATE)
 BASE = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
 VALIDATOR = jsonschema.Draft202012Validator(json.loads((ROOT / 'schema/git-locks.schema.json').read_text()))
 BAD = [b'\x80', b'\xbf', b'\xc0\xaf', b'\xc2', b'\xc2A', b'\xe0\x80\x80', b'\xed\xa0\x80',
@@ -24,7 +25,7 @@ checks = 0
 
 
 def run(env, *args, data=None):
-    return subprocess.run([CLI, *args], env=env, input=data, capture_output=True, timeout=10)
+    return subprocess.run([CLI, *args], env=env, input=data, capture_output=True, timeout=10, check=False)
 
 
 def rows(data):
@@ -57,7 +58,7 @@ def case(label, body):
             body(Path(tmp))
         checks += 1
         print('PASS', label, flush=True)
-    except Exception as error:
+    except Exception as error:  # noqa: BLE001 - report every case, then fail the suite
         failures.append(label)
         print('FAIL', label, repr(error), flush=True)
 
@@ -227,7 +228,8 @@ while IFS= read -r -d '' text; do
 done
 '''
     result = subprocess.run(['bash', '-c', script, 'codec-fixture', str(ROOT)], env=BASE,
-                            input=b''.join(item + b'\0' for item in corpus), capture_output=True, timeout=20)
+                            input=b''.join(item + b'\0' for item in corpus), capture_output=True, timeout=20,
+                            check=False)
     assert result.returncode == 0 and not result.stderr, result
     # JSON Lines uses LF, not Unicode's broader set of line separator scalars.
     output = [json.loads(line) for line in result.stdout.decode('utf-8', errors='strict').split('\n') if line]
