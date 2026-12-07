@@ -162,6 +162,16 @@ class ReleaseWorkflow(unittest.TestCase):
         self.assertIn(IDENTITY, steps[sign]["run"])
         self.assertIn(ISSUER, steps[sign]["run"])
         self.assertIn('SHA256SUMS.sigstore.json', steps[publish]["run"])
+        prepare = steps[sign]
+        self.assertEqual(prepare["if"], "steps.release_version.outputs.tag != ''")
+        self.assertEqual(steps[publish]["if"], prepare["if"])
+        self.assertIn("publication-guard-artifacts.py pack", prepare["run"])
+        self.assertIn("publication-guard-artifacts.py verify", prepare["run"])
+        for name in (
+            "publication-guard-source.tar.gz", "publication-guard-manifest.json",
+            "publication-guard-SHA256SUMS", "publication-guard-SHA256SUMS.sigstore.json",
+        ):
+            self.assertIn(f'"$guard_assets/{name}"', steps[publish]["run"])
 
 
 if __name__ == "__main__":

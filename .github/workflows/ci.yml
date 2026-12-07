@@ -236,6 +236,8 @@ jobs:
           cosign-release: v3.1.6
       - name: Prepare and sign release assets
         if: steps.release_version.outputs.tag != ''
+        env:
+          RELEASE_VERSION: ${{ steps.release_version.outputs.version }}
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
@@ -243,11 +245,24 @@ jobs:
           git diff --exit-code -- bin/git-locks schema/git-locks.schema.json
           assets="$RUNNER_TEMP/git-locks-release"
           python3 scripts/release-artifacts.py --source "$GITHUB_SHA" --output "$assets"
-          cd "$assets"
-          cosign sign-blob --yes --bundle SHA256SUMS.sigstore.json SHA256SUMS
-          cosign verify-blob --bundle SHA256SUMS.sigstore.json \
-            --certificate-identity 'https://github.com/git-stunts/locks/.github/workflows/ci.yml@refs/heads/main' \
-            --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' SHA256SUMS
+          (
+            cd "$assets"
+            cosign sign-blob --yes --bundle SHA256SUMS.sigstore.json SHA256SUMS
+            cosign verify-blob --bundle SHA256SUMS.sigstore.json \
+              --certificate-identity 'https://github.com/git-stunts/locks/.github/workflows/ci.yml@refs/heads/main' \
+              --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' SHA256SUMS
+          )
+          cargo fetch --locked
+          guard_assets="$RUNNER_TEMP/git-locks-publication-guard"
+          python3 scripts/publication-guard-artifacts.py pack \
+            --source "$GITHUB_SHA" --version "$RELEASE_VERSION" --output "$guard_assets"
+          (
+            cd "$guard_assets"
+            cosign sign-blob --yes --bundle publication-guard-SHA256SUMS.sigstore.json publication-guard-SHA256SUMS
+          )
+          python3 scripts/publication-guard-artifacts.py verify \
+            --source "$GITHUB_SHA" --version "$RELEASE_VERSION" \
+            --target x86_64-unknown-linux-gnu --assets "$guard_assets"
       - name: Tag and publish the signed release
         if: steps.release_version.outputs.tag != ''
         env:
@@ -257,6 +272,7 @@ jobs:
         run: |
           set -euo pipefail
           assets="$RUNNER_TEMP/git-locks-release"
+          guard_assets="$RUNNER_TEMP/git-locks-publication-guard"
           notes="$(awk -v v="$RELEASE_VERSION" 'index($0, "## [" v "]") == 1 {f=1; next} /^## \[/ {if (f) exit} f' CHANGELOG.md)"
           [ -n "$notes" ] || { echo "CHANGELOG.md has no section for ${RELEASE_VERSION}"; exit 1; }
           git config user.name "github-actions[bot]"
@@ -265,4 +281,6 @@ jobs:
           git push origin "$RELEASE_TAG"
           gh release create "$RELEASE_TAG" --verify-tag --title "git-locks ${RELEASE_TAG}" --notes "$notes" \
             "$assets/git-locks" "$assets/git-locks.schema.json" "$assets/release-manifest.json" \
-            "$assets/SHA256SUMS" "$assets/SHA256SUMS.sigstore.json"
+            "$assets/SHA256SUMS" "$assets/SHA256SUMS.sigstore.json" \
+            "$guard_assets/publication-guard-source.tar.gz" "$guard_assets/publication-guard-manifest.json" \
+            "$guard_assets/publication-guard-SHA256SUMS" "$guard_assets/publication-guard-SHA256SUMS.sigstore.json"

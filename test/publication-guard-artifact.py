@@ -3,13 +3,12 @@
 import hashlib
 import json
 import os
-from pathlib import Path
 import shutil
 import subprocess
 import tarfile
 import tempfile
 import unittest
-
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 ASSEMBLER = ROOT / "scripts/publication-guard-artifacts.py"
@@ -84,9 +83,116 @@ class PublicationGuardArtifact(unittest.TestCase):
             self.assertIn(f"{PACKAGE}/Cargo.lock", files)
             self.assertIn(f"{PACKAGE}/.cargo/config.toml", files)
             self.assertIn(f"{PACKAGE}/crates/git-locks-core/src/publication_guard.rs", files)
+            self.assertFalse(any(path.startswith(f"{PACKAGE}/crates/git-locks-core/src/bin/") for path in files))
             self.assertTrue(any(path.startswith(f"{PACKAGE}/vendor/libc-") for path in files))
             self.assertTrue(all("/.git/" not in path and "/target/" not in path for path in files))
 
+    def test_verifier_refuses_a_wrong_digest_absent_package_and_other_target(self):
+        assets = self.scratch / "signed test assets"
+        result = self.pack(assets)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        tools = self.scratch / "tools"
+        tools.mkdir()
+        cosign = tools / "cosign"
+        identity = "https://github.com/git-stunts/locks/.github/workflows/ci.yml@refs/heads/main"
+        cosign.write_text(
+            '#!/bin/sh\n[ "$#" = 8 ] && [ "$1" = verify-blob ] && '
+            '[ "$2" = --bundle ] && [ -f "$3" ] && '
+            f'[ "$4" = --certificate-identity ] && [ "$5" = "{identity}" ] && '
+            '[ "$6" = --certificate-oidc-issuer ] && [ "$7" = https://token.actions.githubusercontent.com ] && '
+            f'[ "$8" = {CHECKSUMS} ]\n'
+        )
+        cosign.chmod(0o755)
+        (assets / f"{CHECKSUMS}.sigstore.json").touch()
+        env = os.environ | {"PATH": f"{tools}{os.pathsep}{os.environ['PATH']}"}
+
+        def verify(target):
+            return run(
+                "python3", str(ASSEMBLER), "verify", "--source", self.commit, "--version", VERSION,
+                "--target", target, "--assets", str(assets), cwd=self.scratch, env=env,
+            )
+
+        result = verify(TARGET)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(TARGET, result.stdout)
+        result = verify("aarch64-unknown-linux-gnu")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("unsupported target", result.stderr)
+        package = assets / ARCHIVE
+        original = package.read_bytes()
+        package.write_bytes(original[:-1] + bytes([original[-1] ^ 1]))
+        result = verify(TARGET)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("checksum mismatch", result.stderr)
+        package.unlink()
+        result = verify(TARGET)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(ARCHIVE, result.stderr)
+
+
+    def test_external_cargo_consumer_commits_and_refuses_unsupported_backend_offline(self):
+        artifacts = self.scratch / "candidate release"
+        result = self.pack(artifacts)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        exercise_consumer(self, artifacts / ARCHIVE, self.scratch)
+
+
+def exercise_consumer(test, archive_path, scratch):
+    with tarfile.open(archive_path) as archive:
+        archive.extractall(scratch, filter="data")
+    package = scratch / PACKAGE
+    consumer = scratch / "clean consumer"
+    consumer.mkdir()
+    (consumer / "Cargo.toml").write_text(
+        '[package]\nname = "publication-guard-consumer"\nversion = "0.0.0"\nedition = "2024"\n'
+        '[dependencies]\ngit-locks-core = { path = "../git-locks-publication-guard/crates/git-locks-core" }\n'
+    )
+    src = consumer / "src"
+    src.mkdir()
+    shutil.copyfile(ROOT / "test/publication-guard-consumer.rs", src / "main.rs")
+
+    environment = os.environ | {
+        "CARGO_HOME": str(scratch / "empty-cargo-home"),
+        "CARGO_TARGET_DIR": str(scratch / "clean-target"),
+    }
+    cargo = ("cargo", "--config", str(package / ".cargo/config.toml"))
+    for command in (("generate-lockfile", "--offline"), ("build", "--locked", "--offline")):
+        result = run(*cargo, *command, cwd=consumer, env=environment)
+        test.assertEqual(result.returncode, 0, result.stderr)
+
+    binary = scratch / "clean-target/debug/publication-guard-consumer"
+    supported = scratch / "files repository"
+    result = run("git", "init", "-q", str(supported), cwd=scratch)
+    test.assertEqual(result.returncode, 0, result.stderr)
+    result = run("git", "-c", "user.name=Consumer", "-c", "user.email=test@example.invalid",
+                 "commit", "--allow-empty", "--no-gpg-sign", "-qm", "input", cwd=supported)
+    test.assertEqual(result.returncode, 0, result.stderr)
+    head = run("git", "rev-parse", "HEAD", cwd=supported)
+    test.assertEqual(head.returncode, 0, head.stderr)
+    result = run(binary, str(supported), head.stdout.strip(), cwd=consumer)
+    test.assertEqual(result.returncode, 0, result.stderr)
+    committed = run("git", "rev-parse", "refs/test/consumer", cwd=supported)
+    test.assertEqual(committed.returncode, 0, committed.stderr)
+    test.assertEqual(committed.stdout, head.stdout)
+    claims = run("git", "for-each-ref", "refs/git-locks-publication/", cwd=supported)
+    test.assertEqual(claims.returncode, 0, claims.stderr)
+    test.assertEqual(claims.stdout, "")
+
+    unsupported = scratch / "reftable repository"
+    result = run("git", "init", "-q", "--ref-format=reftable", str(unsupported), cwd=scratch)
+    if result.returncode != 0:
+        # Git before reftable support can still exercise rejection of unsupported format metadata.
+        result = run("git", "init", "-q", str(unsupported), cwd=scratch)
+        test.assertEqual(result.returncode, 0, result.stderr)
+        result = run("git", "config", "extensions.refStorage", "reftable", cwd=unsupported)
+        test.assertEqual(result.returncode, 0, result.stderr)
+    inventories = (("for-each-ref",), ("cat-file", "--batch-all-objects", "--batch-check"))
+    result = run(binary, str(unsupported), cwd=consumer)
+    test.assertEqual(result.returncode, 0, result.stderr)
+    for command in inventories:
+        inventory = run("git", *command, cwd=unsupported)
+        test.assertEqual(inventory.returncode, 0, inventory.stderr)
+        test.assertEqual(inventory.stdout, "")
 
 if __name__ == "__main__":
     if not (Path("/.dockerenv").is_file() and os.environ.get("CARGO_NET_OFFLINE") == "true"):

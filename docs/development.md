@@ -176,6 +176,45 @@ Historical [per-ref counterexamples](studies/membership-observation/README.md) r
 They do not describe the current implementation.
 Passing tests establish the covered cases, not a proof for every possible execution.
 
+## Verify and use the guard source package
+
+For releases that carry the guard, download these four files from the same Git Locks release.
+
+- `publication-guard-source.tar.gz`
+- `publication-guard-manifest.json`
+- `publication-guard-SHA256SUMS`
+- `publication-guard-SHA256SUMS.sigstore.json`
+
+The initial package target is `x86_64-unknown-linux-gnu`, using Git's files ref backend on a local filesystem. The original [guard review and race evidence](https://github.com/git-stunts/locks/pull/359) includes linked worktrees, SHA-1 and SHA-256 object formats, competing publishers, and interrupted Git transactions. The artifact consumer check builds a clean external Cargo project offline, commits a protected ref on the files backend, and requires a typed refusal for unsupported repository format before any ref changes. See the [guard contract](#repository-publication-guard) for the cooperation boundary.
+
+Use Python 3 and [Cosign](https://docs.sigstore.dev/cosign/system_config/installation/) to verify. Take the version and full commit from your review or dependency lock. Use the verifier from a trusted Git Locks checkout.
+
+```sh
+target="$(rustc -vV | sed -n 's/^host: //p')"
+python3 trusted-locks/scripts/publication-guard-artifacts.py verify \
+  --source "$PINNED_GIT_LOCKS_COMMIT" --version "$PINNED_GIT_LOCKS_VERSION" \
+  --target "$target" --assets downloads &&
+  tar -xzf downloads/publication-guard-source.tar.gz
+```
+
+The verifier uses the same pinned GitHub Actions issuer and release workflow identity as the Bash release. It checks the signed list, the SHA-256 of both files, and the exact manifest for the requested version, commit and target.
+
+Use the archive as a path dependency in your own `Cargo.toml`. Set the path relative to your manifest.
+
+```toml
+[dependencies]
+git-locks-core = { path = "git-locks-publication-guard/crates/git-locks-core" }
+```
+
+With the Rust toolchain pinned in the archive, use the vendor configuration for the offline build. Keep the resulting application `Cargo.lock` under review. If your application already has sources or vendors of its own, include the package's locked dependency in that configuration instead.
+
+```sh
+cargo --config "$PWD/git-locks-publication-guard/.cargo/config.toml" generate-lockfile --offline
+cargo --config "$PWD/git-locks-publication-guard/.cargo/config.toml" build --locked --offline
+```
+
+Use `git_locks_core::PublicationGuard::acquire` for a named resource and pass expected-value `PublicationRefEdit` values and a validation closure to `publish`. See the [external consumer fixture](../test/publication-guard-consumer.rs) for a minimal API exercise.
+
 ## Releases and installation
 
 `VERSION` in `lib/000-prelude.sh` supplies the version in the built script.
@@ -188,7 +227,7 @@ For a release:
 
 After successful checks on `main`, the [release job](../.github/workflows/ci.yml) checks for an existing tag or release.
 For a new version, the job builds the script, records the exact source revision in the release copy and manifest, and hashes the script, schema, and manifest. It signs `SHA256SUMS` using the release job’s GitHub Actions OIDC identity and verifies the signature before creating the annotated `v<version>` tag. The GitHub release includes those assets and the Sigstore bundle. See [Verify a download](../README.md#verify-a-download) for the pinned consumer identity.
-An existing version causes no new release.
+The same job packs the PublicationGuard source tree from the release commit, vendors its locked Rust dependency, and signs and verifies a separate guard checksum list before tagging. Packaging requires Python's `tarfile` data extraction filter (Python 3.12 or a patched earlier interpreter with that filter). An existing version causes no new release.
 
 `make install` copies the committed script to `$(PREFIX)/bin/git-locks`; the default prefix is `~/.local`.
 It does not build or install a symlink.
