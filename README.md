@@ -43,6 +43,55 @@ git locks version
 Use `make install PREFIX=/your/prefix` for another location.
 Installation copies a snapshot. Repeat the command to upgrade.
 
+### Verify a download
+
+For releases that include signed checksums, download `git-locks`, `git-locks.schema.json`, `release-manifest.json`, `SHA256SUMS`, and `SHA256SUMS.sigstore.json` into one directory. Install [Cosign](https://docs.sigstore.dev/cosign/system_config/installation/) and Python 3, then save this block as `verify-git-locks.sh` in that directory.
+
+<!-- begin release verification -->
+```sh
+set -eu
+expected_workflow=${1:?Provide the trusted release workflow identity}
+cosign verify-blob --bundle SHA256SUMS.sigstore.json \
+  --certificate-identity "$expected_workflow" \
+  --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' \
+  SHA256SUMS
+python3 - <<'PYVERIFY'
+import hashlib
+import json
+from pathlib import Path
+import re
+
+names = ("git-locks", "git-locks.schema.json", "release-manifest.json")
+data = {name: Path(name).read_bytes() for name in names}
+expected = "".join(
+    f"{hashlib.sha256(data[name]).hexdigest()}  {name}\n" for name in names
+).encode()
+if Path("SHA256SUMS").read_bytes() != expected:
+    raise SystemExit("release checksum mismatch")
+
+manifest = json.loads(data["release-manifest.json"])
+versions = re.findall(rb"^VERSION='([^'\n]+)'$", data["git-locks"], re.MULTILINE)
+sources = re.findall(rb"^# git-locks-release-source: ([0-9a-f]+)$", data["git-locks"], re.MULTILINE)
+source = manifest.get("source_commit", "")
+if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", source) or sources != [source.encode()]:
+    raise SystemExit("release source commit mismatch")
+if versions != [manifest.get("version", "").encode()]:
+    raise SystemExit("release version mismatch")
+if (manifest.get("format"), manifest.get("bash_floor"), manifest.get("build_command")) != (
+    "git-locks-release/1", "4.4", "make build"
+):
+    raise SystemExit("unsupported release manifest")
+print(f"Verified git-locks v{manifest['version']} from {source}")
+PYVERIFY
+```
+<!-- end release verification -->
+
+Run it with the project's pinned production workflow identity. Take this identity from these instructions or another trusted source, never from a downloaded artifact.
+
+```sh
+sh verify-git-locks.sh 'https://github.com/git-stunts/locks/.github/workflows/ci.yml@refs/heads/main'
+```
+
 ## Quick start
 
 Run this example from your project's root:

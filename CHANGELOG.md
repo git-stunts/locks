@@ -4,6 +4,8 @@ All notable changes to this project are recorded here. The format follows Keep a
 
 ## [Unreleased]
 
+- Ship a source-stamped executable, release manifest, SHA256SUMS, and a GitHub Actions OIDC signature bundle with new Git Locks releases (#86).
+
 - Add the initial Rust `PublicationGuard` for validation and cooperative publication under one repository resource claim, with explicit recovery and an indeterminate publication outcome (#358).
 
 - Synchronize the wrapper lifecycle, renewal, cooperating-worker, and NUL-stream tests on process and pipe events and the shared test clock (#180).

@@ -210,26 +210,59 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      id-token: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:
           fetch-depth: 0
-      - name: Tag and release when VERSION has no tag yet
+      - name: Check whether this version needs a release
+        id: release_version
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          version="$(sed -n "s/^VERSION='\(.*\)'$/\1/p" bin/git-locks)" # the built script; lib/000-prelude.sh is the source
-          [ -n "$version" ] || { echo "no VERSION in bin/git-locks"; exit 1; }
+          version="$(sed -n "s/^VERSION='\(.*\)'$/\1/p" bin/git-locks)"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "invalid VERSION in bin/git-locks"; exit 1; }
           tag="v${version}"
           if git rev-parse -q --verify "refs/tags/${tag}" >/dev/null 2>&1 || gh release view "$tag" >/dev/null 2>&1; then
             echo "${tag} already exists; nothing to release"
             exit 0
           fi
-          notes="$(awk -v v="$version" '$0 ~ "^## \\[" v "\\]" {f=1; next} /^## \[/ {if (f) exit} f' CHANGELOG.md)"
-          [ -n "$notes" ] || { echo "CHANGELOG.md has no section for ${version}"; exit 1; }
+          printf 'version=%s\ntag=%s\n' "$version" "$tag" >> "$GITHUB_OUTPUT"
+      - name: Install pinned Cosign
+        if: steps.release_version.outputs.tag != ''
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab  # v4.1.4
+        with:
+          cosign-release: v3.1.6
+      - name: Prepare and sign release assets
+        if: steps.release_version.outputs.tag != ''
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          make build
+          git diff --exit-code -- bin/git-locks schema/git-locks.schema.json
+          assets="$RUNNER_TEMP/git-locks-release"
+          python3 scripts/release-artifacts.py --source "$GITHUB_SHA" --output "$assets"
+          cd "$assets"
+          cosign sign-blob --yes --bundle SHA256SUMS.sigstore.json SHA256SUMS
+          cosign verify-blob --bundle SHA256SUMS.sigstore.json \
+            --certificate-identity 'https://github.com/git-stunts/locks/.github/workflows/ci.yml@refs/heads/main' \
+            --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' SHA256SUMS
+      - name: Tag and publish the signed release
+        if: steps.release_version.outputs.tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ steps.release_version.outputs.version }}
+          RELEASE_TAG: ${{ steps.release_version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          assets="$RUNNER_TEMP/git-locks-release"
+          notes="$(awk -v v="$RELEASE_VERSION" 'index($0, "## [" v "]") == 1 {f=1; next} /^## \[/ {if (f) exit} f' CHANGELOG.md)"
+          [ -n "$notes" ] || { echo "CHANGELOG.md has no section for ${RELEASE_VERSION}"; exit 1; }
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git tag -a "$tag" -m "git-locks ${version}"
-          git push origin "$tag"
-          gh release create "$tag" --title "git-locks ${tag}" --notes "$notes" bin/git-locks schema/git-locks.schema.json
+          git tag -a "$RELEASE_TAG" -m "git-locks ${RELEASE_VERSION}"
+          git push origin "$RELEASE_TAG"
+          gh release create "$RELEASE_TAG" --verify-tag --title "git-locks ${RELEASE_TAG}" --notes "$notes" \
+            "$assets/git-locks" "$assets/git-locks.schema.json" "$assets/release-manifest.json" \
+            "$assets/SHA256SUMS" "$assets/SHA256SUMS.sigstore.json"
