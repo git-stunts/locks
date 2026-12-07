@@ -10,6 +10,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import yaml
 from jsonschema import Draft202012Validator
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -107,6 +108,29 @@ class ReleaseVerification(unittest.TestCase):
         self.assertNotEqual(self.verify().returncode, 0)
         self.bundle.write_text(json.dumps({"identity": IDENTITY + "-other", "issuer": ISSUER}))
         self.assertNotEqual(self.verify().returncode, 0)
+
+
+class ReleaseWorkflow(unittest.TestCase):
+    def test_signs_and_verifies_before_publication_with_release_only_oidc(self):
+        workflow = yaml.load((ROOT / ".github/workflows/ci.yml").read_text(), Loader=yaml.BaseLoader)
+        enabled = [
+            name for name, job in workflow["jobs"].items()
+            if job.get("permissions", {}).get("id-token") == "write"
+        ]
+        self.assertEqual(enabled, ["release"])
+        self.assertNotEqual(workflow.get("permissions", {}).get("id-token"), "write")
+        release = workflow["jobs"]["release"]
+        self.assertEqual(
+            release["if"], "github.event_name == 'push' && github.ref == 'refs/heads/main'",
+        )
+        steps = release["steps"]
+        sign, = (index for index, step in enumerate(steps) if "cosign sign-blob" in step.get("run", ""))
+        publish, = (index for index, step in enumerate(steps) if "gh release create" in step.get("run", ""))
+        self.assertLess(sign, publish)
+        self.assertIn("cosign verify-blob", steps[sign]["run"])
+        self.assertIn(IDENTITY, steps[sign]["run"])
+        self.assertIn(ISSUER, steps[sign]["run"])
+        self.assertIn('SHA256SUMS.sigstore.json', steps[publish]["run"])
 
 
 if __name__ == "__main__":

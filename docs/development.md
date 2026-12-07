@@ -187,8 +187,7 @@ For a release:
 4. Pass the required checks and merge the change.
 
 After successful checks on `main`, the [release job](../.github/workflows/ci.yml) checks for an existing tag or release.
-For a new version, it creates an annotated `v<version>` tag and a GitHub release.
-The release uses the changelog section and attaches the script and schema.
+For a new version, the job builds the script, records the exact source revision in the release copy and manifest, and hashes the script, schema, and manifest. It signs `SHA256SUMS` using the release job’s GitHub Actions OIDC identity and verifies the signature before creating the annotated `v<version>` tag. The GitHub release includes those assets and the Sigstore bundle. See [Verify a download](../README.md#verify-a-download) for the pinned consumer identity.
 An existing version causes no new release.
 
 `make install` copies the committed script to `$(PREFIX)/bin/git-locks`; the default prefix is `~/.local`.

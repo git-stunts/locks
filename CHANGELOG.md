@@ -4,7 +4,7 @@ All notable changes to this project are recorded here. The format follows Keep a
 
 ## [Unreleased]
 
-- Add the release manifest schema and consumer verification instructions for signed Git Locks release assets (#86).
+- Ship a source-stamped executable, release manifest, SHA256SUMS, and a GitHub Actions OIDC signature bundle with new Git Locks releases (#86).
 
 - Add the initial Rust `PublicationGuard` for validation and cooperative publication under one repository resource claim, with explicit recovery and an indeterminate publication outcome (#358).
 
