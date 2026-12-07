@@ -227,7 +227,21 @@ For a release:
 
 After successful checks on `main`, the [release job](../.github/workflows/ci.yml) checks for an existing tag or release.
 For a new version, the job builds the script, records the exact source revision in the release copy and manifest, and hashes the script, schema, and manifest. It signs `SHA256SUMS` using the release job’s GitHub Actions OIDC identity and verifies the signature before creating the annotated `v<version>` tag. The GitHub release includes those assets and the Sigstore bundle. See [Verify a download](../README.md#verify-a-download) for the pinned consumer identity.
-The same job packs the PublicationGuard source tree from the release commit, vendors its locked Rust dependency, and signs and verifies a separate guard checksum list before tagging. Packaging requires Python's `tarfile` data extraction filter (Python 3.12 or a patched earlier interpreter with that filter). An existing version causes no new release.
+An existing version causes no new release.
+
+### Prepare a PublicationGuard release candidate
+
+From a clean candidate checkout, fetch the locked dependency and then package the exact commit offline. Packaging needs Python's `tarfile` data extraction filter (Python 3.12 or a patched earlier interpreter with that filter). Set `CANDIDATE_VERSION` to the proposed release version.
+
+```sh
+cargo fetch --locked
+python3 scripts/publication-guard-artifacts.py pack \
+  --source "$(git rev-parse HEAD)" --version "$CANDIDATE_VERSION" --output guard-candidate
+```
+
+The archive includes the reviewed Cargo workspace library inputs and its locked dependency. The checksum list binds the archive and manifest. Use a read-only signing rehearsal to verify the candidate and run the offline consumer check. A proof-branch signature cannot pass verification under the pinned production identity.
+
+Before production publication, obtain the repository owner's [release publication approval](planning/baseline.md#release_publication_approval) for the exact version and verified files. Promote the approved candidate through the production release job to sign the guard checksums from the pinned identity. Verify that signature before publishing the four guard files. The ordinary Bash release job publishes its own files automatically for new Bash versions. It does not publish the guard candidate.
 
 `make install` copies the committed script to `$(PREFIX)/bin/git-locks`; the default prefix is `~/.local`.
 It does not build or install a symlink.

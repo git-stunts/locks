@@ -169,7 +169,7 @@ See the [Git object layout and two-worker example](docs/state-protocol.md) for t
 
 ## Repository publication guard
 
-Rust callers can use [PublicationGuard](docs/development.md#repository-publication-guard) for cooperative Git ref publication. See [verify and use the guard source package](docs/development.md#verify-and-use-the-guard-source-package) for signed releases that carry it. The installed lease-based CLI has its own coordination contract.
+Rust callers can use [PublicationGuard](docs/development.md#repository-publication-guard) for cooperative Git ref publication. See [verify and use the guard source package](docs/development.md#verify-and-use-the-guard-source-package) for use after separate release approval. The installed lease-based CLI has its own coordination contract.
 
 ## Documentation
 
