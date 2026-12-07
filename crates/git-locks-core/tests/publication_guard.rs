@@ -1,11 +1,16 @@
 //! Real Git transactions exercise ownership during validation and publication.
 
 use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use git_locks_core::{GuardAcquireError, PublicationGuard, PublicationOutcome, PublicationRefEdit};
+use git_locks_core::{
+    GuardAcquireError, PublicationGuard, PublicationGuardRecovery, PublicationOutcome,
+    PublicationRefEdit,
+};
 
 struct Repository(PathBuf);
 
@@ -65,7 +70,8 @@ fn linked_worktrees_share_exclusion_during_authoritative_validation() {
     for format in ["sha1", "sha256"] {
         let repository = Repository::new(format);
         let linked = repository.path().join("linked");
-        let alias = linked.join("..").join("linked");
+        let alias = repository.path().join("alias");
+        symlink(&linked, &alias).expect("alias linked worktree");
         let producer = PublicationGuard::acquire(repository.path(), "events").expect("producer");
         let oid = repository.git(&["rev-parse", "HEAD"]);
         let edit = PublicationRefEdit::create("refs/test/basis", oid.clone());
@@ -107,4 +113,95 @@ fn declined_validation_establishes_non_publication() {
         .expect("after refusal")
         .abort()
         .expect("release acquired guard");
+}
+
+#[test]
+fn revocation_prevents_a_delayed_owner_from_preparing() {
+    let repository = Repository::new("sha1");
+    let old = PublicationGuard::acquire(repository.path(), "events").expect("acquire old");
+    let recovery = PublicationGuardRecovery::inspect(repository.path(), "events")
+        .expect("inspect current claim")
+        .expect("claim exists");
+    recovery.revoke().expect("revoke an abandoned claim");
+    let new = PublicationGuard::acquire(repository.path(), "events").expect("acquire replacement");
+    let oid = repository.git(&["rev-parse", "HEAD"]);
+    let stale = PublicationRefEdit::create("refs/test/stale", oid.clone());
+    assert_eq!(
+        old.publish(&[stale], || true),
+        PublicationOutcome::NotCommitted
+    );
+    assert!(
+        repository
+            .git(&["for-each-ref", "refs/test/stale"])
+            .is_empty()
+    );
+    assert!(matches!(
+        PublicationGuard::acquire(repository.path(), "events"),
+        Err(GuardAcquireError::Contended)
+    ));
+    let current = PublicationRefEdit::create("refs/test/current", oid.clone());
+    assert_eq!(
+        new.publish(&[current], || true),
+        PublicationOutcome::Committed
+    );
+    assert_eq!(repository.git(&["rev-parse", "refs/test/current"]), oid);
+}
+
+#[test]
+fn revocation_cannot_cross_a_prepared_publication() {
+    let repository = Repository::new("sha256");
+    let owner = PublicationGuard::acquire(repository.path(), "events").expect("acquire owner");
+    let record = repository.git(&[
+        "for-each-ref",
+        "--format=%(refname) %(objectname)",
+        "refs/locks/publication/",
+    ]);
+    let (claim, token) = record.split_once(' ').expect("one claim ref");
+    let oid = repository.git(&["rev-parse", "HEAD"]);
+    let mut child = Command::new("git")
+        .current_dir(repository.path())
+        .args(["update-ref", "--no-deref", "--stdin"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("start prepared publisher");
+    let mut input = child.stdin.take().expect("transaction input");
+    writeln!(
+        input,
+        "start\nverify {claim} {token}\ncreate refs/test/basis {oid}\nprepare"
+    )
+    .expect("prepare publication");
+    let mut output = BufReader::new(child.stdout.take().expect("transaction output"));
+    for expected in ["start: ok\n", "prepare: ok\n"] {
+        let mut line = String::new();
+        output
+            .read_line(&mut line)
+            .expect("read transaction barrier");
+        assert_eq!(line, expected);
+    }
+
+    let recovery = PublicationGuardRecovery::inspect(repository.path(), "events")
+        .expect("inspect held claim")
+        .expect("claim exists");
+    assert!(recovery.revoke().is_err());
+    assert!(matches!(
+        PublicationGuard::acquire(repository.path(), "events"),
+        Err(GuardAcquireError::Contended)
+    ));
+    assert!(
+        repository
+            .git(&["for-each-ref", "refs/test/basis"])
+            .is_empty()
+    );
+
+    writeln!(input, "commit").expect("commit publication");
+    drop(input);
+    let mut line = String::new();
+    output
+        .read_line(&mut line)
+        .expect("read commit acknowledgment");
+    assert_eq!(line, "commit: ok\n");
+    assert!(child.wait().expect("join Git").success());
+    assert_eq!(repository.git(&["rev-parse", "refs/test/basis"]), oid);
+    owner.abort().expect("release intact claim");
 }

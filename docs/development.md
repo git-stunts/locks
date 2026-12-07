@@ -106,7 +106,7 @@ Build output goes only to the image's `CARGO_TARGET_DIR`, `/target`, which `devr
 
 `PublicationGuard` acquires a non-expiring resource claim in the repository's Git common directory. It runs caller validation under that claim and verifies the same claim in the prepared ref transaction. The caller supplies only expected-value ref edits. Guard claims live in their own namespace and require cooperating writers. The initial implementation targets the files ref backend on Unix.
 
-A confirmed commit and a refusal before commit dispatch are distinct from an indeterminate outcome. An indeterminate outcome retains the claim. The guard provides exclusion for its cooperating resource; Git's reader visibility and durability remain separate contracts.
+A confirmed commit and a refusal before commit dispatch are distinct from an indeterminate outcome. An indeterminate outcome retains the claim. An operator must reconcile the outcome before using `PublicationGuardRecovery` to revoke the inspected claim. Revocation compares the exact claim token. A prepared publisher holds that ref lock until it finishes. If revocation wins before prepare, the earlier publisher cannot pass its expected-token check. A ref lock left by a terminated Git process requires repository maintenance with writers quiesced. Time, missing heartbeats, and caller exit do not authorize automatic cleanup. The guard provides exclusion for its cooperating resource. Git's reader visibility and durability retain their separate contracts.
 
 ### Rust preview binary
 

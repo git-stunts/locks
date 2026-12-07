@@ -1,11 +1,11 @@
 //! Non-expiring exclusion for cooperative repository ref publishers.
 
 use std::ffi::OsString;
-use std::fmt::Write as _;
+use std::fmt::{self, Write as _};
 use std::fs::{File, canonicalize};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::Path;
-use std::process::{Output, Stdio};
+use std::process::{Command, Output, Stdio};
 
 use crate::git::Runner;
 
@@ -21,6 +21,25 @@ pub enum GuardAcquireError {
     Unsupported,
     /// A Git or filesystem operation failed without yielding a usable guard.
     Unavailable(io::Error),
+}
+
+impl fmt::Display for GuardAcquireError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Contended => formatter.write_str("publication resource is already held"),
+            Self::Unsupported => formatter.write_str("publication guard is unsupported here"),
+            Self::Unavailable(error) => write!(formatter, "publication guard unavailable: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for GuardAcquireError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Unavailable(error) => Some(error),
+            Self::Contended | Self::Unsupported => None,
+        }
+    }
 }
 
 impl From<io::Error> for GuardAcquireError {
@@ -43,9 +62,14 @@ pub enum PublicationOutcome {
 /// An expected-value update, deletion, or assertion on a full Git ref.
 pub struct PublicationRefEdit {
     name: String,
-    new: Option<String>,
-    previous: Option<String>,
-    verify_only: bool,
+    operation: RefOperation,
+}
+
+enum RefOperation {
+    Create(String),
+    Replace { previous: String, new: String },
+    Delete(String),
+    Verify(String),
 }
 
 impl PublicationRefEdit {
@@ -53,9 +77,7 @@ impl PublicationRefEdit {
     pub fn create(name: impl Into<String>, oid: impl Into<String>) -> Self {
         Self {
             name: name.into(),
-            new: Some(oid.into()),
-            previous: None,
-            verify_only: false,
+            operation: RefOperation::Create(oid.into()),
         }
     }
 
@@ -67,9 +89,10 @@ impl PublicationRefEdit {
     ) -> Self {
         Self {
             name: name.into(),
-            new: Some(new.into()),
-            previous: Some(previous.into()),
-            verify_only: false,
+            operation: RefOperation::Replace {
+                previous: previous.into(),
+                new: new.into(),
+            },
         }
     }
 
@@ -77,17 +100,15 @@ impl PublicationRefEdit {
     pub fn delete(name: impl Into<String>, previous: impl Into<String>) -> Self {
         Self {
             name: name.into(),
-            new: None,
-            previous: Some(previous.into()),
-            verify_only: false,
+            operation: RefOperation::Delete(previous.into()),
         }
     }
 
     /// Locks and verifies an existing ref without changing it.
     pub fn verify(name: impl Into<String>, previous: impl Into<String>) -> Self {
         Self {
-            verify_only: true,
-            ..Self::delete(name, previous)
+            name: name.into(),
+            operation: RefOperation::Verify(previous.into()),
         }
     }
 
@@ -97,14 +118,12 @@ impl PublicationRefEdit {
         width: usize,
         commands: &mut String,
     ) -> io::Result<()> {
-        let invalid_oid = |oid: &String| !is_oid(oid, width);
+        let valid_oid = |oid: &String| is_oid(oid, width);
         if !self.name.starts_with("refs/")
             || self
                 .name
                 .get(..GUARD_PREFIX.len())
                 .is_some_and(|prefix| prefix.eq_ignore_ascii_case(GUARD_PREFIX))
-            || self.new.as_ref().is_some_and(invalid_oid)
-            || self.previous.as_ref().is_some_and(invalid_oid)
             || !runner
                 .run(&["check-ref-format", &self.name])?
                 .status
@@ -113,12 +132,24 @@ impl PublicationRefEdit {
             return Err(io::Error::other("invalid publication ref edit"));
         }
         let name = &self.name;
-        let line = match (&self.new, &self.previous, self.verify_only) {
-            (Some(new), None, false) => writeln!(commands, "create {name} {new}"),
-            (Some(new), Some(old), false) => writeln!(commands, "update {name} {new} {old}"),
-            (None, Some(old), false) => writeln!(commands, "delete {name} {old}"),
-            (None, Some(old), true) => writeln!(commands, "verify {name} {old}"),
-            _ => return Err(io::Error::other("invalid publication ref edit")),
+        let line = match &self.operation {
+            RefOperation::Create(new) if valid_oid(new) => {
+                writeln!(commands, "create {name} {new}")
+            }
+            RefOperation::Replace { previous, new } if valid_oid(previous) && valid_oid(new) => {
+                writeln!(commands, "update {name} {new} {previous}")
+            }
+            RefOperation::Delete(old) if valid_oid(old) => {
+                writeln!(commands, "delete {name} {old}")
+            }
+            RefOperation::Verify(old) if valid_oid(old) => {
+                writeln!(commands, "verify {name} {old}")
+            }
+            _ => {
+                return Err(io::Error::other(
+                    "invalid object ID for publication ref edit",
+                ));
+            }
         };
         line.map_err(io::Error::other)
     }
@@ -174,7 +205,16 @@ impl PublicationGuard {
         edits: &[PublicationRefEdit],
         validate: impl FnOnce() -> bool,
     ) -> PublicationOutcome {
-        let outcome = self.publish_while_owned(edits, validate);
+        self.publish_using(edits, validate, |runner| runner.command(UPDATE_REF))
+    }
+
+    fn publish_using(
+        self,
+        edits: &[PublicationRefEdit],
+        validate: impl FnOnce() -> bool,
+        command: impl FnOnce(&Runner) -> Command,
+    ) -> PublicationOutcome {
+        let outcome = self.publish_while_owned(edits, validate, command);
         if outcome != PublicationOutcome::Indeterminate {
             // Failure to clear the claim leaves future acquisitions refused.
             let _ = self.abort();
@@ -195,6 +235,7 @@ impl PublicationGuard {
         &self,
         edits: &[PublicationRefEdit],
         validate: impl FnOnce() -> bool,
+        command: impl FnOnce(&Runner) -> Command,
     ) -> PublicationOutcome {
         let mut commands = format!("start\nverify {} {}\n", self.name, self.token);
         for edit in edits {
@@ -209,7 +250,55 @@ impl PublicationGuard {
             return PublicationOutcome::NotCommitted;
         }
         commands.push_str("prepare\n");
-        run_publication(&self.runner, commands.as_bytes())
+        run_publication(command(&self.runner), commands.as_bytes())
+    }
+}
+
+/// An exact claim inspected for explicit operator recovery.
+///
+/// Recovery does not interpret age or process identity as authorization to
+/// revoke. The operator must first reconcile the publication outcome at the
+/// resource and coordinate with other users of that resource.
+pub struct PublicationGuardRecovery {
+    runner: Runner,
+    name: String,
+    token: String,
+}
+
+impl PublicationGuardRecovery {
+    /// Reads the current claim without granting publication authority.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the repository does not provide a trustworthy claim.
+    pub fn inspect(repository: &Path, resource: &str) -> Result<Option<Self>, GuardAcquireError> {
+        let (runner, name) = guard_repository(repository, resource)?;
+        let output = runner.run(&["rev-parse", "--verify", "--quiet", &name])?;
+        if output.status.code() == Some(1) {
+            return Ok(None);
+        }
+        let token = git_text(output)?;
+        if !matches!(token.len(), 40 | 64) || !is_oid(&token, token.len()) {
+            return Err(io::Error::other("invalid Git object ID for publication claim").into());
+        }
+        Ok(Some(Self {
+            runner,
+            name,
+            token,
+        }))
+    }
+
+    /// Revokes the inspected claim through an expected-value ref deletion.
+    ///
+    /// A publisher that reached prepare holds the claim's Git ref lock, so
+    /// deletion cannot cross its commit. If deletion wins before prepare, the
+    /// earlier publisher's claim verification must fail.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a publisher holds the ref lock or the claim changed.
+    pub fn revoke(self) -> io::Result<()> {
+        release(&self.runner, &self.name, &self.token)
     }
 }
 
@@ -273,13 +362,8 @@ fn git_failure(output: &Output) -> io::Error {
     io::Error::other(String::from_utf8_lossy(&output.stderr).into_owned())
 }
 
-fn run_publication(runner: &Runner, commands: &[u8]) -> PublicationOutcome {
-    let Ok(mut child) = runner
-        .command(UPDATE_REF)
-        .stdin(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-    else {
+fn run_publication(mut command: Command, commands: &[u8]) -> PublicationOutcome {
+    let Ok(mut child) = command.stdin(Stdio::piped()).stderr(Stdio::null()).spawn() else {
         return PublicationOutcome::NotCommitted;
     };
     let mut dispatched = false;
@@ -316,4 +400,66 @@ fn run_publication(runner: &Runner, commands: &[u8]) -> PublicationOutcome {
 fn acknowledgement(reader: &mut impl BufRead, expected: &str) -> bool {
     let mut line = String::new();
     reader.read_line(&mut line).is_ok() && line == expected
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct TestRepository(std::path::PathBuf);
+
+    impl Drop for TestRepository {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn losing_the_commit_acknowledgment_retains_the_claim() {
+        let directory =
+            std::env::temp_dir().join(format!("git-locks-lost-publication-{}", std::process::id()));
+        std::fs::create_dir(&directory).expect("create test repository directory");
+        let repository = TestRepository(directory);
+        let environment: Vec<_> = std::env::vars_os().collect();
+        let git = Runner::without_repository(&environment).in_directory(&repository.0);
+        git_text(git.run(&["init", "-q"]).expect("run git init")).expect("initialize repository");
+        let oid = git_text(
+            git.run_with_input(&["hash-object", "-w", "--stdin"], b"candidate".to_vec())
+                .expect("write candidate"),
+        )
+        .expect("candidate object ID");
+        let guard = PublicationGuard::acquire(&repository.0, "events").expect("acquire guard");
+        let edit = PublicationRefEdit::create("refs/test/basis", &oid);
+        let outcome = guard.publish_using(
+            &[edit],
+            || true,
+            |_| {
+                let mut filter = Command::new("sh");
+                filter.current_dir(&repository.0).args([
+                    "-c",
+                    r#"git update-ref --no-deref --stdin | while IFS= read -r line; do
+                    case "$line" in
+                        "commit: ok") ;;
+                        *) printf '%s\n' "$line" ;;
+                    esac
+                done"#,
+                ]);
+                filter.stdout(Stdio::piped());
+                filter
+            },
+        );
+        assert_eq!(outcome, PublicationOutcome::Indeterminate);
+        assert_eq!(
+            git_text(
+                git.run(&["rev-parse", "refs/test/basis"])
+                    .expect("read basis")
+            )
+            .expect("committed basis"),
+            oid
+        );
+        assert!(matches!(
+            PublicationGuard::acquire(&repository.0, "events"),
+            Err(GuardAcquireError::Contended)
+        ));
+    }
 }

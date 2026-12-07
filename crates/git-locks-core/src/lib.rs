@@ -91,7 +91,8 @@ pub use predicates::{
     remaining, renewed_expiry, validate_relations, within_capacity,
 };
 pub use publication_guard::{
-    GuardAcquireError, PublicationGuard, PublicationOutcome, PublicationRefEdit,
+    GuardAcquireError, PublicationGuard, PublicationGuardRecovery, PublicationOutcome,
+    PublicationRefEdit,
 };
 pub use publish::{Backend, Edit, GIT_BUDGET, GitCli, Migration, Publication, WriteError};
 pub use recovery::{
