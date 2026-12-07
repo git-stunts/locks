@@ -150,11 +150,12 @@ fn revocation_prevents_a_delayed_owner_from_preparing() {
 #[test]
 fn revocation_cannot_cross_a_prepared_publication() {
     let repository = Repository::new("sha256");
+    repository.git(&["config", "--local", "core.filesRefLockTimeout", "-1"]);
     let owner = PublicationGuard::acquire(repository.path(), "events").expect("acquire owner");
     let record = repository.git(&[
         "for-each-ref",
         "--format=%(refname) %(objectname)",
-        "refs/locks/publication/",
+        "refs/git-locks-publication/",
     ]);
     let (claim, token) = record.split_once(' ').expect("one claim ref");
     let oid = repository.git(&["rev-parse", "HEAD"]);
@@ -230,7 +231,7 @@ fn refuses_a_repository_with_an_unsupported_ref_backend() {
 fn edits_cannot_mutate_the_admission_or_lease_namespaces() {
     let repository = Repository::new("sha1");
     let oid = repository.git(&["rev-parse", "HEAD"]);
-    for name in ["refs/locks/state", "refs/LOCKS/publication/fake"] {
+    for name in ["refs/locks/state", "refs/GIT-LOCKS-PUBLICATION/fake"] {
         let owner = PublicationGuard::acquire(repository.path(), "events").expect("acquire");
         let edit = PublicationRefEdit::create(name, oid.clone());
         assert_eq!(
@@ -239,4 +240,91 @@ fn edits_cannot_mutate_the_admission_or_lease_namespaces() {
         );
         assert!(repository.git(&["for-each-ref", name]).is_empty());
     }
+}
+
+#[test]
+fn a_git_directory_with_a_trailing_newline_preserves_its_identity() {
+    let repository = Repository::new("sha1");
+    repository.git(&["init", "-q", "--bare", "bare.git"]);
+    repository.git(&["init", "-q", "--bare", "bare.git\n"]);
+
+    let newline = PublicationGuard::acquire(&repository.path().join("bare.git\n"), "events")
+        .expect("newline");
+    let adjacent =
+        PublicationGuard::acquire(&repository.path().join("bare.git"), "events").expect("adjacent");
+
+    adjacent.abort().expect("release adjacent owner");
+    newline.abort().expect("release newline owner");
+}
+
+#[test]
+fn a_repository_guard_refuses_worktree_private_edits() {
+    let repository = Repository::new("sha1");
+    let linked = repository.path().join("linked");
+    let oid = repository.git(&["rev-parse", "HEAD"]);
+
+    for name in [
+        "refs/worktree/basis",
+        "refs/bisect/test",
+        "refs/rewritten/test",
+    ] {
+        let owner = PublicationGuard::acquire(&linked, "events").expect("acquire");
+        let edit = PublicationRefEdit::create(name, oid.clone());
+        assert_eq!(
+            owner.publish(&[edit], || true),
+            PublicationOutcome::NotCommitted
+        );
+        assert!(repository.git(&["for-each-ref", name]).is_empty());
+    }
+}
+
+#[test]
+fn existing_lease_commands_accept_a_repository_with_an_active_publication_claim() {
+    let repository = Repository::new("sha1");
+    let bin = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../bin/git-locks");
+    let locks = |args: &[&str]| {
+        Command::new(&bin)
+            .current_dir(repository.path())
+            .env("GIT_LOCKS_STORE", "self")
+            .env("GIT_LOCKS_TEST_HOOKS", "1")
+            .env("GIT_LOCKS_NOW", "1000000")
+            .args(args)
+            .output()
+            .expect("run the installed-reference implementation")
+    };
+    let claim = locks(&["claim", "--job", "test", "--holder", "test", "docs"]);
+    assert!(
+        claim.status.success(),
+        "{}",
+        String::from_utf8_lossy(&claim.stderr)
+    );
+    let guard = PublicationGuard::acquire(repository.path(), "events").expect("publication guard");
+    let lease = locks(&["list"]);
+    assert!(
+        lease.status.success(),
+        "{}",
+        String::from_utf8_lossy(&lease.stderr)
+    );
+    assert!(String::from_utf8_lossy(&lease.stdout).contains("\"job\":\"test\""));
+    guard.abort().expect("release publication guard");
+}
+
+#[test]
+fn recovery_ignores_git_revision_lookup_aliases() {
+    let repository = Repository::new("sha1");
+    let guard = PublicationGuard::acquire(repository.path(), "events").expect("publication guard");
+    let name = repository.git(&[
+        "for-each-ref",
+        "--format=%(refname)",
+        "refs/git-locks-publication/",
+    ]);
+    guard.abort().expect("release publication guard");
+    let oid = repository.git(&["rev-parse", "HEAD"]);
+    repository.git(&["update-ref", &format!("refs/{name}"), &oid]);
+
+    assert!(
+        PublicationGuardRecovery::inspect(repository.path(), "events")
+            .expect("inspect exact ref")
+            .is_none()
+    );
 }

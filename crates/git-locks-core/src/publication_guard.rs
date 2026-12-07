@@ -9,9 +9,23 @@ use std::process::{Command, Output, Stdio};
 
 use crate::git::Runner;
 
-const GUARD_PREFIX: &str = "refs/locks/publication/";
-const PRIVATE_PREFIX: &str = "refs/locks/";
-const UPDATE_REF: &[&str] = &["update-ref", "--no-deref", "--stdin"];
+const GUARD_PREFIX: &str = "refs/git-locks-publication/";
+const NON_SHARED_NAMESPACES: &[&str] = &[
+    "locks",
+    "git-locks-publication",
+    "bisect",
+    "rewritten",
+    "worktree",
+];
+const UPDATE_REF: &[&str] = &[
+    "-c",
+    "core.filesRefLockTimeout=0",
+    "-c",
+    "core.packedRefsTimeout=0",
+    "update-ref",
+    "--no-deref",
+    "--stdin",
+];
 
 /// Why a caller could not obtain publication authority.
 #[derive(Debug)]
@@ -60,7 +74,7 @@ pub enum PublicationOutcome {
     Indeterminate,
 }
 
-/// An expected-value update, deletion, or assertion on a full Git ref.
+/// An expected-value update, deletion, or assertion on a repository-shared Git ref.
 pub struct PublicationRefEdit {
     name: String,
     operation: RefOperation,
@@ -120,11 +134,7 @@ impl PublicationRefEdit {
         commands: &mut String,
     ) -> io::Result<()> {
         let valid_oid = |oid: &String| is_oid(oid, width);
-        if !self.name.starts_with("refs/")
-            || self
-                .name
-                .get(..PRIVATE_PREFIX.len())
-                .is_some_and(|prefix| prefix.eq_ignore_ascii_case(PRIVATE_PREFIX))
+        if !is_shared_ref(&self.name)
             || !runner
                 .run(&["check-ref-format", &self.name])?
                 .status
@@ -274,14 +284,25 @@ impl PublicationGuardRecovery {
     /// Returns an error if the repository does not provide a trustworthy claim.
     pub fn inspect(repository: &Path, resource: &str) -> Result<Option<Self>, GuardAcquireError> {
         let (runner, name) = guard_repository(repository, resource)?;
-        let output = runner.run(&["rev-parse", "--verify", "--quiet", &name])?;
-        if output.status.code() == Some(1) {
+        let listing = git_text(runner.run(&[
+            "for-each-ref",
+            "--format=%(refname)%00%(objectname)%00%(symref)",
+            &name,
+        ])?)?;
+        let fields = listing
+            .lines()
+            .filter_map(|line| line.split_once('\0'))
+            .find_map(|(reference, rest)| (reference == name).then_some(rest));
+        let Some(fields) = fields else {
             return Ok(None);
-        }
-        let token = git_text(output)?;
-        if !matches!(token.len(), 40 | 64) || !is_oid(&token, token.len()) {
+        };
+        let (token, symbolic) = fields
+            .split_once('\0')
+            .ok_or_else(|| io::Error::other("invalid ref listing for publication claim"))?;
+        if !symbolic.is_empty() || !matches!(token.len(), 40 | 64) || !is_oid(token, token.len()) {
             return Err(io::Error::other("invalid Git object ID for publication claim").into());
         }
+        let token = token.to_owned();
         Ok(Some(Self {
             runner,
             name,
@@ -337,6 +358,16 @@ fn guard_repository(
     Ok((runner, format!("{GUARD_PREFIX}{key}")))
 }
 
+fn is_shared_ref(name: &str) -> bool {
+    let Some(path) = name.strip_prefix("refs/") else {
+        return false;
+    };
+    let namespace = path.split_once('/').map_or(path, |(first, _)| first);
+    !NON_SHARED_NAMESPACES
+        .iter()
+        .any(|private| namespace.eq_ignore_ascii_case(private))
+}
+
 fn is_oid(oid: &str, width: usize) -> bool {
     oid.len() == width
         && oid
@@ -355,7 +386,12 @@ fn git_text(output: Output) -> io::Result<String> {
         return Err(git_failure(&output));
     }
     String::from_utf8(output.stdout)
-        .map(|text| text.trim_end_matches('\n').to_owned())
+        .map(|mut text| {
+            if text.ends_with('\n') {
+                text.pop();
+            }
+            text
+        })
         .map_err(io::Error::other)
 }
 
