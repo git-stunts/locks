@@ -202,6 +202,12 @@ def exercise_consumer(test, archive_path, scratch):
         test.assertEqual(inventory.stdout, "")
 
 if __name__ == "__main__":
-    if not (Path("/.dockerenv").is_file() and os.environ.get("CARGO_NET_OFFLINE") == "true"):
-        raise SystemExit("Run the consumer test in the guarded offline Rust runner.")
+    hosted_root = Path("/__w/locks/locks")
+    hosted_workspace = os.environ.get("GITHUB_WORKSPACE") == str(hosted_root) and ROOT == hosted_root
+    if not (
+        Path("/.dockerenv").is_file()
+        and os.environ.get("CARGO_NET_OFFLINE") == "true"
+        and (ROOT == Path("/work") or hosted_workspace)
+    ):
+        raise SystemExit("HOST EXECUTION PROHIBITED: run the consumer test in the guarded offline Rust runner.")
     unittest.main()

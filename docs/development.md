@@ -231,10 +231,15 @@ An existing version causes no new release.
 
 ### Prepare a PublicationGuard release candidate
 
-From a clean candidate checkout, fetch the locked dependency and then package the exact commit offline. Packaging needs Python 3.11 or later and Python's `tarfile` data extraction filter (Python 3.12 or a patched earlier interpreter with that filter). Set `CANDIDATE_VERSION` to the proposed release version.
+In the authorized signing environment, fetch the locked dependency in the network-enabled fetch phase. Use a clean candidate checkout and the pinned toolchain.
 
 ```sh
-cargo fetch --locked
+cargo +1.96.0 fetch --locked
+```
+
+In the offline packaging phase, use that dependency cache to package the exact commit. Packaging needs Python 3.11 or later and Python's `tarfile` data extraction filter (Python 3.12 or a patched earlier interpreter with that filter). Set `CANDIDATE_VERSION` to the proposed release version.
+
+```sh
 python3 scripts/publication-guard-artifacts.py pack \
   --source "$(git rev-parse HEAD)" --version "$CANDIDATE_VERSION" --output guard-candidate
 ```
