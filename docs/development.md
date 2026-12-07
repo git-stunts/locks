@@ -176,6 +176,52 @@ Historical [per-ref counterexamples](studies/membership-observation/README.md) r
 They do not describe the current implementation.
 Passing tests establish the covered cases, not a proof for every possible execution.
 
+## Verify and use the guard source package
+
+For releases that carry the guard, download these four files from the same Git Locks release.
+
+- `publication-guard-source.tar.gz`
+- `publication-guard-manifest.json`
+- `publication-guard-SHA256SUMS`
+- `publication-guard-SHA256SUMS.sigstore.json`
+
+The initial package target is `x86_64-unknown-linux-gnu`, using Git's files ref backend on a local filesystem. The original [guard review and race evidence](https://github.com/git-stunts/locks/pull/359) includes linked worktrees, SHA-1 and SHA-256 object formats, competing publishers, and interrupted Git transactions. The artifact consumer check builds a clean external Cargo project offline, commits a protected ref on the files backend, and requires a typed refusal for unsupported repository format before any ref changes. See the [guard contract](#repository-publication-guard) for the cooperation boundary.
+
+Use Python 3.11 or later, a locally installed Rust 1.96.0 toolchain, and [Cosign](https://docs.sigstore.dev/cosign/system_config/installation/) to verify. Take the version and full commit from your review or dependency lock. Use the verifier from a trusted Git Locks checkout.
+
+Verify and extract in one step. The command creates a private, empty directory and stops if verification or directory creation fails. Continue to the Cargo steps only after it succeeds.
+
+```sh
+(
+  set -eu
+  target="$(rustc +1.96.0 -vV | sed -n 's/^host: //p')"
+  python3 trusted-locks/scripts/publication-guard-artifacts.py verify \
+    --source "$PINNED_GIT_LOCKS_COMMIT" --version "$PINNED_GIT_LOCKS_VERSION" \
+    --target "$target" --assets downloads
+  umask 077
+  mkdir verified-guard
+  tar -xzf downloads/publication-guard-source.tar.gz -C verified-guard
+)
+```
+
+The verifier uses the same pinned GitHub Actions issuer and release workflow identity as the Bash release. It checks the signed list, the SHA-256 of both files, and the exact manifest for the requested version, commit and target.
+
+Use the archive as a path dependency in your own `Cargo.toml`. Set the path relative to your manifest.
+
+```toml
+[dependencies]
+git-locks-core = { path = "verified-guard/git-locks-publication-guard/crates/git-locks-core" }
+```
+
+With the Rust toolchain pinned in the archive, use the vendor configuration for the offline build. Keep the resulting application `Cargo.lock` under review. If your application already has sources or vendors of its own, include the package's locked dependency in that configuration instead.
+
+```sh
+cargo +1.96.0 --config "$PWD/verified-guard/git-locks-publication-guard/.cargo/config.toml" generate-lockfile --offline
+cargo +1.96.0 --config "$PWD/verified-guard/git-locks-publication-guard/.cargo/config.toml" build --locked --offline
+```
+
+Use `git_locks_core::PublicationGuard::acquire` for a named resource and pass expected-value `PublicationRefEdit` values and a validation closure to `publish`. See the [external consumer fixture](../test/publication-guard-consumer.rs) for a minimal API exercise.
+
 ## Releases and installation
 
 `VERSION` in `lib/000-prelude.sh` supplies the version in the built script.
@@ -194,6 +240,20 @@ An existing version causes no new release.
 It does not build or install a symlink.
 Install a reviewed checkout or release, then repeat installation when you intend to upgrade.
 A development symlink exposes every uncommitted edit to all consumers.
+
+### Prepare a PublicationGuard release candidate
+
+After the reviewed staging workflow is on `main`, dispatch the existing CI workflow on that branch with the exact numeric version proposed for the guard.
+
+```sh
+gh workflow run ci.yml --ref main -f guard-version=0.1.0
+```
+
+After CI passes, the release job packs the checked-out commit, signs the guard checksums under the pinned production identity, and verifies them in a clean offline Docker consumer. It uploads only the four signed candidate files as an Actions artifact. Its name includes the requested version, exact commit, and run attempt. Artifacts expire after seven days. Verify that the run, commit, version, and file hashes match the candidate approved for promotion.
+
+The staging job fetches the locked dependency before assembly. The packer uses Python 3.11.4 or newer with the `tarfile` data extraction filter. Cargo vendoring runs offline. The consumer starts with an empty Cargo home, a read-only root, and no network.
+
+Before production publication, obtain the repository owner's [release publication approval](planning/baseline.md#release_publication_approval) for the exact version and verified files. Publish only the files from the approved staging run. The dispatch creates no tag or release. The existing Bash automatic release flow still runs on pushes to `main`.
 
 ## Lessons from earlier versions
 

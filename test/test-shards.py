@@ -44,6 +44,7 @@ ELSEWHERE = {
     'test/family-model.py': 'test/family-replacement.sh',
     'test/family-replacement.sh': 'sourced by test/test.sh',
     'test/git-compatibility.py': 'scripts/git-compatibility.py (git-compatibility job)',
+    'test/publication-guard-artifact.py': 'make rust-container (rust-core job)',
     'test/store-fixture.py': 'a module the suites import',
     'test/test-shards.py': 'make lint-container',
     'test/unicode-missing-locale.sh': 'the unicode-without-en-us job',

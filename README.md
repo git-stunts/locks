@@ -169,7 +169,7 @@ See the [Git object layout and two-worker example](docs/state-protocol.md) for t
 
 ## Repository publication guard
 
-The Rust workspace is developing an additive [publication guard](docs/development.md#repository-publication-guard) for cooperative Git ref publishers. The installed lease-based CLI has its own coordination contract.
+Rust callers can use [PublicationGuard](docs/development.md#repository-publication-guard) for cooperative Git ref publication. See [prepare a release candidate](docs/development.md#prepare-a-publicationguard-release-candidate) and [verify and use the guard source package](docs/development.md#verify-and-use-the-guard-source-package). The installed lease-based CLI has its own coordination contract.
 
 ## Documentation
 
