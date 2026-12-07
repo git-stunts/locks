@@ -10,8 +10,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
-      CANDIDATE: '0.0.0'
-      CANDIDATE_SOURCE: 'e4f28f418838e5066e02f8749d421a88d2e8e56f'
+      CANDIDATE: '0.1.0'
+      CANDIDATE_SOURCE: '70639d050e220a84948724a75351f7a85a35b61d'
     permissions:
       contents: read
       id-token: write
@@ -24,49 +24,22 @@ jobs:
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab  # v4.1.4
         with:
           cosign-release: v3.1.6
-      - name: Pack and sign disposable candidate
+      - name: Rehearse the exact staging command with a proof identity
+        working-directory: candidate
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(uname -m)" = x86_64
-          proof="$RUNNER_TEMP/guard-proof"
-          mkdir -p "$proof/scripts" "$proof/test"
-          (
-            cd candidate
-            test "$(git rev-parse HEAD)" = "$CANDIDATE_SOURCE"
-            cargo fetch --locked
-            python3 scripts/publication-guard-artifacts.py pack \
-              --source "$CANDIDATE_SOURCE" --version "$CANDIDATE" --output "$proof/assets"
-          )
-          (
-            cd "$proof/assets"
-            cosign sign-blob --yes --bundle publication-guard-SHA256SUMS.sigstore.json publication-guard-SHA256SUMS
-            cat publication-guard-SHA256SUMS
-          )
-          cosign initialize
-          cp "$HOME/.sigstore/root/tuf-repo-cdn.sigstore.dev/targets/trusted_root.json" "$proof/"
-          chmod 0644 "$proof/assets/publication-guard-SHA256SUMS.sigstore.json" "$proof/trusted_root.json"
-          cp "$(command -v cosign)" "$proof/cosign-linux-amd64"
-          cp candidate/scripts/publication-guard-artifacts.py "$proof/scripts/"
-          cp candidate/test/publication-guard-artifact.py candidate/test/publication-guard-consumer.rs "$proof/test/"
-          cp .github/publication-guard-proof.py "$proof/"
-          cat > "$proof/cosign" <<'SH'
-          #!/bin/sh
-          verb="$1"
-          shift
-          exec /proof/cosign-linux-amd64 "$verb" --trusted-root /proof/trusted_root.json "$@"
-          SH
-          cat > "$proof/Dockerfile" <<'DOCKERFILE'
-          FROM rust@sha256:58fe97504a0e4cbba5d85599619a589923d3e779472a6fb0840d58d1c4ba99d7
-          COPY . /proof
-          COPY --chmod=0755 cosign /usr/local/bin/cosign
-          DOCKERFILE
-          docker build --tag guard-proof "$proof"
-      - name: Verify and build an offline external consumer
-        run: |
-          set -euo pipefail
-          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
-            --user 65534:65534 --cpus 2 --memory 2g --pids-limit 256 --tmpfs /tmp:rw,exec,size=512m \
-            --env HOME=/tmp --env CARGO_NET_OFFLINE=true --env "PROOF_SOURCE=$CANDIDATE_SOURCE" \
-            --env "PROOF_VERSION=$CANDIDATE" --env "PROOF_IDENTITY=https://github.com/$GITHUB_WORKFLOW_REF" \
-            guard-proof python3 /proof/publication-guard-proof.py
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SOURCE"
+          cargo fetch --locked
+          python3 scripts/stage-publication-guard.py --source "$CANDIDATE_SOURCE" --version "$CANDIDATE" \
+            --output "$RUNNER_TEMP/publication-guard" --identity "https://github.com/$GITHUB_WORKFLOW_REF"
+      - name: Rehearse upload of the verified staging files
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: publication-guard-proof-v${{ env.CANDIDATE }}-${{ env.CANDIDATE_SOURCE }}-attempt-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/publication-guard/publication-guard-source.tar.gz
+            ${{ runner.temp }}/publication-guard/publication-guard-manifest.json
+            ${{ runner.temp }}/publication-guard/publication-guard-SHA256SUMS
+            ${{ runner.temp }}/publication-guard/publication-guard-SHA256SUMS.sigstore.json
+          if-no-files-found: error
+          retention-days: 7
