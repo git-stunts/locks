@@ -229,6 +229,11 @@ After successful checks on `main`, the [release job](../.github/workflows/ci.yml
 For a new version, the job builds the script, records the exact source revision in the release copy and manifest, and hashes the script, schema, and manifest. It signs `SHA256SUMS` using the release job’s GitHub Actions OIDC identity and verifies the signature before creating the annotated `v<version>` tag. The GitHub release includes those assets and the Sigstore bundle. See [Verify a download](../README.md#verify-a-download) for the pinned consumer identity.
 An existing version causes no new release.
 
+`make install` copies the committed script to `$(PREFIX)/bin/git-locks`; the default prefix is `~/.local`.
+It does not build or install a symlink.
+Install a reviewed checkout or release, then repeat installation when you intend to upgrade.
+A development symlink exposes every uncommitted edit to all consumers.
+
 ### Prepare a PublicationGuard release candidate
 
 After the reviewed staging workflow is on `main`, dispatch the existing CI workflow on that branch with the exact numeric version proposed for the guard.

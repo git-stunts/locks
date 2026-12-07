@@ -11,10 +11,12 @@ on:
         type: string
         required: true
 
-# A new push to a pull request cancels that pull request's superseded run, so stale
-# heads do not hold the runners the current head needs. Runs on main are never cancelled.
+# Pull requests deduplicate superseded heads. Pushes and staging dispatches
+# use separate groups, and each staging dispatch has its own run identity.
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.sha }}
+  group: >-
+    ci-${{ github.event_name }}-${{ github.event_name == 'workflow_dispatch' && github.run_id ||
+    github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:

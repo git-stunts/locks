@@ -145,6 +145,12 @@ class ReleaseWorkflow(unittest.TestCase):
     def test_guard_dispatch_stages_only_from_main_and_cannot_publish_bash(self):
         workflow = yaml.load((ROOT / ".github/workflows/ci.yml").read_text(), Loader=yaml.BaseLoader)
         self.assertEqual(workflow["on"]["push"], {"branches": ["main"]})
+        self.assertEqual(
+            workflow["concurrency"]["group"],
+            "ci-${{ github.event_name }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || "
+            "github.event.pull_request.number || github.sha }}",
+        )
+        self.assertEqual(workflow["concurrency"]["cancel-in-progress"], "${{ github.event_name == 'pull_request' }}")
         self.assertIn("workflow_dispatch", workflow["on"])
         self.assertEqual(workflow["on"]["workflow_dispatch"]["inputs"]["guard-version"]["required"], "true")
         release = workflow["jobs"]["release"]
