@@ -11,7 +11,7 @@ jobs:
     timeout-minutes: 20
     env:
       CANDIDATE: '0.1.0'
-      CANDIDATE_SOURCE: '539f28fc1ca180e1f6415ac490aa57efc0944c8e'
+      CANDIDATE_SOURCE: 'e1e736c77d6026d37db5d068fffd9acd956ced62'
     permissions:
       contents: read
       id-token: write
@@ -30,8 +30,10 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$CANDIDATE_SOURCE"
           cargo fetch --locked
-          python3 scripts/stage-publication-guard.py --source "$CANDIDATE_SOURCE" --version "$CANDIDATE" \
-            --output "$RUNNER_TEMP/publication-guard" --identity "https://github.com/$GITHUB_WORKFLOW_REF"
+          candidate="$PWD"
+          cd "$RUNNER_TEMP"
+          python3 "$candidate/scripts/stage-publication-guard.py" --source "$CANDIDATE_SOURCE" --version "$CANDIDATE" \
+            --output publication-guard --identity "https://github.com/$GITHUB_WORKFLOW_REF"
       - name: Rehearse upload of the verified staging files
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
