@@ -231,27 +231,17 @@ An existing version causes no new release.
 
 ### Prepare a PublicationGuard release candidate
 
-In the authorized signing environment, fetch the locked dependency in the network-enabled fetch phase. Use a clean candidate checkout and the pinned toolchain.
+After the reviewed staging workflow is on `main`, dispatch the existing CI workflow on that branch with the exact numeric version proposed for the guard.
 
 ```sh
-cargo +1.96.0 fetch --locked
+gh workflow run ci.yml --ref main -f guard-version=0.1.0
 ```
 
-In the offline packaging phase, use that dependency cache to package the exact commit. Packaging needs Python 3.11 or later and Python's `tarfile` data extraction filter (Python 3.12 or a patched earlier interpreter with that filter). Set `CANDIDATE_VERSION` to the proposed release version.
+After CI passes, the release job packs the checked-out commit, signs the guard checksums under the pinned production identity, and verifies them in a clean offline Docker consumer. It uploads only the four signed candidate files as an Actions artifact. Its name includes the requested version, exact commit, and run attempt. Artifacts expire after seven days. Verify that the run, commit, version, and file hashes match the candidate approved for promotion.
 
-```sh
-python3 scripts/publication-guard-artifacts.py pack \
-  --source "$(git rev-parse HEAD)" --version "$CANDIDATE_VERSION" --output guard-candidate
-```
+The staging job fetches the locked dependency before assembly. The packer uses Python 3.11 or later with the `tarfile` data extraction filter. Cargo vendoring runs offline. The consumer starts with an empty Cargo home, a read-only root, and no network.
 
-The archive includes the reviewed Cargo workspace library inputs and its locked dependency. The checksum list binds the archive and manifest. Use a read-only signing rehearsal to verify the candidate and run the offline consumer check. A proof-branch signature cannot pass verification under the pinned production identity.
-
-Before production publication, obtain the repository owner's [release publication approval](planning/baseline.md#release_publication_approval) for the exact version and verified files. Promote the approved candidate through the production release job to sign the guard checksums from the pinned identity. Verify that signature before publishing the four guard files. The ordinary Bash release job publishes its own files automatically for new Bash versions. It does not publish the guard candidate.
-
-`make install` copies the committed script to `$(PREFIX)/bin/git-locks`; the default prefix is `~/.local`.
-It does not build or install a symlink.
-Install a reviewed checkout or release, then repeat installation when you intend to upgrade.
-A development symlink exposes every uncommitted edit to all consumers.
+Before production publication, obtain the repository owner's [release publication approval](planning/baseline.md#release_publication_approval) for the exact version and verified files. Publish only the files from the approved staging run. The dispatch creates no tag or release. The existing Bash automatic release flow still runs on pushes to `main`.
 
 ## Lessons from earlier versions
 

@@ -142,6 +142,58 @@ class ReleaseWorkflow(unittest.TestCase):
                         self.assertNotEqual(result.returncode, 0)
                         self.assertIn("CHANGELOG.md has no section for 0.10.1", result.stdout)
 
+    def test_guard_dispatch_stages_only_from_main_and_cannot_publish_bash(self):
+        workflow = yaml.load((ROOT / ".github/workflows/ci.yml").read_text(), Loader=yaml.BaseLoader)
+        self.assertEqual(workflow["on"]["push"], {"branches": ["main"]})
+        self.assertIn("workflow_dispatch", workflow["on"])
+        self.assertEqual(workflow["on"]["workflow_dispatch"]["inputs"]["guard-version"]["required"], "true")
+        release = workflow["jobs"]["release"]
+        self.assertEqual(
+            release["if"],
+            "github.ref == 'refs/heads/main' && "
+            "(github.event_name == 'push' || github.event_name == 'workflow_dispatch')",
+        )
+        steps = release["steps"]
+        push = "github.event_name == 'push'"
+        dispatch = "github.event_name == 'workflow_dispatch'"
+        steps_by_name = {step.get("name"): step for step in steps}
+        self.assertEqual(steps[0]["with"]["persist-credentials"], "${{ github.event_name == 'push' }}")
+        for name in ("Check whether this version needs a release", "Prepare and sign release assets",
+                     "Tag and publish the signed release"):
+            self.assertTrue(steps_by_name[name]["if"].startswith(push))
+        guard = steps_by_name["Stage signed PublicationGuard candidate"]
+        upload = steps_by_name["Upload staged PublicationGuard files"]
+        for step in (steps_by_name["Validate PublicationGuard stage input"], guard, upload):
+            self.assertEqual(step["if"], dispatch)
+        self.assertLess(steps.index(guard), steps.index(upload))
+        self.assertIn('scripts/stage-publication-guard.py --source "$GITHUB_SHA" --version "$GUARD_VERSION"', guard["run"])
+        self.assertEqual(guard["env"]["GUARD_VERSION"], "${{ inputs.guard-version }}")
+        self.assertNotIn("--identity", guard["run"])
+        self.assertNotIn("gh release", guard["run"])
+        self.assertNotIn("git tag", guard["run"])
+        self.assertNotIn("git push", guard["run"])
+        self.assertEqual(upload["with"]["retention-days"], "7")
+        self.assertEqual(upload["with"]["if-no-files-found"], "error")
+        self.assertEqual(
+            [path.rsplit("/", 1)[1] for path in upload["with"]["path"].splitlines()],
+            [
+                "publication-guard-source.tar.gz", "publication-guard-manifest.json",
+                "publication-guard-SHA256SUMS", "publication-guard-SHA256SUMS.sigstore.json",
+            ],
+        )
+        preflight = steps_by_name["Validate PublicationGuard stage input"]["run"]
+        for version, accepted in (("0.1.0", True), ("0.1", False), ("0.1.0-rc1", False),
+                                  ("0.1.0\n2.0.0", False), ("$(touch untrusted)", False)):
+            with self.subTest(version=version):
+                result = run(
+                    "bash", "-c", preflight, cwd=ROOT,
+                    env=os.environ | {
+                        "GUARD_VERSION": version,
+                        "GITHUB_SHA": run("git", "rev-parse", "HEAD", cwd=ROOT).stdout.strip(),
+                    },
+                )
+                self.assertEqual(result.returncode == 0, accepted, result.stdout + result.stderr)
+
     def test_signs_and_verifies_before_publication_with_release_only_oidc(self):
         workflow = yaml.load((ROOT / ".github/workflows/ci.yml").read_text(), Loader=yaml.BaseLoader)
         enabled = [
@@ -152,7 +204,9 @@ class ReleaseWorkflow(unittest.TestCase):
         self.assertNotEqual(workflow.get("permissions", {}).get("id-token"), "write")
         release = workflow["jobs"]["release"]
         self.assertEqual(
-            release["if"], "github.event_name == 'push' && github.ref == 'refs/heads/main'",
+            release["if"],
+            "github.ref == 'refs/heads/main' && "
+            "(github.event_name == 'push' || github.event_name == 'workflow_dispatch')",
         )
         steps = release["steps"]
         sign, = (index for index, step in enumerate(steps) if "cosign sign-blob" in step.get("run", ""))
