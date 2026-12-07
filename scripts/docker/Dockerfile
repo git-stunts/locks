@@ -24,6 +24,11 @@ RUN set -eu; \
     tar -xzf /tmp/ruff.tar.gz -C /usr/local/bin --strip-components=1 "ruff-${triple}/ruff"; \
     rm /tmp/ruff.tar.gz; \
     test "$(ruff --version)" = "ruff ${RUFF_VERSION}"
+RUN curl -fsSL --proto '=https' -o /tmp/cosign \
+      https://github.com/sigstore/cosign/releases/download/v3.1.6/cosign-linux-amd64 \
+    && printf '%s  /tmp/cosign\n' 318a99ade4156a0c4113aa983b46c0a0830fa7896a096c63121ee47b610a94c6 | sha256sum -c - \
+    && install -m 0755 /tmp/cosign /usr/local/bin/cosign \
+    && rm /tmp/cosign
 USER node
 WORKDIR /work
 ENV HOME=/home/node PYTHONDONTWRITEBYTECODE=1 GIT_CONFIG_NOSYSTEM=1

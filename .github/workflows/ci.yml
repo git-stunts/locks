@@ -22,8 +22,8 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           make build
           git diff --exit-code -- bin/git-locks schema/git-locks.schema.json
-          proof="$RUNNER_TEMP/locks-signing-proof"
-          mkdir -p "$proof/bin"
+          proof="$GITHUB_WORKSPACE/proof-fixtures"
+          mkdir -p "$proof"
           python3 scripts/release-artifacts.py --source "$GITHUB_SHA" --output "$proof/valid"
           (cd "$proof/valid" && cosign sign-blob --yes --bundle SHA256SUMS.sigstore.json SHA256SUMS)
           cp -R "$proof/valid" "$proof/source-mismatch"
@@ -47,25 +47,5 @@ jobs:
           (cd "$proof/source-mismatch" && cosign sign-blob --yes --bundle SHA256SUMS.sigstore.json SHA256SUMS)
           cosign initialize
           cp "$HOME/.sigstore/root/tuf-repo-cdn.sigstore.dev/targets/trusted_root.json" "$proof/trusted_root.json"
-          cp "$(command -v cosign)" "$proof/bin/cosign-real"
-          cp README.md "$proof/README.md"
-          cp .github/release-signing-proof.py "$proof/verify.py"
-          cat > "$proof/bin/cosign" <<'SH'
-          #!/bin/sh
-          verb=$1
-          shift
-          exec /fixture/bin/cosign-real "$verb" --trusted-root /fixture/trusted_root.json "$@"
-          SH
-          chmod +x "$proof/bin/cosign"
-          cat > "$proof/Dockerfile" <<'DOCKER'
-          FROM python:3.12-slim
-          COPY . /fixture/
-          ENV PATH=/fixture/bin:$PATH
-          WORKDIR /fixture
-          CMD ["python3", "verify.py"]
-          DOCKER
-      - name: Verify both signatures and reproduce consumer refusals offline
-        run: |
-          set -euo pipefail
-          docker build --tag locks-signing-proof "$RUNNER_TEMP/locks-signing-proof"
-          docker run --rm --network none locks-signing-proof
+      - name: Verify both signatures and reproduce consumer refusals in the guarded worker
+        run: python3 scripts/docker-run.py python3 .github/release-signing-proof.py
