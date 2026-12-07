@@ -205,3 +205,38 @@ fn revocation_cannot_cross_a_prepared_publication() {
     assert_eq!(repository.git(&["rev-parse", "refs/test/basis"]), oid);
     owner.abort().expect("release intact claim");
 }
+
+#[test]
+fn resource_names_are_local_to_the_repository() {
+    let left = Repository::new("sha1");
+    let right = Repository::new("sha1");
+    let owner = PublicationGuard::acquire(left.path(), "events").expect("left owner");
+    let independent = PublicationGuard::acquire(right.path(), "events").expect("right owner");
+    independent.abort().expect("release right owner");
+    owner.abort().expect("release left owner");
+}
+
+#[test]
+fn refuses_a_repository_with_an_unsupported_ref_backend() {
+    let repository = Repository::new("sha1");
+    repository.git(&["config", "--local", "extensions.refStorage", "unsupported"]);
+    assert!(matches!(
+        PublicationGuard::acquire(repository.path(), "events"),
+        Err(GuardAcquireError::Unsupported)
+    ));
+}
+
+#[test]
+fn edits_cannot_mutate_the_admission_or_lease_namespaces() {
+    let repository = Repository::new("sha1");
+    let oid = repository.git(&["rev-parse", "HEAD"]);
+    for name in ["refs/locks/state", "refs/LOCKS/publication/fake"] {
+        let owner = PublicationGuard::acquire(repository.path(), "events").expect("acquire");
+        let edit = PublicationRefEdit::create(name, oid.clone());
+        assert_eq!(
+            owner.publish(&[edit], || true),
+            PublicationOutcome::NotCommitted
+        );
+        assert!(repository.git(&["for-each-ref", name]).is_empty());
+    }
+}

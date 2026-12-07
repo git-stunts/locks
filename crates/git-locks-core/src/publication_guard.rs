@@ -10,6 +10,7 @@ use std::process::{Command, Output, Stdio};
 use crate::git::Runner;
 
 const GUARD_PREFIX: &str = "refs/locks/publication/";
+const PRIVATE_PREFIX: &str = "refs/locks/";
 const UPDATE_REF: &[&str] = &["update-ref", "--no-deref", "--stdin"];
 
 /// Why a caller could not obtain publication authority.
@@ -122,8 +123,8 @@ impl PublicationRefEdit {
         if !self.name.starts_with("refs/")
             || self
                 .name
-                .get(..GUARD_PREFIX.len())
-                .is_some_and(|prefix| prefix.eq_ignore_ascii_case(GUARD_PREFIX))
+                .get(..PRIVATE_PREFIX.len())
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case(PRIVATE_PREFIX))
             || !runner
                 .run(&["check-ref-format", &self.name])?
                 .status
@@ -403,63 +404,5 @@ fn acknowledgement(reader: &mut impl BufRead, expected: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    struct TestRepository(std::path::PathBuf);
-
-    impl Drop for TestRepository {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
-    #[test]
-    fn losing_the_commit_acknowledgment_retains_the_claim() {
-        let directory =
-            std::env::temp_dir().join(format!("git-locks-lost-publication-{}", std::process::id()));
-        std::fs::create_dir(&directory).expect("create test repository directory");
-        let repository = TestRepository(directory);
-        let environment: Vec<_> = std::env::vars_os().collect();
-        let git = Runner::without_repository(&environment).in_directory(&repository.0);
-        git_text(git.run(&["init", "-q"]).expect("run git init")).expect("initialize repository");
-        let oid = git_text(
-            git.run_with_input(&["hash-object", "-w", "--stdin"], b"candidate".to_vec())
-                .expect("write candidate"),
-        )
-        .expect("candidate object ID");
-        let guard = PublicationGuard::acquire(&repository.0, "events").expect("acquire guard");
-        let edit = PublicationRefEdit::create("refs/test/basis", &oid);
-        let outcome = guard.publish_using(
-            &[edit],
-            || true,
-            |_| {
-                let mut filter = Command::new("sh");
-                filter.current_dir(&repository.0).args([
-                    "-c",
-                    r#"git update-ref --no-deref --stdin | while IFS= read -r line; do
-                    case "$line" in
-                        "commit: ok") ;;
-                        *) printf '%s\n' "$line" ;;
-                    esac
-                done"#,
-                ]);
-                filter.stdout(Stdio::piped());
-                filter
-            },
-        );
-        assert_eq!(outcome, PublicationOutcome::Indeterminate);
-        assert_eq!(
-            git_text(
-                git.run(&["rev-parse", "refs/test/basis"])
-                    .expect("read basis")
-            )
-            .expect("committed basis"),
-            oid
-        );
-        assert!(matches!(
-            PublicationGuard::acquire(&repository.0, "events"),
-            Err(GuardAcquireError::Contended)
-        ));
-    }
-}
+#[path = "publication_guard_tests.rs"]
+mod tests;
