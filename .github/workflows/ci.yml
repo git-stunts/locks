@@ -11,7 +11,7 @@ jobs:
     timeout-minutes: 20
     env:
       CANDIDATE: '0.0.0'
-      CANDIDATE_SOURCE: '89ac3939111350f01ee0c34e5a0bd6544882ca0c'
+      CANDIDATE_SOURCE: 'e4f28f418838e5066e02f8749d421a88d2e8e56f'
     permissions:
       contents: read
       id-token: write
