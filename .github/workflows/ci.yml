@@ -257,7 +257,7 @@ jobs:
         run: |
           set -euo pipefail
           assets="$RUNNER_TEMP/git-locks-release"
-          notes="$(awk -v v="$RELEASE_VERSION" '$0 ~ "^## \[" v "\]" {f=1; next} /^## \[/ {if (f) exit} f' CHANGELOG.md)"
+          notes="$(awk -v v="$RELEASE_VERSION" 'index($0, "## [" v "]") == 1 {f=1; next} /^## \[/ {if (f) exit} f' CHANGELOG.md)"
           [ -n "$notes" ] || { echo "CHANGELOG.md has no section for ${RELEASE_VERSION}"; exit 1; }
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"

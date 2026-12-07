@@ -112,6 +112,36 @@ class ReleaseVerification(unittest.TestCase):
 
 
 class ReleaseWorkflow(unittest.TestCase):
+    def test_publication_extracts_only_the_requested_changelog_section(self):
+        workflow = yaml.load((ROOT / ".github/workflows/ci.yml").read_text(), Loader=yaml.BaseLoader)
+        publish, = (
+            step["run"] for step in workflow["jobs"]["release"]["steps"]
+            if "gh release create" in step.get("run", "")
+        )
+        preflight, before_write, _ = publish.partition("\ngit config ")
+        self.assertTrue(before_write, "isolate changelog validation before Git writes")
+        changelog = (
+            "## [0.11.0]\nNext release\n"
+            "## [0x10x0]\nSimilar heading\n"
+            "## [0.10.0] - YYYY-MM-DD\nRequested release\n"
+            "## [0.9.0]\nPrevious release\n"
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / "CHANGELOG.md").write_text(changelog)
+            for version in ("0.10.0", "0.10.1"):
+                with self.subTest(version=version):
+                    result = run(
+                        "bash", "-c", preflight + '\nprintf "%s\\n" "$notes"\n',
+                        cwd=directory,
+                        env=os.environ | {"RELEASE_VERSION": version, "RUNNER_TEMP": directory},
+                    )
+                    if version == "0.10.0":
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertEqual(result.stdout, "Requested release\n")
+                    else:
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertIn("CHANGELOG.md has no section for 0.10.1", result.stdout)
+
     def test_signs_and_verifies_before_publication_with_release_only_oidc(self):
         workflow = yaml.load((ROOT / ".github/workflows/ci.yml").read_text(), Loader=yaml.BaseLoader)
         enabled = [
