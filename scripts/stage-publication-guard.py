@@ -33,6 +33,7 @@ def copy(source: Path, destination: Path, mode: int = 0o644) -> None:
 
 
 def stage(source: str, version: str, output: Path, identity: str) -> None:
+    output = output.resolve()
     subprocess.run([
         "python3", str(ASSEMBLER), "pack", "--source", source, "--version", version, "--output", str(output),
     ], cwd=ROOT, check=True)

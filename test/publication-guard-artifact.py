@@ -92,6 +92,35 @@ class PublicationGuardArtifact(unittest.TestCase):
             self.assertTrue(any(path.startswith(f"{PACKAGE}/vendor/libc-") for path in files))
             self.assertTrue(all("/.git/" not in path and "/target/" not in path for path in files))
 
+    def test_stage_keeps_relative_output_in_the_callers_directory(self):
+        scripts = self.checkout / "scripts"
+        scripts.mkdir()
+        stage = scripts / "stage-publication-guard.py"
+        shutil.copyfile(ROOT / "scripts/stage-publication-guard.py", stage)
+        shutil.copyfile(ASSEMBLER, scripts / ASSEMBLER.name)
+
+        # Exercise the real packer. The signing stand-in ends the path check before OIDC and Docker.
+        tools = self.scratch / "tools"
+        tools.mkdir()
+        cosign = tools / "cosign"
+        cosign.write_text(
+            f'#!/bin/sh\n[ "$1" = sign-blob ] && [ -f "{CHECKSUMS}" ] || exit 3\n'
+            'echo "signer reached staged checksums" >&2\nexit 91\n'
+        )
+        cosign.chmod(0o755)
+
+        caller = self.scratch / "external caller"
+        caller.mkdir()
+        result = run(
+            "python3", str(stage), "--source", self.commit, "--version", VERSION,
+            "--output", "relative package",
+            cwd=caller, env=os.environ | {"PATH": f"{tools}{os.pathsep}{os.environ['PATH']}"},
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("signer reached staged checksums", result.stderr)
+        self.assertTrue((caller / "relative package" / ARCHIVE).is_file())
+        self.assertFalse((self.checkout / "relative package").exists())
+
     def test_verifier_refuses_a_wrong_digest_absent_package_and_other_target(self):
         assets = self.scratch / "signed test assets"
         result = self.pack(assets)
