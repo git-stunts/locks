@@ -187,10 +187,10 @@ For releases that carry the guard, download these four files from the same Git L
 
 The initial package target is `x86_64-unknown-linux-gnu`, using Git's files ref backend on a local filesystem. The original [guard review and race evidence](https://github.com/git-stunts/locks/pull/359) includes linked worktrees, SHA-1 and SHA-256 object formats, competing publishers, and interrupted Git transactions. The artifact consumer check builds a clean external Cargo project offline, commits a protected ref on the files backend, and requires a typed refusal for unsupported repository format before any ref changes. See the [guard contract](#repository-publication-guard) for the cooperation boundary.
 
-Use Python 3 and [Cosign](https://docs.sigstore.dev/cosign/system_config/installation/) to verify. Take the version and full commit from your review or dependency lock. Use the verifier from a trusted Git Locks checkout.
+Use Python 3.11 or later, a locally installed Rust 1.96.0 toolchain, and [Cosign](https://docs.sigstore.dev/cosign/system_config/installation/) to verify. Take the version and full commit from your review or dependency lock. Use the verifier from a trusted Git Locks checkout.
 
 ```sh
-target="$(rustc -vV | sed -n 's/^host: //p')"
+target="$(rustc +1.96.0 -vV | sed -n 's/^host: //p')"
 python3 trusted-locks/scripts/publication-guard-artifacts.py verify \
   --source "$PINNED_GIT_LOCKS_COMMIT" --version "$PINNED_GIT_LOCKS_VERSION" \
   --target "$target" --assets downloads &&
@@ -209,8 +209,8 @@ git-locks-core = { path = "git-locks-publication-guard/crates/git-locks-core" }
 With the Rust toolchain pinned in the archive, use the vendor configuration for the offline build. Keep the resulting application `Cargo.lock` under review. If your application already has sources or vendors of its own, include the package's locked dependency in that configuration instead.
 
 ```sh
-cargo --config "$PWD/git-locks-publication-guard/.cargo/config.toml" generate-lockfile --offline
-cargo --config "$PWD/git-locks-publication-guard/.cargo/config.toml" build --locked --offline
+cargo +1.96.0 --config "$PWD/git-locks-publication-guard/.cargo/config.toml" generate-lockfile --offline
+cargo +1.96.0 --config "$PWD/git-locks-publication-guard/.cargo/config.toml" build --locked --offline
 ```
 
 Use `git_locks_core::PublicationGuard::acquire` for a named resource and pass expected-value `PublicationRefEdit` values and a validation closure to `publish`. See the [external consumer fixture](../test/publication-guard-consumer.rs) for a minimal API exercise.
@@ -231,7 +231,7 @@ An existing version causes no new release.
 
 ### Prepare a PublicationGuard release candidate
 
-From a clean candidate checkout, fetch the locked dependency and then package the exact commit offline. Packaging needs Python's `tarfile` data extraction filter (Python 3.12 or a patched earlier interpreter with that filter). Set `CANDIDATE_VERSION` to the proposed release version.
+From a clean candidate checkout, fetch the locked dependency and then package the exact commit offline. Packaging needs Python 3.11 or later and Python's `tarfile` data extraction filter (Python 3.12 or a patched earlier interpreter with that filter). Set `CANDIDATE_VERSION` to the proposed release version.
 
 ```sh
 cargo fetch --locked

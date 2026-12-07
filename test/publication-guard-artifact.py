@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 
@@ -72,6 +73,10 @@ class PublicationGuardArtifact(unittest.TestCase):
         self.assertEqual(manifest["target"], TARGET)
         self.assertEqual(manifest["git_ref_backend"], "files")
         self.assertEqual(manifest["artifact"], ARCHIVE)
+        self.assertEqual(manifest["build_command"], "python3 scripts/publication-guard-artifacts.py pack")
+        self.assertEqual(manifest["vendor_command"], "cargo vendor --locked --offline --versioned-dirs vendor")
+        with (self.checkout / "rust-toolchain.toml").open("rb") as settings:
+            self.assertEqual(manifest["rust_toolchain"], tomllib.load(settings)["toolchain"]["channel"])
         self.assertEqual(manifest["artifact_sha256"], hashlib.sha256((first / ARCHIVE).read_bytes()).hexdigest())
         self.assertEqual(
             (first / CHECKSUMS).read_text().splitlines(),
@@ -155,7 +160,9 @@ def exercise_consumer(test, archive_path, scratch):
         "CARGO_HOME": str(scratch / "empty-cargo-home"),
         "CARGO_TARGET_DIR": str(scratch / "clean-target"),
     }
-    cargo = ("cargo", "--config", str(package / ".cargo/config.toml"))
+    with (package / "rust-toolchain.toml").open("rb") as settings:
+        toolchain = tomllib.load(settings)["toolchain"]["channel"]
+    cargo = ("cargo", f"+{toolchain}", "--config", str(package / ".cargo/config.toml"))
     for command in (("generate-lockfile", "--offline"), ("build", "--locked", "--offline")):
         result = run(*cargo, *command, cwd=consumer, env=environment)
         test.assertEqual(result.returncode, 0, result.stderr)

@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
+import tomllib
 from pathlib import Path
 
 ARCHIVE = "publication-guard-source.tar.gz"
@@ -26,7 +27,7 @@ SOURCE_PATHS = (
 VENDOR_COMMAND = ("cargo", "vendor", "--locked", "--offline", "--versioned-dirs", "vendor")
 
 
-def manifest_for(source: str, version: str, digest: str) -> dict[str, str]:
+def manifest_for(source: str, version: str, digest: str, toolchain: str) -> dict[str, str]:
     return {
         "format": "git-locks-publication-guard-source/1",
         "artifact": ARCHIVE,
@@ -35,7 +36,9 @@ def manifest_for(source: str, version: str, digest: str) -> dict[str, str]:
         "version": version,
         "target": TARGET,
         "git_ref_backend": "files",
-        "build_command": " ".join(VENDOR_COMMAND),
+        "rust_toolchain": toolchain,
+        "build_command": "python3 scripts/publication-guard-artifacts.py pack",
+        "vendor_command": " ".join(VENDOR_COMMAND),
     }
 
 
@@ -88,7 +91,9 @@ def pack(source: str, version: str, output: Path) -> None:
         write_archive(package, packed)
         manifest = scratch / MANIFEST
         digest = hashlib.sha256(packed.read_bytes()).hexdigest()
-        manifest.write_text(json.dumps(manifest_for(source, version, digest), indent=2) + "\n")
+        with (package / "rust-toolchain.toml").open("rb") as settings:
+            toolchain = tomllib.load(settings)["toolchain"]["channel"]
+        manifest.write_text(json.dumps(manifest_for(source, version, digest, toolchain), indent=2) + "\n")
         checksums = checksum_line(packed) + checksum_line(manifest)
         output.mkdir()
         shutil.copyfile(packed, output / ARCHIVE)
@@ -112,7 +117,13 @@ def verify(source: str, version: str, target: str, assets: Path, identity: str) 
     if (assets / CHECKSUMS).read_text() != checksum_line(archive) + checksum_line(manifest):
         raise ValueError("publication guard checksum mismatch")
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
-    if json.loads(manifest.read_text()) != manifest_for(source, version, digest):
+    with tarfile.open(archive) as package:
+        settings = package.extractfile(f"{PACKAGE}/rust-toolchain.toml")
+        if settings is None:
+            raise ValueError("publication guard package has no pinned Rust toolchain")
+        with settings:
+            toolchain = tomllib.load(settings)["toolchain"]["channel"]
+    if json.loads(manifest.read_text()) != manifest_for(source, version, digest, toolchain):
         raise ValueError("publication guard manifest does not match the pinned release")
     print(f"Verified Git Locks PublicationGuard v{version} from {source} for {target}")
 
@@ -139,7 +150,7 @@ def main() -> None:
             pack(args.source, args.version, args.output)
         else:
             verify(args.source, args.version, args.target, args.assets, args.identity)
-    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+    except (KeyError, OSError, ValueError, subprocess.CalledProcessError, tarfile.TarError) as error:
         parser.exit(1, f"publication-guard-artifacts: {error}\n")
 
 
