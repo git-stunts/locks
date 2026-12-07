@@ -11,7 +11,7 @@ jobs:
     timeout-minutes: 20
     env:
       CANDIDATE: '0.0.0'
-      CANDIDATE_SOURCE: '3f2987184ec470e311ca24f09c814a8cbf17e2bb'
+      CANDIDATE_SOURCE: '89ac3939111350f01ee0c34e5a0bd6544882ca0c'
     permissions:
       contents: read
       id-token: write
@@ -45,6 +45,7 @@ jobs:
           )
           cosign initialize
           cp "$HOME/.sigstore/root/tuf-repo-cdn.sigstore.dev/targets/trusted_root.json" "$proof/"
+          chmod 0644 "$proof/assets/publication-guard-SHA256SUMS.sigstore.json" "$proof/trusted_root.json"
           cp "$(command -v cosign)" "$proof/cosign-linux-amd64"
           cp candidate/scripts/publication-guard-artifacts.py "$proof/scripts/"
           cp candidate/test/publication-guard-artifact.py candidate/test/publication-guard-consumer.rs "$proof/test/"

@@ -14,8 +14,9 @@ production_identity = "https://github.com/git-stunts/locks/.github/workflows/ci.
 proof_identity = os.environ["PROOF_IDENTITY"]
 source = os.environ["PROOF_SOURCE"]
 version = os.environ["PROOF_VERSION"]
-target = subprocess.check_output(["rustc", "-vV"], text=True).split("host: ")[1].splitlines()[0]
+target = subprocess.check_output(["rustc", "+1.96.0", "-vV"], text=True).split("host: ")[1].splitlines()[0]
 assert target == fixtures["TARGET"], target
+print(subprocess.check_output(["git", "--version"], text=True).strip())
 test = unittest.TestCase()
 
 
