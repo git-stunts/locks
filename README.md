@@ -118,6 +118,10 @@ flowchart LR
 One ref selects the complete lock state.
 See the [Git object layout and two-worker example](docs/state-protocol.md) for the publication rules.
 
+## Repository publication guard
+
+The Rust workspace is developing an additive [publication guard](docs/development.md#repository-publication-guard) for cooperative Git ref publishers. The installed lease-based CLI has its own coordination contract.
+
 ## Documentation
 
 - [Roadmap and executable task plans](ROADMAP.md)

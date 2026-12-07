@@ -42,6 +42,7 @@ mod git;
 mod lifecycle;
 mod plan;
 mod predicates;
+mod publication_guard;
 mod publish;
 mod read;
 mod recovery;
@@ -88,6 +89,10 @@ pub use predicates::{
     FamilyFault, Violation, ancestors, covers, diagnose_relations, family_admissible, has_children,
     has_room, holders_agree, is_live, lease_expiry, lease_room, live_slot_count, on_parent_cycle,
     remaining, renewed_expiry, validate_relations, within_capacity,
+};
+pub use publication_guard::{
+    GuardAcquireError, PublicationGuard, PublicationGuardRecovery, PublicationOutcome,
+    PublicationRefEdit,
 };
 pub use publish::{Backend, Edit, GIT_BUDGET, GitCli, Migration, Publication, WriteError};
 pub use recovery::{

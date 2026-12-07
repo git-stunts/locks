@@ -4,6 +4,8 @@ All notable changes to this project are recorded here. The format follows Keep a
 
 ## [Unreleased]
 
+- Add the initial Rust `PublicationGuard` for validation and cooperative publication under one repository resource claim, with explicit recovery and an indeterminate publication outcome (#358).
+
 - Synchronize the wrapper lifecycle, renewal, cooperating-worker, and NUL-stream tests on process and pipe events and the shared test clock (#180).
 - The Rust preview's `batch` refuses a missing directory named by `TMPDIR` with `usage` before reading input or writing Git objects (#353).
 
