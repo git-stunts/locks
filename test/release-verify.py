@@ -66,7 +66,7 @@ class ReleaseVerification(unittest.TestCase):
         self.bundle.write_text(json.dumps({"identity": IDENTITY, "issuer": ISSUER}))
 
     def verify(self):
-        return run("sh", "-c", verify_block(), cwd=self.assets, env=self.env)
+        return run("sh", "-c", verify_block(), "verify-git-locks.sh", IDENTITY, cwd=self.assets, env=self.env)
 
     def test_consumer_uses_the_readme_and_manifest_matches_its_schema(self):
         manifest = json.loads((self.assets / "release-manifest.json").read_text())
@@ -76,6 +76,7 @@ class ReleaseVerification(unittest.TestCase):
         self.assertEqual(manifest["source_commit"], SOURCE)
         self.assertEqual(manifest["build_command"], "make build")
         self.assertEqual(manifest["bash_floor"], "4.4")
+        self.assertIn(f"sh verify-git-locks.sh '{IDENTITY}'", (ROOT / "README.md").read_text())
         result = self.verify()
         self.assertEqual(result.returncode, 0, result.stderr)
 
@@ -84,7 +85,7 @@ class ReleaseVerification(unittest.TestCase):
             with self.subTest(name=name):
                 target = self.assets / name
                 before = target.read_bytes()
-                target.write_bytes(before + b"changed")
+                target.write_bytes(before[:-1] + bytes([before[-1] ^ 1]))
                 self.assertNotEqual(self.verify().returncode, 0)
                 target.write_bytes(before)
 

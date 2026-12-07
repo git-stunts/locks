@@ -45,13 +45,14 @@ Installation copies a snapshot. Repeat the command to upgrade.
 
 ### Verify a download
 
-For releases that include signed checksums, download `git-locks`, `git-locks.schema.json`, `release-manifest.json`, `SHA256SUMS`, and `SHA256SUMS.sigstore.json` into one directory. Install [Cosign](https://docs.sigstore.dev/cosign/system_config/installation/) and Python 3, then run this block from that directory. It pins the project's release workflow as the signing identity.
+For releases that include signed checksums, download `git-locks`, `git-locks.schema.json`, `release-manifest.json`, `SHA256SUMS`, and `SHA256SUMS.sigstore.json` into one directory. Install [Cosign](https://docs.sigstore.dev/cosign/system_config/installation/) and Python 3, then save this block as `verify-git-locks.sh` in that directory.
 
 <!-- begin release verification -->
 ```sh
 set -eu
+expected_workflow=${1:?Provide the trusted release workflow identity}
 cosign verify-blob --bundle SHA256SUMS.sigstore.json \
-  --certificate-identity 'https://github.com/git-stunts/locks/.github/workflows/ci.yml@refs/heads/main' \
+  --certificate-identity "$expected_workflow" \
   --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' \
   SHA256SUMS
 python3 - <<'PYVERIFY'
@@ -84,6 +85,12 @@ print(f"Verified git-locks v{manifest['version']} from {source}")
 PYVERIFY
 ```
 <!-- end release verification -->
+
+Run it with the project's pinned production workflow identity. Take this identity from these instructions or another trusted source, never from a downloaded artifact.
+
+```sh
+sh verify-git-locks.sh 'https://github.com/git-stunts/locks/.github/workflows/ci.yml@refs/heads/main'
+```
 
 ## Quick start
 
