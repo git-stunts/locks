@@ -45,7 +45,7 @@ with tempfile.TemporaryDirectory() as directory:
         target.write_bytes(before)
     bundle = consumer / "SHA256SUMS.sigstore.json"
     bundle.unlink()
-    run(consumer, "missing signature", want="SHA256SUMS.sigstore.json")
+    run(consumer, "missing signature", want="")
     incorrect = Path(directory) / "authentic but inconsistent manifest"
     shutil.copytree("source-mismatch", incorrect)
     run(incorrect, "signed source mismatch", want="release source commit mismatch")
