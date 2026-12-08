@@ -227,15 +227,23 @@ impl Fixture {
 
     /// `bin/git-locks ARGS`, which every fixture and observation uses.
     fn reference(&self, args: &[&str]) -> Output {
-        Command::new("bash")
+        self.reference_command(args)
+            .output()
+            .expect("run bin/git-locks")
+    }
+
+    fn reference_command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new("bash");
+        command
             .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../bin/git-locks"))
             .args(args)
             .env_clear()
             .envs(self.environment())
             .current_dir(&self.root)
             .stdin(Stdio::null())
-            .output()
-            .expect("run bin/git-locks")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        command
     }
 
     fn ok(&self, args: &[&str]) {
@@ -1828,14 +1836,9 @@ fn an_uncertain_admission_releases_its_reservation_and_reports_store_write() {
     interrupt_during_publication(PublicationInterruption::BudgetWithoutInt);
 }
 
-/// Stall one Git invocation on a FIFO. Advance the fake clock only after
-/// the shim announces that Git has started, with no wall-clock assertion.
-fn admission_git_budget(verb: &str, git_args: &str, reason: &str) {
-    let fixture = Fixture::new().with_clock_file();
-    fixture.ok(&["claim", "--job", "seed", "--holder", "seed", "seed.md"]);
-    fixture.ok(&["sem", "create", "gpu", "--capacity", "1"]);
-    let root = fixture.root();
-    let mut stalled = fixture.fifo("stalled");
+/// Announce and block the first selected Git call before it reaches real Git.
+fn stalled_git(fixture: &Fixture, git_args: &str) -> (OsString, Fifo, Fifo) {
+    let stalled = fixture.fifo("stalled");
     let blocked = fixture.fifo("blocked");
     let once = fixture.path("once");
     fs::write(&once, "").expect("arm the shim");
@@ -1859,6 +1862,16 @@ fn admission_git_budget(verb: &str, git_args: &str, reason: &str) {
     let inherited = std::env::var_os("PATH").unwrap_or_default();
     let path = std::env::join_paths(std::iter::once(shim).chain(std::env::split_paths(&inherited)))
         .expect("join PATH");
+    (path, stalled, blocked)
+}
+
+/// Advance the fake clock only after the shim announces that Git has started.
+fn admission_git_budget(verb: &str, git_args: &str, reason: &str) {
+    let fixture = Fixture::new().with_clock_file();
+    fixture.ok(&["claim", "--job", "seed", "--holder", "seed", "seed.md"]);
+    fixture.ok(&["sem", "create", "gpu", "--capacity", "1"]);
+    let root = fixture.root();
+    let (path, mut stalled, _blocked) = stalled_git(&fixture, git_args);
     let args = if verb == "with" {
         [
             "--job", "w", "--holder", "h", "x.md", "--", "echo", "launched",
@@ -1891,6 +1904,93 @@ fn admission_git_budget(verb: &str, git_args: &str, reason: &str) {
     );
     assert!(!alive(&pid), "{verb} {git_args}: the Git shim survived");
     assert_eq!(fixture.root(), root, "{verb} {git_args}: the root changed");
+}
+
+#[test]
+fn an_unreadable_clock_during_uncertain_admission_reports_cleanup_clock_error() {
+    for driver in ["Bash", "preview"] {
+        let fixture = Fixture::new().with_clock_file();
+        fixture.ok(&["claim", "--job", "seed", "--holder", "seed", "seed.md"]);
+        let before = fixture.root();
+        let launched = fixture.path("launched");
+        let args = [
+            "--job",
+            "w",
+            "--holder",
+            "h",
+            "x.md",
+            "--",
+            "touch",
+            launched.to_str().expect("UTF-8 path"),
+        ];
+        let mut command = if driver == "Bash" {
+            let args: Vec<_> = std::iter::once("with").chain(args).collect();
+            fixture.reference_command(&args)
+        } else {
+            fixture.with(&args)
+        };
+        let (path, mut stalled, _blocked) = stalled_git(&fixture, "update-ref --no-deref --stdin");
+        let running = Fixture::watch(command.env("PATH", path), &[&stalled]);
+        let pid = stalled.line();
+        assert!(pid.parse::<u32>().is_ok(), "{driver}: {pid:?}");
+        fs::remove_file(fixture.clock.as_ref().expect("a clock file")).expect("remove the clock");
+        let output = running.output();
+        assert_eq!(output.status.code(), Some(125), "{driver}: {output:?}");
+        assert!(output.stdout.is_empty(), "{driver}: {output:?}");
+        assert!(!launched.exists(), "{driver}: the protected command ran");
+        assert!(!alive(&pid), "{driver}: the Git shim survived");
+        assert_eq!(fixture.root(), before, "{driver}: the root changed");
+        let lines = stderr_lines(&output);
+        assert_eq!(lines.len(), 3, "{driver}: {lines:?}");
+        assert!(
+            lines[0].starts_with(r#"{"event":"error","reason":"store-write""#)
+                && lines[0].contains("whether it published is unknown"),
+            "{driver}: {lines:?}"
+        );
+        assert_eq!(
+            lines[2],
+            r#"{"event":"with-failed","reason":"cleanup","job":"w","command_status":null}"#,
+            "{driver}: {lines:?}"
+        );
+        assert!(
+            lines[1].starts_with(r#"{"event":"error","reason":"clock""#)
+                && lines[1].contains("GIT_LOCKS_CLOCK must name a readable regular file"),
+            "{driver}: {lines:?}"
+        );
+    }
+}
+
+#[test]
+fn an_unreadable_initial_test_clock_is_a_usage_error() {
+    let fixture = Fixture::new().with_clock_file();
+    fixture.ok(&["claim", "--job", "seed", "--holder", "seed", "seed.md"]);
+    let before = fixture.root();
+    let launched = fixture.path("launched");
+    fs::remove_file(fixture.clock.as_ref().expect("a clock file")).expect("remove the clock");
+    let output = fixture
+        .with(&[
+            "--job",
+            "w",
+            "--holder",
+            "h",
+            "x.md",
+            "--",
+            "touch",
+            launched.to_str().expect("UTF-8 path"),
+        ])
+        .output()
+        .expect("run with an invalid initial clock");
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    let lines = stderr_lines(&output);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+        lines[0].starts_with(r#"{"event":"error","reason":"usage""#)
+            && lines[0].contains("GIT_LOCKS_CLOCK must name a readable regular file"),
+        "{lines:?}"
+    );
+    assert!(!launched.exists(), "the protected command ran");
+    assert_eq!(fixture.root(), before, "the root changed");
 }
 
 #[test]
