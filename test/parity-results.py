@@ -72,4 +72,13 @@ with tempfile.TemporaryDirectory() as scratch:
     else:
         raise AssertionError('accepted preview evidence from a different commit')
 
+# Schedule evidence requires one exact result, even when a fixture exits successfully.
+witness = 'publication boundary cleanup-cancel'
+schedule_case = {'witness': witness, 'configuration': {'case': 'schedule=cancel-cleanup', 'schedule': 'cancel-cleanup'}}
+assert configuration_outcome(schedule_case, f'PASS {witness}\n', 'passed') == ('passed', None)
+assert configuration_outcome(schedule_case, f'PASS {witness}\nPASS {witness}\n', 'passed')[0] == 'failed'
+assert configuration_outcome(schedule_case, f'FAIL wrapper ({witness}): cleanup incomplete\n', 'passed')[0] == 'failed'
+assert configuration_outcome(schedule_case, f'PASS {witness}\n', 'failed')[0] == 'failed'
+assert configuration_outcome(schedule_case, '', 'passed')[0] == 'failed'
+
 print('parity reporting checks passed')
