@@ -846,6 +846,48 @@ fn the_admission_planner_module_names_only_pure_items() {
     );
 }
 
+#[test]
+fn the_isolation_guard_rejects_ways_to_hide_impure_code() {
+    let planner = include_str!("../src/claim.rs");
+    let cases = [
+        ("child module", "mod helper;", "child module"),
+        ("inline child module", "mod helper {}", "child module"),
+        (
+            "path-qualified child module",
+            "#[path = \"helper.rs\"]\nmod helper;",
+            "child module",
+        ),
+        ("include macro", "include ! (\"helper.rs\");", "include!"),
+        (
+            "line comment inside a string",
+            r#"fn helper() { let _ = "//"; std::process::id(); }"#,
+            "std::process::id",
+        ),
+        (
+            "aliased impure import",
+            "use std::{fmt, process::id as process_id};",
+            "uses std::process::id, outside the pure modules",
+        ),
+    ];
+    let failures: Vec<_> = cases
+        .into_iter()
+        .filter_map(|(name, snippet, expected)| {
+            let source = format!("{planner}\n{snippet}\n");
+            let actual = pure_item_violation("claim.rs", &source, &[]);
+            (!actual.as_deref().is_some_and(|line| line.contains(expected)))
+                .then_some((name, expected, actual))
+        })
+        .collect();
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+#[test]
+fn the_isolation_guard_accepts_aliased_pure_imports() {
+    let planner = include_str!("../src/claim.rs");
+    let source = format!("{planner}\nuse crate::{{Plan as ClaimPlan}};\n");
+    assert_eq!(pure_item_violation("claim.rs", &source, &[]), None);
+}
+
 fn assert_names_only_pure_items(module: &str) {
     assert_names_only_pure_items_or(module, &[]);
 }
@@ -859,7 +901,14 @@ fn assert_names_only_pure_items_or(module: &str, checked: &[&str]) {
             .join(module),
     )
     .unwrap_or_else(|error| panic!("read {module}: {error}"));
-    let code = without_comments(&source);
+    if let Some(violation) = pure_item_violation(module, &source, checked) {
+        panic!("{violation}");
+    }
+    assert!(source.contains("clippy::exit,") && source.contains("clippy::print_stderr,"));
+}
+
+fn pure_item_violation(module: &str, source: &str, checked: &[&str]) -> Option<String> {
+    let code = without_comments(source);
     let allowed = pure_items();
     let mut body = String::new();
     let mut uses = 0;
@@ -886,7 +935,9 @@ fn assert_names_only_pure_items_or(module: &str, checked: &[&str]) {
                     .any(|module| leaf.starts_with(module))
                 || leaf.starts_with("std::collections::")
                 || leaf == "std::fmt";
-            assert!(pure, "{module} uses {leaf}, outside the pure modules");
+            if !pure {
+                return Some(format!("{module} uses {leaf}, outside the pure modules"));
+            }
         }
     }
     assert!(uses >= 3, "the use statements were found: {uses}");
@@ -899,10 +950,9 @@ fn assert_names_only_pure_items_or(module: &str, checked: &[&str]) {
         "core::",
         "alloc::",
     ] {
-        assert!(
-            !body.contains(forbidden),
-            "{module} names {forbidden} outside a use"
-        );
+        if body.contains(forbidden) {
+            return Some(format!("{module} names {forbidden} outside a use"));
+        }
     }
     let mut rest = body.as_str();
     while let Some(at) = rest.find("std::") {
@@ -910,11 +960,10 @@ fn assert_names_only_pure_items_or(module: &str, checked: &[&str]) {
             .chars()
             .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == ':')
             .collect();
-        assert!(
-            ["std::slice::from_ref", "std::error::Error"].contains(&path.as_str()),
-            "{module} names {path}"
-        );
+        if !["std::slice::from_ref", "std::error::Error"].contains(&path.as_str()) {
+            return Some(format!("{module} names {path}"));
+        }
         rest = &rest[at + path.len()..];
     }
-    assert!(source.contains("clippy::exit,") && source.contains("clippy::print_stderr,"));
+    None
 }
