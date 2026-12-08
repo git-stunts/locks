@@ -43,11 +43,13 @@ MISSING_OPTION = b"unknown option `no-recurse'"
 UNUSED_SOURCES = {'git-gui', 'gitk-git', 'po'}
 
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument('operation', choices=['fetch', 'test'])
+parser.add_argument('operation', choices=['fetch', 'test', 'parity'])
 parser.add_argument('--release', required=True, choices=sorted(SOURCES))
 parser.add_argument('--sources', type=Path, default=ROOT / 'git-compat-input')
 parser.add_argument('--suite-target', default='test-container',
                     help='the make target the contract suite runs: test-container (every suite) or one shard of its TEST_SHARDS')
+parser.add_argument('--revision', help='source commit for the parity receipt')
+parser.add_argument('--implementation', choices=('bash', 'rust', 'both'), default='both')
 args = parser.parse_args()
 DIGEST, SIZE, REJECTS, FULL_SUITE = SOURCES[args.release]
 ARCHIVE = args.sources / f'git-{args.release}.tar.xz'
@@ -207,8 +209,28 @@ def test():
             require(not failed, f'the contract suite failed on the floor git {args.release}: {failed}')
 
 
+def parity():
+    subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
+    require(args.release == FLOOR and args.suite_target == 'test-container',
+            'parity runs the shared suites at the Git floor')
+    require(args.revision is not None and re.fullmatch(r'[0-9a-f]{40}', args.revision),
+            'parity needs the full source commit in --revision')
+    with tempfile.TemporaryDirectory(prefix='locks-git-parity-') as scratch:
+        selected = build(Path(scratch))
+        env = dict(os.environ, PATH=str(selected) + os.pathsep + os.environ['PATH'])
+        result = subprocess.run([sys.executable, 'scripts/linux-parity.py', '--revision', args.revision,
+                                 '--git-profile', 'floor', '--output', '/work/artifacts/parity-floor',
+                                 '--implementation', args.implementation],
+                                cwd=ROOT, env=env, check=False)
+        return result.returncode
+
+
 if args.operation == 'fetch':
+    require(args.revision is None, '--revision applies only to parity')
     require(args.suite_target == 'test-container', '--suite-target does not apply to fetch')
     fetch()
+elif args.operation == 'parity':
+    sys.exit(parity())
 else:
+    require(args.revision is None, '--revision applies only to parity')
     test()

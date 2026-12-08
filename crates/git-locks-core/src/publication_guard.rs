@@ -7,7 +7,7 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
-use crate::git::Runner;
+use crate::git::{Runner, UPDATE_REF};
 
 const GUARD_PREFIX: &str = "refs/git-locks-publication/";
 const NON_SHARED_NAMESPACES: &[&str] = &[
@@ -16,15 +16,6 @@ const NON_SHARED_NAMESPACES: &[&str] = &[
     "bisect",
     "rewritten",
     "worktree",
-];
-const UPDATE_REF: &[&str] = &[
-    "-c",
-    "core.filesRefLockTimeout=0",
-    "-c",
-    "core.packedRefsTimeout=0",
-    "update-ref",
-    "--no-deref",
-    "--stdin",
 ];
 
 /// Why a caller could not obtain publication authority.
@@ -216,7 +207,7 @@ impl PublicationGuard {
         edits: &[PublicationRefEdit],
         validate: impl FnOnce() -> bool,
     ) -> PublicationOutcome {
-        self.publish_using(edits, validate, |runner| runner.command(UPDATE_REF))
+        self.publish_using(edits, validate, Runner::update_ref_command)
     }
 
     fn publish_using(

@@ -119,23 +119,25 @@ for first in replacement child; do
   cd "${R}" || exit 2
   out="$(git-locks claim --job P --holder alice p.md)"
   jstr family_acq "${out}" acquisition
-  GATE="$(mktemp -d "${TMPDIR:-/tmp}/git-locks-family-gate.XXXXXX")/go"
+  open_events 1000000
+  # open_events is defined by test.sh, which sources this fixture.
+  # shellcheck disable=SC2154
+  family_gate="${GATE}"
   if [[ "${first}" == replacement ]]; then
-    GIT_LOCKS_PAUSE_BEFORE_COMMIT="${GATE}" git-locks claim --job P --holder bob p.md >"${FAMILY_OUT}" 2>&1 &
-    family_pid=$!
-    reached "${GATE}"
+    spawn "${FAMILY_OUT}" - env GIT_LOCKS_PAUSE_BEFORE_COMMIT="${family_gate}" git-locks claim --job P --holder bob p.md
+    announced "parent replacement reaches its publication gate" ready
     git-locks claim --job C --holder alice --parent P c.md >/dev/null
     check "child wins while parent replacement is paused" "$?" 0
   else
-    GIT_LOCKS_PAUSE_BEFORE_COMMIT="${GATE}" git-locks claim --job C --holder alice --parent P c.md >"${FAMILY_OUT}" 2>&1 &
-    family_pid=$!
-    reached "${GATE}"
+    spawn "${FAMILY_OUT}" - env GIT_LOCKS_PAUSE_BEFORE_COMMIT="${family_gate}" git-locks claim --job C --holder alice --parent P c.md
+    announced "child admission reaches its publication gate" ready
     git-locks claim --job P --holder bob p.md >/dev/null
     check "parent replacement wins while child admission is paused" "$?" 0
   fi
-  : >"${GATE}"
-  wait "${family_pid}"
-  check "paused ${first} re-plans and refuses after its competing commit" "$?" 1
+  : >"${family_gate}"
+  family_status=''
+  finish_bg family_status
+  check "paused ${first} re-plans and refuses after its competing commit" "${family_status}" 1
   out="$(cat "${FAMILY_OUT}")"
   if [[ "${first}" == replacement ]]; then
     # Re-planned against the admitted child, not a transaction refusal after exhausted retries.

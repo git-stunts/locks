@@ -22,10 +22,10 @@ use std::sync::Arc;
 
 use git_locks_core::{
     ClockFault, CommitError, Committed, Deadlined, GIT_BUDGET, Gate, GitCli, Pass, PassEnd,
-    Planner, Random, RetryPolicy, SemAcquire, SemClaim, SemCreate, SemDecision, SemPlanError,
-    SemPlanned, SemRefusal, SemRelease, SemView, SlotGrant, SplitMix64, State, Stopped, Store,
-    SystemClock, Waited, acquire_and_wait, commit, plan_sem_acquire, plan_sem_create,
-    plan_sem_delete, plan_sem_release, remaining, view_sem,
+    Planner, PublicationWatch, Random, RetryPolicy, SemAcquire, SemClaim, SemCreate, SemDecision,
+    SemPlanError, SemPlanned, SemRefusal, SemRelease, SemView, SlotGrant, SplitMix64, State,
+    Stopped, Store, SystemClock, Waited, acquire_and_wait, commit, plan_sem_acquire,
+    plan_sem_create, plan_sem_delete, plan_sem_release, remaining, view_sem,
 };
 
 use crate::claim::{Traced, new_acquisition, test_gate};
@@ -38,15 +38,16 @@ use crate::text::json_string;
 /// Run `request` against `store`, which store selection has validated.
 pub(crate) fn run(request: &Semaphore, environment: &Environment, store: PathBuf) -> Decision {
     let store = Store::with_environment(store, environment.variables().iter().cloned()).selected();
-    let source = Traced::for_semaphore(&store, environment);
     let mut writer = Writer {
         request,
         environment,
         random: SplitMix64::from_entropy(),
+        attempted_acquisition: None,
     };
     if let Semaphore::Acquire { wait, .. } = request {
-        return acquire(&store, &source, &mut writer, *wait);
+        return acquire(store, &mut writer, *wait);
     }
+    let source = Traced::for_semaphore(&store, environment);
     let backend = GitCli::new(&store);
     let seed = writer.random.next_u64();
     let outcome = commit(
@@ -85,19 +86,21 @@ fn failure(error: CommitError<Decision>) -> Decision {
 /// `sem acquire [--wait N]`: one read before admission, as `main` takes
 /// one for every command but `with`, then the passes of the crate's one
 /// acquire-and-wait loop, `acquire_and_wait`, as the reference's
-/// `sem_acquire_with_wait` does. Every Git call the backend makes to
-/// publish has the 10-second budget; a slot committed by a publication
-/// killed at its budget stays until its TTL, as in the reference.
-fn acquire(store: &Store, source: &Traced<'_>, writer: &mut Writer<'_>, wait: u64) -> Decision {
+/// `sem_acquire_with_wait` does. Each snapshot, hash and publication Git
+/// call has the 10-second budget. An uncertain publication reports the
+/// attempted slot's acquisition ID for guarded release.
+fn acquire(store: Store, writer: &mut Writer<'_>, wait: u64) -> Decision {
     let environment = writer.environment;
     let monotonic = environment::monotonic(environment);
-    let backend = GitCli::new(store)
+    let store = store.with_read_budget(GIT_BUDGET, Arc::clone(&monotonic));
+    let source = Traced::for_semaphore(&store, environment);
+    let backend = GitCli::new(&store)
         .with_clock(Arc::clone(&monotonic))
         .with_budget(GIT_BUDGET);
     let mut read = ReadOnce(writer);
     let seed = read.0.random.next_u64();
     if let Err(error) = commit(
-        source,
+        &source,
         &backend,
         &*monotonic,
         RetryPolicy::REPLAN,
@@ -106,13 +109,22 @@ fn acquire(store: &Store, source: &Traced<'_>, writer: &mut Writer<'_>, wait: u6
     ) {
         return failure(error);
     }
+    // Bash prepares the acquire scratch directory after the initial read,
+    // before asking whether the semaphore exists or admission is possible.
+    if let Err(error) = store.check_scratch_space() {
+        return Decision::error(
+            Reason::Failed,
+            &format!("cannot create a temporary directory: {error}"),
+        );
+    }
     let mut clock = environment::wait_clock(environment);
     let waited = acquire_and_wait(wait, &mut *clock, &*monotonic, |deadline| {
         let seed = writer.random.next_u64();
         let mut gated = Deadlined::new(&mut *writer, deadline);
+        let watched = PublicationWatch::new(&backend);
         let outcome = commit(
-            source,
-            &backend,
+            &source,
+            &watched,
             &*monotonic,
             RetryPolicy::REPLAN,
             SplitMix64::new(seed),
@@ -132,7 +144,15 @@ fn acquire(store: &Store, source: &Traced<'_>, writer: &mut Writer<'_>, wait: u6
             )),
             Err(CommitError::Plan(Stopped::Writer(decision))) => PassEnd::Failed(decision),
             Err(CommitError::Read(error)) => PassEnd::Failed(failure(CommitError::Read(error))),
-            Err(CommitError::Write(detail)) => PassEnd::Failed(failure(CommitError::Write(detail))),
+            Err(CommitError::Write(mut detail)) => {
+                if watched.was_uncertain()
+                    && let Some(acquisition) = &writer.attempted_acquisition
+                {
+                    detail.push_str("; attempted acquisition ID: ");
+                    detail.push_str(acquisition);
+                }
+                PassEnd::Failed(Decision::error(Reason::StoreWrite, &detail))
+            }
         }
     });
     match waited {
@@ -188,6 +208,8 @@ struct Writer<'r> {
     request: &'r Semaphore,
     environment: &'r Environment,
     random: SplitMix64,
+    /// The slot ID from the latest plan, which may be retained on refresh.
+    attempted_acquisition: Option<String>,
 }
 
 impl Writer<'_> {
@@ -263,6 +285,10 @@ impl Writer<'_> {
                 return Ok(Pass::Refused(Decision { lines, exit: 0 }));
             }
         };
+        self.attempted_acquisition = match &planned.decision {
+            SemDecision::Acquired(grants) => grants.first().map(|grant| grant.acquisition.clone()),
+            _ => None,
+        };
         Ok(publication(planned))
     }
 }
@@ -291,6 +317,7 @@ impl Planner for Writer<'_> {
         }
         self.decide(state, now, hash).map_err(|error| {
             let reason = match error {
+                SemPlanError::EmptyAcquisition | SemPlanError::InvalidName(_) => Reason::Usage,
                 // A root that passed the relation checks has no overflow.
                 SemPlanError::Overflow(_) => Reason::StoreRead,
                 _ => Reason::Failed,

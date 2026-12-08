@@ -16,6 +16,7 @@ VERIFIER = ROOT / 'test/observation/verify-evidence.py'
 TARGETS = {
     'docs/studies/membership-observation/evidence': 'docs/studies/membership-observation/evidence/sha256.json',
     'docs/benchmarks/results/2026-09-22': 'docs/benchmarks/results/2026-09-22/sha256.json',
+    'docs/benchmarks/results/2026-12-07-single-root': 'docs/benchmarks/results/2026-12-07-single-root/sha256.json',
     'docs/studies/hierarchical-intentions/evidence': 'docs/studies/hierarchical-intentions/evidence/sha256.json',
     'examples/cooperating-workers/recorded-run.json': 'examples/cooperating-workers/recorded-run.sha256.json',
 }
@@ -85,18 +86,20 @@ check(len([line for line in lines if line.startswith('Verified ')]) == len(TARGE
 with tempfile.TemporaryDirectory(prefix='git-locks-evidence-') as tmp:
     scratch = Path(tmp)
 
-    def fresh(name):
-        tree = scratch / name
+    def fresh():
+        tree = scratch / 'fixture'
+        if tree.exists():
+            shutil.rmtree(tree)
         copy_evidence(tree)
         return tree
 
     # A copied tree that is not a Git repository verifies: nothing is read from HEAD.
-    plain = fresh('plain')
+    plain = fresh()
     result = verify(root=plain)
     check(result.returncode == 0 and result.stdout.count('Verified ') == len(TARGETS), result)
 
     # One changed byte of observations.csv names that file.
-    tree = fresh('mutated')
+    tree = fresh()
     path = tree / OBSERVATIONS
     data = bytearray(path.read_bytes())
     data[0] ^= 1
@@ -107,14 +110,14 @@ with tempfile.TemporaryDirectory(prefix='git-locks-evidence-') as tmp:
     print('negative: mutated byte ->', result.stderr.strip())
 
     # A deleted manifest-listed file names the path.
-    tree = fresh('deleted')
+    tree = fresh()
     (tree / BENCHMARK / 'summary.csv').unlink()
     result = verify(root=tree)
     check(rejected(result, f'{BENCHMARK}/summary.csv'), result)
     print('negative: missing file ->', result.stderr.strip())
 
     # An unlisted file, at the top or nested, names the path.
-    tree = fresh('unlisted')
+    tree = fresh()
     (tree / BENCHMARK / 'extra.txt').write_text('unlisted\n')
     nested = tree / 'docs/studies/membership-observation/evidence/family-38-00/extra.json'
     nested.write_text('{}\n')
@@ -123,7 +126,7 @@ with tempfile.TemporaryDirectory(prefix='git-locks-evidence-') as tmp:
     print('negative: unlisted file ->', result.stderr.strip())
 
     # A symbolic link is not regular evidence, even when it points at listed bytes.
-    tree = fresh('symlink')
+    tree = fresh()
     link = tree / BENCHMARK / 'summary.csv'
     link.unlink()
     link.symlink_to(tree / BENCHMARK / 'fixtures.csv')
@@ -131,7 +134,7 @@ with tempfile.TemporaryDirectory(prefix='git-locks-evidence-') as tmp:
     check(rejected(result, f'{BENCHMARK}/summary.csv'), result)
 
     # A subdirectory the walk cannot read fails verification instead of hiding what it holds.
-    tree = fresh('unreadable')
+    tree = fresh()
     hidden = tree / BENCHMARK / 'hidden'
     hidden.mkdir()
     (hidden / 'unlisted.txt').write_text('unlisted\n')
@@ -143,7 +146,7 @@ with tempfile.TemporaryDirectory(prefix='git-locks-evidence-') as tmp:
     check(rejected(result, f'cannot list: {BENCHMARK}/hidden'), result)
 
     # A listed file the verifier cannot read fails its target; the other targets are still checked.
-    tree = fresh('unreadable-file')
+    tree = fresh()
     locked = tree / OBSERVATIONS
     locked.chmod(0)
     try:
@@ -154,26 +157,26 @@ with tempfile.TemporaryDirectory(prefix='git-locks-evidence-') as tmp:
     check('Verified 1 paths in examples/cooperating-workers/recorded-run.json' in result.stdout.splitlines(), result)
 
     # A missing manifest names the manifest instead of raising.
-    tree = fresh('no-manifest')
+    tree = fresh()
     (tree / TARGETS[BENCHMARK]).unlink()
     result = verify(root=tree)
     check(rejected(result, TARGETS[BENCHMARK]), result)
 
     # A manifest entry that leaves its directory is rejected and named.
     for escape in ('../escape.txt', '/etc/passwd', 'a/../../escape.txt', './summary.csv', 'a//b', ''):
-        tree = fresh('escape-' + sha256(escape.encode())[:8])
+        tree = fresh()
         rewrite(tree / TARGETS[BENCHMARK], lambda m, e=escape: m.__setitem__(e, '0' * 64))
         result = verify(root=tree)
         check(rejected(result, 'outside its directory', repr(escape)), (escape, result))
 
     # A single-file target lists exactly that file.
-    tree = fresh('single-extra')
+    tree = fresh()
     rewrite(tree / TARGETS['examples/cooperating-workers/recorded-run.json'], lambda m: m.__setitem__('demo.sh', '0' * 64))
     result = verify(root=tree)
     check(rejected(result, 'examples/cooperating-workers/demo.sh'), result)
 
     # SHA-1 and SHA-256 hex are both accepted, chosen by length; a wrong SHA-1 still fails; other lengths are refused.
-    tree = fresh('sha1')
+    tree = fresh()
     observations = (tree / OBSERVATIONS).read_bytes()
     rewrite(tree / TARGETS[BENCHMARK], lambda m: m.__setitem__('observations.csv', hashlib.sha1(observations).hexdigest()))
     result = verify(root=tree)
@@ -186,7 +189,7 @@ with tempfile.TemporaryDirectory(prefix='git-locks-evidence-') as tmp:
     check(rejected(result, OBSERVATIONS, 'digest'), result)
 
     # The index, not HEAD: an evidence change that is staged but not committed verifies.
-    tree = fresh('staged')
+    tree = fresh()
     fixture_git(tree, 'init', '-q')
     fixture_git(tree, 'add', '--all')
     fixture_git(tree, 'commit', '-qm', 'evidence')

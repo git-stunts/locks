@@ -36,9 +36,49 @@ The git hooks run on the host without Docker: `pre-commit` runs the host lint, a
 
 Before a pull request that changes code is marked ready, its head commit needs a passing fast-tier receipt; a work-in-progress push needs none. `CONTRIBUTING.md` and `AGENTS.md` state the rule. The complete tier in CI remains the merge gate.
 
-`FAST_TIER` holds suites of the complete tier only, chosen to finish, with the worker's start-up, within 120 seconds of wall time on the reference runner. `test/test-shards.py`, run by `make lint-container`, fails when a `FAST_TIER` suite is not in the complete tier or is listed twice, when `check-fast-container` does not run exactly `FAST_TIER` through the runner, when `check-fast` or `push-verified` does not run `scripts/check-fast.py` and it does not use the guarded worker, when a line of a script in `scripts/hooks/` names `docker` or the fast tier or runs `make` in a form the check recognizes (a heuristic over the hook text, not a proof; it does not follow the scripts a hook calls), when the last line of the `pre-push` hook is not an `echo` naming `make check-fast`, or when the ordinary `.github/workflows/ci.yml` workflow mentions the fast tier; with the shard checks below, a `test/*.py` or `test/*.sh` file in neither tier fails it too. It checks that a receipt is reused only for the clean commit it names, with the same suites, after a pass. It also fails when a `.py` or `.sh` file under `test/` or `scripts/` (outside `scripts/vendor/`) is executable without starting with `#!`, or starts with `#!` without being executable.
+`FAST_TIER` holds suites of the complete tier only, chosen to finish, with the worker's start-up, within 120 seconds of wall time on the reference runner. `test/test-shards.py`, run by `make lint-container`, fails when a `FAST_TIER` suite is not in the complete tier or is listed twice, when `check-fast-container` does not run exactly `FAST_TIER` through the runner, when `check-fast` or `push-verified` does not run `scripts/check-fast.py` and it does not use the guarded worker, when `scripts/hooks/` contains an unsupported file or statement, a script uses non-LF newlines or omits, repeats, or reorders a required host statement, or `pre-push` lacks exactly one final literal `echo` naming `make check-fast`, or when the ordinary `.github/workflows/ci.yml` workflow mentions the fast tier; with the shard checks below, a `test/*.py` or `test/*.sh` file in neither tier fails it too. It checks that a receipt is reused only for the clean commit it names, with the same suites, after a pass. It also fails when a `.py` or `.sh` file under `test/` or `scripts/` (outside `scripts/vendor/`) is executable without starting with `#!`, or starts with `#!` without being executable.
 
 A new suite always goes into a shard. Add it to `FAST_TIER` as well only if the fast tier, measured again, stays within 120 seconds. Cargo format, lint and tests (git-stunts/locks#73) and the cross-implementation parity matrix (git-stunts/locks#153) join the complete tier as CI jobs that the merge requires, in the Rust toolchain container or the guarded runner with its one capped `CARGO_TARGET_DIR`; they never join the fast tier, and they never fall back to host tools.
+
+## Linux CLI parity
+
+Run the full parity validation with `make parity-linux` for the Git shipped
+in the guarded worker, or `make parity-linux-floor` for Git 2.39.0. For the
+floor, first run `python3 scripts/git-compatibility.py fetch --release 2.39.0`
+on the host. The worker builds that pinned archive and runs with that Git
+first on `PATH`. Set `PARITY_IMPL=bash` or `PARITY_IMPL=rust` to run one
+executable. The default runs both within one worker's standard resource bound. The older releases in the Git compatibility
+workflow are below the supported floor and exercise reference refusal.
+
+The **Linux parity matrix** workflow builds the Rust preview from the exact
+source commit in the pinned Rust container. Complete CI calls it for pull
+requests and pushes to main. The job calls `linux-parity.yml` from the same
+commit as its caller. External actions in both workflows remain pinned to full
+release SHAs. Candidate staging dispatches require the suite to pass and the
+parity job to be skipped, because staging verifies its own executable artifacts.
+A separate manual run is available for fixture diagnosis. It passes the executable,
+build receipt, and separate renewal result to one guarded job per Git and
+implementation. Separate jobs give each executable the full worker time
+budget and retain separate evidence directories in the same workflow run. For a
+local worker run, use a clean tracked checkout and provide those files in
+`parity-input/`. The runner checks the executable digest and the source
+commit before running it. Name the renewal build log `renewal.txt` so it enters
+the guarded source copy. Without those files the Bash cells run and the Rust cells
+are recorded as `unrun`. A startup failure records its own result and log and
+leaves untouched Rust fixture cells `unrun`.
+
+Each result directory contains `matrix.json`, one log per attempted cell, and
+`receipt.json` for the [evidence verifier](../test/observation/verify-evidence.py).
+Each row identifies a shared suite or one of its separately witnessed cases on
+one executable and Git configuration. Case rows name the object format, root
+condition, migration or invocation under test and link to its suite log. Cells record `passed`, `failed`, `deliberate-difference` with a
+link to the register, or `unrun` with the reason. A suite failure takes
+precedence over a registered difference. The report lists harness and
+reference-only calibrations separately, and carries the Rust-only renewal
+result outside the shared cells. The complete CI check requires successful
+Linux parity for pull requests and main pushes. Staging dispatches verify
+their candidate artifacts separately. The Linux report feeds the cross-platform
+verdict (#153).
 
 ### Fast tier measurement
 
@@ -122,7 +162,9 @@ preservation, explicit clock and gate operation, and normal wrapper cleanup.
 
 ### Tests do not use wall clocks
 
-The rule for tests is: never sleep, poll against a deadline, or assert on elapsed real time; move time with `GIT_LOCKS_CLOCK` and wait for events (a readiness line, a clock announcement, or process exit). `test/test-clock.py`, `test/test.sh`, `test/store-failures.py`, `test/time-arithmetic.py` and `test/test-hooks.py` follow it. `test/test.sh` runs each background command that pauses at a gate or waits on its clock through `open_events`, `spawn` and `finish_bg` (the concurrent-racer cases only wait for exit): one FIFO per case, held open by the test, carries the command's gate and clock announcements and its exit, so an early exit fails the case and no announcement blocks. Other test files still use wall-clock waits; git-stunts/locks#180 and git-stunts/locks#181 convert them, and git-stunts/locks#182 adds the guard that keeps wall clocks out of `test/`.
+Tests use `GIT_LOCKS_NOW` or `GIT_LOCKS_CLOCK` for time and wait for readiness, a clock announcement, or process exit. The static check in `make lint` and the host pre-commit hook covers test sources, including comments and embedded scripts. Observation studies under `test/observation/` are outside the policy because they measure real time. In `test/test.sh`, each background command that pauses at a gate or waits on its clock uses `open_events`, `spawn` and `finish_bg`. One FIFO per case carries the command's announcements and exit, so an early exit fails the case.
+
+The Docker runner has one 1800-second workload watchdog. CI's outer suite job has a 35-minute limit, which covers setup and evidence collection too. Both limits catch hangs. Test cases assert on events and state.
 
 The store-failure suite checks the same publication attempts, candidate
 identity, and store state for Bash and Rust. For Bash it observes the

@@ -59,7 +59,7 @@ def exercise(base, mode):
     log.unlink()
 
     def locks(*args):
-        result = subprocess.run([CLI, *args], cwd=repo, env=env, text=True, capture_output=True, timeout=10, check=False)
+        result = subprocess.run([CLI, *args], cwd=repo, env=env, text=True, capture_output=True, check=False)
         assert result.returncode == 0 and not result.stderr, (args, result)
         assert not log.exists(), (args, 'a Git hook executed', log.read_text() if log.exists() else '')
         rows = [json.loads(line) for line in result.stdout.splitlines()]

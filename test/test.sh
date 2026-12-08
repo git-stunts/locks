@@ -21,16 +21,15 @@ unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_PREFIX GIT_OBJECT_
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 export PATH="${HERE}/../bin:${PATH}"
+# shellcheck source=test/candidate.sh
+source "${HERE}/candidate.sh" || exit 1
+select_test_cli "${HERE}/../bin/git-locks" || exit 1
 # LOCKS_TEST_CANDIDATE=<path> runs every case against a candidate implementation, such as the Rust
 # preview, under the name git-locks (#68). Unset or empty, the cases drive bin/git-locks as before.
 # A candidate that is not an executable file is refused: a dangling link would let PATH fall back to
 # bin/git-locks and pass as candidate evidence.
 if [[ -n "${LOCKS_TEST_CANDIDATE:-}" ]]; then
-  [[ "${LOCKS_TEST_CANDIDATE}" == /* ]] || LOCKS_TEST_CANDIDATE="${PWD}/${LOCKS_TEST_CANDIDATE}"
-  if [[ ! -f "${LOCKS_TEST_CANDIDATE}" || ! -x "${LOCKS_TEST_CANDIDATE}" ]]; then
-    printf 'LOCKS_TEST_CANDIDATE is not an executable file: %s\n' "${LOCKS_TEST_CANDIDATE}" >&2
-    exit 1
-  fi
+  LOCKS_TEST_CANDIDATE="${LOCKS_TEST_CLI}"
   export LOCKS_TEST_CANDIDATE
   CANDIDATE_BIN="$(mktemp -d "${TMPDIR:-/tmp}/git-locks-candidate.XXXXXX")" || exit 1
   trap 'rm -rf "${CANDIDATE_BIN}"' EXIT
@@ -192,12 +191,16 @@ read_event() { # VAR: exactly one line from fd 9; records BG_PID and BG_EXIT (lo
   printf -v "$1" '%s' "${_re_line}"
 }
 
-next_event() { # VAR: the command's next announcement, or "exit N" once it has ended; the pid line, whenever it comes, is skipped
+next_event() { # VAR: the next announcement, or the recorded "exit N" once the command has ended
   local _ne_line
-  read_event _ne_line
-  while [[ "${_ne_line}" == 'pid '* ]]; do
+  if [[ -n "${BG_EXIT}" ]]; then
+    _ne_line="exit ${BG_EXIT}"
+  else
     read_event _ne_line
-  done
+    while [[ "${_ne_line}" == 'pid '* ]]; do
+      read_event _ne_line
+    done
+  fi
   printf -v "$1" '%s' "${_ne_line}"
 }
 
@@ -262,6 +265,31 @@ case "${HOME}/" in
     ;;
   *) ;;
 esac
+
+# A read can fail before a command reaches either of its two announcements (#221).
+open_events 1000000
+mkdir "${EV}/git-shim"
+cat >"${EV}/git-shim/git" <<'SH'
+#!/usr/bin/env bash
+if [[ " $* " == *" symbolic-ref "* && " $* " == *" --no-recurse "* ]]; then
+  printf '%s\n' "error: unknown option \`no-recurse'" >&2
+  exit 129
+fi
+exec "${EARLY_EXIT_GIT}" "$@"
+SH
+chmod +x "${EV}/git-shim/git"
+early_exit_git="$(command -v git)" || exit 1
+spawn "${EV}/out" "${EV}/err" env PATH="${EV}/git-shim:${PATH}" EARLY_EXIT_GIT="${early_exit_git}" \
+  GIT_LOCKS_STORE="${EV}/store.git" GIT_LOCKS_PAUSE_AFTER_READ="${GATE}" \
+  git-locks with --job waiter --holder h --wait 20 x.md -- true
+announced "a failed store read reports exit before the snapshot gate" 'exit 2'
+announced "a second announcement check still reports the failed read's exit" 'exit 2'
+early_exit_rc=''
+finish_bg early_exit_rc
+check "the background command ended with a failed store read" "${early_exit_rc}" 2
+early_exit_err="$(<"${EV}/err")"
+jfields "the failed read still reports its structured error" "${early_exit_err}" 'event="error"' 'reason="store-read"'
+contains "the failed read names the unsupported Git option" "${early_exit_err}" 'unknown option `no-recurse'
 
 # ---------------------------------------------------------------- claim / check / list
 
@@ -604,6 +632,31 @@ valid "list line" "${out}"
 out="$(git-locks release --job jj 2>&1)"
 jfields "release is one JSON line" "${out}" 'event="released"' 'job="jj"' 'paths=2'
 valid "release line" "${out}"
+
+# An older or foreign record may list a path twice while indexing it once.
+for object_format in sha1 sha256; do
+  duplicate_store="${R}/duplicate-release-${object_format}.git"
+  git init -q --bare --object-format="${object_format}" "${duplicate_store}"
+  GIT_LOCKS_STORE="${duplicate_store}" git-locks claim --job repeated --holder hh 'a b.md' c.md >/dev/null
+  GIT_LOCKS_STORE="${duplicate_store}" git-locks claim --job keep --holder hh keep.md >/dev/null
+  duplicate_record="$(fixture_git --git-dir="${duplicate_store}" show refs/locks/jobs/repeated)"
+  duplicate_oid="$(printf '%s\na b.md\n' "${duplicate_record}" | fixture_git --git-dir="${duplicate_store}" hash-object -w --stdin)"
+  {
+    printf 'update refs/locks/jobs/repeated %s\n' "${duplicate_oid}"
+    for duplicate_path in 'a b.md' c.md; do
+      duplicate_hash="$(printf '%s' "${duplicate_path}" | fixture_git --git-dir="${duplicate_store}" hash-object --stdin)"
+      printf 'update refs/locks/paths/%s %s\n' "${duplicate_hash}" "${duplicate_oid}"
+    done
+  } | fixture_git --git-dir="${duplicate_store}" update-ref --stdin
+  keep_hash="$(printf 'keep.md' | fixture_git --git-dir="${duplicate_store}" hash-object --stdin)"
+  keep_entries="$(fixture_git --git-dir="${duplicate_store}" for-each-ref refs/locks/jobs/keep "refs/locks/paths/${keep_hash}")"
+  out="$(GIT_LOCKS_STORE="${duplicate_store}" git-locks release --job repeated 2>&1)"
+  check "release with a repeated path exits 0 (${object_format})" "$?" 0
+  check "release counts each indexed path once (${object_format})" "${out}" '{"event":"released","job":"repeated","paths":2}'
+  remaining="$(fixture_git --git-dir="${duplicate_store}" for-each-ref refs/locks/jobs refs/locks/paths)"
+  check "release retains only the unrelated reservation (${object_format})" "${remaining}" "${keep_entries}"
+done
+
 out="$(git-locks release --job jj 2>&1)"
 valid "release-nothing line" "${out}"
 out="$(git-locks list 2>&1)"
@@ -731,6 +784,78 @@ check "with without a path is a usage error" "$?" "2"
 got="$(refs "${R}" jobs/w6)"
 check "a usage error in with leaves no lock" "${got}" ""
 
+# Bash wrapper-only TERM must stop a pass whose real root comparison lost.
+term_cli="${HERE}/../bin/git-locks"
+R="$(mkrepo)"
+cd "${R}" || exit 2
+"${term_cli}" claim --job incumbent --holder alice incumbent.md >/dev/null 2>&1 || exit 1
+term_store=''
+line="$("${term_cli}" store)" || exit 1
+jstr term_store "${line}" store
+term_original="$(fixture_git --git-dir="${term_store}" rev-parse --verify refs/locks/state)" || exit 1
+open_events 1000000
+mkdir "${EV}/git-shim"
+mkfifo "${EV}/compare" "${EV}/receipt"
+exec {term_compare_fd}<>"${EV}/compare" {term_receipt_fd}<>"${EV}/receipt"
+cat >"${EV}/git-shim/git" <<'TERM_GIT'
+#!/usr/bin/env bash
+if [[ "$*" == *'update-ref --no-deref --stdin'* ]]; then
+  printf 'attempt\n' >>"${TERM_EVENTS}/attempts"
+  if [[ -e "${TERM_EVENTS}/first" ]]; then
+    printf 'unexpected retry\n' >&9
+    exit 1
+  fi
+  : >"${TERM_EVENTS}/first"
+  printf 'compare\n' >&9
+  read -r go <"${TERM_EVENTS}/compare"
+  "${TERM_REAL_GIT}" "$@" 2>"${TERM_EVENTS}/compare.err"
+  rc=$?
+  printf 'compare status %s\n' "${rc}" >&9
+  read -r go <"${TERM_EVENTS}/receipt"
+  cat "${TERM_EVENTS}/compare.err" >&2
+  exit "${rc}"
+fi
+exec "${TERM_REAL_GIT}" "$@"
+TERM_GIT
+chmod +x "${EV}/git-shim/git"
+cat >"${EV}/observe-term" <<'TERM_TRAP'
+# Acknowledge the pass's TERM trap after it has run, while Git is still gated.
+trap() {
+  if [[ "${BASHPID}" != "$$" && "${2:-}" == TERM && "${1:-}" != - ]]; then
+    builtin trap "$1"'; printf "pass received TERM\n" >&9' TERM
+  else
+    builtin trap "$@"
+  fi
+}
+TERM_TRAP
+term_real_git="$(command -v git)" || exit 1
+spawn "${EV}/out" "${EV}/err" env PATH="${EV}/git-shim:${PATH}" \
+  TERM_REAL_GIT="${term_real_git}" TERM_EVENTS="${EV}" BASH_ENV="${EV}/observe-term" \
+  "${term_cli}" with --job cancelled --holder alice cancelled.md -- touch "${EV}/ran"
+announced "the contended wrapper prepared its first comparison" compare
+"${term_cli}" claim --job competitor --holder bob competitor.md >/dev/null 2>&1 || exit 1
+term_winner="$(fixture_git --git-dir="${term_store}" rev-parse --verify refs/locks/state)" || exit 1
+term_moved=no
+[[ "${term_winner}" == "${term_original}" ]] || term_moved=yes
+check "the competing publication advanced the root" "${term_moved}" yes
+printf 'go\n' >&"${term_compare_fd}"
+announced "the wrapper's real comparison lost before it received TERM" 'compare status 128'
+contains "Git reports the competing root on the failed comparison" "$(<"${EV}/compare.err")" "is at ${term_winner} but expected ${term_original}"
+signal_bg TERM
+announced "the admission pass received TERM before Git returned" 'pass received TERM'
+printf 'go\n' >&"${term_receipt_fd}"
+exec {term_compare_fd}>&- {term_receipt_fd}>&-
+term_result=''
+next_event term_result
+check "wrapper-only TERM ends the contended pass without a second attempt" "${term_result}" 'exit 143'
+finish_bg rc
+check "the cancelled wrapper made exactly one publication attempt" "$(<"${EV}/attempts")" attempt
+term_after="$(fixture_git --git-dir="${term_store}" rev-parse --verify refs/locks/state)" || exit 1
+check "the cancelled wrapper left the competing root intact" "${term_after}" "${term_winner}"
+term_launched=no
+[[ ! -e "${EV}/ran" ]] || term_launched=yes
+check "the cancelled contended wrapper never launched its command" "${term_launched}" no
+
 # ---------------------------------------------------------------- outside a git repository
 
 D="$(mktemp -d "${TMPDIR:-/tmp}/git-locks-plain.XXXXXX")"
@@ -785,9 +910,11 @@ got="$(refs "${R}")"
 check "releasing the parent removed every descendant, atomically" "${got}" ""
 
 GIT_LOCKS_NOW=1000 git-locks claim --job oldp --holder hp --ttl 10 op.md >/dev/null 2>&1
-GIT_LOCKS_NOW=1000 git-locks claim --job livekid --parent oldp --holder hp --ttl 100000 lk.md >/dev/null 2>&1
+GIT_LOCKS_NOW=1000 git-locks claim --job z-livekid --parent oldp --holder hp --ttl 100000 lk.md >/dev/null 2>&1
 out="$(GIT_LOCKS_NOW=2000 git-locks sweep 2>&1)"
-jfields "sweep of an expired parent names the child it took with it" "${out}" 'event="swept"' 'job="oldp"' 'holder="hp"' 'expires=1010' 'cascaded=["livekid"]'
+jfields "sweep of an expired parent names the child it took with it" "${out}" 'event="swept"' 'job="oldp"' 'holder="hp"' 'expires=1010' 'cascaded=["z-livekid"]'
+lines n "${out}"
+check "sweep reports a removed descendant only in its parent cascade" "${n}" "1"
 valid "cascading sweep line" "${out}"
 got="$(refs "${R}" jobs/)"
 check "a live child does not outlive its swept parent" "${got}" ""
@@ -1169,6 +1296,53 @@ finish_bg rc
 check "sem acquire --wait sees a release made during the wait (the cached read is refreshed per attempt)" "${rc}" "0"
 out="$(cat "${EV}/out")"
 jfields "and its line is the waiter's acquisition" "${out}" 'event="acquired"' 'job="waiter"'
+
+# A timeout can hide a committed slot. Its diagnostic must name the old
+# acquisition so a retry can leave a later replacement of the same job alone.
+# This witness drives the Bash publication budget with the file-backed clock.
+sem_timeout_cli="${HERE}/../bin/git-locks"
+"${sem_timeout_cli}" sem create uncertain-reacquire --capacity 1 >/dev/null 2>&1
+open_events 1000000
+mkdir -p "${EV}/git-shim"
+mkfifo "${EV}/block-publication"
+cat >"${EV}/git-shim/git" <<'SH'
+#!/usr/bin/env bash
+for arg; do
+  if [[ "${arg}" == update-ref ]]; then
+    "${SEM_TIMEOUT_GIT}" "$@" || exit "$?"
+    printf 'ready\n' >"${SEM_TIMEOUT_EVENTS}/events"
+    IFS= read -r _ <"${SEM_TIMEOUT_EVENTS}/block-publication"
+    exit 0
+  fi
+done
+exec "${SEM_TIMEOUT_GIT}" "$@"
+SH
+chmod +x "${EV}/git-shim/git"
+sem_timeout_git="$(command -v git)" || exit 1
+spawn "${EV}/out" "${EV}/err" env PATH="${EV}/git-shim:${PATH}" \
+  SEM_TIMEOUT_GIT="${sem_timeout_git}" SEM_TIMEOUT_EVENTS="${EV}" \
+  "${sem_timeout_cli}" sem acquire uncertain-reacquire --job wearer --holder original --ttl 30
+announced "the semaphore publication committed before its receipt was withheld" ready
+set_clock 1000010
+finish_bg rc
+check "an uncertain semaphore acquisition exits 2" "${rc}" 2
+sem_timeout_detail=''
+jstr sem_timeout_detail "$(<"${EV}/err")" detail
+contains "the uncertain acquisition reports its attempted ID" "${sem_timeout_detail}" 'attempted acquisition ID: '
+if [[ "${sem_timeout_detail}" == *'; attempted acquisition ID: '* ]]; then
+  sem_timeout_acquisition="${sem_timeout_detail##*; attempted acquisition ID: }"
+  out="$(GIT_LOCKS_NOW=1000031 "${sem_timeout_cli}" sem acquire uncertain-reacquire --job wearer --holder replacement)"
+  jstr sem_replacement_acquisition "${out}" acquisition
+  sem_replacement_changed=no
+  if [[ -n "${sem_replacement_acquisition}" && "${sem_timeout_acquisition}" != "${sem_replacement_acquisition}" ]]; then
+    sem_replacement_changed=yes
+  fi
+  check "the replacement has a different acquisition ID" "${sem_replacement_changed}" yes
+  out="$(GIT_LOCKS_NOW=1000031 "${sem_timeout_cli}" sem release uncertain-reacquire --job wearer --acquisition "${sem_timeout_acquisition}")"
+  jfields "the uncertain ID cannot release the replacement slot" "${out}" 'event="nothing"' 'reason="superseded"'
+  out="$(GIT_LOCKS_NOW=1000031 "${sem_timeout_cli}" sem show uncertain-reacquire)"
+  contains "the replacement slot remains present" "${out}" "${sem_replacement_acquisition}"
+fi
 
 # ---------------------------------------------------------------- MUST 3: membership is part of the conflict boundary
 
@@ -2003,6 +2177,16 @@ out="$(git-locks doctor 2>&1)"
 check 'doctor still diagnoses an undecodable lock' "$?" 1
 contains 'doctor preserves record-decodes finding' "${out}" '"check":"record-decodes"'
 
+# An unreadable legacy store still needs migration, before any recovery backup.
+legacy_recovery_store="${R}/legacy-recovery.git"
+git init -q --bare "${legacy_recovery_store}"
+legacy_recovery_oid="$(printf 'opaque legacy token\000\n' | git --git-dir="${legacy_recovery_store}" hash-object -w --stdin)"
+git --git-dir="${legacy_recovery_store}" update-ref refs/locks/dirs/invalid+legacy "${legacy_recovery_oid}"
+out="$(GIT_LOCKS_STORE="${legacy_recovery_store}" git-locks recover --offline --backup "${R}/legacy-backup" 2>&1)"
+check 'recover refuses unreadable legacy authority with exit 2' "$?" 2
+jfields 'recover directs unreadable legacy authority to migration' "${out}" 'reason="store-read"' \
+  'detail="legacy per-ref state: stop all writers, then run git locks migrate --offline"'
+
 # A fixed adversarial corpus checks missing, duplicate, unsafe arithmetic, and
 # role-confused fields. Case order is deterministic, seed 33, no random sleeps.
 corruptions=('' '-1' '1+1' '08x' '9223372036854775808' '18446744073709551616' 'a[0]' '1.5')
@@ -2162,6 +2346,17 @@ jfields 'sem list reports the real semaphore with its slot' "${out}" 'semaphore=
 valid 'sem list beside a slot for job meta' "${out}"
 out="$(git-locks doctor 2>&1)"
 check 'doctor finds a slot for job meta healthy' "$?" 0
+fan_out="${GIT_LOCKS_STORE}/objects/ab"
+mkdir -p "${fan_out}"
+chmod a-w "${fan_out}"
+out="$(git-locks doctor 2>&1)"
+rc=$?
+chmod u+w "${fan_out}"
+check 'Doctor keeps read-only fan-out separate from structural health' "${rc}" 0
+# Root can write despite the mode bits, so skip the inferred permission assertion for root.
+if ((EUID != 0)); then
+  contains 'Doctor names the unwritable object fan-out directory' "${out}" '"check":"access","subject":"objects/ab"'
+fi
 unset GIT_LOCKS_STORE
 
 # Inherited hook state must not redirect the explicit reservation store.
@@ -2203,6 +2398,26 @@ out="$(git-locks claim --job redirected --holder alice x.md 2>&1)"
 check 'claim refuses a dangling symbolic root' "$?" 2
 got="$(git --git-dir="${GIT_LOCKS_STORE}" for-each-ref --format='%(refname)' refs/private/)"
 check 'claim does not publish through the dangling target' "${got}" ''
+unset GIT_LOCKS_STORE
+
+# Offline migration must reject legacy names that cannot be read in a state tree.
+R="$(mkrepo)"
+export GIT_LOCKS_STORE="${R}/legacy.git"
+git init -q --bare "${GIT_LOCKS_STORE}"
+oid="$(printf 'historical directory token\n' | git --git-dir="${GIT_LOCKS_STORE}" hash-object -w --stdin)"
+git --git-dir="${GIT_LOCKS_STORE}" update-ref refs/locks/dirs/a+b "${oid}"
+git --git-dir="${GIT_LOCKS_STORE}" update-ref refs/locks/dirs/valid "${oid}"
+before="$(git --git-dir="${GIT_LOCKS_STORE}" for-each-ref --format='%(refname) %(objectname)')"
+objects_before="$(git --git-dir="${GIT_LOCKS_STORE}" count-objects -v)"
+out="$(git-locks migrate --offline 2>"${R}/migration.err")"
+check 'offline migration refuses an invalid legacy entry name' "$?" 2
+check 'refused offline migration prints no success' "${out}" ''
+err="$(cat "${R}/migration.err")"
+jfields 'invalid legacy entry name is a store-read error' "${err}" 'event="error"' 'reason="store-read"'
+after="$(git --git-dir="${GIT_LOCKS_STORE}" for-each-ref --format='%(refname) %(objectname)')"
+check 'refused offline migration preserves all refs' "${after}" "${before}"
+objects_after="$(git --git-dir="${GIT_LOCKS_STORE}" count-objects -v)"
+check 'refused offline migration writes no Git objects' "${objects_after}" "${objects_before}"
 unset GIT_LOCKS_STORE
 
 printf '\n%d passed, %d failed\n' "${PASS}" "${FAIL}"

@@ -8,14 +8,24 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fmt;
-use std::io::{self, Read, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Command, ExitStatus, Output, Stdio};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::retry::Clock;
+
+pub(crate) const UPDATE_REF: &[&str] = &[
+    "-c",
+    "core.filesRefLockTimeout=0",
+    "-c",
+    "core.packedRefsTimeout=0",
+    "update-ref",
+    "--no-deref",
+    "--stdin",
+];
 
 /// Variables set on every store Git process, after the inherited ones are filtered.
 const ISOLATION: [(&str, &str); 7] = [
@@ -120,7 +130,7 @@ impl Runner {
         }
     }
 
-    pub fn command<S: AsRef<OsStr>>(&self, args: &[S]) -> Command {
+    pub(crate) fn command<S: AsRef<OsStr>>(&self, args: &[S]) -> Command {
         let mut command = Command::new("git");
         command
             .env_clear()
@@ -147,6 +157,67 @@ impl Runner {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         command
+    }
+
+    pub(crate) fn update_ref_command(&self) -> Command {
+        self.command(UPDATE_REF)
+    }
+
+    pub(crate) fn gc_command(&self) -> Command {
+        self.command(&[
+            "-c",
+            "gc.keepLargestPack=false",
+            "-c",
+            "gc.bigPackThreshold=0",
+            "gc",
+            "--prune=now",
+            "--quiet",
+        ])
+    }
+
+    pub(crate) fn count_output_lines(
+        &self,
+        args: &[&str],
+    ) -> io::Result<(u64, ExitStatus, Vec<u8>)> {
+        let mut child = self.command(args).spawn()?;
+        let Some(stdout) = child.stdout.take() else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(io::Error::other("Git stdout is not piped"));
+        };
+        thread::scope(|scope| {
+            // Drain stdout and stderr concurrently so neither pipe stalls Git.
+            let counter = scope.spawn(move || count_newlines(BufReader::new(stdout)));
+            let output = child.wait_with_output()?;
+            let lines = counter
+                .join()
+                .map_err(|_| io::Error::other("Git output counter panicked"))??;
+            Ok((lines, output.status, output.stderr))
+        })
+    }
+
+    pub(crate) fn hash_file_names(&self, files: &[&[u8]]) -> io::Result<Output> {
+        let mut child = self
+            .command(&["hash-object", "--no-filters", "--stdin-paths"])
+            .stdin(Stdio::piped())
+            .spawn()?;
+        let input = child.stdin.take();
+        thread::scope(|scope| {
+            let sender = scope.spawn(|| {
+                let mut input =
+                    input.ok_or_else(|| io::Error::other("missing hash-object stdin"))?;
+                for name in files {
+                    input.write_all(name)?;
+                    input.write_all(b"\n")?;
+                }
+                Ok::<_, io::Error>(())
+            });
+            let output = child.wait_with_output();
+            sender
+                .join()
+                .map_err(|_| io::Error::other("backup hash input worker failed"))??;
+            output
+        })
     }
 
     /// Run `git ARGS` to completion with no input, or until its budget runs out.
@@ -183,20 +254,41 @@ impl Runner {
         env: &[(&str, &OsStr)],
         input: &[u8],
         bound: Option<(Instant, &dyn Clock)>,
+        capture: Capture,
     ) -> Result<Output, Bounded> {
         let mut command = self.command(args);
         command.envs(env.iter().copied()).stdin(Stdio::piped());
+        let merged = match capture {
+            Capture::Separate => None,
+            Capture::Combined => {
+                let (reader, writer) = io::pipe().map_err(Bounded::Spawn)?;
+                let stderr = writer.try_clone().map_err(Bounded::Spawn)?;
+                command.stdout(writer).stderr(stderr);
+                Some(reader)
+            }
+        };
         let mut child = command.spawn().map_err(Bounded::Spawn)?;
+        // Closing the command's copy lets the reader observe EOF after Git exits.
+        drop(command);
         let pipes = (child.stdin.take(), child.stdout.take(), child.stderr.take());
-        let (Some(mut stdin), Some(stdout), Some(stderr)) = pipes else {
+        let readers = match (pipes, merged) {
+            ((Some(stdin), Some(stdout), Some(stderr)), None) => Some((
+                stdin,
+                thread::spawn(move || drain(stdout)),
+                Some(thread::spawn(move || drain(stderr))),
+            )),
+            ((Some(stdin), None, None), Some(merged)) => {
+                Some((stdin, thread::spawn(move || drain(merged)), None))
+            }
+            _ => None,
+        };
+        let Some((mut stdin, stdout, stderr)) = readers else {
             let _ = child.kill();
             let _ = child.wait();
             return Err(Bounded::Io(io::Error::other("git pipes are not set up")));
         };
         let input = input.to_vec();
         let writer = thread::spawn(move || stdin.write_all(&input));
-        let stdout = thread::spawn(move || drain(stdout));
-        let stderr = thread::spawn(move || drain(stderr));
         let status = match bound {
             None => match child.wait() {
                 Ok(status) => status,
@@ -223,7 +315,11 @@ impl Runner {
                     // The child is ours: kill it and reap it so that none remains.
                     let _ = child.kill();
                     let _ = child.wait();
-                    let _ = (writer.join(), stdout.join(), stderr.join());
+                    let _ = (
+                        writer.join(),
+                        stdout.join(),
+                        stderr.map(thread::JoinHandle::join),
+                    );
                     return Err(Bounded::Deadline);
                 }
                 clock.sleep(POLL.min(deadline - now));
@@ -237,7 +333,11 @@ impl Runner {
         let output = Output {
             status,
             stdout: joined(stdout).map_err(Bounded::Io)?,
-            stderr: joined(stderr).map_err(Bounded::Io)?,
+            stderr: stderr
+                .map(joined)
+                .transpose()
+                .map_err(Bounded::Io)?
+                .unwrap_or_default(),
         };
         finish_input(writer, output).map_err(Bounded::Io)
     }
@@ -257,6 +357,7 @@ impl Runner {
             &[],
             input,
             deadline.map(|deadline| (deadline, &*budget.clock)),
+            Capture::Separate,
         )
         .map_err(|error| match error {
             Bounded::Spawn(error) | Bounded::Io(error) => error,
@@ -270,6 +371,14 @@ impl Runner {
 
 /// How long a bounded run waits between checks of its child and its deadline.
 const POLL: Duration = Duration::from_millis(2);
+
+/// Whether Git's stdout and stderr have separate pipes or share one pipe
+/// whose bytes are returned in [`Output::stdout`], in Git's write order.
+#[derive(Clone, Copy)]
+pub enum Capture {
+    Separate,
+    Combined,
+}
 
 /// Why a bounded run returned no output.
 #[derive(Debug)]
@@ -286,6 +395,21 @@ fn drain(mut pipe: impl Read) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     pipe.read_to_end(&mut bytes)?;
     Ok(bytes)
+}
+
+fn count_newlines(mut input: impl BufRead) -> io::Result<u64> {
+    let mut lines = 0;
+    loop {
+        let bytes = input.fill_buf()?;
+        if bytes.is_empty() {
+            return Ok(lines);
+        }
+        lines = bytes
+            .iter()
+            .fold(lines, |lines, byte| lines + u64::from(*byte == b'\n'));
+        let consumed = bytes.len();
+        input.consume(consumed);
+    }
 }
 
 fn finish_input(writer: thread::JoinHandle<io::Result<()>>, output: Output) -> io::Result<Output> {

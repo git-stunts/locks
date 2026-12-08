@@ -85,9 +85,7 @@ fn check(
         ));
     }
     let output = store
-        .git_command(&["hash-object", "--no-filters", "--"])
-        .arg(absolute)
-        .output()
+        .hash_file(absolute)
         .map_err(|error| refuse(&format!("cannot compare the lock file: {error}")))?;
     if !output.status.success() {
         return Err(refuse("cannot compare the lock file"));

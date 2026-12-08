@@ -29,3 +29,4 @@ __pycache__/
 
 # Rust: build output belongs in the guarded runner's target volume, never in the checkout
 /target/
+/preview-candidate/

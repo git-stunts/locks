@@ -14,7 +14,13 @@ cmd_migrate() {
   DIAGNOSTIC_READ=1
   snapshot
   DIAGNOSTIC_READ=0
-  local diagnostic ref next rc result at
+  local diagnostic ref entry next rc result at
+  if [[ -z "${STATE_OID}" ]]; then
+    for ref in "${!REF_OID[@]}"; do
+      entry="${ref#"${NS}"/}"
+      valid_state_entry_name "${entry}" || store_error "unsupported format: invalid legacy state entry name ${entry}"
+    done
+  fi
   now_v at # one clock for doctor and the validator: the doctor subshell inherits the cached value
   if ! diagnostic="$(cmd_doctor)"; then
     # Clients 0.3.0 to 0.7.x reject a root, so the old-client route applies only to a legacy per-ref store.

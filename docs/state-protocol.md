@@ -49,6 +49,8 @@ Numeric fields (`claimed`, `expires`, `family`, `capacity`, `created`, `count`) 
 
 Every reader refuses the whole store with `store-read`, exit 2 (`doctor` reports a finding instead), when an entry's record is not valid UTF-8, has a duplicate key or a line that is not `key: value`, names another schema, lacks a required field, or has a field outside its rule, including a `git-locks-slot/1` record with a `count` and a `git-locks-slot/2` record without one or with a count outside its range. The Bash reference ignores a header key it does not use, so a new field or a new meaning for an existing one needs a new schema label: an older client then refuses the record instead of misreading it. `test/output-contract.py` checks the weighted-slot rows and the leading-zero rule against `bin/git-locks`; `test/test.sh` and `test/acquisition-identity.py` cover the other malformed records.
 
+Writers store each path once. Readers accept a repeated path line in an otherwise valid lock record. When a release counts a job's matching path index entries in `released.paths`, each entry contributes once even if the job record lists its path several times ([#242](https://github.com/git-stunts/locks/issues/242)).
+
 ## Read, plan, publish
 
 1. Read the root OID. Reject legacy refs, a non-tree root, unreadable objects,
@@ -150,9 +152,12 @@ git locks doctor
 ```
 
 `--offline` explicitly asserts that old clients have stopped; the tool cannot
-prove that no old process will wake up. Migration runs doctor over the legacy
-refs first and, on any finding, refuses with doctor's output and, for a legacy
-per-ref store, the hint to repair with the old client. It then validates the records and invariants,
+prove that no old process will wake up. Migration checks each legacy ref name
+against the state tree's entry-name rule before it writes any objects or refs.
+A name such as `refs/locks/dirs/a+b` is refused with exit 2 and `store-read`.
+Migration runs doctor over the legacy refs and, on any finding, refuses with
+doctor's output and, for a legacy per-ref store, the hint to repair with the
+old client. It then validates the records and invariants,
 constructs a tree preserving their OIDs, and creates the
 root while conditionally deleting every observed legacy ref in one transaction.
 New readers reject a mixture of old refs and a root during publication. Retrying
