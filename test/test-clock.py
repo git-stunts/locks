@@ -436,6 +436,7 @@ case('GIT_LOCKS_CLOCK and GIT_LOCKS_NOW together exit 2', exclusive)
 STUB_GIT = """#!/usr/bin/env bash
 stall_git() {
   if [[ -n "${STUB_LAUNCH_EPOCH:-}" ]]; then
+    printf '%s\\n' "$$" >"${STUB_DIR}/stall.pid"
     printf '%s\\n' "${STUB_LAUNCH_EPOCH}" >"${GIT_LOCKS_CLOCK}.next"
     mv "${GIT_LOCKS_CLOCK}.next" "${GIT_LOCKS_CLOCK}"
   else
@@ -657,11 +658,12 @@ def stalled_admission_git(base, command, git_call, reason, skip_first, advance_o
     waiter = Run(shim, *args)
     if not advance_on_launch:
         pid = waiter.ready(base / 'stall.ready').strip()
-        assert pid.isdecimal(), pid
         set_clock(clock, T + 10)
     result = waiter.finish()
     if advance_on_launch:
         assert clock.read_text() == f'{T + 10}\n'
+        pid = (base / 'stall.pid').read_text().strip()
+    assert pid.isdecimal(), pid
     assert result.returncode == 2 and not result.stdout, result
     rows = lines(result.stderr)
     assert len(rows) == 1 and rows[0]['event'] == 'error' and rows[0]['reason'] == reason, rows
