@@ -54,12 +54,22 @@ import os, time as tick
 tick.monotonic()
 from datetime import (datetime as WallDate,)
 WallDate.now()
+import time as first, datetime as dates
+first.monotonic()
+dates.datetime.now()
+from time import (
+    # Keep the alias near its reason.
+    perf_counter as observe,
+)
+from datetime import (timezone, datetime as Sample)
+Sample.now()
 ''',
             {
                 (3, 'time.monotonic'), (6, 'time.time'), (7, 'time.sleep'),
                 (8, 'time.perf_counter'), (9, 'datetime.now'), (11, 'time.monotonic'),
                 (12, 'datetime.now'), (13, 'timeout='), (14, 'timeout='), (15, 'sleep'),
-                (17, 'time.monotonic'), (19, 'datetime.now'),
+                (17, 'time.monotonic'), (19, 'datetime.now'), (21, 'time.monotonic'),
+                (22, 'datetime.now'), (25, 'time.perf_counter'), (28, 'datetime.now'),
             },
         ),
         'test/new/launcher': (

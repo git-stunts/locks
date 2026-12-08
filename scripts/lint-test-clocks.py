@@ -8,13 +8,13 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 TIME_FUNCTIONS = r'monotonic|time|sleep|perf_counter'
-TIME_IMPORT = re.compile(r'\bfrom\s+time\s+import\s*(?P<names>\([^)]*\)|[^;\n]+)')
-TIME_MEMBER = re.compile(rf'(?:\A|,)\s*\(?\s*(?P<function>{TIME_FUNCTIONS})\b')
-MODULE_ALIAS = re.compile(
-    r'\bimport[ \t]+(?:[\w.]+(?:[ \t]+as[ \t]+\w+)?[ \t]*,[ \t]*)*'
-    r'(?P<module>time|datetime)[ \t]+as[ \t]+(?P<alias>\w+)'
+FROM_IMPORT = re.compile(r'\bfrom\s+(?P<module>time|datetime)\s+import\s*(?P<names>\([^)]*\)|[^;\n]+)')
+IMPORTED_MEMBER = re.compile(
+    r'(?:\A|,)\s*\(?(?:[ \t\r\n]|#[^\n]*\n)*'
+    r'(?P<name>\w+)(?:[ \t]+as[ \t]+(?P<alias>\w+))?'
 )
-DATETIME_CLASS_ALIAS = re.compile(r'\bfrom\s+datetime\s+import\s*\(?\s*datetime\s+as\s+(?P<alias>\w+)')
+IMPORT_LIST = re.compile(r'\bimport[ \t]+(?P<names>[^;\n]+)')
+MODULE_ALIAS = re.compile(r'(?:\A|,)[ \t]*(?P<module>time|datetime)[ \t]+as[ \t]+(?P<alias>\w+)')
 OPERATIONS = (
     (re.compile(r'\btimeout[ \t]*=(?!=)'), 'timeout='),
     (re.compile(r'''(?<![\w./-])(?:[\w./-]*/)?sleep["']?[ \t]+(?=[+0-9.$"'\-]|infinity\b)'''), 'sleep'),
@@ -28,14 +28,23 @@ def violations(source):
     # Match source text deliberately. Test fixtures often embed executable
     # Python or shell in string literals, and comments follow the same rule.
     modules = {'time': {'time'}, 'datetime': {'datetime'}}
-    for match in MODULE_ALIAS.finditer(source):
-        modules[match['module']].add(match['alias'])
-    datetime_classes = {'datetime'} | {match['alias'] for match in DATETIME_CLASS_ALIAS.finditer(source)}
+    for imports in IMPORT_LIST.finditer(source):
+        for match in MODULE_ALIAS.finditer(imports['names']):
+            modules[match['module']].add(match['alias'])
+    datetime_classes = {'datetime'}
+    results = set()
+    for imports in FROM_IMPORT.finditer(source):
+        for member in IMPORTED_MEMBER.finditer(imports['names']):
+            name = member['name']
+            if imports['module'] == 'time' and name in TIME_FUNCTIONS.split('|'):
+                position = imports.start('names') + member.start('name')
+                results.add((source.count('\n', 0, position) + 1, f'time.{name}'))
+            if imports['module'] == 'datetime' and name == 'datetime' and member['alias']:
+                datetime_classes.add(member['alias'])
     time_module = '|'.join(map(re.escape, sorted(modules['time'])))
     datetime_module = '|'.join(map(re.escape, sorted(modules['datetime'])))
     datetime_class = '|'.join(map(re.escape, sorted(datetime_classes)))
 
-    results = set()
     for pattern, label in OPERATIONS:
         for match in pattern.finditer(source):
             results.add((source.count('\n', 0, match.start()) + 1, label))
@@ -43,10 +52,6 @@ def violations(source):
         results.add((source.count('\n', 0, match.start()) + 1, f'time.{match["function"]}'))
     for match in re.finditer(rf'\b(?:(?:{datetime_module})\s*\.\s*datetime|{datetime_class})\s*\.\s*now\b', source):
         results.add((source.count('\n', 0, match.start()) + 1, 'datetime.now'))
-    for match in TIME_IMPORT.finditer(source):
-        for member in TIME_MEMBER.finditer(match['names']):
-            position = match.start('names') + member.start('function')
-            results.add((source.count('\n', 0, position) + 1, f'time.{member["function"]}'))
     return sorted(results)
 
 
