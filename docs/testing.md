@@ -267,8 +267,54 @@ establishes their stated coverage, not the absence of other correctness defects.
 
 ## Retained evidence
 
-`test/observation/verify-evidence.py` checks every retained-evidence directory against its manifest: `docs/studies/membership-observation/evidence/`, `docs/benchmarks/results/2026-09-22/`, `docs/studies/hierarchical-intentions/evidence/` (each with a `sha256.json`) and `examples/cooperating-workers/recorded-run.json` (with `recorded-run.sha256.json`). It reads the copied working tree, never Git's `HEAD`, so a staged or uncommitted evidence change verifies when its manifest is updated with it. A target fails when a listed file is missing, is not a regular file or has other bytes, when its directory holds a file the manifest does not list, or when a listed path is not a normalized relative path inside the directory. A subdirectory the walk cannot read fails the target. Manifest digests are SHA-1 (40 hex) or SHA-256 (64 hex), chosen by length. `make test` runs it and prints one `Verified <n> paths in <target>` line per target; `--pair MANIFEST TARGET` checks another pair and `--json` prints a report. A new evidence directory needs its manifest and an entry in the verifier's `TARGETS`.
+`test/observation/verify-evidence.py` checks the retained targets in its
+`TARGETS` list against their manifests. It reads the copied working tree,
+including staged and uncommitted evidence. A target fails when a listed file is
+missing, is unreadable, is non-regular, or has different bytes. An unlisted entry,
+an empty or unreadable subdirectory, or a listed path that is non-normalized or
+outside the target also fails verification. Flat manifest digests are lowercase
+SHA-1 (40 hex) or SHA-256 (64 hex). `make test` prints one
+`Verified <n> paths in <target>` line per target. Use `--pair MANIFEST TARGET`
+to check one pair and `--json` for a machine-readable report. A new evidence
+directory needs its manifest and an entry in `TARGETS`.
 
-New runs write an evidence receipt in the shared format of `schema/evidence-receipt.schema.json`, for Bash-reference, Rust-candidate and differential runs alike. A receipt binds the source revision with a retained source archive or retained source copies, the scripts and tool versions, the fixture seed, the command, the environment and every exported artifact; its paths are relative to the target directory it is verified against. The verifier validates a receipt against the schema and hashes the source archive and every source copy, script and artifact it lists, so listed source bytes are checked against their recorded digests. `source.revision`, the tool versions, the fixture seed, the command and the environment are recorded metadata: the verifier checks their format, not that the revision corresponds to the retained bytes. Its report states integrity (`pass` or `fail`) separately from coverage and review, which a hash check cannot establish and which it always reports as `not evaluated`.
+Regenerate a flat manifest only when intentionally changing its retained
+evidence. Review the exported files against the run, copy in the intended files,
+then update the digest for each changed entry. Keys are paths relative to the
+target directory, or the basename for a single-file target. Review additions and
+removals individually.
+
+For example, run the cooperating-workers recorder in the guarded worker, using
+a fresh export name for each run.
+
+```sh
+python3 scripts/docker-run.py python3 test/cooperating-workers.py \
+  --record /work/artifacts/cooperating-workers-refresh.json
+```
+
+After reviewing the exported file and deciding to replace the checked-in record,
+copy it and regenerate its SHA-256 manifest from the repository root.
+
+```sh
+cp .test-results/artifacts/cooperating-workers-refresh.json \
+  examples/cooperating-workers/recorded-run.json
+python3 - <<'PYTHON'
+import hashlib
+import json
+from pathlib import Path
+
+target = Path('examples/cooperating-workers/recorded-run.json')
+entries = {target.name: hashlib.sha256(target.read_bytes()).hexdigest()}
+target.with_suffix('.sha256.json').write_text(json.dumps(entries, indent=2) + '\n')
+PYTHON
+python3 scripts/docker-run.py python3 test/observation/verify-evidence.py \
+  --pair examples/cooperating-workers/recorded-run.sha256.json \
+  examples/cooperating-workers/recorded-run.json
+```
+
+Commit the record and manifest together. The hierarchical-intentions archive
+retains the exact source bytes and original digests for its historical run.
+
+New runs write an evidence receipt in the shared format of `schema/evidence-receipt.schema.json`, for Bash-reference, Rust-candidate and differential runs alike. A receipt binds the source revision with a retained source archive or retained source copies, the scripts and tool versions, the fixture seed, the command, the environment and every exported artifact; its paths are relative to the target directory it is verified against. The verifier recognizes a receipt by the exact `schema` value `git-locks-evidence-receipt/1`, validates it against the schema and hashes the source archive and every source copy, script and artifact it lists, so listed source bytes are checked against their recorded digests. `source.revision`, the tool versions, the fixture seed, the command and the environment are recorded metadata: the verifier checks their format, not that the revision corresponds to the retained bytes. Its report states integrity (`pass` or `fail`) separately from coverage and review, which a hash check cannot establish and which it always reports as `not evaluated`.
 
 Each evidence README labels what is **historical, as recorded** (the retained run, never re-executed) apart from what is **current validation** (what `make test` checks today). `test/evidence-verifier.py` holds the verifier's own negative tests.

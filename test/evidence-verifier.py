@@ -13,18 +13,19 @@ import shutil
 import tempfile
 
 VERIFIER = ROOT / 'test/observation/verify-evidence.py'
+HISTORICAL_EVIDENCE = 'docs/studies/hierarchical-intentions/evidence'
+HISTORICAL_MANIFEST = f'{HISTORICAL_EVIDENCE}/source-manifest.json'
+HISTORICAL_SOURCE = f'{HISTORICAL_EVIDENCE}/source'
 TARGETS = {
     'docs/studies/membership-observation/evidence': 'docs/studies/membership-observation/evidence/sha256.json',
     'docs/benchmarks/results/2026-09-22': 'docs/benchmarks/results/2026-09-22/sha256.json',
     'docs/benchmarks/results/2026-12-07-single-root': 'docs/benchmarks/results/2026-12-07-single-root/sha256.json',
-    'docs/studies/hierarchical-intentions/evidence': 'docs/studies/hierarchical-intentions/evidence/sha256.json',
+    HISTORICAL_EVIDENCE: f'{HISTORICAL_EVIDENCE}/sha256.json',
+    HISTORICAL_SOURCE: HISTORICAL_MANIFEST,
     'examples/cooperating-workers/recorded-run.json': 'examples/cooperating-workers/recorded-run.sha256.json',
 }
 OBSERVATIONS = 'docs/benchmarks/results/2026-09-22/observations.csv'
 BENCHMARK = 'docs/benchmarks/results/2026-09-22'
-HISTORICAL_EVIDENCE = 'docs/studies/hierarchical-intentions/evidence'
-HISTORICAL_MANIFEST = f'{HISTORICAL_EVIDENCE}/source-manifest.json'
-HISTORICAL_SOURCE = f'{HISTORICAL_EVIDENCE}/source'
 checks = 0
 
 
@@ -43,14 +44,15 @@ def verify(*args, root=None):
         return subprocess.run(command, cwd=cwd, text=True, capture_output=True, check=False)
 
 
-def rejected(result, *needles):
-    """Exit 1, each needle named on stderr, no traceback."""
-    return (result.returncode == 1 and all(needle in result.stderr for needle in needles)
-            and 'Traceback' not in result.stderr)
+def rejected(result, *diagnostics):
+    """Require the exact failure lines and exit status."""
+    return result.returncode == 1 and result.stderr.splitlines() == list(diagnostics)
 
 
 def copy_evidence(destination):
     for target, manifest in TARGETS.items():
+        if target == HISTORICAL_SOURCE:
+            continue  # Both paths are already in the retained evidence directory.
         for relative in {target, manifest}:
             source, copy = ROOT / relative, destination / relative
             if source.is_dir():
@@ -125,7 +127,8 @@ result = verify()
 check(result.returncode == 0, result)
 lines = result.stdout.splitlines()
 for target, manifest in TARGETS.items():
-    listed = len(json.loads((ROOT / manifest).read_text()))
+    document = json.loads((ROOT / manifest).read_text())
+    listed = len(document['tested_files'] if manifest == HISTORICAL_MANIFEST else document)
     check(f'Verified {listed} paths in {target}' in lines, (target, lines))
 check(len([line for line in lines if line.startswith('Verified ')]) == len(TARGETS), lines)
 
@@ -144,6 +147,16 @@ with tempfile.TemporaryDirectory(prefix='git-locks-evidence-') as tmp:
     result = verify(root=plain)
     check(result.returncode == 0 and result.stdout.count('Verified ') == len(TARGETS), result)
 
+    # The default run checks the historical source binding even when the outer hash was refreshed.
+    tree = fresh()
+    source_file = 'source/check.py.txt'
+    changed = tree / HISTORICAL_EVIDENCE / source_file
+    changed.write_bytes(changed.read_bytes() + b'# later edit\n')
+    rewrite(tree / TARGETS[HISTORICAL_EVIDENCE], lambda m: m.__setitem__(source_file, sha256(changed.read_bytes())))
+    result = verify(root=tree)
+    check(rejected(result, f'checksum differs: {HISTORICAL_EVIDENCE}/{source_file}'), result)
+    check(f'in {HISTORICAL_EVIDENCE}\n' in result.stdout, result)
+
     # One changed byte of observations.csv names that file.
     tree = fresh()
     path = tree / OBSERVATIONS
@@ -151,7 +164,7 @@ with tempfile.TemporaryDirectory(prefix='git-locks-evidence-') as tmp:
     data[0] ^= 1
     path.write_bytes(bytes(data))
     result = verify(root=tree)
-    check(rejected(result, OBSERVATIONS), result)
+    check(rejected(result, f'checksum differs: {OBSERVATIONS}'), result)
     check(f'in {BENCHMARK}' not in result.stdout, result.stdout)
     print('negative: mutated byte ->', result.stderr.strip())
 
@@ -159,7 +172,7 @@ with tempfile.TemporaryDirectory(prefix='git-locks-evidence-') as tmp:
     tree = fresh()
     (tree / BENCHMARK / 'summary.csv').unlink()
     result = verify(root=tree)
-    check(rejected(result, f'{BENCHMARK}/summary.csv'), result)
+    check(rejected(result, f'missing: {BENCHMARK}/summary.csv'), result)
     print('negative: missing file ->', result.stderr.strip())
 
     # An unlisted file, at the top or nested, names the path.
@@ -168,7 +181,10 @@ with tempfile.TemporaryDirectory(prefix='git-locks-evidence-') as tmp:
     nested = tree / 'docs/studies/membership-observation/evidence/family-38-00/extra.json'
     nested.write_text('{}\n')
     result = verify(root=tree)
-    check(rejected(result, f'{BENCHMARK}/extra.txt', 'docs/studies/membership-observation/evidence/family-38-00/extra.json'), result)
+    membership = 'docs/studies/membership-observation/evidence'
+    check(rejected(result,
+                   f'not listed in {TARGETS[membership]}: {membership}/family-38-00/extra.json',
+                   f'not listed in {TARGETS[BENCHMARK]}: {BENCHMARK}/extra.txt'), result)
     print('negative: unlisted file ->', result.stderr.strip())
 
     # A symbolic link is not regular evidence, even when it points at listed bytes.
@@ -177,7 +193,7 @@ with tempfile.TemporaryDirectory(prefix='git-locks-evidence-') as tmp:
     link.unlink()
     link.symlink_to(tree / BENCHMARK / 'fixtures.csv')
     result = verify(root=tree)
-    check(rejected(result, f'{BENCHMARK}/summary.csv'), result)
+    check(rejected(result, f'not a regular file: {BENCHMARK}/summary.csv'), result)
 
     # A subdirectory the walk cannot read fails verification instead of hiding what it holds.
     tree = fresh()
@@ -199,27 +215,27 @@ with tempfile.TemporaryDirectory(prefix='git-locks-evidence-') as tmp:
         result = verify(root=tree)
     finally:
         locked.chmod(0o600)
-    check(rejected(result, f'unreadable: {OBSERVATIONS}'), result)
+    check(rejected(result, f'unreadable: {OBSERVATIONS}: Permission denied'), result)
     check('Verified 1 paths in examples/cooperating-workers/recorded-run.json' in result.stdout.splitlines(), result)
 
     # A missing manifest names the manifest instead of raising.
     tree = fresh()
     (tree / TARGETS[BENCHMARK]).unlink()
     result = verify(root=tree)
-    check(rejected(result, TARGETS[BENCHMARK]), result)
+    check(rejected(result, f'missing manifest: {TARGETS[BENCHMARK]}'), result)
 
     # A manifest entry that leaves its directory is rejected and named.
     for escape in ('../escape.txt', '/etc/passwd', 'a/../../escape.txt', './summary.csv', 'a//b', ''):
         tree = fresh()
         rewrite(tree / TARGETS[BENCHMARK], lambda m, e=escape: m.__setitem__(e, '0' * 64))
         result = verify(root=tree)
-        check(rejected(result, 'outside its directory', repr(escape)), (escape, result))
+        check(rejected(result, f'{TARGETS[BENCHMARK]}: path {escape!r} is outside its directory or not normalized'), (escape, result))
 
     # A single-file target lists exactly that file.
     tree = fresh()
     rewrite(tree / TARGETS['examples/cooperating-workers/recorded-run.json'], lambda m: m.__setitem__('demo.sh', '0' * 64))
     result = verify(root=tree)
-    check(rejected(result, 'examples/cooperating-workers/demo.sh'), result)
+    check(rejected(result, 'listed outside a single-file target: examples/cooperating-workers/demo.sh'), result)
 
     # SHA-1 and SHA-256 hex are both accepted, chosen by length; a wrong SHA-1 still fails; other lengths are refused.
     tree = fresh()
@@ -229,10 +245,10 @@ with tempfile.TemporaryDirectory(prefix='git-locks-evidence-') as tmp:
     check(result.returncode == 0, result)
     rewrite(tree / TARGETS[BENCHMARK], lambda m: m.__setitem__('observations.csv', '0' * 40))
     result = verify(root=tree)
-    check(rejected(result, OBSERVATIONS), result)
+    check(rejected(result, f'checksum differs: {OBSERVATIONS}'), result)
     rewrite(tree / TARGETS[BENCHMARK], lambda m: m.__setitem__('observations.csv', 'A' * 64))
     result = verify(root=tree)
-    check(rejected(result, OBSERVATIONS, 'digest'), result)
+    check(rejected(result, f'{TARGETS[BENCHMARK]}: {OBSERVATIONS} has no SHA-1 or SHA-256 lowercase hex digest'), result)
 
     # The index, not HEAD: an evidence change that is staged but not committed verifies.
     tree = fresh()
@@ -280,7 +296,7 @@ with tempfile.TemporaryDirectory(prefix='git-locks-evidence-') as tmp:
     tree = receipt_tree('receipt-source')
     (tree / 'evidence/source/bin/git-locks').write_bytes(b'#!/usr/bin/env bash\nchanged\n')
     result = verify(*pair, '--json', root=tree)
-    check(rejected(result, 'evidence/source/bin/git-locks'), result)
+    check(rejected(result, 'checksum differs: evidence/source/bin/git-locks'), result)
     report = json.loads(result.stdout)
     check(report[0]['integrity'] == 'fail' and report[0]['coverage'] == 'not evaluated', report)
     print('negative: receipt source mismatch ->', result.stderr.strip())
@@ -288,12 +304,13 @@ with tempfile.TemporaryDirectory(prefix='git-locks-evidence-') as tmp:
     tree = receipt_tree('receipt-seed')
     rewrite(tree / 'evidence/receipt.json', lambda r: r.pop('fixture_seed'))
     result = verify(*pair, root=tree)
-    check(rejected(result, 'fixture_seed'), result)
+    check(rejected(result, "evidence/receipt.json: receipt invalid at (receipt): 'fixture_seed' is a required property"), result)
     print('negative: receipt without fixture seed ->', result.stderr.strip())
 
     # Every source binding is checked: an archive is a retained path whose bytes are hashed, never a bare digest.
     tree = receipt_tree('receipt-archive')
     (tree / 'evidence/source/bin/git-locks').unlink()
+    (tree / 'evidence/source/bin').rmdir()
     (tree / 'evidence/source/source.tar').write_bytes(b'archive bytes\n')
     rewrite(tree / 'evidence/receipt.json', lambda r: r.__setitem__(
         'source', {'revision': 'a' * 40, 'archive': {'source/source.tar': sha256(b'archive bytes\n')}}))
@@ -304,15 +321,22 @@ with tempfile.TemporaryDirectory(prefix='git-locks-evidence-') as tmp:
     check(rejected(result, 'checksum differs: evidence/source/source.tar'), result)
     (tree / 'evidence/source/source.tar').unlink()
     result = verify(*pair, root=tree)
-    check(rejected(result, 'missing: evidence/source/source.tar'), result)
+    check(rejected(result, 'missing: evidence/source/source.tar', 'empty subdirectory: evidence/source'), result)
     print('negative: receipt archive not retained ->', result.stderr.strip())
-    for name, change in (('bare-digest', lambda r: r['source'].update({'archive_sha256': 'b' * 64})),
-                         ('no-binding', lambda r: r.__setitem__('source', {'revision': 'a' * 40})),
-                         ('tool-digest', lambda r: r['tools']['git'].update({'sha256': 'c' * 64}))):
+    schema_prefix = 'evidence/receipt.json: receipt invalid at'
+    revision_only = {'revision': 'a' * 40}
+    for name, change, message in [
+        ('bare-digest', lambda r: r['source'].update({'archive_sha256': 'b' * 64}),
+         f"{schema_prefix} source: Additional properties are not allowed ('archive_sha256' was unexpected)"),
+        ('no-binding', lambda r: r.__setitem__('source', revision_only),
+         f'{schema_prefix} source: {revision_only!r} is not valid under any of the given schemas'),
+        ('tool-digest', lambda r: r['tools']['git'].update({'sha256': 'c' * 64}),
+         f"{schema_prefix} tools/git: Additional properties are not allowed ('sha256' was unexpected)"),
+    ]:
         tree = receipt_tree('receipt-' + name)
         rewrite(tree / 'evidence/receipt.json', change)
         result = verify(*pair, root=tree)
-        check(rejected(result, 'receipt invalid'), (name, result))
+        check(rejected(result, message), (name, result))
 
     # A missing directory target is named as missing.
     tree = scratch / 'no-target'
@@ -324,7 +348,7 @@ with tempfile.TemporaryDirectory(prefix='git-locks-evidence-') as tmp:
     tree = receipt_tree('receipt-unlisted')
     (tree / 'evidence/artifacts/extra.json').write_text('{}\n')
     result = verify(*pair, root=tree)
-    check(rejected(result, 'evidence/artifacts/extra.json'), result)
+    check(rejected(result, 'not listed in evidence/receipt.json: evidence/artifacts/extra.json'), result)
 
 # The cooperating-workers run carries no unchecked source pin.
 recorded = json.loads((ROOT / 'examples/cooperating-workers/recorded-run.json').read_text())
