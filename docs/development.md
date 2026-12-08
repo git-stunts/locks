@@ -234,6 +234,16 @@ For a release:
 
 After successful checks on `main`, the [release job](../.github/workflows/ci.yml) checks for an existing tag or release.
 For a new version, the job builds the script, records the exact source revision in the release copy and manifest, and hashes the script, schema, and manifest. It signs `SHA256SUMS` using the release job’s GitHub Actions OIDC identity and verifies the signature before creating the annotated `v<version>` tag. The GitHub release includes those assets and the Sigstore bundle. See [Verify a download](../README.md#verify-a-download) for the pinned consumer identity.
+
+### Stage Rust candidate artifacts
+
+Run the `ci` workflow on `main` with `rust-candidate=true`. The two native build jobs compile the exact source revision with locked dependencies and check that the binary recognizes every command in the built Bash reference. The Linux target is `x86_64-unknown-linux-gnu` on Ubuntu 22.04. The Apple silicon target is `aarch64-apple-darwin` on macOS 15 with `MACOSX_DEPLOYMENT_TARGET=11.0`.
+
+```sh
+gh workflow run ci.yml --ref main -f rust-candidate=true
+```
+
+The `git-locks-candidate-release-<commit>` workflow artifact contains both candidates, the Bash script, the CLI schema, the release manifest, and one signed `SHA256SUMS` for the set. Run the documented [download verifier](../README.md#verify-a-download) on the extracted files. The stage prepares workflow artifacts for verification. The installed default remains Bash, and release publication is decided separately.
 An existing version causes no new release.
 
 `make install` copies the committed script to `$(PREFIX)/bin/git-locks`; the default prefix is `~/.local`.

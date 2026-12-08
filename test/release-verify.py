@@ -188,6 +188,35 @@ class ReleaseVerification(unittest.TestCase):
 
 
 class ReleaseWorkflow(unittest.TestCase):
+    def test_staging_refuses_a_candidate_with_a_missing_command(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            binary = root / "preview"
+            binary.write_text(
+                "#!/usr/bin/env python3\n"
+                "import json, os, sys\n"
+                "command = sys.argv[1]\n"
+                "if command == os.environ.get('MISSING_COMMAND'):\n"
+                "    sys.exit(2)\n"
+                "print(json.dumps({'event': 'usage', 'usage': f'usage: git locks {command}'}))\n"
+            )
+            binary.chmod(0o755)
+            output = root / "stage"
+            command = ("python3", str(ROOT / "scripts/stage-rust-candidate.py"),
+                       "--target", RUST_TARGETS[0], "--source", SOURCE,
+                       "--rustc-version", "rustc 1.96.0 (4c9b5df 2026-05-25)",
+                       "--binary", str(binary), "--output", str(output))
+            missing = run(*command, env=os.environ | {"MISSING_COMMAND": "recover"})
+            self.assertNotEqual(missing.returncode, 0)
+            self.assertIn("incomplete command set: recover", missing.stderr)
+            self.assertFalse(output.exists())
+            ready = run(*command)
+            self.assertEqual(ready.returncode, 0, ready.stderr)
+            self.assertTrue(os.access(output / "git-locks-preview", os.X_OK))
+            record = json.loads((output / "candidate.json").read_text())
+            self.assertEqual(record["source_commit"], SOURCE)
+            self.assertEqual(record["target"], RUST_TARGETS[0])
+
     def test_publication_extracts_only_the_requested_changelog_section(self):
         workflow = yaml.load((ROOT / ".github/workflows/ci.yml").read_text(), Loader=yaml.BaseLoader)
         publish, = (
@@ -228,12 +257,12 @@ class ReleaseWorkflow(unittest.TestCase):
         )
         self.assertEqual(workflow["concurrency"]["cancel-in-progress"], "${{ github.event_name == 'pull_request' }}")
         self.assertIn("workflow_dispatch", workflow["on"])
-        self.assertEqual(workflow["on"]["workflow_dispatch"]["inputs"]["guard-version"]["required"], "true")
+        self.assertEqual(workflow["on"]["workflow_dispatch"]["inputs"]["guard-version"]["required"], "false")
         release = workflow["jobs"]["release"]
         self.assertEqual(
             release["if"],
             "github.ref == 'refs/heads/main' && "
-            "(github.event_name == 'push' || github.event_name == 'workflow_dispatch')",
+            "(github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.guard-version != ''))",
         )
         steps = release["steps"]
         push = "github.event_name == 'push'"
@@ -282,13 +311,13 @@ class ReleaseWorkflow(unittest.TestCase):
             name for name, job in workflow["jobs"].items()
             if job.get("permissions", {}).get("id-token") == "write"
         ]
-        self.assertEqual(enabled, ["release"])
+        self.assertEqual(enabled, ["rust-candidate-release", "release"])
         self.assertNotEqual(workflow.get("permissions", {}).get("id-token"), "write")
         release = workflow["jobs"]["release"]
         self.assertEqual(
             release["if"],
             "github.ref == 'refs/heads/main' && "
-            "(github.event_name == 'push' || github.event_name == 'workflow_dispatch')",
+            "(github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.guard-version != ''))",
         )
         steps = release["steps"]
         sign, = (index for index, step in enumerate(steps) if "cosign sign-blob" in step.get("run", ""))
@@ -298,6 +327,25 @@ class ReleaseWorkflow(unittest.TestCase):
         self.assertIn(IDENTITY, steps[sign]["run"])
         self.assertIn(ISSUER, steps[sign]["run"])
         self.assertIn('SHA256SUMS.sigstore.json', steps[publish]["run"])
+
+    def test_rust_candidate_signing_is_main_dispatch_only_and_never_publishes(self):
+        workflow = yaml.load((ROOT / ".github/workflows/ci.yml").read_text(), Loader=yaml.BaseLoader)
+        builders = workflow["jobs"]["rust-candidates"]
+        targets = [cell["target"] for cell in builders["strategy"]["matrix"]["include"]]
+        self.assertEqual(targets, list(RUST_TARGETS))
+        self.assertNotEqual(builders.get("permissions", {}).get("id-token"), "write")
+        build, = (step["run"] for step in builders["steps"] if "scripts/stage-rust-candidate.py" in step.get("run", ""))
+        self.assertIn('test "$(rustc -vV | sed -n \'s/^host: //p\')" = "$TARGET"', build)
+        self.assertIn('cargo build --release --locked --bin git-locks-preview --target "$TARGET"', build)
+        stage = workflow["jobs"]["rust-candidate-release"]
+        self.assertEqual(stage["if"], "github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.rust-candidate")
+        self.assertEqual(stage["needs"], ["rust-candidates", "lint-and-test", "rust-core"])
+        self.assertEqual(stage["permissions"], {"contents": "read", "id-token": "write"})
+        commands = "\n".join(step.get("run", "") for step in stage["steps"])
+        self.assertIn(IDENTITY, commands)
+        self.assertIn("cosign sign-blob", commands)
+        self.assertIn("verify-git-locks.sh", commands)
+        self.assertNotRegex(commands, r"\b(?:gh release|git tag|git push)\b")
 
 
 if __name__ == "__main__":
