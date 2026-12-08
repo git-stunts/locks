@@ -4,6 +4,8 @@ All notable changes to this project are recorded here. The format follows Keep a
 
 ## [Unreleased]
 
+- Compare authoritative Rust claim and batch record bytes, verify exactly one refusal per racing claimant, and cover a failed root update and read-only object store in Rust CI (#236). Ignore local `preview-candidate/` exports.
+
 - Bash sweep skips duplicate reporting for descendants removed by an earlier cascade in the same run (#239).
 
 - Retain the guarded single-root Bash timing evidence, including cold-cache controls, publication-attempt measurements, and pressure-rejected large-store runs (#91).
