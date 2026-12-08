@@ -29,7 +29,7 @@ operation, so its displayed percentiles are the same observation.
 
 ## Large-store publication attempts
 
-The traced large-store run retained 40 of 40 planned cells. 40 met the host and operation limits. With 1 simultaneous operations, 20 successful publishes used 0 retries in total (0.00 per successful publish), with at most 0 for one publish. With 4 simultaneous operations, 52 successful publishes used 64 retries in total (1.23 per successful publish), with at most 4 for one publish.
+The traced large-store run retained 40 of 40 planned cells. 40 met the host and operation limits. The single-writer cells recorded 20 successful publishes and zero retries. With four simultaneous operations, 52 successful publishes used 64 retries in total (1.23 per successful publish), with at most 4 for one publish.
 [Raw attempts](results/2026-12-07-single-root/matrix-large-attempts/observations.jsonl) · [Host result](results/2026-12-07-single-root/matrix-large-attempts/host-result.json)
 
 ## Reproduce a bounded slice

@@ -67,7 +67,7 @@ pre { overflow: auto; padding: .6rem; background: #e8eeeb; line-height: 1.4; }
 <ul><li><a href="matrix-small-attempts/small-ref-attempts/observations.jsonl">Raw publication attempts</a></li>
 <li><a href="matrix-small-attempts/small-ref-attempts/method.json">Method and cell order</a></li>
 <li><a href="matrix-small-attempts-host/host-telemetry.jsonl">Host telemetry</a></li></ul>
-<p>The traced large-store run retained 40 of 40 planned cells. 40 met the host and operation limits. With 1 simultaneous operations, 20 successful publishes used 0 retries in total (0.00 per successful publish), with at most 0 for one publish. With 4 simultaneous operations, 52 successful publishes used 64 retries in total (1.23 per successful publish), with at most 4 for one publish.</p>
+<p>The traced large-store run retained 40 of 40 planned cells. 40 met the host and operation limits. The single-writer cells recorded 20 successful publishes and zero retries. With four simultaneous operations, 52 successful publishes used 64 retries in total (1.23 per successful publish), with at most 4 for one publish.</p>
 <p><a href="matrix-large-attempts/observations.jsonl">Large-store raw publication attempts</a> and <a href="matrix-large-attempts/host-result.json">host acceptance</a></p>
 <h2 id="timing-matrix">Disk-backed timing matrix</h2>
 <p>147 of 150 displayed cells were accepted across one, four, and sixteen simultaneous operations. The sixteen-writer data include three accepted cells on 1,024-job stores and three rejected cells with timed-out operations. Each cell has one repetition. Percentiles are descriptive. Ref-attempt instrumentation ran separately.</p>
