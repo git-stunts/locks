@@ -118,6 +118,22 @@ def export_artifacts(receipts, worker_name):
         process.wait()
 
 
+def capture_fast_evidence(isolation, log):
+    """Send this run's metadata and log to check-fast's private file descriptor."""
+    descriptor = os.environ.get("GIT_LOCKS_FAST_EVIDENCE_FD")
+    if descriptor is None:
+        return
+    try:
+        fd = int(descriptor)
+        if fd < 3:
+            raise ValueError("expected a private file descriptor")
+        with os.fdopen(fd, "wb") as evidence, log.open("rb") as source:
+            evidence.write(json.dumps(isolation).encode("utf-8") + b"\n")
+            shutil.copyfileobj(source, evidence)
+    except (OSError, ValueError) as error:
+        raise RuntimeError(f"could not capture fast-tier evidence: {error}") from error
+
+
 def main():
     worker_name, lock_name = slot_names(os.environ)
     if shutil.disk_usage(ROOT).free < 50 * 1024**3:
@@ -191,11 +207,13 @@ def main():
             raise RuntimeError("worker isolation or resource configuration differs from the required boundary")
         receipts = ROOT / ".test-results"
         receipts.mkdir(exist_ok=True)
-        (receipts / "isolation.json").write_text(json.dumps({
+        command = sys.argv[1:] or ["make", "test-container"]
+        isolation = {
             "image": image["Id"], "source_archive_sha256": hashlib.sha256(payload).hexdigest(),
             "source_archive_bytes": len(payload), "host_config": config,
-            "mounts": worker["Mounts"], "command": sys.argv[1:] or ["make", "test-container"],
-        }, indent=2) + "\n")
+            "mounts": worker["Mounts"], "command": command,
+        }
+        (receipts / "isolation.json").write_text(json.dumps(isolation, indent=2) + "\n")
         run("docker", "start", worker_name, stdout=subprocess.DEVNULL)
         try:
             vm_df = subprocess.check_output(["docker", "exec", worker_name, "df", "-Pk", "/"], text=True)
@@ -207,7 +225,6 @@ def main():
                 "bash", "scripts/docker-entry.sh")
             run("docker", "exec", worker_name, "mkdir", "/evidence/artifacts")
             run("docker", "exec", worker_name, "ln", "-s", "/evidence/artifacts", "/work/artifacts")
-            command = sys.argv[1:] or ["make", "test-container"]
             # The inner runner monitors the VM and quota filesystems. The host
             # separately checks its own filesystem; no host path is mounted.
             process = subprocess.Popen(["docker", "exec", "-e", f"TEST_LOG_BUDGET_BYTES={128 * 1024**2 - retained - 18 * 1024**2}", "-w", "/work/source", worker_name,
@@ -227,12 +244,16 @@ def main():
                 except subprocess.TimeoutExpired:
                     pass
             result_code = 2 if host_guard else process.returncode
-            with (receipts / "latest.log").open("wb") as log:
+            latest_log = receipts / "latest.log"
+            with latest_log.open("wb") as log:
                 run("docker", "exec", worker_name, "cat", "/evidence/test.log", stdout=log)
             (receipts / "result.json").write_text(json.dumps({"exit_code": result_code, "host_guard": host_guard}) + "\n")
             with (receipts / "resources.json").open("wb") as receipt:
                 run("docker", "exec", worker_name, "cat", "/evidence/resources.json", stdout=receipt)
             export_artifacts(receipts, worker_name)
+            if result_code == 0:
+                # The checkout lock still protects the log from the next runner.
+                capture_fast_evidence(isolation, latest_log)
             return result_code
         finally:
             run("docker", "stop", "--time", "5", worker_name, stdout=subprocess.DEVNULL)
