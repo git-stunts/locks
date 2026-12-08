@@ -201,8 +201,11 @@ class Proc:
         """Read every later line on fifo, so a gate pass never blocks the process."""
         def read():
             while self.process.poll() is None:
-                with open(fifo, encoding='utf-8') as stream:
-                    stream.read()
+                try:
+                    with open(fifo, encoding='utf-8') as stream:
+                        stream.read()
+                except FileNotFoundError:
+                    return
         threading.Thread(target=read, daemon=True).start()
 
     def finish(self):
@@ -669,11 +672,11 @@ def sweep_store_write_after_swept(f):
     proc.ready(ready)
     try:
         first = stdout.read_text()
-        assert first and json.loads(first)['job'] == 'a', first
     finally:
         with resume.open('w') as gate:
             gate.write('continue\n')
     result = f.run('sweep', proc=proc, expect=['swept', 'error/exit-2'], status=2)
+    assert first and json.loads(first)['job'] == 'a', first
     assert json.loads(result.stdout)['job'] == 'a', result.stdout
     assert json.loads(result.stderr)['reason'] == 'store-write', result.stderr
     remaining = f.git('ls-tree', '-r', '--name-only', 'refs/locks/state', 'jobs').splitlines()
