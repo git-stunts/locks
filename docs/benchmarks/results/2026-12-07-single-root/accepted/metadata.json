@@ -1,0 +1,8 @@
+{
+  "source": "e0ef589f72d08cf9bcbbbab8373abdd0712a7bfc",
+  "executable_sha256": "a92e6e9fc0a7d03e1c7b598e1122a76f8c56a3aadd40b8111ee7775c78ac58c9",
+  "seed": 9173,
+  "git": "git version 2.39.5",
+  "cells": 24,
+  "trace": "enabled; pilot timings include trace I/O"
+}

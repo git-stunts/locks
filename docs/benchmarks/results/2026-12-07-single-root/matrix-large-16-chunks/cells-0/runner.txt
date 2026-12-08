@@ -1,0 +1,9 @@
+devrun: run 7d6173880e02, container locks-dev-run-7d6173880e02
+devrun: source worktree (unpinned worktree) sha256:059b9ce4588f6dacd099da63e36ebdf65de419da7fea75625b78b8d89af351d6
+1/24 overlap 1024 fresh cold 16: accepted
+2/24 family 1024 churned cold 16: ['operation or store invariant failed']
+3/24 prefix 1024 fresh cold 16: ['operation or store invariant failed']
+4/24 family 1024 churned warm 16: ['operation or store invariant failed']
+5/24 disjoint 1024 fresh warm 16: ['operation or store invariant failed']
+6/24 overlap 1024 churned warm 16: accepted
+devrun: exit 0; exports in /private/tmp/single-root-benchmark/matrix-large-16-chunks/cells-0: large-timing/method.json, large-timing/observations.jsonl

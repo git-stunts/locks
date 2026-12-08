@@ -1,0 +1,15 @@
+devrun: run 3f68bdf16c6b, container locks-dev-run-3f68bdf16c6b
+devrun: source commit 98a261b64e86a23bd170549d93087e79f67690e6 sha256:b0ff330827bbbfe98830822b3c7e6d8801dba2579904744bbdf9630a6035db38
+1/12 check 1 fresh cold 1: accepted
+2/12 release 32 fresh cold 1: accepted
+3/12 release 1 fresh cold 1: accepted
+4/12 doctor 1 fresh warm 1: accepted
+5/12 release 1 fresh warm 1: accepted
+6/12 check 32 fresh warm 1: accepted
+7/12 release 32 fresh warm 1: accepted
+8/12 check 1 fresh warm 1: accepted
+9/12 doctor 32 fresh cold 1: accepted
+10/12 check 32 fresh cold 1: accepted
+11/12 doctor 1 fresh cold 1: accepted
+12/12 doctor 32 fresh warm 1: accepted
+devrun: exit 0; exports in /private/tmp/single-root-benchmark/comparison-operations/small: small-timing/method.json, small-timing/observations.jsonl
