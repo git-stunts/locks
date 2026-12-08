@@ -2164,6 +2164,17 @@ jfields 'sem list reports the real semaphore with its slot' "${out}" 'semaphore=
 valid 'sem list beside a slot for job meta' "${out}"
 out="$(git-locks doctor 2>&1)"
 check 'doctor finds a slot for job meta healthy' "$?" 0
+fan_out="${GIT_LOCKS_STORE}/objects/ab"
+mkdir -p "${fan_out}"
+chmod a-w "${fan_out}"
+out="$(git-locks doctor 2>&1)"
+rc=$?
+chmod u+w "${fan_out}"
+check 'Doctor keeps read-only fan-out separate from structural health' "${rc}" 0
+# Root can write despite the mode bits, so skip the inferred permission assertion for root.
+if ((EUID != 0)); then
+  contains 'Doctor names the unwritable object fan-out directory' "${out}" '"check":"access","subject":"objects/ab"'
+fi
 unset GIT_LOCKS_STORE
 
 # Inherited hook state must not redirect the explicit reservation store.

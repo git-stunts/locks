@@ -3858,8 +3858,14 @@ doctor_operational() { # VAR -> the JSON array of operational observations; read
       observation _do_out lock-file "${_do_rel}" 'a Git lock file is present: a writer may be updating the store now, or one stopped without finishing; while it exists, writers that need it fail. doctor does not judge its owner or its age' observed
     fi
   done
-  # Writers create files in these directories (objects, the root ref and its lock); a missing refs/locks is created under refs.
-  for _do_rel in . objects refs refs/locks; do
+  # Writers create objects in existing fan-out directories as well as under objects itself.
+  local -a _do_dirs=(. objects refs refs/locks)
+  for _do_path in "${STORE}"/objects/[0-9A-Fa-f][0-9A-Fa-f]; do
+    _do_rel="${_do_path##*/}"
+    [[ "${_do_rel}" == [0-9A-Fa-f][0-9A-Fa-f] ]] || continue
+    _do_dirs+=("objects/${_do_rel}")
+  done
+  for _do_rel in "${_do_dirs[@]}"; do
     _do_path="${STORE}/${_do_rel}"
     [[ "${_do_rel}" != . ]] || _do_path="${STORE}"
     [[ -d "${_do_path}" ]] || continue
