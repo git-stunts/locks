@@ -19,11 +19,13 @@ mod support {
     pub mod locks;
     pub mod objects;
     pub mod random;
+    pub mod rust_source;
 }
 use support::claims::{CASES, Claim, NOW, TTL};
 use support::locks::{Lock, rows};
 use support::objects::{FORMATS, blob_oid, snapshot};
 use support::random::Bytes;
+use support::rust_source::{code_only, is_ident};
 
 /// A decoded state holding `locks`.
 fn state(format: &str, locks: &[Lock]) -> State {
@@ -731,20 +733,29 @@ fn every_granted_plan_preserves_the_invariants_of_its_random_root() {
 
 // ---------------------------------------------------------------- purity
 
-/// `text` without `//` comments, doc comments included.
-fn without_comments(text: &str) -> String {
-    text.lines()
-        .map(|line| line.split_once("//").map_or(line, |(code, _)| code))
-        .collect::<Vec<_>>()
-        .join("\n")
+/// The source before and after occurrences of a whole identifier.
+fn identifier_contexts<'a>(
+    code: &'a str,
+    name: &'a str,
+) -> impl Iterator<Item = (&'a str, &'a str)> {
+    code.match_indices(name).filter_map(move |(start, _)| {
+        let before = &code[..start];
+        let after = &code[start + name.len()..];
+        (!is_ident(before.chars().next_back().as_ref()) && !is_ident(after.chars().next().as_ref()))
+            .then_some((before, after))
+    })
 }
 
 /// The leaf paths of one use tree: `a::{b, c::{d, e}}` is `a::b`, `a::c::d`
 /// and `a::c::e`.
 fn use_leaves(tree: &str) -> Vec<String> {
-    let tree: String = tree.chars().filter(|c| !c.is_whitespace()).collect();
+    let tree = tree.trim();
     let Some(open) = tree.find('{') else {
-        return vec![tree];
+        let path = tree
+            .split_whitespace()
+            .take_while(|word| *word != "as")
+            .collect();
+        return vec![path];
     };
     let prefix = &tree[..open];
     let inner = tree[open + 1..].strip_suffix('}').expect("a closed group");
@@ -764,7 +775,7 @@ fn use_leaves(tree: &str) -> Vec<String> {
     parts.push(&inner[start..]);
     parts
         .into_iter()
-        .filter(|part| !part.is_empty())
+        .filter(|part| !part.trim().is_empty())
         .flat_map(|part| use_leaves(&format!("{prefix}{part}")))
         .collect()
 }
@@ -788,7 +799,7 @@ fn use_trees_flatten_to_their_leaf_paths() {
 fn pure_items() -> Vec<String> {
     let lib = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/lib.rs"))
         .expect("read lib.rs");
-    let lib = without_comments(&lib);
+    let lib = code_only(&lib);
     let mut items = Vec::new();
     for statement in lib.split(';') {
         let Some(tree) = statement.trim().strip_prefix("pub use ") else {
@@ -864,6 +875,11 @@ fn the_isolation_guard_rejects_ways_to_hide_impure_code() {
             "std::process::id",
         ),
         (
+            "line comment inside a raw string",
+            r##"fn helper() { let _ = r#"//"#; std::process::id(); }"##,
+            "std::process::id",
+        ),
+        (
             "aliased impure import",
             "use std::{fmt, process::id as process_id};",
             "uses std::process::id, outside the pure modules",
@@ -874,17 +890,25 @@ fn the_isolation_guard_rejects_ways_to_hide_impure_code() {
         .filter_map(|(name, snippet, expected)| {
             let source = format!("{planner}\n{snippet}\n");
             let actual = pure_item_violation("claim.rs", &source, &[]);
-            (!actual.as_deref().is_some_and(|line| line.contains(expected)))
-                .then_some((name, expected, actual))
+            (!actual
+                .as_deref()
+                .is_some_and(|line| line.contains(expected)))
+            .then_some((name, expected, actual))
         })
         .collect();
     assert!(failures.is_empty(), "{failures:#?}");
 }
 
 #[test]
-fn the_isolation_guard_accepts_aliased_pure_imports() {
+fn the_isolation_guard_accepts_pure_imports_comments_and_literals() {
     let planner = include_str!("../src/claim.rs");
-    let source = format!("{planner}\nuse crate::{{Plan as ClaimPlan}};\n");
+    let extra = r##"
+use crate::{Plan as ClaimPlan};
+// mod helper;
+/* include!("helper.rs"); */
+const EXAMPLE: &str = r#"// mod helper; include!("helper.rs");"#;
+"##;
+    let source = format!("{planner}\n{extra}");
     assert_eq!(pure_item_violation("claim.rs", &source, &[]), None);
 }
 
@@ -908,7 +932,13 @@ fn assert_names_only_pure_items_or(module: &str, checked: &[&str]) {
 }
 
 fn pure_item_violation(module: &str, source: &str, checked: &[&str]) -> Option<String> {
-    let code = without_comments(source);
+    let code = code_only(source);
+    if identifier_contexts(&code, "mod").any(|(before, _)| !before.ends_with("r#")) {
+        return Some(format!("{module} declares a child module"));
+    }
+    if identifier_contexts(&code, "include").any(|(_, after)| after.trim_start().starts_with('!')) {
+        return Some(format!("{module} expands include!"));
+    }
     let allowed = pure_items();
     let mut body = String::new();
     let mut uses = 0;
