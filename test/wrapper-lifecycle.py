@@ -72,21 +72,27 @@ def release_command(gate):
         stream.write(b'go\n')
 
 
+def kill_fixture_groups(*groups):
+    """Signal only the groups created by the fixture, tolerating independent exits."""
+    caller = os.getpgrp()
+    for group in dict.fromkeys(groups):
+        if group <= 1 or group == caller:
+            continue
+        try:
+            os.killpg(group, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
+
 def stop(process, base):
-    # Only process groups explicitly created by this fixture. The old wrapper
-    # shares its test session; the new wrapper also owns a separate child group.
+    # The old wrapper shares its test session; the new wrapper also owns a separate child group.
     if process.poll() is None:
-        os.killpg(process.pid, signal.SIGKILL)
+        kill_fixture_groups(process.pid)
         process.wait()
     identity = base / 'identity'
     if identity.exists():
         data = json.loads(identity.read_text())
-        for pgid in {data['group'], data['supervisor'], process.pid}:
-            if pgid != os.getpgrp():
-                try:
-                    os.killpg(pgid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
+        kill_fixture_groups(data['group'], data['supervisor'], process.pid)
 
 
 def cleanup_after_wrapper_exit(base):
@@ -131,6 +137,27 @@ def probe_ready_or_exit(base):
             readiness.write(b'closed\n')
             probe['Term'](descriptor).await_launch_ready(readiness.fileno())
 
+        # Exercise the actual failed-launch coordination using a pipe as the transcript.
+        descriptor, writer = os.pipe()
+        owned.callback(os.close, descriptor)
+        with os.fdopen(writer, 'wb') as transcript:
+            transcript.write(b'RC-127\r\n')
+        terminal = probe['Term'](descriptor)
+        terminal.send = Mock()
+        run = Mock(base=base / 'failed-launch')
+        run.base.mkdir()
+        probe['LAYOUT']['roles'] = ('command', 'wrapper')
+        try:
+            probe['failed_launch'](run, {}, terminal, 0, descriptor, 'reference -- nonexistent')
+        except AssertionError as error:
+            assert 'wrapper exited before the launch gate' in str(error), error
+        else:
+            raise AssertionError('the failed-launch probe accepted an absent gate')
+        finally:
+            while probe['GATES']:
+                os.close(probe['GATES'].pop())
+        terminal.send.assert_called_once()
+
 
 def start(base, env, kind='path', code=0, stubborn=False, wait_ready=True, background=False):
     ready, gate = base / 'ready', base / 'gate'
@@ -144,7 +171,9 @@ signal.signal(signal.SIGINT, signal.SIG_DFL)
 if sys.argv[3] == 'stubborn':
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
 child = subprocess.Popen([sys.executable, '-c', 'import signal; signal.pause()'])
-(base / 'identity').write_text(json.dumps({'pid': os.getpid(), 'child': child.pid, 'group': os.getpgrp(), 'supervisor': os.getppid()}))
+ownership = base / 'identity.next'
+ownership.write_text(json.dumps({'pid': os.getpid(), 'child': child.pid, 'group': os.getpgrp(), 'supervisor': os.getppid()}))
+ownership.replace(base / 'identity')
 with os.fdopen(os.open(base / 'gate', os.O_RDWR), 'rb') as release:
     (base / 'ready').write_bytes(b'ready\\n')
     release.readline()
@@ -540,7 +569,10 @@ def ps_denied_terminal(base):
     identity = base / 'command-group'
     script.write_text('''import os, sys
 from pathlib import Path
-Path(sys.argv[2]).write_text(str(os.getpgrp()))
+identity = Path(sys.argv[2])
+staged = identity.with_suffix('.next')
+staged.write_text(str(os.getpgrp()))
+staged.replace(identity)
 print('COMMAND READY', flush=True)
 with open(sys.argv[1]) as gate:
     gate.read()
@@ -551,6 +583,7 @@ with open(sys.argv[1]) as gate:
                          'python3', str(script), str(release), str(identity)], env)
     output = b''
     status = None
+    finished = False
     try:
         # Synchronize on the command's own output, not on time.
         while b'COMMAND READY' not in output:
@@ -575,16 +608,16 @@ with open(sys.argv[1]) as gate:
         assert os.waitstatus_to_exitcode(status) == 0, (status, output)
         assert b'with-failed' not in output, output
         assert not invoke(env, 'list').stdout
+        finished = True
     finally:
-        if status is None:
-            # Unblock a command still opening the gate, then stop the wrapper.
-            os.close(os.open(release, os.O_RDWR))
-            try:
-                os.killpg(pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            os.waitpid(pid, 0)
-        os.close(fd)
+        try:
+            if not finished:
+                groups = (pid, int(identity.read_text())) if identity.exists() else (pid,)
+                kill_fixture_groups(*groups)
+                if status is None:
+                    os.waitpid(pid, 0)
+        finally:
+            os.close(fd)
 
 
 
