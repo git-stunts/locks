@@ -921,9 +921,9 @@ def terminal_background(base):
 def exported_monitor(base):
     """git-stunts/locks#255: a job-control caller that exports SHELLOPTS with `monitor`.
 
-    Every Bash the wrapper starts inherits that `monitor`. Before the fix the command's own Bash shell ran the
-    command in a background group of its own, so a command that reads the terminal stopped, received TERM, and
-    the wrapper exited 149. Every wait is an event: a marker read from the terminal, or process exit.
+    The Bash fallback disables monitor in its command shell, so an exported SHELLOPTS cannot move the command
+    into a background group. The Rust preview starts the command directly and passes through the caller's
+    SHELLOPTS. Measure the launched Bash's monitor option and verify terminal ownership and release in both.
     """
     env = setup(base)
     env.update(TERM='dumb')
@@ -940,12 +940,15 @@ print('TERMINAL READY', flush=True)
 print('TERMINAL INPUT:' + input(), flush=True)
 sys.exit(17)
 """)
+    # Read Bash's own startup options before exec keeps the command in the same process.
+    options = base / 'shell-options'
     pid, fd = pty.fork()
     if pid == 0:
         os.execvpe('bash', ['bash', '--norc', '--noprofile', '-c',
                             'set -m; export SHELLOPTS; "$@"; echo "RC-$?"; read -r line; echo "CALLER-INPUT:$line"',
                             'caller', CLI, 'with', '--job', 'w', '--holder', 'alice', 'x.md', '--',
-                            'python3', str(script), str(base / 'identity')], env)
+                            'bash', '--norc', '--noprofile', '-c', 'printf "%s\\n" "$-" > "$1"; shift; exec "$@"',
+                            'command', str(options), 'python3', str(script), str(base / 'identity')], env)
     output = b''
 
     def expect(marker):
@@ -981,6 +984,8 @@ sys.exit(17)
         assert listing.returncode == 0 and not listing.stdout, ('the reservation outlived the command', listing)
         path = Path(f'/proc/{identity["child"]}/stat')
         assert not path.exists() or path.read_text().rsplit(')', 1)[1].split()[0] == 'Z', 'descendant outlived the wrapper'
+        flags = options.read_text().strip()
+        assert ('m' in flags) == (CLI != REFERENCE), ('unexpected monitor option in the command Bash', flags, CLI)
     finally:
         if pid is not None:
             groups = {pid}
