@@ -7,12 +7,14 @@
 //! `GIT_LOCKS_NOW`, or a `GIT_LOCKS_CLOCK` file the test moves; no test
 //! sleeps or measures time. Linux only, as the guarded runner is.
 
+#![cfg(target_os = "linux")]
+
 use std::ffi::OsString;
 use std::fs::{self, File};
-use std::io::{BufRead as _, BufReader, Write as _};
+use std::io::{self, BufRead as _, BufReader, Write as _};
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, ChildStdin, Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread::JoinHandle;
 
@@ -58,10 +60,38 @@ impl Fifo {
 /// A running wrapper, watched until it exits.
 struct Running {
     pid: u32,
-    watcher: JoinHandle<Output>,
+    watcher: Option<JoinHandle<Output>>,
+    cleanup: Child,
 }
 
 impl Running {
+    fn watch(mut child: Child, terminal_input: Option<ChildStdin>, fifos: &[&Fifo]) -> Self {
+        let pid = child.id();
+        // Open the pidfd before the watcher can reap this owned child. The
+        // helper cannot signal a process that later reuses the number.
+        let cleanup = wrapper_cleanup(pid).unwrap_or_else(|error| {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("protect the fixture-owned wrapper: {error}");
+        });
+        let paths: Vec<PathBuf> = fifos.iter().map(|fifo| fifo.path.clone()).collect();
+        let watcher = std::thread::spawn(move || {
+            let output = child.wait_with_output().expect("wait for the wrapper");
+            drop(terminal_input);
+            for path in paths {
+                if let Ok(mut writer) = fs::OpenOptions::new().write(true).open(path) {
+                    let _ = writeln!(writer, "exited");
+                }
+            }
+            output
+        });
+        Self {
+            pid,
+            watcher: Some(watcher),
+            cleanup,
+        }
+    }
+
     /// Send `signal` (a `kill` name) to the wrapper.
     fn signal(&self, signal: &str) {
         let sent = Command::new("kill")
@@ -72,9 +102,53 @@ impl Running {
         assert!(sent.success());
     }
 
-    fn output(self) -> Output {
-        self.watcher.join().expect("the watcher")
+    fn output(mut self) -> Output {
+        self.watcher
+            .take()
+            .expect("a watcher")
+            .join()
+            .expect("the watcher")
     }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        if let Some(mut control) = self.cleanup.stdin.take() {
+            let _ = control.write_all(b"stop\n");
+        }
+        let _ = self.cleanup.wait();
+    }
+}
+
+/// Wait on Linux's stable process handle while the Rust watcher collects
+/// streams. When a test abandons the handle, kill only its owned wrapper.
+fn wrapper_cleanup(pid: u32) -> io::Result<Child> {
+    let script = r"
+import os, select, signal, sys
+pidfd = os.pidfd_open(int(sys.argv[1]))
+print('ready', flush=True)
+if sys.stdin.readline() == 'stop\n':
+    try:
+        signal.pidfd_send_signal(pidfd, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    select.select([pidfd], [], [])
+";
+    let mut helper = Command::new("python3")
+        .args(["-c", script, &pid.to_string()])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let mut ready = String::new();
+    let pipe = helper.stdout.take().expect("the readiness pipe");
+    if BufReader::new(pipe).read_line(&mut ready).is_ok() && ready == "ready\n" {
+        return Ok(helper);
+    }
+    drop(helper.stdin.take());
+    let status = helper.wait()?;
+    Err(io::Error::other(format!(
+        "pidfd helper was not ready: {status}"
+    )))
 }
 
 impl Fixture {
@@ -175,18 +249,7 @@ impl Fixture {
     /// Start `command` and write `exited` to each of `fifos` when it ends.
     fn watch(command: &mut Command, fifos: &[&Fifo]) -> Running {
         let child = command.spawn().expect("spawn with");
-        let pid = child.id();
-        let paths: Vec<PathBuf> = fifos.iter().map(|fifo| fifo.path.clone()).collect();
-        let watcher = std::thread::spawn(move || {
-            let output = child.wait_with_output().expect("wait for with");
-            for path in paths {
-                if let Ok(mut writer) = fs::OpenOptions::new().write(true).open(path) {
-                    let _ = writeln!(writer, "exited");
-                }
-            }
-            output
-        });
-        Running { pid, watcher }
+        Running::watch(child, None, fifos)
     }
 
     /// Nothing is held: no path reservation and no live slot of `gpu`.
@@ -784,6 +847,29 @@ fn term_during_the_wait_ends_with_143_and_takes_nothing() {
 }
 
 #[test]
+fn abandoning_a_running_fixture_stops_its_owned_wrapper() {
+    let fixture = Fixture::new().with_clock_file();
+    fixture.ok(&["claim", "--job", "blocker", "--holder", "o", "held.md"]);
+    let mut paused = fixture.fifo("clock.ready");
+    let running = Fixture::watch(
+        &mut fixture.with(&[
+            "--job", "waiter", "--holder", "h", "--wait", "30", "held.md", "--", "true",
+        ]),
+        &[&paused],
+    );
+    assert_eq!(paused.line(), "1000001");
+    let pid = running.pid.to_string();
+    drop(running);
+    let survived = alive(&pid);
+    if survived {
+        // Let the original fixture exit even when the cleanup check fails.
+        fixture.set_clock(START + 31);
+    }
+    assert_eq!(paused.line(), "exited");
+    assert!(!survived, "the abandoned fixture left its wrapper alive");
+}
+
+#[test]
 fn a_stopped_command_stops_the_wrapper_until_it_is_continued() {
     // Under `set -m`, Bash's `wait` (without `-f`) returns when the job
     // stops, with 128 plus SIGSTOP: the stop itself is the event.
@@ -904,22 +990,10 @@ fn in_terminal(fixture: &Fixture, line: &str, input: &[u8], fifos: &[&Fifo]) -> 
         .stderr(Stdio::piped())
         .spawn()
         .expect("spawn script");
-    let pid = child.id();
     let mut stdin = child.stdin.take().expect("stdin");
     stdin.write_all(input).expect("type on the terminal");
-    let paths: Vec<PathBuf> = fifos.iter().map(|fifo| fifo.path.clone()).collect();
-    let watcher = std::thread::spawn(move || {
-        // The terminal's input stays open until the session ends.
-        let output = child.wait_with_output().expect("wait for script");
-        drop(stdin);
-        for path in paths {
-            if let Ok(mut writer) = fs::OpenOptions::new().write(true).open(path) {
-                let _ = writeln!(writer, "exited");
-            }
-        }
-        output
-    });
-    Running { pid, watcher }
+    // The terminal's input stays open until the session ends.
+    Running::watch(child, Some(stdin), fifos)
 }
 
 /// The terminal's lines, without carriage returns.
