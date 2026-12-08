@@ -1,0 +1,117 @@
+{
+  "source": "e0ef589f72d08cf9bcbbbab8373abdd0712a7bfc",
+  "size": 1024,
+  "seed": 91024,
+  "limits": {
+    "memory.max": "2147483648",
+    "memory.swap.max": "0",
+    "pids.max": "4096",
+    "cpu.max": "200000 100000"
+  },
+  "results": [
+    {
+      "cache": "cold",
+      "files": 1027,
+      "pages": 1045,
+      "cached_before": 0,
+      "cached_after": 1045,
+      "result": {
+        "args": [
+          "check",
+          "seed-0000.md"
+        ],
+        "elapsed_ns": 1535087207,
+        "exit": 1,
+        "events": [
+          {
+            "path": "seed-0000.md",
+            "state": "held",
+            "holder": "pilot",
+            "job": "seed-0000",
+            "expires": 1014400,
+            "remaining": 14400
+          }
+        ]
+      },
+      "accepted_cache": true
+    },
+    {
+      "cache": "cold",
+      "files": 1027,
+      "pages": 1045,
+      "cached_before": 0,
+      "cached_after": 1045,
+      "result": {
+        "args": [
+          "check",
+          "seed-0000.md"
+        ],
+        "elapsed_ns": 1676910261,
+        "exit": 1,
+        "events": [
+          {
+            "path": "seed-0000.md",
+            "state": "held",
+            "holder": "pilot",
+            "job": "seed-0000",
+            "expires": 1014400,
+            "remaining": 14400
+          }
+        ]
+      },
+      "accepted_cache": true
+    },
+    {
+      "cache": "warm",
+      "files": 1027,
+      "pages": 1045,
+      "cached_before": 1045,
+      "cached_after": 1045,
+      "result": {
+        "args": [
+          "check",
+          "seed-0000.md"
+        ],
+        "elapsed_ns": 1617348802,
+        "exit": 1,
+        "events": [
+          {
+            "path": "seed-0000.md",
+            "state": "held",
+            "holder": "pilot",
+            "job": "seed-0000",
+            "expires": 1014400,
+            "remaining": 14400
+          }
+        ]
+      },
+      "accepted_cache": true
+    },
+    {
+      "cache": "warm",
+      "files": 1027,
+      "pages": 1045,
+      "cached_before": 1045,
+      "cached_after": 1045,
+      "result": {
+        "args": [
+          "check",
+          "seed-0000.md"
+        ],
+        "elapsed_ns": 1801032048,
+        "exit": 1,
+        "events": [
+          {
+            "path": "seed-0000.md",
+            "state": "held",
+            "holder": "pilot",
+            "job": "seed-0000",
+            "expires": 1014400,
+            "remaining": 14400
+          }
+        ]
+      },
+      "accepted_cache": true
+    }
+  ]
+}

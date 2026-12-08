@@ -16,6 +16,7 @@ VERIFIER = ROOT / 'test/observation/verify-evidence.py'
 TARGETS = {
     'docs/studies/membership-observation/evidence': 'docs/studies/membership-observation/evidence/sha256.json',
     'docs/benchmarks/results/2026-09-22': 'docs/benchmarks/results/2026-09-22/sha256.json',
+    'docs/benchmarks/results/2026-12-07-single-root': 'docs/benchmarks/results/2026-12-07-single-root/sha256.json',
     'docs/studies/hierarchical-intentions/evidence': 'docs/studies/hierarchical-intentions/evidence/sha256.json',
     'examples/cooperating-workers/recorded-run.json': 'examples/cooperating-workers/recorded-run.sha256.json',
 }

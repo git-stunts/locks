@@ -32,6 +32,7 @@ RECEIPT_SCHEMA = "git-locks-evidence-receipt/1"
 TARGETS = (
     ("docs/studies/membership-observation/evidence/sha256.json", "docs/studies/membership-observation/evidence"),
     ("docs/benchmarks/results/2026-09-22/sha256.json", "docs/benchmarks/results/2026-09-22"),
+    ("docs/benchmarks/results/2026-12-07-single-root/sha256.json", "docs/benchmarks/results/2026-12-07-single-root"),
     ("docs/studies/hierarchical-intentions/evidence/sha256.json", "docs/studies/hierarchical-intentions/evidence"),
     ("examples/cooperating-workers/recorded-run.sha256.json", "examples/cooperating-workers/recorded-run.json"),
 )

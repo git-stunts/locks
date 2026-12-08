@@ -1,0 +1,28 @@
+Tue Dec  8 00:38:06 UTC 2026
+Filesystem      Size    Used   Avail Capacity iused ifree %iused  Mounted on
+/dev/disk3s5   926Gi   654Gi   247Gi    73%     12M  2.6G    0%   /System/Volumes/Data
+total = 5120.00M  used = 4510.25M  free = 609.75M  (encrypted)
+{ 6.07 6.25 6.27 }
+Mach Virtual Memory Statistics: (page size of 16384 bytes)
+Pages free:                                     5958.
+Pages active:                                 270604.
+Pages inactive:                               246802.
+Pages speculative:                             28730.
+Pages throttled:                                   0.
+Pages wired down:                             212724.
+Pages purgeable:                                 543.
+"Translation faults":                    70039318595.
+Pages copy-on-write:                     16790895914.
+Pages zero filled:                        7134269624.
+Pages reactivated:                        2819157478.
+Pages purged:                               78799666.
+File-backed pages:                            166667.
+Anonymous pages:                              379469.
+Pages stored in compressor:                   947628.
+Pages occupied by compressor:                 231140.
+Decompressions:                           2569798171.
+Compressions:                             2829826891.
+Pageins:                                   520183848.
+Pageouts:                                    2601508.
+Swapins:                                    99015192.
+Swapouts:                                  103950194.
