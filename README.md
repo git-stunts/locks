@@ -41,7 +41,7 @@ git locks version
 ```
 
 Use `make install PREFIX=/your/prefix` for another location.
-Installation copies a snapshot. Repeat the command to upgrade.
+Installation copies a snapshot. Repeat the command to upgrade. The previous executable stays available until the new copy is ready.
 
 ### Verify a download
 

@@ -161,9 +161,13 @@ test-observation-calibration:
 	python3 scripts/docker-run.py python3 test/observation/study.py --calibrate-only --output "$(OBSERVATION_OUT)-calibration"
 
 install:
-	mkdir -p $(PREFIX)/bin
-	rm -f $(PREFIX)/bin/git-locks
-	install -m 0755 bin/git-locks $(PREFIX)/bin/git-locks
+	@set -e; \
+	bindir="$(PREFIX)/bin"; \
+	mkdir -p -- "$$bindir"; \
+	stage=$$(mktemp -d "$$bindir/.git-locks.XXXXXX"); \
+	trap 'rm -rf -- "$$stage"' EXIT; \
+	install -m 0755 bin/git-locks "$$stage/git-locks"; \
+	mv -f -- "$$stage/git-locks" "$$bindir/"
 
 uninstall:
 	rm -f $(PREFIX)/bin/git-locks
