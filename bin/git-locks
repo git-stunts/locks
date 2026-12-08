@@ -2690,7 +2690,7 @@ pause_then_sample() { # deadline previous-var: pause one second, then 0 when ano
 
 sem_acquire_with_wait() { # errfile -> 0 acquired (ACQUIRED_LINE set); waits from WAIT_START until WAIT_DEADLINE (wait_deadline)
   local errfile="$1" out rc clock deadline="${WAIT_DEADLINE}" previous="${WAIT_START}" last=''
-  PASS_DEADLINE='' # the first pass always runs to its end
+  PASS_DEADLINE='' # the first pass has no wait deadline
   while :; do
     SNAP_LOADED=0 # each attempt reads afresh; a subshell cannot invalidate for us
     PASS_PREVIOUS="${previous}"
@@ -3163,7 +3163,8 @@ with_wait() { # errfile -> complete admission or refusal, never a partial slot; 
       ((pass_interrupted)) || break
     done
     pass_pid=''
-    out="$(<"${work}/admitted")"
+    out=''
+    [[ ! -f "${work}/admitted" ]] || out="$(<"${work}/admitted")"
     # Bash 4.4 can report success after TERM interrupts an empty capture.
     if ((rc == 0)) && [[ "${W_SIGNAL}" == 0 || -n "${out}" ]]; then
       ACQUIRED_LINE="${out}"
