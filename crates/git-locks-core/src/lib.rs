@@ -55,7 +55,8 @@ mod wait;
 pub use offline::ObjectInventory;
 
 pub use selection::{
-    SelectError, SelectedStore, Selection, StoreSource, select_existing_store, select_store,
+    BootstrapControl, SelectError, SelectedStore, Selection, StoreSource, select_existing_store,
+    select_store, select_store_with_bootstrap,
 };
 
 pub use acquire::{
