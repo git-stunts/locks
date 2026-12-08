@@ -1211,6 +1211,88 @@ fn sigterm_during_git_gc_is_store_write_and_keeps_a_healthy_store() {
 }
 
 #[test]
+fn sigterm_during_git_gc_terminates_a_descendant_in_the_git_group() {
+    let fixture = Fixture::new(false);
+    churned(&fixture);
+    let ready = fixture.fifo("descendant.ready");
+    let release = fixture.fifo("descendant.release");
+    let identity = fixture.root.join("descendant.identity");
+    let receipt = fixture.root.join("descendant.receipt");
+    let git = real_git();
+    let path = fixture.shim(
+        "git",
+        &format!(
+            r"#!/usr/bin/env python3
+import os, signal, sys
+from pathlib import Path
+if 'gc' not in sys.argv[1:]:
+    os.execv('{git}', ['{git}', *sys.argv[1:]])
+leader = os.getpid()
+if os.fork() == 0:
+    # Hold TERM pending until the fixture has observed the CLI's exit.
+    signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    signal.pthread_sigmask(signal.SIG_BLOCK, {{signal.SIGTERM}})
+    Path('{identity}').write_text('%s %s %s\n' % (leader, os.getpid(), os.getpgrp()))
+    Path('{ready}').write_text('descendant ready\n')
+    Path('{release}').read_text()
+    if signal.SIGTERM in signal.sigpending():
+        Path('{receipt}').write_text('TERM\n')
+    signal.pthread_sigmask(signal.SIG_UNBLOCK, {{signal.SIGTERM}})
+    Path('{receipt}').write_text('descendant was not terminated by TERM\n')
+    os._exit(1)
+signal.pause()
+",
+            git = git.display(),
+            identity = identity.display(),
+            ready = ready.display(),
+            release = release.display(),
+            receipt = receipt.display(),
+        ),
+    );
+    let (pid, events) = until_ready(
+        &fixture,
+        Program::Preview,
+        &["gc", "--offline"],
+        &[("PATH", &path)],
+        &ready,
+    );
+    let published = fixture.stored();
+    let identity = fs::read_to_string(identity).expect("read the fixture process identity");
+    let [leader, descendant, group]: [&str; 3] = identity
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .try_into()
+        .expect("Git PID, descendant PID and process group");
+    signal("TERM", pid);
+    let run = exited(&events);
+    must(
+        "python3",
+        &[
+            OsStr::new("-c"),
+            OsStr::new(
+                r"import os, select, sys
+from pathlib import Path
+with os.fdopen(os.pidfd_open(int(sys.argv[1])), 'rb') as exited:
+    Path(sys.argv[2]).write_text('check for queued TERM\n')
+    select.select([exited], [], [])
+",
+            ),
+            OsStr::new(descendant),
+            release.as_os_str(),
+        ],
+    );
+    assert_eq!(group, leader, "the descendant was in the Git group");
+    assert_ne!(group, pid.to_string(), "Git had its own process group");
+    assert_ne!(leader, descendant, "Git spawned a separate descendant");
+    assert_eq!(fs::read_to_string(receipt).expect("signal receipt"), "TERM\n");
+    assert_eq!((run.exit, run.stdout.as_str()), (Some(2), ""), "{run:?}");
+    assert_eq!(run.reason(), "store-write", "{run:?}");
+    assert!(run.stderr.contains("cancelled"), "{run:?}");
+    assert_eq!(fixture.stored(), published, "cancelled GC changed authority");
+    healthy(&fixture);
+}
+
+#[test]
 fn sigint_during_the_post_gc_read_reports_cancellation() {
     let fixture = Fixture::new(false);
     churned(&fixture);
