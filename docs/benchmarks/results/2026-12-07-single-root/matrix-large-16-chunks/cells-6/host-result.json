@@ -1,0 +1,6 @@
+{
+  "runner_exit": 0,
+  "host_rejections": [
+    "host swap allocation grew more than 128 MiB"
+  ]
+}

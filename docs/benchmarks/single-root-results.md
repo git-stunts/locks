@@ -7,7 +7,7 @@
 | 1 and 32 live jobs, one or four writers | 48 accepted controlled timing cells. |
 | 1,024 live jobs, fresh and five-generation churned stores, one or four writers | 48 accepted controlled timing cells. |
 | 1 and 32 live jobs, sixteen writers | 24 accepted controlled timing cells. |
-| 1,024 live jobs, sixteen writers | The whole-run guard stopped a separate run after 17 cells had logged terminal outcomes. Raw timing export did not complete. The first six-cell restart exported raw results and was rejected as a whole after the host crossed its swap-growth threshold. [Rejected six-cell restart](results/2026-12-07-single-root/matrix-large-16-chunks/cells-0/host-result.json) |
+| 1,024 live jobs, sixteen writers | The whole-run guard stopped a separate run after 17 cells had logged terminal outcomes. Raw timing export did not complete. The first two six-cell restarts exported raw results and each crossed the host's swap-growth threshold. Several large-store write observations also exceeded the 90-second operation bound. [First restart](results/2026-12-07-single-root/matrix-large-16-chunks/cells-0/host-result.json) · [Second restart](results/2026-12-07-single-root/matrix-large-16-chunks/cells-6/host-result.json) |
 | Publication attempts | An instrumented small-store run recorded 54 retries across 68 successful publishes, with at most three per publish. |
 
 All 120 accepted timing cells have one repetition. The interactive report gives the latency percentiles and object growth for each cell. With at most 16 samples per cell, the percentiles describe the measured operations. Cross-repeat variability and large-store publication attempts remain open. [Interactive timings and evidence](results/2026-12-07-single-root/index.html)
