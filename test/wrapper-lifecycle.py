@@ -1038,6 +1038,44 @@ sys.exit(17)
         os.close(fd)
 
 
+def exported_monitor_cleanup(base):
+    from unittest.mock import Mock, call, patch
+
+    caller, descriptor = 4101, 90
+    command_group, wrapper_group, fixture_group = 4102, 4103, 4104
+    (base / 'identity').write_text(json.dumps({
+        'child': 4105, 'group': command_group, 'shell_group': command_group, 'wrapper_group': wrapper_group,
+    }))
+    for caller_reaped in (True, False):
+        status = b'17' if caller_reaped else b'99'
+        transcript = b'TERMINAL READY\nTERMINAL INPUT:typed\nRC-' + status + b'\nCALLER-INPUT:caller\n'
+        lookup = Mock(return_value=subprocess.CompletedProcess(['list'], 0, 'unexpected reservation', ''))
+        with (
+            patch.dict(globals(), {'setup': lambda _: {}, 'invoke': lookup}),
+            patch.dict(os.environ, {'LOCKS_TEST_EXPECT_MONITOR': 'off'}),
+            patch.object(pty, 'fork', return_value=(caller, descriptor)),
+            patch.object(os, 'read', side_effect=(transcript, b'')),
+            patch.object(os, 'write'),
+            patch.object(os, 'tcgetpgrp', side_effect=(command_group, caller)),
+            patch.object(os, 'waitpid', return_value=(caller, 0)) as reap,
+            patch.object(os, 'getpgrp', return_value=fixture_group),
+            patch.object(os, 'killpg') as signal_group,
+            patch.object(os, 'close') as close,
+        ):
+            try:
+                exported_monitor(base)
+            except AssertionError as failure:
+                expected = 'the reservation outlived the command' if caller_reaped else 'wrapper exit status'
+                assert expected in str(failure), failure
+            else:
+                raise AssertionError('the injected fixture failure went undetected')
+        attempted = {command_group, wrapper_group} if caller_reaped else {caller, command_group, wrapper_group}
+        assert sorted(signal_group.call_args_list) == [call(group, signal.SIGKILL) for group in sorted(attempted)], (
+            caller_reaped, signal_group.call_args_list)
+        reap.assert_called_once_with(caller, 0)
+        close.assert_called_once_with(descriptor)
+
+
 def publication_boundary(base, mode, weighted=False):
     env = setup(base, weighted)
     shim = base / 'shim'
@@ -1303,6 +1341,7 @@ case('interactive ctrl-z then fg', lambda base: interactive_job(base, 'suspend')
 case('interactive background then fg', lambda base: interactive_job(base, 'background'))
 case('child setpgid warning: ctrl-z and fg keep the shell terminal', suspended_shell_keeps_terminal)
 case('exported SHELLOPTS monitor keeps the command in the foreground', exported_monitor)
+case('exported monitor cleans up recorded groups after caller exit', exported_monitor_cleanup)
 for mode in ('expired', 'superseded', 'cancel', 'group-cancel', 'cleanup'):
     case(f'publication boundary {mode}', lambda base, m=mode: publication_boundary(base, m))
 case('publication boundary cancelled with an empty receipt', lambda base: publication_boundary(base, 'empty-receipt-cancel'))
