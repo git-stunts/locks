@@ -50,8 +50,10 @@ first on `PATH`. Set `PARITY_IMPL=bash` or `PARITY_IMPL=rust` to run one
 executable. The default runs both within one worker's standard resource bound. The older releases in the Git compatibility
 workflow are below the supported floor and exercise reference refusal.
 
-The optional **Linux parity matrix** workflow builds the Rust preview from the
-exact source commit in the pinned Rust container. It passes the executable,
+The **Linux parity matrix** workflow builds the Rust preview from the exact
+source commit in the pinned Rust container. Complete CI calls it for pull
+requests and pushes to main. A separate manual run is available for fixture
+diagnosis. It passes the executable,
 build receipt, and separate renewal result to one guarded job per Git and
 implementation. Separate jobs give each executable the full worker time
 budget and retain separate evidence directories in the same workflow run. For a
@@ -64,14 +66,16 @@ leaves untouched Rust fixture cells `unrun`.
 
 Each result directory contains `matrix.json`, one log per attempted cell, and
 `receipt.json` for the [evidence verifier](../test/observation/verify-evidence.py).
-A cell identifies one shared suite on one executable and Git configuration;
-its configuration lists the object formats and fixture topics exercised by
-that suite. Cells record `passed`, `failed`, `deliberate-difference` with a
+Each row identifies a shared suite or one of its separately witnessed cases on
+one executable and Git configuration. Case rows name the object format, root
+condition, migration or invocation under test and link to its suite log. Cells record `passed`, `failed`, `deliberate-difference` with a
 link to the register, or `unrun` with the reason. A suite failure takes
 precedence over a registered difference. The report lists harness and
 reference-only calibrations separately, and carries the Rust-only renewal
-result outside the shared cells. The existing complete CI remains the merge
-gate. The Linux report feeds the separate cross-platform verdict (#153).
+result outside the shared cells. The complete CI check requires successful
+Linux parity for pull requests and main pushes. Staging dispatches verify
+their candidate artifacts separately. The Linux report feeds the cross-platform
+verdict (#153).
 
 ### Fast tier measurement
 

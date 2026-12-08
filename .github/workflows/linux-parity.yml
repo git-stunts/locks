@@ -2,30 +2,13 @@ name: Linux parity matrix
 
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths: &parity-inputs
-      - .github/workflows/linux-parity.yml
-      - bin/**
-      - crates/**
-      - lib/**
-      - schema/**
-      - scripts/**
-      - test/**
-      - Cargo.toml
-      - Cargo.lock
-      - Makefile
-      - rust-toolchain.toml
-  pull_request:
-    branches: [main]
-    paths: *parity-inputs
+  workflow_call:
 
 permissions:
   contents: read
 
 jobs:
   preview:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 15
     # Use the same Rust release as rust-core, on the guarded worker's Bookworm ABI.
