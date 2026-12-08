@@ -737,28 +737,42 @@ fn right_operand(chars: &[char], start: usize) -> usize {
     chars.len()
 }
 
-/// The index of the `(` that opens a call whose name ends just before `at`:
-/// directly, or after a turbofish such as `::<u64>`. `None` when no call
-/// follows, as when the name is an identifier's prefix or a path segment. The
-/// `>` of a `->` inside the generics, as in `::<fn() -> u64>`, closes nothing.
-fn call_open(chars: &[char], at: usize) -> Option<usize> {
-    match chars.get(at) {
-        Some('(') => Some(at),
-        Some(':') if chars.get(at + 1) == Some(&':') && chars.get(at + 2) == Some(&'<') => {
-            let mut depth = 0_usize;
-            for (i, c) in chars.iter().enumerate().skip(at + 2) {
-                match c {
-                    '<' => depth += 1,
-                    '>' if chars[i - 1] == '-' => {}
-                    '>' if depth == 1 => return (chars.get(i + 1) == Some(&'(')).then_some(i + 1),
-                    '>' => depth -= 1,
-                    _ => {}
-                }
-            }
-            None
-        }
-        _ => None,
+/// The end of the `::<...>` argument list beginning at `at`, if it has one.
+/// The `>` of a `->` inside the generics, as in `::<fn() -> u64>`, closes nothing.
+fn turbofish_end(chars: &[char], at: usize) -> Option<usize> {
+    if !chars.get(at..)?.starts_with(&[':', ':']) {
+        return None;
     }
+    let open = skip_spaces(chars, at + 2);
+    if chars.get(open) != Some(&'<') {
+        return None;
+    }
+    let mut depth = 0_usize;
+    for (i, c) in chars.iter().enumerate().skip(open) {
+        match c {
+            '<' => depth += 1,
+            '>' if chars[i - 1] == '-' => {}
+            '>' if depth == 1 => return Some(i + 1),
+            '>' => depth -= 1,
+            _ => {}
+        }
+    }
+    None
+}
+
+fn skip_spaces(chars: &[char], mut at: usize) -> usize {
+    while chars.get(at) == Some(&' ') {
+        at += 1;
+    }
+    at
+}
+
+/// The index of the `(` that opens a call whose name ends just before `at`,
+/// either directly or after generic arguments. A path segment alone is no call.
+fn call_open(chars: &[char], at: usize) -> Option<usize> {
+    let at = skip_spaces(chars, at);
+    let open = skip_spaces(chars, turbofish_end(chars, at).unwrap_or(at));
+    (chars.get(open) == Some(&'(')).then_some(open)
 }
 
 /// The index of the `)` that closes the `(` at `open`, or the end of `chars`.
@@ -808,6 +822,10 @@ fn expires_comparisons(text: &str) -> Vec<String> {
         let chars: Vec<char> = statement.chars().collect();
         let mut i = 0;
         while i < chars.len() {
+            if let Some(end) = turbofish_end(&chars, i) {
+                i = end;
+                continue;
+            }
             if let Some(op) = operator_at(&chars, i) {
                 let from = left_operand(&chars, i);
                 let to = right_operand(&chars, i + op.len());
@@ -849,6 +867,30 @@ fn expires_comparisons(text: &str) -> Vec<String> {
         }
     }
     found
+}
+
+#[test]
+fn the_expiry_detector_distinguishes_turbofish_from_comparisons() {
+    let false_positives: Vec<_> = [
+        "Some::<u64>(expires)",
+        "parse::<u64>(expires)",
+        "module::parse::<Option<Vec<u64>>>(expires)",
+        "parse::<fn() -> u64>(expires)",
+        "parse :: <u64>(expires)",
+    ]
+    .into_iter()
+    .filter(|spelling| !expires_comparisons(spelling).is_empty())
+    .collect();
+    assert!(false_positives.is_empty(), "{false_positives:?}");
+
+    for spelling in [
+        "expires.max::<u64>(now)",
+        "expires.max :: <u64> (now)",
+        "parse::<u64>(expires) > now",
+        "parse::<u64>(expires > now)",
+    ] {
+        assert_eq!(expires_comparisons(spelling).len(), 1, "{spelling}");
+    }
 }
 
 #[test]
