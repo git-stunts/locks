@@ -892,6 +892,59 @@ fn gc_fails_on_the_first_held_state_lock() {
 }
 
 #[test]
+fn a_root_moved_after_pruning_is_refused_and_preserved() {
+    let mut runs = Vec::new();
+    for program in BOTH {
+        let fixture = Fixture::new(false);
+        churned(&fixture);
+        let garbage = fixture.git_input(&["hash-object", "-w", "--stdin"], "post-prune sentinel\n");
+        let ready = fixture.fifo("gc-pruned.ready");
+        let release = fixture.fifo("gc-pruned.release");
+        let path = fixture.shim(
+            "git",
+            &format!(
+                "#!/bin/sh\ncase \" $* \" in *\" gc \"*) '{}' \"$@\" || exit $?; echo pruned > '{}'; read -r go < '{}'; exit $?;; esac\nexec '{}' \"$@\"\n",
+                real_git().display(),
+                ready.display(),
+                release.display(),
+                real_git().display()
+            ),
+        );
+        let (_, events) = until_ready(
+            &fixture,
+            program,
+            &["gc", "--offline"],
+            &[("PATH", &path)],
+            &ready,
+        );
+        let pruned = !fixture.stored().objects.lines().any(|oid| oid == garbage);
+        let maintained = fixture.git(&["rev-parse", "refs/locks/state"]);
+        // Publish only after real Git finished pruning and before the final read.
+        fixture.ok(&["claim", "--job", "late", "--holder", "lee", "late.md"], NOW);
+        let moved = fixture.git(&["rev-parse", "refs/locks/state"]);
+        fs::write(&release, "go\n").expect("complete the Git GC call");
+        let run = exited(&events);
+
+        assert!(pruned, "{program:?}: real Git did not prune the sentinel");
+        assert_ne!(
+            moved, maintained,
+            "{program:?}: the competing claim did not move the root"
+        );
+        assert_eq!(run.exit, Some(2), "{program:?}: {run:?}");
+        assert!(run.stdout.is_empty(), "{program:?}: {run:?}");
+        assert_eq!(run.reason(), "store-write", "{program:?}: {run:?}");
+        assert!(
+            run.stderr.contains("root moved during maintenance"),
+            "{program:?}: {run:?}"
+        );
+        assert_eq!(fixture.git(&["rev-parse", "refs/locks/state"]), moved);
+        healthy(&fixture);
+        runs.push(run);
+    }
+    assert_eq!(runs[0], runs[1]);
+}
+
+#[test]
 fn gc_maintains_a_churned_store_as_the_reference_does() {
     for format in ["sha1", "sha256"] {
         let fixture = Fixture::with_format(format);
