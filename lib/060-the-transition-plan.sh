@@ -113,8 +113,8 @@ admission_git_within_budget() { # store Git args -> its output and status, with 
   return "${rc}"
 }
 
-publish_within_budget() { # input -> update-ref's status and TRANSACT_ERR; past GIT_BUDGET, terminate it and exit 2
-  local pid start rc GIT_BUDGET_DETAIL=''
+publish_within_budget() { # input [acquisition] -> update-ref status or an uncertain publication error
+  local pid start rc detail GIT_BUDGET_DETAIL=''
   git_budget_start_v start
   # The subshell becomes Git, so the PID below is Git's. An asynchronous command ignores INT;
   # restore it so a group INT ends this publication as it ends a foreground one.
@@ -128,7 +128,9 @@ publish_within_budget() { # input -> update-ref's status and TRANSACT_ERR; past 
   rc=$?
   if [[ -n "${GIT_BUDGET_DETAIL}" ]]; then
     : >"${PUBLISH_SCRATCH}.uncertain" # with cleans up by acquisition identity
-    store_write_error "could not publish the state root: ${GIT_BUDGET_DETAIL}; whether it published is unknown"
+    detail="could not publish the state root: ${GIT_BUDGET_DETAIL}; whether it published is unknown"
+    [[ -z "${2:-}" ]] || detail+="; attempted acquisition ID: ${2}"
+    store_write_error "${detail}"
   fi
   TRANSACT_ERR=''
   IFS= read -r -d '' TRANSACT_ERR <"${PUBLISH_SCRATCH}"
@@ -148,7 +150,7 @@ publication_lock_busy() { # a files-backend ref lock may belong to an active pub
   [[ "${TRANSACT_ERR}" == *"cannot lock ref '${STATE_REF}': Unable to create "*"${STATE_REF}.lock': File exists."* ]]
 }
 
-transact() { # success, stale snapshot (return 1), or operational error (exit 2)
+transact() { # [attempted acquisition] -> success, stale snapshot (return 1), or operational error (exit 2)
   local next rc lock_try input
   next="$(state_tree 2>&1)" || store_write_error "could not build the successor state tree: ${next}"
   valid_oid "${next}" || store_write_error 'invalid successor state object id'
@@ -159,7 +161,7 @@ transact() { # success, stale snapshot (return 1), or operational error (exit 2)
   # rebuilding records while a possibly abandoned lock remains in place.
   for ((lock_try = 0; lock_try < 6; lock_try++)); do
     if [[ -n "${PUBLISH_SCRATCH}" ]]; then
-      publish_within_budget "${input}"
+      publish_within_budget "${input}" "${1:-}"
       rc=$?
     else
       TRANSACT_ERR="$(printf '%s' "${input}" | g -c core.filesRefLockTimeout=0 -c core.packedRefsTimeout=0 update-ref --no-deref --stdin 2>&1)"
