@@ -8,10 +8,10 @@ subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
 
 import json
 import os
+import select
 import shutil
 import signal
 import tempfile
-import time
 
 import jsonschema
 from candidate import CLI  # bin/git-locks, or LOCKS_TEST_CANDIDATE
@@ -108,33 +108,36 @@ def publication_race(base, mode):
     shim = base / 'shim'
     shim.mkdir()
     (shim / 'git').write_text('''#!/usr/bin/python3
-import os,subprocess,sys,time
+import os,subprocess,sys
 from pathlib import Path
 if 'update-ref' not in sys.argv[1:]:
     os.execv(os.environ['REAL_GIT'], [os.environ['REAL_GIT'], *sys.argv[1:]])
 data=sys.stdin.read()
 gate=Path(os.environ['ROOT_GATE'])
-Path(str(gate)+'.ready').touch()
-deadline=time.monotonic()+10
-while not gate.exists():
-    if time.monotonic()>deadline: sys.exit(77)
-    time.sleep(.01)
+gate.with_suffix('.ready').write_text('ready\\n')
+with gate.open('rb') as stream:
+    stream.read(1)
 sys.exit(subprocess.run([os.environ['REAL_GIT'], *sys.argv[1:]], input=data, text=True).returncode)
 ''')
     (shim / 'git').chmod(0o755)
     gate = base / 'gate'
+    ready = gate.with_suffix('.ready')
+    os.mkfifo(ready)
+    os.mkfifo(gate)
     racer = subprocess.Popen([CLI, *action], env=dict(env, PATH=str(shim) + os.pathsep + env['PATH'],
                               REAL_GIT=GIT, ROOT_GATE=str(gate)), text=True,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
     try:
-        deadline = time.monotonic() + 10
-        while not Path(str(gate) + '.ready').exists():
-            assert racer.poll() is None, racer.communicate()
-            assert time.monotonic() < deadline, 'publication gate not reached'
-            time.sleep(.01)
-        git(store, 'symbolic-ref', STATE, TARGET)
-        gate.touch()
-        out, err = racer.communicate(timeout=15)
+        with (os.fdopen(os.open(ready, os.O_RDWR), 'rb', buffering=0) as events,
+              os.fdopen(os.pidfd_open(racer.pid), 'rb') as exited,
+              os.fdopen(os.open(gate, os.O_RDWR), 'wb', buffering=0) as release):
+            readable, _, _ = select.select([events, exited], [], [])
+            if events not in readable:
+                raise AssertionError(('racer exited before gate', racer.communicate()))
+            assert events.read(6) == b'ready\n'
+            git(store, 'symbolic-ref', STATE, TARGET)
+            release.write(b'1')
+            out, err = racer.communicate(timeout=15)
         assert racer.returncode in (0, 2), (racer.returncode, out, err)
         for line in (out + err).splitlines():
             VALIDATOR.validate(json.loads(line))
