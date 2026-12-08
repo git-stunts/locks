@@ -16,7 +16,7 @@
 //! [`view_sem`] do the same for semaphores, admitting several semaphores
 //! together or not at all. Its lifecycle planners ([`plan_extend`],
 //! [`plan_release`], [`plan_sweep`]) renew a lease, release jobs with their
-//! descendants, and sweep every expired family the same way. Its one
+//! descendants, and sweep each candidate from one [`SweepListing`]. Its one
 //! publication retry loop ([`commit`]) reads a
 //! root, checks its invariants, asks a writer's [`Planner`] for a plan, and
 //! publishes it over that root, replanning a lost race a bounded number of
@@ -86,7 +86,8 @@ pub use decode::{
 pub use doctor::{DOCTOR_CHECKS, Finding, HookPolicy, diagnose};
 pub use lifecycle::{
     ExtendDecision, ExtendPlanned, ExtendRequest, LifecycleError, ReleaseDecision, ReleasePlanned,
-    ReleaseRequest, RenewalRefusal, SweepPlanned, Swept, plan_extend, plan_release, plan_sweep,
+    ReleaseRequest, RenewalRefusal, SweepCandidate, SweepListing, SweepPlanned, Swept, plan_extend,
+    plan_release, plan_sweep,
 };
 pub use plan::{After, Plan, PlanConflict, Transition};
 pub use predicates::{
