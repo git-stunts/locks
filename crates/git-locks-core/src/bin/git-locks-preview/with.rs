@@ -833,12 +833,10 @@ struct WithLease<'e> {
 impl Lease for WithLease<'_> {
     fn now(&mut self) -> Result<u64, String> {
         self.sampled = Some(self.monotonic.now());
-        environment::clocks(self.environment)
-            .map(|clocks| clocks.lease)
-            .map_err(|decision| {
-                self.fault = Some(decision);
-                "the lease clock failed".to_owned()
-            })
+        environment::lease_clock(self.environment).map_err(|decision| {
+            self.fault = Some(decision);
+            "the lease clock failed".to_owned()
+        })
     }
 
     fn generation(&mut self, now: u64) -> String {
