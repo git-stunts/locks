@@ -63,6 +63,9 @@ from time import (
 )
 from datetime import (timezone, datetime as Sample)
 Sample.now()
+result = run(['git', 'status'], timeout
+ = 3)
+result = run(['date', '-u', '+%s'])
 ''',
             {
                 (3, 'time.monotonic'), (6, 'time.time'), (7, 'time.sleep'),
@@ -70,6 +73,7 @@ Sample.now()
                 (12, 'datetime.now'), (13, 'timeout='), (14, 'timeout='), (15, 'sleep'),
                 (17, 'time.monotonic'), (19, 'datetime.now'), (21, 'time.monotonic'),
                 (22, 'datetime.now'), (25, 'time.perf_counter'), (28, 'datetime.now'),
+                (29, 'timeout='), (31, 'date +%s'),
             },
         ),
         'test/new/launcher': (
@@ -79,8 +83,10 @@ printf '%s\\n' 'stand-in'
 # Old command: date -u '+%s'
 '/bin/sleep' +1
 "date" +%s
+sleep \\\n 1
+date -u \\\n +%s
 ''',
-            {(2, 'sleep'), (4, 'date +%s'), (5, 'sleep'), (6, 'date +%s')},
+            {(2, 'sleep'), (4, 'date +%s'), (5, 'sleep'), (6, 'date +%s'), (7, 'sleep'), (9, 'date +%s')},
         ),
         'test/new/direct.py': (
             '''from time import time, sleep, perf_counter

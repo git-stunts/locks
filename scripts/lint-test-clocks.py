@@ -15,12 +15,14 @@ IMPORTED_MEMBER = re.compile(
 )
 IMPORT_LIST = re.compile(r'\bimport[ \t]+(?P<names>[^;\n]+)')
 MODULE_ALIAS = re.compile(r'(?:\A|,)[ \t]*(?P<module>time|datetime)[ \t]+as[ \t]+(?P<alias>\w+)')
+SHELL_SPACE = r'(?:[ \t]|\\\r?\n)+'  # Shell continuations are whitespace between command words.
+SOURCE_SPACE = r'(?:\s|\\\r?\n)*'
 OPERATIONS = (
-    (re.compile(r'\btimeout[ \t]*=(?!=)'), 'timeout='),
-    (re.compile(r'''(?<![\w./-])(?:[\w./-]*/)?sleep["']?[ \t]+(?=[+0-9.$"'\-]|infinity\b)'''), 'sleep'),
-    (re.compile(r'''[\[,(][ \t]*["'](?:[\w./-]*/)?sleep["'][ \t]*,'''), 'sleep'),
-    (re.compile(r'''(?<![\w./-])(?:[\w./-]*/)?date["']?(?:[ \t]+-[\w-]+)*[ \t]+["']?\+%s\b'''), 'date +%s'),
-    (re.compile(r'''[\[,(][ \t]*["'](?:[\w./-]*/)?date["'][ \t]*,[ \t]*["']\+%s\b'''), 'date +%s'),
+    (re.compile(rf'\btimeout{SOURCE_SPACE}=(?!=)'), 'timeout='),
+    (re.compile(rf'''(?<![\w./-])(?:[\w./-]*/)?sleep["']?{SHELL_SPACE}(?=[+0-9.$"'\-]|infinity\b)'''), 'sleep'),
+    (re.compile(r'''[\[,(]\s*["'](?:[\w./-]*/)?sleep["']\s*,'''), 'sleep'),
+    (re.compile(rf'''(?<![\w./-])(?:[\w./-]*/)?date["']?(?:{SHELL_SPACE}["']?-[\w-]+["']?)*{SHELL_SPACE}["']?\+%s\b'''), 'date +%s'),
+    (re.compile(r'''[\[,(]\s*["'](?:[\w./-]*/)?date["'](?:\s*,\s*["']-[\w-]+["'])*\s*,\s*["']\+%s\b'''), 'date +%s'),
 )
 
 
