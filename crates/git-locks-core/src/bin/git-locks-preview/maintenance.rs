@@ -31,9 +31,10 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use git_locks_core::{
-    After, Backend, CommitError, Committed, Gate, Pass, Plan, Planner, Publication, ReadError,
-    Record, RetryPolicy, SelectedStore, Selection, Snapshot, Source as _, SplitMix64, State, Store,
-    SystemClock, WriteError, commit, decode, select_existing_store, validate_relations,
+    After, Backend, CommitError, Committed, Gate, ObjectInventory, Pass, Plan, Planner,
+    Publication, ReadError, Record, RetryPolicy, SelectedStore, Selection, Snapshot, Source as _,
+    SplitMix64, State, Store, SystemClock, WriteError, commit, decode, select_existing_store,
+    validate_relations,
 };
 
 use crate::claim::{Traced, test_gate_until};
@@ -85,8 +86,7 @@ pub(crate) fn validated(store: &Store, snapshot: &Snapshot, now: u64) -> Result<
 pub(crate) fn objects(store: &Store) -> Result<String, Decision> {
     let read = |detail: String| Decision::error(Reason::StoreRead, &detail);
     let output = store
-        .git_command(&["count-objects", "-v"])
-        .output()
+        .object_statistics()
         .map_err(|error| read(format!("count-objects failed: {error}")))?;
     let mut said = output.stdout;
     said.extend_from_slice(&output.stderr);
@@ -115,24 +115,8 @@ pub(crate) fn objects(store: &Store) -> Result<String, Decision> {
     let kib = count("size")?
         .saturating_add(count("size-pack")?)
         .saturating_add(count("size-garbage")?);
-    let total = count_lines(
-        store,
-        &[
-            "cat-file",
-            "--batch-all-objects",
-            "--batch-check=%(objectname)",
-        ],
-    )?;
-    let reach = count_lines(
-        store,
-        &[
-            "rev-list",
-            "--objects",
-            "--all",
-            "--reflog",
-            "--indexed-objects",
-        ],
-    )?;
+    let total = count_lines(store, ObjectInventory::All)?;
+    let reach = count_lines(store, ObjectInventory::Reachable)?;
     if reach > total {
         return Err(read(format!(
             "the store reaches {reach} objects but holds {total}"
@@ -146,25 +130,24 @@ pub(crate) fn objects(store: &Store) -> Result<String, Decision> {
 
 /// `count_lines_v`: the number of lines Git prints; `store-read` with Git's
 /// own diagnostic when it fails.
-fn count_lines(store: &Store, args: &[&str]) -> Result<u64, Decision> {
+fn count_lines(store: &Store, inventory: ObjectInventory) -> Result<u64, Decision> {
+    let command = match inventory {
+        ObjectInventory::All => "cat-file",
+        ObjectInventory::Reachable => "rev-list",
+    };
     let failed = |detail: &str| {
         Decision::error(
             Reason::StoreRead,
-            &format!("git {} failed while counting objects: {detail}", args[0]),
+            &format!("git {command} failed while counting objects: {detail}"),
         )
     };
-    let output = store
-        .git_command(args)
-        .output()
+    let (lines, status, stderr) = store
+        .count_inventory(inventory)
         .map_err(|error| failed(&error.to_string()))?;
-    if !output.status.success() {
-        return Err(failed(&display(output.stderr.trim_ascii_end())));
+    if !status.success() {
+        return Err(failed(&display(stderr.trim_ascii_end())));
     }
-    // `wc -l`: every newline ends a line.
-    Ok(output
-        .stdout
-        .iter()
-        .fold(0_u64, |lines, byte| lines + u64::from(*byte == b'\n')))
+    Ok(lines)
 }
 
 /// `store_missing`: a selected store that does not exist, reported with
@@ -407,7 +390,7 @@ fn maintain(environment: &Environment) -> Result<Decision, Decision> {
         retired: 0,
     };
     let backend = Cancellable {
-        backend: git_locks_core::GitCli::new(&store),
+        backend: git_locks_core::GitCli::for_offline_maintenance(&store),
         channel: &channel,
     };
     let once = RetryPolicy {
@@ -426,8 +409,9 @@ fn maintain(environment: &Environment) -> Result<Decision, Decision> {
     );
     stop()?;
     let next = published(outcome, planner.root.clone())?;
-    prune(environment, &store, &channel)?;
+    let pruned = prune(environment, &store, &channel);
     stop()?;
+    pruned?;
     let verified = (|| {
         let snapshot = source
             .read_state()
@@ -536,12 +520,9 @@ fn published(
 /// means another repository's history (such as a project's bare repository
 /// selected from outside it), whose objects `gc` must not prune.
 fn foreign_refs(store: &Store) -> Result<(), Decision> {
-    let output = store
-        .git_command(&["for-each-ref", "--format=%(refname)"])
-        .output()
-        .map_err(|error| {
-            Decision::error(Reason::StoreRead, &format!("for-each-ref failed: {error}"))
-        })?;
+    let output = store.ref_names().map_err(|error| {
+        Decision::error(Reason::StoreRead, &format!("for-each-ref failed: {error}"))
+    })?;
     if !output.status.success() {
         let mut said = output.stdout;
         said.extend_from_slice(&output.stderr);
@@ -578,15 +559,7 @@ fn prune(
     let (Ok(stdout), Ok(stderr)) = (scratch.file.try_clone(), scratch.file.try_clone()) else {
         return Err(failed("cannot create a temporary file"));
     };
-    let mut command = store.git_command(&[
-        "-c",
-        "gc.keepLargestPack=false",
-        "-c",
-        "gc.bigPackThreshold=0",
-        "gc",
-        "--prune=now",
-        "--quiet",
-    ]);
+    let mut command = store.gc_command();
     command.stdout(stdout).stderr(stderr);
     // No terminal handoff and no launch gate: `git gc` runs in the
     // background of maintenance. A signal during the launch cancels it.

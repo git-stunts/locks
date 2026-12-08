@@ -10,7 +10,7 @@
 //! depends on Git's delta search, not on either implementation. A
 //! `store-read` refusal compares its reason and exit status, because the
 //! contract leaves the detail of an unreadable store to the implementation.
-//! Every clock is `GIT_LOCKS_NOW`; races and interruptions synchronize on the
+//! Tests use injected clocks; races and interruptions synchronize on the
 //! commit gate's readiness FIFO, a Git shim's FIFO and process exit. No test
 //! sleeps or measures time.
 
@@ -701,6 +701,56 @@ fn store_objects_counts_as_the_reference_does() {
     }
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn store_objects_streams_listings_under_a_memory_limit() {
+    let fixture = Fixture::new(false);
+    populated(&fixture);
+    let total = 1_000_000;
+    let reach = fixture
+        .git(&[
+            "rev-list",
+            "--objects",
+            "--all",
+            "--reflog",
+            "--indexed-objects",
+        ])
+        .lines()
+        .count();
+    let path = fixture.shim(
+        "git",
+        &format!(
+            "#!/bin/sh\ncase \" $* \" in *\" --batch-all-objects \"*) exec awk 'BEGIN {{ for (i=0;i<{total};i++) printf \"%040d\\n\", i }}';; esac\nexec '{}' \"$@\"\n",
+            real_git().display()
+        ),
+    );
+    let preview = fixture.command(
+        Program::Preview,
+        &["store", "--objects"],
+        &[("PATH", &path)],
+    );
+    // The 41 MB listing exceeds the preview process's 32 MiB address space.
+    let run: Run = Command::new("sh")
+        .args(["-c", "ulimit -v 32768 && exec \"$@\"", "sh", PREVIEW])
+        .args(preview.get_args())
+        .env_clear()
+        .envs(
+            preview
+                .get_envs()
+                .filter_map(|(key, value)| value.map(|value| (key, value))),
+        )
+        .current_dir(fixture.subject())
+        .output()
+        .expect("run store --objects")
+        .into();
+    assert_eq!(run.exit, Some(0), "{run:?}");
+    assert!(
+        run.stdout
+            .contains(&format!("\"unreachable\":{},", total - reach)),
+        "{run:?}"
+    );
+}
+
 #[test]
 fn store_objects_on_a_store_missing_a_reachable_object_is_store_read() {
     let fixture = Fixture::new(false);
@@ -783,6 +833,66 @@ fn churned(fixture: &Fixture) {
         &["claim", "--job", "keep", "--holder", "kim", "lib/k.md"],
         NOW,
     );
+}
+
+#[test]
+fn offline_transactions_report_git_stdout_and_stderr_in_order() {
+    for operation in ["migrate", "gc"] {
+        let fixture = Fixture::new(false);
+        churned(&fixture);
+        if operation == "migrate" {
+            fixture.to_legacy();
+        }
+        let before = fixture.stored().refs;
+        let path = fixture.shim(
+            "git",
+            &format!(
+                "#!/bin/sh\ncase \" $* \" in *\" update-ref \"*\" --stdin \"*) printf 'start: ok\\n'; printf 'fatal: injected failure\\n' >&2; printf 'after: ok\\n'; exit 128;; esac\nexec '{}' \"$@\"\n",
+                real_git().display()
+            ),
+        );
+        let runs = fixture.both(&[operation, "--offline"], &[("PATH", &path)]);
+        assert_eq!(runs[0].0, runs[1].0, "{operation}");
+        let run = &runs[1].0;
+        assert_eq!(run.reason(), "store-write", "{operation}: {run:?}");
+        assert!(
+            run.stderr
+                .contains(r"start: ok\nfatal: injected failure\nafter: ok"),
+            "{run:?}"
+        );
+        assert_eq!(fixture.stored().refs, before, "the authority changed");
+    }
+}
+
+#[test]
+fn gc_fails_on_the_first_held_state_lock() {
+    let fixture = Fixture::new(false);
+    churned(&fixture);
+    let lock = fixture.store().join("refs/locks/state.lock");
+    let attempts = fixture.root.join("attempts");
+    let path = fixture.shim(
+        "git",
+        &format!(
+            "#!/bin/sh\ncase \" $* \" in *\" update-ref \"*\" --stdin \"*) printf 'attempt\\n' >> '{}'; printf 'writer\\n' > '{}';; esac\nexec '{}' \"$@\"\n",
+            attempts.display(),
+            lock.display(),
+            real_git().display()
+        ),
+    );
+    for program in BOTH {
+        let before = fixture.entries();
+        let run = fixture.run(program, &["gc", "--offline"], &[("PATH", &path)]);
+        assert_eq!(run.reason(), "store-write", "{program:?}: {run:?}");
+        assert_eq!(
+            fs::read_to_string(&attempts).expect("recorded update-ref calls"),
+            "attempt\n",
+            "{program:?}: {run:?}"
+        );
+        assert_eq!(fs::read_to_string(&lock).expect("held lock"), "writer\n");
+        assert_eq!(fixture.entries(), before, "the root changed");
+        fs::remove_file(&attempts).expect("reset attempts log");
+        fs::remove_file(&lock).expect("remove synthetic writer lock");
+    }
 }
 
 #[test]
@@ -941,6 +1051,35 @@ fn gc_of_a_missing_store_creates_nothing() {
         )
     );
     assert!(runs[1].1.is_none(), "gc created a store");
+}
+
+#[test]
+fn gc_accepts_a_store_named_lock_and_refuses_a_lock_inside_it() {
+    let fixture = Fixture::new(false);
+    churned(&fixture);
+    let store = fixture.root.join("dedicated.lock");
+    fs::rename(fixture.store(), &store).expect("rename the dedicated store");
+    let extra = [("GIT_LOCKS_STORE", store.as_os_str())];
+    let lock = store.join("refs/locks/state.lock");
+    fs::write(&lock, "held\n").expect("create a Git lock in the store");
+
+    let refused = fixture.run(Program::Preview, &["gc", "--offline"], &extra);
+    assert_eq!(refused.reason(), "store-write", "{refused:?}");
+    assert!(
+        refused.stderr.contains("refs/locks/state.lock"),
+        "{refused:?}"
+    );
+    assert_eq!(fs::read_to_string(&lock).expect("lock retained"), "held\n");
+    fs::remove_file(lock).expect("release the fixture's lock");
+
+    let maintained = fixture.run(Program::Preview, &["gc", "--offline"], &extra);
+    assert_eq!(maintained.exit, Some(0), "{maintained:?}");
+    assert!(
+        maintained.stdout.starts_with("{\"event\":\"maintained\""),
+        "{maintained:?}"
+    );
+    let doctor = fixture.run(Program::Preview, &["doctor"], &extra);
+    assert_eq!(doctor.exit, Some(0), "{doctor:?}");
 }
 
 #[test]
