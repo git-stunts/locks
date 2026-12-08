@@ -132,20 +132,21 @@ Waiting admission is ported ([#14](https://github.com/git-stunts/locks/issues/14
 
 The preview runs `recover --offline --backup <dir>` ([#297](https://github.com/git-stunts/locks/issues/297)) against the existing store. It classifies the observed root with the ordinary diagnostic predicates and the [offline recovery decision](decisions/offline-recovery.md). It refuses a record that may still be live or whose removal would change another job's family. Before a permitted repair it verifies a copy of the store, writes the pending receipt, then rechecks the authority and lock files. It removes only permitted residue and publishes any entry edits in one expected-old-root transaction. It checks the repaired state before recording the final receipt. The installed Bash command uses the same [operator procedure](state-integrity.md#offline-recovery).
 
-`make rust-test` and `make rust-dev` build and test it with the crate: unit tests of the parser, the grammar, the `batch` record reader, the environment checks and the emitter, a deterministic generated-argument property test, and `tests/preview_cli.rs`, which runs the binary beside `bin/git-locks`. To run the Python contract suites against it, build a Linux binary in the guarded runner, export it, copy it into the checkout as an untracked file and run the suites in the Docker worker with `LOCKS_TEST_CANDIDATE` set ([testing](testing.md#candidate-executable)):
+`make rust-test` and `make rust-dev` build and test it with the crate: unit tests of the parser, the grammar, the `batch` record reader, the environment checks and the emitter, a deterministic generated-argument property test, and `tests/preview_cli.rs`, which runs the binary beside `bin/git-locks`. `preview_claim.rs` compares authoritative claim and batch records after normalizing the opaque acquisition value, checks the reported object and acquisition IDs, and forces a rejected root update before checking the replan. The read-only object test runs as `nobody` when the hosted Rust harness starts as root.
+
+To run the Python contract suites, export the Linux binary to the ignored `preview-candidate/` directory. The guarded Docker worker copies tracked and nonignored files, so stage just the binary and any optional router in a temporary nonignored directory ([testing](testing.md#candidate-executable)):
 
 ```sh
-~/git/devcontainers/bin/devrun locks . --commit HEAD --export git-locks-preview --out /tmp/preview -- \
+~/git/devcontainers/bin/devrun locks . --commit HEAD --export git-locks-preview --out "$PWD/preview-candidate" -- \
   bash -c 'triple="$(rustc -vV | sed -n "s/^host: //p")"; RUSTFLAGS="-C target-feature=+crt-static" cargo build --locked --release --bin git-locks-preview --target "$triple"; cp "/target/$triple/release/git-locks-preview" /scratch/out/'
-mkdir preview-candidate   # not ignored, so the worker's source copy includes it; never commit it
-install -m 0755 /tmp/preview/git-locks-preview preview-candidate/git-locks-preview
-python3 scripts/docker-run.py env LOCKS_TEST_CANDIDATE=/work/source/preview-candidate/git-locks-preview python3 test/input-contract.py
-rm -r preview-candidate
+candidate_dir="$(mktemp -d "$PWD/preview-worker.XXXXXXXX")"
+install -m 0755 preview-candidate/git-locks-preview "$candidate_dir/git-locks-preview"
+python3 scripts/docker-run.py env LOCKS_TEST_CANDIDATE="/work/source/${candidate_dir##*/}/git-locks-preview" python3 test/input-contract.py
 ```
 
 The static link lets the binary built in the `rust-dev` image run in the test worker's older C library.
 
-For a suite that needs the Bash reference for setup or cleanup, use a router as the candidate: an untracked `preview-candidate/router` beside the binary that sends `claim`, `batch`, `sem`, `extend`, `release`, `sweep`, `doctor`, `with`, `check`, `list` (including `list --no-init`), `show`, `ttl`, `store`, `migrate`, `gc` and `recover` to the preview, and every other command, fixture setup and cleanup included, to the Bash reference:
+For a suite that needs the Bash reference for setup or cleanup, use a router as the candidate: an executable `router` beside the binary in the temporary staging directory that sends `claim`, `batch`, `sem`, `extend`, `release`, `sweep`, `doctor`, `with`, `check`, `list` (including `list --no-init`), `show`, `ttl`, `store`, `migrate`, `gc` and `recover` to the preview, and every other command, fixture setup and cleanup included, to the Bash reference:
 
 ```sh
 #!/usr/bin/env bash
@@ -156,7 +157,7 @@ esac
 exec "${here}/../bin/git-locks" "$@"
 ```
 
-Then run a suite with `LOCKS_TEST_CANDIDATE=/work/source/preview-candidate/router`, for example `python3 scripts/docker-run.py env LOCKS_TEST_CANDIDATE=/work/source/preview-candidate/router bash test/test.sh`. For offline recovery, run `test/store-recovery.py` with the preview binary as `LOCKS_TEST_CANDIDATE` and `LOCKS_RECOVERY_COMPARE_REFERENCE=1`. The paired rehearsals start from identical damaged authority, compare the resulting records, and check that any recreated semaphore generation changed on both sides.
+Then run a suite with `LOCKS_TEST_CANDIDATE="/work/source/${candidate_dir##*/}/router"`, for example `python3 scripts/docker-run.py env LOCKS_TEST_CANDIDATE="/work/source/${candidate_dir##*/}/router" bash test/test.sh`. For offline recovery, run `test/store-recovery.py` with the preview binary as `LOCKS_TEST_CANDIDATE` and `LOCKS_RECOVERY_COMPARE_REFERENCE=1`. The paired rehearsals start from identical damaged authority, compare the resulting records, and check that any recreated semaphore generation changed on both sides. Remove the staging directory with `rm -r -- "$candidate_dir"` after the last run.
 
 
 CI runs the same `make rust-container` in the `rust-core` job, in the `rust` base image digest that `flyingrobots/rust-dev:1.96.0` is built from, with `CARGO_TARGET_DIR` set to a temporary directory. Change the toolchain pin, the image tag in the commands above and that digest together.
