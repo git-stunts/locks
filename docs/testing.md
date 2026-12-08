@@ -117,7 +117,7 @@ The reference runner is one slot of the maintainer's `mac-node` Docker host (App
 
 The complete tier, timed suite by suite the same day in one worker (`scripts/test-tier.py` with every suite), took 346.5 seconds. The fast tier omits these 15 complete-tier suites, which took: `test/output-contract.py` 79.5, `test/test.sh` 71.8, `test/test-clock.py` 25.8, `test/store-recovery.py` 21.0, `test/wrapper-lifecycle.py` 19.8, `test/capacity.py` 13.1, `test/store-maintenance.py` 10.5, `test/store-integrity.py` 8.3, `test/input-contract.py` 8.3, `test/time-arithmetic.py` 7.7, `test/literal-paths.sh` 7.3, `test/directory-token-churn.sh` 7.3, `test/observation/study.py` 7.1, `test/utf8-json.py` 6.9 and `scripts/roadmap.py --check` 0.0 (the `pre-push` hook runs it on the host instead). Every other complete-tier suite is in the table above.
 
-Shortfall: `test/test.sh`, the core CLI suite, does not fit. It alone takes 72 to 80 seconds, which with the worker's start-up of 18 to 45 seconds leaves no room under 120 seconds for the safety suites above, so it runs in the complete tier only until it is split into files the fast tier can hold.
+The earlier measurement ran the Bash CLI as one suite, `test/test.sh`. It took 72 to 80 seconds on its own and stayed outside the fast tier. The four themed Bash CLI suites now run separately in the complete tier. The smoke suite contains the quick usage and build checks. The claims, concurrency, and integrity suites also run when Linux parity invokes the same aggregate command, `bash test/test.sh`. The shard check requires the aggregate and the complete tier to run each of the same four suites exactly once.
 
 ## CI shards
 

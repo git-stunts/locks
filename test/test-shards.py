@@ -52,14 +52,16 @@ ELSEWHERE = {
     'test/bash-input-integrity.py': 'scripts/bash-compatibility.py (bash-compatibility job)',
     'test/candidate.py': 'a module the suites import',
     'test/candidate.sh': 'a module the Bash suites source',
-    'test/child-setpgid-evidence.py': 'test/test.sh',
-    'test/cooperating-workers.py': 'test/test.sh',
+    'test/child-setpgid-evidence.py': 'test/cli-suite-integrity.sh',
+    'test/cli-harness.sh': 'shared setup sourced by the Bash CLI suites',
+    'test/cooperating-workers.py': 'test/cli-suite-integrity.sh',
     'test/family-model.py': 'test/family-replacement.sh',
-    'test/family-replacement.sh': 'sourced by test/test.sh',
+    'test/family-replacement.sh': 'sourced by test/cli-suite-integrity.sh',
     'test/git-compatibility.py': 'scripts/git-compatibility.py (git-compatibility job)',
     'test/publication-guard-artifact.py': 'make rust-container (rust-core job)',
     'test/store-fixture.py': 'a module the suites import',
     'test/test-shards.py': 'make lint-container',
+    'test/test.sh': 'aggregate Linux parity entry',
     'test/unicode-missing-locale.sh': 'the unicode-without-en-us job',
 }
 
@@ -324,7 +326,31 @@ TESTS = ROOT / 'test'
 HOOKS = ROOT / 'scripts/hooks'
 CHECK_FAST = ROOT / 'scripts/check-fast.py'
 
-errors = check(MAKEFILE, WORKFLOW, TESTS) + modes(ROOT)
+def cli_suite_errors(aggregate, complete):
+    """The aggregate parity entry and complete tier run the same named CLI suites."""
+    delegates = re.findall(r'^source "\$\{HERE\}/(cli-suite-[a-z-]+\.sh)"$', aggregate, re.MULTILINE)
+    if not delegates:
+        return ['test/test.sh does not delegate to any CLI suites']
+    registered = [
+        path.removeprefix('test/') for line in complete if (path := suite_file(line))
+        and path.startswith('test/cli-suite-')
+    ]
+    errors = []
+    calls = re.findall(r'^run_cli_suite_([a-z]+)$', aggregate, re.MULTILINE)
+    if (
+        len(delegates) != len(set(delegates))
+        or sorted(delegates) != sorted(registered)
+        or delegates != [f'cli-suite-{name}.sh' for name in calls]
+    ):
+        errors.append('parity and the complete tier must each run every CLI suite once')
+    if any(suite_file(line) == 'test/test.sh' for line in complete):
+        errors.append('test/test.sh is a parity entry and must not duplicate the sharded CLI cases')
+    return errors
+
+
+cli_aggregate = (TESTS / 'test.sh').read_text()
+complete = recipe(MAKEFILE, 'test-container')
+errors = check(MAKEFILE, WORKFLOW, TESTS) + modes(ROOT) + cli_suite_errors(cli_aggregate, complete)
 assert errors == [], '\n'.join(errors)
 
 with tempfile.TemporaryDirectory(prefix='git-locks-test-shards-') as tmp:
@@ -332,16 +358,26 @@ with tempfile.TemporaryDirectory(prefix='git-locks-test-shards-') as tmp:
     # A suite dropped from every shard is reported.
     dropped = mutated(scratch, 'dropped.mk', MAKEFILE, '\tpython3 test/capacity.py\n', '')
     expect(check(dropped, WORKFLOW, TESTS), 'test/capacity.py is in no shard')
-    # A suite in two shards is reported (test.sh and capacity.py are in different shards).
+    # A suite in two shards is reported (the CLI smoke and capacity suites are in different shards).
     shards = re.search(r'^TEST_SHARDS := (.+)$', MAKEFILE.read_text(), re.MULTILINE).group(1).split()
-    twice = mutated(scratch, 'twice.mk', MAKEFILE, '\tbash test/test.sh\n', '\tbash test/test.sh\n\tpython3 test/capacity.py\n')
+    twice = mutated(scratch, 'twice.mk', MAKEFILE, '\tbash test/cli-suite-smoke.sh\n', '\tbash test/cli-suite-smoke.sh\n\tpython3 test/capacity.py\n')
     expect(check(twice, WORKFLOW, TESTS), 'test/capacity.py runs more than once')
     # The same suite file in two shards with different arguments is reported too, not only an identical line.
-    varied = mutated(scratch, 'varied.mk', MAKEFILE, '\tbash test/test.sh\n', '\tbash test/test.sh\n\tpython3 test/capacity.py --again\n')
+    varied = mutated(scratch, 'varied.mk', MAKEFILE, '\tbash test/cli-suite-smoke.sh\n', '\tbash test/cli-suite-smoke.sh\n\tpython3 test/capacity.py --again\n')
     expect(check(varied, WORKFLOW, TESTS), 'test/capacity.py runs more than once')
     # A recipe line that runs no suite file the check can name is reported.
-    opaque = mutated(scratch, 'opaque.mk', MAKEFILE, '\tbash test/test.sh\n', '\tbash test/test.sh\n\tsh -c true\n')
+    opaque = mutated(scratch, 'opaque.mk', MAKEFILE, '\tbash test/cli-suite-smoke.sh\n', '\tbash test/cli-suite-smoke.sh\n\tsh -c true\n')
     expect(check(opaque, WORKFLOW, TESTS), "'sh -c true' in test-shard-1 does not run a suite file")
+    # A sourced fixture that the parity entry never calls is reported.
+    omitted_delegate = cli_aggregate.replace('run_cli_suite_smoke\n', '')
+    assert omitted_delegate != cli_aggregate
+    assert cli_suite_errors(omitted_delegate, complete) == [
+        'parity and the complete tier must each run every CLI suite once',
+    ]
+    # Calling the old aggregate in the complete tier would repeat every case.
+    assert cli_suite_errors(cli_aggregate, [*complete, 'bash test/test.sh']) == [
+        'test/test.sh is a parity entry and must not duplicate the sharded CLI cases',
+    ]
     # A new test file that no shard runs is reported.
     tests = scratch / 'test'
     shutil.copytree(TESTS, tests)
@@ -403,7 +439,8 @@ with tempfile.TemporaryDirectory(prefix='git-locks-test-shards-') as tmp:
     doubled = mutated(scratch, 'doubled.mk', MAKEFILE, 'FAST_TIER := ', f'FAST_TIER := {fast[0]} ')
     expect(check(doubled, WORKFLOW, TESTS), f'{fast[0]} is in the fast tier more than once')
     # A complete-tier suite dropped from every shard is reported even when the fast tier still runs it.
-    unshard = mutated(scratch, 'unshard.mk', MAKEFILE, f'\tpython3 {fast[0]}\n', '')
+    first_fast_command = next(line for line in complete if suite_file(line) == fast[0])
+    unshard = mutated(scratch, 'unshard.mk', MAKEFILE, f'\t{first_fast_command}\n', '')
     expect(check(unshard, WORKFLOW, TESTS), f'{fast[0]} is in no shard')
     # A fast tier wired to CI is reported.
     wired = mutated(scratch, 'wired.yml', WORKFLOW, '[lint-container, ', '[lint-container, check-fast, ')
