@@ -604,16 +604,15 @@ fn a_signal_pending_after_admission_prevents_launch() {
     fixture.assert_empty();
 }
 
-/// A `/proc/<pid>/status` signal-set line with only the standard signals
-/// 1 to 31 kept. The real-time signals above them include glibc's internal
-/// SIGCANCEL and SIGSETXID, which glibc's `posix_spawn` sets to ignored in
-/// the child while a fork and `exec` (the launch with a `pre_exec` gate,
-/// git-stunts/locks#266) leaves them at their default; neither is part of
-/// what a caller or the command can set or observe through the shell.
+/// Normalize a `/proc/<pid>/status` signal-set line for this comparison.
+/// glibc's `posix_spawn` and `fork` followed by `exec` can differ on
+/// SIGCANCEL and SIGSETXID, the two signals reserved by glibc on Linux.
+/// Keep the application signal bits, including real-time signals 34–64.
 fn standard_signals(line: &str) -> String {
+    const LIBC_RESERVED: u64 = (1 << (32 - 1)) | (1 << (33 - 1));
     let (key, mask) = line.split_once('\t').unwrap_or((line, "0"));
     let mask = u64::from_str_radix(mask.trim(), 16).expect("a hexadecimal mask");
-    format!("{key}\t{:016x}", mask & 0x7fff_ffff)
+    format!("{key}\t{:016x}", mask & !LIBC_RESERVED)
 }
 
 #[test]
