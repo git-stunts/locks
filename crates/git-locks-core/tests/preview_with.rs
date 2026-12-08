@@ -1349,6 +1349,153 @@ fn real_git() -> PathBuf {
         .expect("git on PATH")
 }
 
+#[derive(Clone, Copy)]
+enum PublicationInterruption {
+    IntWithReceipt,
+    IntWithoutReceipt,
+    BudgetWithoutInt,
+}
+
+fn interrupt_during_publication(case: PublicationInterruption) {
+    let fixture = Fixture::new().with_clock_file();
+    fixture.ok(&["claim", "--job", "seed", "--holder", "seed", "seed.md"]);
+    fixture.ok(&["sem", "create", "gpu", "--capacity", "1"]);
+    let before = fixture.root();
+    let mut committed = fixture.fifo("publication-committed");
+    let release = fixture.fifo("publication-receipt-gate");
+    let once = fixture.path("first-publication");
+    let receipt_path = fixture.path("publication-receipt");
+    let launched = fixture.path("launched");
+    fs::write(&once, "").expect("arm the shim");
+    let shim = fixture.path("shim");
+    fs::create_dir(&shim).expect("create the Git shim directory");
+    let git = shim.join("git");
+    fs::write(
+        &git,
+        format!(
+            "#!/bin/sh\ncase \" $* \" in *' update-ref '*)\n\
+             if rm '{once}' 2>/dev/null; then\n\
+               '{real_git}' \"$@\" > '{receipt}' || exit $?\n\
+               printf '%s\\n' \"$$\" > '{committed}'\n\
+               IFS= read -r _ < '{release}'\n\
+               exec cat '{receipt}'\n\
+             fi;;\nesac\nexec '{real_git}' \"$@\"\n",
+            once = once.display(),
+            receipt = receipt_path.display(),
+            committed = committed.path.display(),
+            release = release.path.display(),
+            real_git = real_git().display(),
+        ),
+    )
+    .expect("write the Git shim");
+    fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).expect("chmod");
+    let inherited = std::env::var_os("PATH").unwrap_or_default();
+    let path = std::env::join_paths(std::iter::once(shim).chain(std::env::split_paths(&inherited)))
+        .expect("join PATH");
+    let running = Fixture::watch(
+        fixture
+            .with(&[
+                "--job",
+                "w",
+                "--holder",
+                "h",
+                "--sem",
+                "gpu",
+                "x.md",
+                "--",
+                "touch",
+                launched.to_str().expect("UTF-8 path"),
+            ])
+            .env("PATH", path),
+        &[&committed],
+    );
+    let shim_pid = committed.line();
+    assert!(shim_pid.parse::<u32>().is_ok(), "{shim_pid:?}");
+    let during = fixture.root();
+    let entries = fixture.store_git(&["ls-tree", "-r", "--name-only", &during]);
+    let launched_before_receipt = launched.exists();
+    if matches!(
+        case,
+        PublicationInterruption::IntWithReceipt | PublicationInterruption::IntWithoutReceipt
+    ) {
+        running.signal("INT");
+    }
+    match case {
+        PublicationInterruption::IntWithReceipt => release.send("deliver"),
+        PublicationInterruption::IntWithoutReceipt | PublicationInterruption::BudgetWithoutInt => {
+            fixture.set_clock(START + 10);
+        }
+    }
+    let output = running.output();
+
+    assert_ne!(during, before, "the real Git transaction did not commit");
+    assert!(entries.lines().any(|entry| entry == "jobs/w"), "{entries}");
+    assert!(
+        entries.lines().any(|entry| entry == "sem/gpu/slots/w"),
+        "{entries}"
+    );
+    assert!(!launched_before_receipt && !launched.exists(), "{output:?}");
+    assert!(!alive(&shim_pid), "the Git shim survived");
+    check_interrupted_publication_output(&output, case);
+
+    let after = fixture.root();
+    let retained = fixture.store_git(&["ls-tree", "-r", "--name-only", &after]);
+    assert!(!retained.lines().any(|entry| entry == "jobs/w"));
+    assert!(!retained.lines().any(|entry| entry == "sem/gpu/slots/w"));
+    assert_eq!(
+        fixture.store_git(&["rev-parse", &format!("{before}:jobs/seed")]),
+        fixture.store_git(&["rev-parse", &format!("{after}:jobs/seed")])
+    );
+    fixture.ok(&["doctor"]);
+}
+
+fn check_interrupted_publication_output(output: &Output, case: PublicationInterruption) {
+    let status = match case {
+        PublicationInterruption::IntWithReceipt | PublicationInterruption::IntWithoutReceipt => 130,
+        PublicationInterruption::BudgetWithoutInt => 2,
+    };
+    assert!(output.stdout.is_empty(), "{output:?}");
+    assert_eq!(output.status.code(), Some(status), "{output:?}");
+    let lines = stderr_lines(output);
+    let releases = [
+        r#"{"event":"released","job":"w","paths":1}"#,
+        r#"{"event":"released","semaphore":"gpu","job":"w","live":0,"capacity":1}"#,
+    ];
+    match case {
+        PublicationInterruption::IntWithReceipt => {
+            assert_eq!(lines.len(), 4, "{lines:?}");
+            assert!(lines[0].starts_with(r#"{"event":"acquired""#), "{lines:?}");
+            assert!(lines[1].starts_with(r#"{"event":"claimed""#), "{lines:?}");
+            assert_eq!(lines[2..], releases);
+        }
+        PublicationInterruption::IntWithoutReceipt => assert_eq!(lines, releases),
+        PublicationInterruption::BudgetWithoutInt => {
+            assert_eq!(lines.len(), 3, "{lines:?}");
+            assert!(
+                lines[0].starts_with(r#"{"event":"error","reason":"store-write""#)
+                    && lines[0].contains("whether it published is unknown"),
+                "{lines:?}"
+            );
+            assert_eq!(lines[1..], releases);
+        }
+    }
+}
+
+#[test]
+fn int_during_publication_waits_for_its_receipt_and_releases_the_reservation() {
+    interrupt_during_publication(PublicationInterruption::IntWithReceipt);
+}
+
+#[test]
+fn int_during_publication_releases_its_reservation_when_the_receipt_is_lost() {
+    interrupt_during_publication(PublicationInterruption::IntWithoutReceipt);
+}
+
+#[test]
+fn an_uncertain_admission_releases_its_reservation_and_reports_store_write() {
+    interrupt_during_publication(PublicationInterruption::BudgetWithoutInt);
+}
+
 /// Stall one Git invocation on a FIFO. Advance the fake clock only after
 /// the shim announces that Git has started, with no wall-clock assertion.
 fn admission_git_budget(verb: &str, git_args: &str, reason: &str) {
