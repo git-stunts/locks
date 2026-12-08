@@ -2,10 +2,10 @@
 """Exercise release intent and the final remote tag guard without GitHub."""
 
 import os
-from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+from pathlib import Path
 
 import yaml
 
@@ -26,19 +26,27 @@ case "$*" in
         if [ "$TAG_STATUS" = 0 ]; then printf '%s\trefs/tags/%s\n' "$GITHUB_SHA" "$RELEASE_TAG"; fi
         if [ "$TAG_STATUS" = 128 ]; then echo 'mock remote lookup failure' >&2; fi
         exit "$TAG_STATUS" ;;
+    'config user.name github-actions[bot]' | \
+    'config user.email 41898282+github-actions[bot]@users.noreply.github.com' | \
+    "tag -a $RELEASE_TAG -m git-locks $RELEASE_VERSION $GITHUB_SHA" | \
+    "push origin $RELEASE_TAG") test "$ALLOW_PUBLISH" = 1 ;;
     *) echo "unexpected Git operation: $*" >&2; exit 99 ;;
 esac
 """
 
 GH = """#!/bin/sh
 printf '%s\n' "gh $*" >> "$CALLS"
+if [ "$1" = release ] && [ "$2" = create ] && [ "$3" = "$RELEASE_TAG" ] && [ "$4" = --verify-tag ]; then
+    test "$ALLOW_PUBLISH" = 1
+    exit
+fi
 if [ "$1" != api ] || [ "$2" != --paginate ] || [ "$3" != 'repos/example/locks/releases?per_page=100' ] \
     || [ "$4" != --jq ] || [ "$5" != '.[].tag_name' ] || [ "$#" != 5 ]; then
     echo "unexpected GitHub operation: $*" >&2
     exit 99
 fi
 printf '%s' "$RELEASES"
-if [ "$API_STATUS" != 0 ]; then echo 'mock API HTTP 403' >&2; fi
+if [ "$API_STATUS" != 0 ]; then echo "mock API HTTP $API_HTTP" >&2; fi
 exit "$API_STATUS"
 """
 
@@ -53,6 +61,7 @@ def execute(script, **overrides):
             shim = case / name
             shim.write_text(contents, encoding="utf-8")
             shim.chmod(0o755)
+        (case / "CHANGELOG.md").write_text("## [1.2.3]\nMock release notes.\n", encoding="utf-8")
         output = case / "outputs"
         calls = case / "calls"
         output.touch()
@@ -62,7 +71,7 @@ def execute(script, **overrides):
             GITHUB_REPOSITORY="example/locks", GITHUB_OUTPUT=str(output),
             RUNNER_TEMP=str(case), RELEASE_VERSION="1.2.3", RELEASE_TAG=TAG,
             CALLS=str(calls), VERSION="1.2.3", TAG_STATUS="2", API_STATUS="0",
-            RELEASES="v1.2.2\n",
+            RELEASES="v1.2.2\n", API_HTTP="403", ALLOW_PUBLISH="0",
         )
         env.update(overrides)
         result = subprocess.run(
@@ -81,7 +90,8 @@ def check_preflight(step):
         ("invalid version", {"VERSION": "1.2.3-beta"}, False, "", False),
         ("checkout mismatch", {"CHECKOUT": "b" * 40}, False, "", False),
         ("remote tag lookup failure", {"TAG_STATUS": "128"}, False, "", False),
-        ("unsuccessful API lookup", {"API_STATUS": "1"}, False, "", True),
+        ("forbidden API lookup", {"API_STATUS": "1"}, False, "", True),
+        ("API endpoint missing", {"API_STATUS": "1", "API_HTTP": "404"}, False, "", True),
         ("partial unsuccessful API lookup", {"API_STATUS": "1", "RELEASES": f"{TAG}\n"}, False, "", True),
     ]
     for label, env, success, outputs, looked_up in cases:
@@ -155,6 +165,12 @@ def main():
         assert (result.returncode == 0) == success and not output, (label, result)
         assert calls == [f"git ls-remote --exit-code --refs origin refs/tags/{TAG}"], (label, calls)
         print(f"PASS {label}")
+    result, _, calls = execute(late["run"], ALLOW_PUBLISH="1")
+    assert result.returncode == 0, result
+    assert calls[0] == f"git ls-remote --exit-code --refs origin refs/tags/{TAG}", calls
+    assert calls[3:5] == [f"git tag -a {TAG} -m git-locks 1.2.3 {SHA}", f"git push origin {TAG}"], calls
+    assert len(calls) == 6 and calls[5].startswith(f"gh release create {TAG} --verify-tag "), calls
+    print("PASS eligible source reaches the mocked publish operation")
     print("release intent: preflight, exact handoff, publication guard and dispatch routing passed")
 
 

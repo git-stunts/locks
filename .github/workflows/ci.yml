@@ -29,9 +29,15 @@ jobs:
   # and rust-core always run, and pushes to main run every job.
   changes:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     outputs:
       shell: ${{ steps.diff.outputs.shell }}
       rust-packaging: ${{ steps.diff.outputs.rust-packaging }}
+      release-needed: ${{ steps.release_intent.outputs.needed }}
+      release-version: ${{ steps.release_intent.outputs.version }}
+      release-source: ${{ steps.release_intent.outputs.source }}
+      release-tag: ${{ steps.release_intent.outputs.tag }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:
@@ -54,6 +60,15 @@ jobs:
           if printf '%s\n' "$files" | grep -qE '^(\.github/workflows/ci\.yml|scripts/(release-artifacts|stage-rust-candidate)\.py|schema/release-manifest\.schema\.json|test/release-verify\.py)$'; then
             echo rust-packaging=true >> "$GITHUB_OUTPUT"
           fi
+
+      - name: Check the main-push source for release eligibility
+        id: release_intent
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        # An inconclusive probe leaves release intent unset and qualification still runs.
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/release-intent.sh
 
   # Builds actual Bash 4.3 and 4.4 from the pinned sources once, runs the focused checks with them,
   # and hands both interpreters to every bash-compatibility shard as the bash-interpreters artifact.
@@ -323,7 +338,7 @@ jobs:
           retention-days: 7
 
   release:
-    needs: [lint-and-test, unicode-without-en-us, bash-interpreters, bash-compatibility, git-compatibility, rust-core]
+    needs: [changes, lint-and-test, unicode-without-en-us, bash-interpreters, bash-compatibility, git-compatibility, rust-core]
     if: >-
       github.ref == 'refs/heads/main' &&
       (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.guard-version != ''))
@@ -344,21 +359,26 @@ jobs:
           set -euo pipefail
           [[ "$GUARD_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "invalid PublicationGuard version" >&2; exit 1; }
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-      - name: Check whether this version needs a release
+      - name: Use the recorded release eligibility
         id: release_version
         if: github.event_name == 'push'
         env:
-          GH_TOKEN: ${{ github.token }}
+          RELEASE_NEEDED: ${{ needs.changes.outputs.release-needed }}
+          RELEASE_VERSION: ${{ needs.changes.outputs.release-version }}
+          RELEASE_TAG: ${{ needs.changes.outputs.release-tag }}
+          RELEASE_SOURCE: ${{ needs.changes.outputs.release-source }}
         run: |
           set -euo pipefail
-          version="$(sed -n "s/^VERSION='\(.*\)'$/\1/p" bin/git-locks)"
-          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "invalid VERSION in bin/git-locks"; exit 1; }
-          tag="v${version}"
-          if git rev-parse -q --verify "refs/tags/${tag}" >/dev/null 2>&1 || gh release view "$tag" >/dev/null 2>&1; then
-            echo "${tag} already exists; nothing to release"
-            exit 0
+          case "$RELEASE_NEEDED" in
+            false) exit 0 ;;
+            true) ;;
+            *) echo "release eligibility could not be determined" >&2; exit 1 ;;
+          esac
+          if [ "$RELEASE_SOURCE" != "$GITHUB_SHA" ] || [ "$(git rev-parse --verify HEAD)" != "$RELEASE_SOURCE" ]; then
+            echo "release intent does not match the exact checkout" >&2
+            exit 1
           fi
-          printf 'version=%s\ntag=%s\n' "$version" "$tag" >> "$GITHUB_OUTPUT"
+          printf 'version=%s\ntag=%s\n' "$RELEASE_VERSION" "$RELEASE_TAG" >> "$GITHUB_OUTPUT"
       - name: Install pinned Cosign
         if: >-
           github.event_name == 'workflow_dispatch' ||
@@ -388,12 +408,17 @@ jobs:
           RELEASE_TAG: ${{ steps.release_version.outputs.tag }}
         run: |
           set -euo pipefail
+          bash scripts/release-intent.sh tag-is-absent "$RELEASE_TAG" || {
+            result=$?
+            if [ "$result" -eq 1 ]; then exit 0; fi
+            exit "$result"
+          }
           assets="$RUNNER_TEMP/git-locks-release"
           notes="$(awk -v v="$RELEASE_VERSION" 'index($0, "## [" v "]") == 1 {f=1; next} /^## \[/ {if (f) exit} f' CHANGELOG.md)"
           [ -n "$notes" ] || { echo "CHANGELOG.md has no section for ${RELEASE_VERSION}"; exit 1; }
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git tag -a "$RELEASE_TAG" -m "git-locks ${RELEASE_VERSION}"
+          git tag -a "$RELEASE_TAG" -m "git-locks ${RELEASE_VERSION}" "$GITHUB_SHA"
           git push origin "$RELEASE_TAG"
           gh release create "$RELEASE_TAG" --verify-tag --title "git-locks ${RELEASE_TAG}" --notes "$notes" \
             "$assets/git-locks" "$assets/git-locks.schema.json" "$assets/release-manifest.json" \

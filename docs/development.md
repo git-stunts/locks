@@ -233,7 +233,9 @@ For a release:
 3. Add that version's section to `CHANGELOG.md`.
 4. Pass the required checks and merge the change.
 
-After successful checks on `main`, the [release job](../.github/workflows/ci.yml) checks for an existing tag or release.
+On a push to `main`, the [CI changes job](../.github/workflows/ci.yml) checks the exact push commit's built `VERSION` against remote tags and GitHub releases. It sets `release-needed` to `true` with `release-version`, `release-source` and `release-tag` for an eligible source. An existing tag or release sets `release-needed` to `false`. A failed check leaves the result unset and reports the failure in the step log. Pull requests and manual staging dispatches skip this step.
+
+The release job uses the result after the existing qualification checks pass. An unset result stops automatic publication. The job checks for the tag again before pushing it so a concurrent run can publish first.
 For a new version, the job builds the script, records the exact source revision in the release copy and manifest, and hashes the script, schema, and manifest. It signs `SHA256SUMS` using the release job’s GitHub Actions OIDC identity and verifies the signature before creating the annotated `v<version>` tag. The GitHub release includes those assets and the Sigstore bundle. See [Verify a download](../README.md#verify-a-download) for the pinned consumer identity.
 
 ### Stage Rust candidate artifacts
@@ -247,7 +249,6 @@ gh workflow run ci.yml --ref main -f rust-candidate=true
 The `git-locks-candidate-release-<commit>` workflow artifact contains both candidates, the Bash script, the CLI schema, the release manifest, and one signed `SHA256SUMS` for the set. Run the documented [download verifier](../README.md#verify-a-download) on the extracted files. The stage prepares workflow artifacts for verification. The installed default remains Bash, and release publication is decided separately.
 
 GitHub Actions artifact extraction can reset file modes. After verifying the extracted set, restore execute permission on `git-locks` and the candidate you intend to run.
-An existing version causes no new release.
 
 `make install` copies the committed script to `$(PREFIX)/bin/git-locks`; the default prefix is `~/.local`.
 It does not build or install a symlink.
