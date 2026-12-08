@@ -9,6 +9,7 @@ subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
 import json
 import os
 import tempfile
+from contextlib import ExitStack
 
 import jsonschema
 from candidate import CLI  # bin/git-locks, or LOCKS_TEST_CANDIDATE
@@ -120,13 +121,24 @@ def rejected_commands(marker):
 
 failures = []
 checks = 0
+
+
+def report_setup_failure(mode, error):
+    failures.append((mode, 'setup', str(error)))
+    print('FAIL', mode, 'setup', str(error), flush=True)
+
+
 for mode in ('missing-path', 'wrong-path', 'orphan-path', 'stray-path', 'missing-parent', 'parent-holder',
              'family-cycle', 'missing-meta', 'missing-gen', 'over-capacity', 'prefix-overlap', 'unknown-entry'):
-    with tempfile.TemporaryDirectory(prefix='locks-integrity-') as tmp:
-        base = Path(tmp)
-        env, store, values = setup(base)
-        corrupt(store, values, mode)
-        bad_root = publish(store, values)
+    with ExitStack() as fixture:
+        try:
+            base = Path(fixture.enter_context(tempfile.TemporaryDirectory(prefix='locks-integrity-')))
+            env, store, values = setup(base)
+            corrupt(store, values, mode)
+            bad_root = publish(store, values)
+        except Exception as error:  # noqa: BLE001 - count an unusable fixture and continue
+            report_setup_failure(mode, error)
+            continue
         marker = base / 'must-not-run'
         for args, data in rejected_commands(marker):
             # Restore the intentionally damaged fixture after a RED command mutates it.
@@ -173,12 +185,16 @@ SPACED = {
     'trailing-space-entry': lambda values: dict(values, **{'x ': values['jobs/a']}),
 }
 for mode, rename in SPACED.items():
-    with tempfile.TemporaryDirectory(prefix='locks-integrity-spaced-') as tmp:
-        base = Path(tmp)
-        env, store, values = setup(base)
-        bad_root = publish(store, rename(values))
-        names = [row.split('\t', 1)[1] for row in git(store, 'ls-tree', '-r', '-z', 'refs/locks/state').split('\0') if row]
-        assert any(' ' in name for name in names), names  # the fixture really holds a spaced name
+    with ExitStack() as fixture:
+        try:
+            base = Path(fixture.enter_context(tempfile.TemporaryDirectory(prefix='locks-integrity-spaced-')))
+            env, store, values = setup(base)
+            bad_root = publish(store, rename(values))
+            names = [row.split('\t', 1)[1] for row in git(store, 'ls-tree', '-r', '-z', 'refs/locks/state').split('\0') if row]
+            assert any(' ' in name for name in names), names  # the fixture really holds a spaced name
+        except Exception as error:  # noqa: BLE001 - count an unusable fixture and continue
+            report_setup_failure(mode, error)
+            continue
         marker = base / 'must-not-run'
         for args, data in [*rejected_commands(marker), (['doctor'], None)]:
             git(store, 'update-ref', 'refs/locks/state', bad_root)
@@ -201,20 +217,24 @@ for mode, rename in SPACED.items():
 
 # Passing time is not structural damage. Expired parents can be swept, expired
 # slots do not count against capacity, and a job may overlap its own paths.
-with tempfile.TemporaryDirectory(prefix='locks-integrity-valid-') as tmp:
-    base = Path(tmp)
-    env, store, values = setup(base)
-    replace_record(store, values, 'jobs/a', 'expires: 160', 'expires: 100')
-    replace_record(store, values, 'sem/gpu/meta', 'capacity: 2', 'capacity: 1')
-    replace_record(store, values, 'sem/gpu/slots/s1', 'expires: 160', 'expires: 100')
-    publish(store, values)
-    for args in (['check', 'unrelated.md'], ['sem', 'show', 'gpu'], ['sweep'],
-                 ['claim', '--job', 'overlap', '--holder', 'alice', 'own/', 'own/a.md', 'own/deep/', 'own/deep/b.md']):
-        result = locks(env, args)
-        assert result.returncode == 0 and not result.stderr, result
+with ExitStack() as fixture:
+    try:
+        base = Path(fixture.enter_context(tempfile.TemporaryDirectory(prefix='locks-integrity-valid-')))
+        env, store, values = setup(base)
+        replace_record(store, values, 'jobs/a', 'expires: 160', 'expires: 100')
+        replace_record(store, values, 'sem/gpu/meta', 'capacity: 2', 'capacity: 1')
+        replace_record(store, values, 'sem/gpu/slots/s1', 'expires: 160', 'expires: 100')
+        publish(store, values)
+    except Exception as error:  # noqa: BLE001 - count an unusable fixture before printing the summary
+        report_setup_failure('valid', error)
+    else:
+        for args in (['check', 'unrelated.md'], ['sem', 'show', 'gpu'], ['sweep'],
+                     ['claim', '--job', 'overlap', '--holder', 'alice', 'own/', 'own/a.md', 'own/deep/', 'own/deep/b.md']):
+            result = locks(env, args)
+            assert result.returncode == 0 and not result.stderr, result
+            checks += 1
+        result = locks(env, ['doctor'])
+        assert result.returncode == 0 and json.loads(result.stdout.splitlines()[-1])['healthy'] is True, result
         checks += 1
-    result = locks(env, ['doctor'])
-    assert result.returncode == 0 and json.loads(result.stdout.splitlines()[-1])['healthy'] is True, result
-    checks += 1
 print(f'store integrity: {checks} passed; {len(failures)} failed')
 assert not failures, f'{len(failures)} integrity checks failed; see above'
