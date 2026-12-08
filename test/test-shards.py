@@ -382,6 +382,59 @@ with tempfile.TemporaryDirectory(prefix='git-locks-test-shards-') as tmp:
     # A bash-compatibility shard that builds its own interpreters again is reported.
     rebuilt = mutated(scratch, 'rebuilt.yml', WORKFLOW, ' --interpreters bash-interpreters', '')
     expect(check(MAKEFILE, rebuilt, TESTS), 'the bash-compatibility shards do not reuse the interpreters')
+    # Equivalent YAML values and interpreter flags are meaningful coverage.
+    failed_fixtures = []
+    floor_entry = f"          - {{release: '{FLOOR}', target: {shards[0]}}}\n"
+    for name, alternate in (
+        ('flow-floor', f'          - {{target: "{shards[0]}", "release": {FLOOR}}} # same entry\n'),
+        ('block-floor', f"          - target: '{shards[0]}'\n            release: \"{FLOOR}\"\n"),
+    ):
+        alternate_floor = mutated(scratch, f'{name}.yml', WORKFLOW, floor_entry, alternate)
+        if check(MAKEFILE, alternate_floor, TESTS):
+            failed_fixtures.append(name)
+
+    tier_spec = importlib.util.spec_from_file_location('test_tier', ROOT / 'scripts/test-tier.py')
+    tier = importlib.util.module_from_spec(tier_spec)
+    tier_spec.loader.exec_module(tier)
+    for line, expected_path in (
+        ('python3 -u -B test/example.py', 'test/example.py'),
+        ('bash -e -- test/example.sh --fixture', 'test/example.sh'),
+        ('python3 scripts/roadmap.py --check', 'scripts/roadmap.py'),
+        ('python3 scripts/other.py test/example.py', None),
+        ('python3 -c "pass" test/example.py', None),
+        ('bash -n test/example.sh', None),
+        ('python3 -O test/example.py', None),
+        ('bash test/../scripts/other.sh', None),
+    ):
+        if suite_file(line) != expected_path or tier.suite_file(line) != expected_path:
+            failed_fixtures.append(line)
+
+    # Keep the old declaration in an inert comment. The active value is wrong.
+    for name, old, changed, error in (
+        ('suite-target', '          TARGET: ${{ matrix.target }}',
+         '          TARGET: other', 'the suite job does not run its matrix target'),
+        ('suite-command', '        run: python3 scripts/docker-run.py make "$TARGET"',
+         '        run: make "$TARGET"', 'the suite job does not run its matrix target'),
+        ('suite-receipt', '          name: test-docker-receipts-${{ matrix.target }}',
+         '          name: test-docker-receipts-shared', 'the suite job does not upload receipts'),
+        ('bash-target-command',
+         '        run: python3 scripts/docker-run.py python3 scripts/bash-compatibility.py test --interpreters bash-interpreters --full --suite-target "$SHARD"',
+         '        run: python3 scripts/docker-run.py python3 scripts/bash-compatibility.py test --interpreters bash-interpreters --full',
+         'the bash-compatibility job does not run its shard'),
+        ('bash-receipt', '          name: bash-compatibility-${{ matrix.shard }}-receipts',
+         '          name: bash-compatibility-shared-receipts', 'the bash-compatibility job does not upload receipts'),
+        ('floor-target', '          TARGET: ${{ matrix.target }}', '          TARGET: other',
+         'the git-compatibility job does not run its floor shard'),
+    ):
+        job_name = {'suite': 'suite', 'bash': 'bash-compatibility', 'floor': 'git-compatibility'}[name.split('-')[0]]
+        original = job(WORKFLOW.read_text(), job_name)
+        assert original.count(old + '\n') == 1, (name, old)
+        changed_job = original.replace(old + '\n', changed + f' # {old.strip()}\n', 1)
+        altered = mutated(scratch, f'{name}.yml', WORKFLOW, original, changed_job)
+        if not any(error in detail for detail in check(MAKEFILE, altered, TESTS)):
+            failed_fixtures.append(name)
+    assert not failed_fixtures, f'unhandled shard fixtures: {failed_fixtures}'
+
     # A floor shard the git-compatibility job does not run is reported.
     floorless = mutated(scratch, 'floorless.yml', WORKFLOW, f"          - {{release: '{FLOOR}', target: {shards[-1]}}}\n", '')
     expect(check(MAKEFILE, floorless, TESTS), 'the git-compatibility floor entries are not TEST_SHARDS')
