@@ -22,6 +22,9 @@ TARGETS = {
 }
 OBSERVATIONS = 'docs/benchmarks/results/2026-09-22/observations.csv'
 BENCHMARK = 'docs/benchmarks/results/2026-09-22'
+HISTORICAL_EVIDENCE = 'docs/studies/hierarchical-intentions/evidence'
+HISTORICAL_MANIFEST = f'{HISTORICAL_EVIDENCE}/source-manifest.json'
+HISTORICAL_SOURCE = f'{HISTORICAL_EVIDENCE}/source'
 checks = 0
 
 
@@ -72,6 +75,49 @@ def fixture_git(directory, *args):
 
 def sha256(data):
     return hashlib.sha256(data).hexdigest()
+
+
+# Independent fixtures isolate the directory walk and manifest classifiers.
+with tempfile.TemporaryDirectory(prefix='git-locks-manifest-') as tmp:
+    tree = Path(tmp)
+    target = tree / 'data'
+    target.mkdir()
+    (target / 'schema').write_bytes(b'plain fixture\n')
+    (tree / 'sha256.json').write_text(json.dumps({'schema': sha256(b'plain fixture\n')}))
+    flat_schema = verify('--pair', 'sha256.json', 'data', root=tree)
+
+    (target / 'schema').rename(target / 'sample')
+    (tree / 'sha256.json').write_text(json.dumps({'sample': sha256(b'plain fixture\n')}))
+    (target / 'nested' / 'empty').mkdir(parents=True)
+    empty_directory = verify('--pair', 'sha256.json', 'data', root=tree)
+
+    archived = tree / HISTORICAL_SOURCE
+    archived.mkdir(parents=True)
+    expected = {'prototype.py': b'# historical prototype\n', 'check.py': b'# historical checks\n'}
+    for filename, data in expected.items():
+        (archived / f'{filename}.txt').write_bytes(data)
+    (tree / HISTORICAL_MANIFEST).write_text(json.dumps({
+        'baseline_commit': '1' * 40,
+        'tested_files': {filename: sha256(data) for filename, data in expected.items()},
+    }))
+    historical = verify('--pair', HISTORICAL_MANIFEST, HISTORICAL_SOURCE, root=tree)
+    (archived / 'check.py.txt').write_bytes(b'# later edit\n')
+    historical_changed = verify('--pair', HISTORICAL_MANIFEST, HISTORICAL_SOURCE, root=tree)
+    rewrite(tree / HISTORICAL_MANIFEST, lambda document: document['tested_files'].pop('check.py'))
+    historical_missing = verify('--pair', HISTORICAL_MANIFEST, HISTORICAL_SOURCE, root=tree)
+
+    mismatches = []
+    for label, actual, code, stdout, stderr in [
+        ('flat schema filename', flat_schema, 0, 'Verified 1 paths in data\n', ''),
+        ('empty subdirectory', empty_directory, 1, '', 'empty subdirectory: data/nested/empty\n'),
+        ('historical sources', historical, 0, f'Verified 2 paths in {HISTORICAL_SOURCE}\n', ''),
+        ('changed historical source', historical_changed, 1, '', f'checksum differs: {HISTORICAL_SOURCE}/check.py.txt\n'),
+        ('missing historical digest', historical_missing, 1, '',
+         f'{HISTORICAL_MANIFEST}: tested_files must contain check.py and prototype.py\n'),
+    ]:
+        if (actual.returncode, actual.stdout, actual.stderr) != (code, stdout, stderr):
+            mismatches.append((label, actual))
+    check(not mismatches, mismatches)
 
 
 # Golden: every retained directory verifies, one "Verified <n> paths" line each.
