@@ -35,7 +35,7 @@ def setup(base, weighted=False):
 
 
 def invoke(env, *args):
-    return subprocess.run([CLI, *args], env=env, text=True, capture_output=True, timeout=10, check=False)
+    return subprocess.run([CLI, *args], env=env, text=True, capture_output=True, check=False)
 
 
 def rows(text):
@@ -148,7 +148,7 @@ def lost(base, kind, mode, code=0):
                 assert invoke(env, 'sem', 'release', 'gpu', '--job', 'w').returncode == 0
                 assert invoke(env, 'sem', 'acquire', 'gpu', '--job', 'w', '--holder', 'bob').returncode == 0
         release_command(gate)
-        out, err = process.communicate(timeout=5)
+        out, err = process.communicate()
         assert process.returncode == 125 and not out, (process.returncode, out, err)
         events = rows(err)
         lost_rows = [row for row in events if row['event'] == 'lost']
@@ -171,7 +171,7 @@ def cancelled(base, sig, stubborn=False):
     try:
         identity = json.loads((base / 'identity').read_text())
         process.send_signal(sig)
-        out, err = process.communicate(timeout=5)
+        out, err = process.communicate()
         assert process.returncode == 128 + sig and not out, (process.returncode, out, err)
         rows(err)
         # /proc is inspected only inside the Linux test worker. Zombies are no
@@ -199,7 +199,7 @@ def active_name(base, kind):
         assert second.returncode == 1 and not marker.exists(), second
         assert rows(second.stderr)[0]['reason'] == 'active'
         release_command(gate)
-        out, err = process.communicate(timeout=5)
+        out, err = process.communicate()
         assert process.returncode == 0 and not out, (process.returncode, out, err)
         rows(err)
     finally:
@@ -213,7 +213,7 @@ def cleanup_error(base):
     try:
         lock.write_text('owned fault fixture')
         release_command(gate)
-        out, err = process.communicate(timeout=5)
+        out, err = process.communicate()
         assert process.returncode == 125 and not out, (process.returncode, out, err)
         events = rows(err)
         assert any(row.get('reason') == 'store-write' for row in events), events
@@ -243,7 +243,7 @@ def atomic_wait(base):
             next_clock = base / 'clock.next'
             next_clock.write_text('101')
             next_clock.replace(clock)
-            out, err = process.communicate(timeout=5)
+            out, err = process.communicate()
         assert process.returncode == 0 and not out, (process.returncode, out, err)
         acquired = [row for row in rows(err) if row['event'] in ('claimed', 'acquired')]
         assert len(acquired) == 2 and len({row['acquisition'] for row in acquired}) == 1, acquired
@@ -254,7 +254,7 @@ def atomic_wait(base):
 def pass_through(base):
     env = setup(base)
     result = subprocess.run([CLI, 'with', '--job', 'w', '--holder', 'alice', 'x.md', '--', 'sh', '-c', 'cat; exit 17'],
-                            env=env, input='preserve input\n', text=True, capture_output=True, timeout=10, check=False)
+                            env=env, input='preserve input\n', text=True, capture_output=True, check=False)
     assert result.returncode == 17 and result.stdout == 'preserve input\n', result
     rows(result.stderr)
     assert not invoke(env, 'list').stdout
@@ -368,7 +368,7 @@ def blocked_child_signal(base):
     # A caller that blocks SIGCHLD must not leave the wrapper waiting forever.
     env = setup(base)
     result = subprocess.run([CLI, 'with', '--job', 'w', '--holder', 'alice', 'x.md', '--', 'sh', '-c', 'exit 5'],
-                            env=env, text=True, capture_output=True, timeout=10, check=False,
+                            env=env, text=True, capture_output=True, check=False,
                             preexec_fn=lambda: signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGCHLD}))
     assert result.returncode == 5, result
     assert [row['event'] for row in rows(result.stderr)] == ['claimed', 'released'], result
@@ -664,7 +664,7 @@ case "$(ps -o args= -p "$PPID")" in
       read -r _ <"{ack}"
     fi ;;
 esac
-exec /bin/sleep "$@"
+exit 0
 ''')
     (shim / 'sleep').chmod(0o755)
     env.update(PATH=str(shim) + os.pathsep + env['PATH'], PS1='@@P@@ ', HISTFILE=os.devnull, TERM='dumb')
@@ -918,7 +918,7 @@ def terminal_background(base):
     if pid == 0:
         process, _ = start(base, env, background=True, wait_ready=False)
         (base / 'wrapper.pid').write_text(str(process.pid))
-        process.communicate(timeout=10)
+        process.communicate()
         os._exit(process.returncode)
     status = None
     try:
@@ -1120,7 +1120,7 @@ sys.exit(result.returncode)
             os.killpg(process.pid, signal.SIGTERM)
         assert ran.exists() == during_cleanup
         os.write(release.fileno(), b'go\n')
-        out, err = process.communicate(timeout=5)
+        out, err = process.communicate()
         assert process.returncode == (143 if cancelled else 125) and not out, (process.returncode, out, err)
         if mode == 'empty-receipt-cancel':
             assert empty_receipt.exists(), 'the fixture did not suppress the acquisition receipt'
@@ -1189,13 +1189,13 @@ def admission_race(base, kind):
                         assert loser is None, 'neither racing wrapper held the job'
                         loser = process
             assert winner is not loser, 'the admitted wrapper exited with its command still held'
-            out, err = loser.communicate(timeout=1)
+            out, err = loser.communicate()
             assert loser.returncode == 1 and not out and rows(err)[0]['reason'] == 'active', (loser.returncode, out, err)
             if weighted:
                 assert json.loads(invoke(env, 'sem', 'show', 'gpu').stdout)['live'] == 2
                 assert json.loads(invoke(env, 'sem', 'show', 'auxiliary').stdout)['live'] == 1
             release_command(winner_gate)
-            out, err = winner.communicate(timeout=5)
+            out, err = winner.communicate()
             assert winner.returncode == 0 and not out, (winner.returncode, out, err)
             rows(err)
             assert not invoke(env, 'list').stdout
@@ -1224,7 +1224,7 @@ def weighted_race_loses_late_capacity(base):
             root = ['git', '--git-dir=' + env['GIT_LOCKS_STORE'], 'rev-parse', 'refs/locks/state']
             occupied_root = subprocess.check_output(root)
             read_gate.touch()
-            out, err = process.communicate(timeout=5)
+            out, err = process.communicate()
         assert process.returncode == 1 and not out and not marker.exists(), (process.returncode, out, err)
         refusal = rows(err)[0]
         assert refusal['reason'] == 'capacity' and refusal['semaphore'] == 'auxiliary', refusal

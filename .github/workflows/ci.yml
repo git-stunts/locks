@@ -160,6 +160,7 @@ jobs:
   # test/test-shards.py keeps this list equal to TEST_SHARDS and every suite in exactly one shard.
   suite:
     runs-on: ubuntu-latest
+    timeout-minutes: 35 # Outer hang guard. The Docker runner bounds the workload at 30 minutes.
     strategy:
       fail-fast: false
       matrix:

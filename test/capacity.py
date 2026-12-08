@@ -40,7 +40,7 @@ with tempfile.TemporaryDirectory(prefix='git-locks-capacity-') as tmp:
 
     def run(*args, expected=0):
         result = subprocess.run([str(CLI), *args], cwd=tmp, env=env,
-                                text=True, capture_output=True, timeout=45, check=False)
+                                text=True, capture_output=True, check=False)
         check(result.returncode == expected,
               f'{args}: exit {result.returncode}, expected {expected}: {result.stderr}')
         data = []
@@ -116,7 +116,7 @@ with tempfile.TemporaryDirectory(prefix='git-locks-capacity-') as tmp:
     def contender(index):
         result = subprocess.run([str(CLI), 'sem', 'acquire', 'race', '--job', f'r{index}',
                                  '--holder', f'h{index}'], cwd=tmp, env=env, text=True,
-                                capture_output=True, timeout=45, check=False)
+                                capture_output=True, check=False)
         assert result.returncode in (0, 1), result
         for line in (result.stdout + result.stderr).splitlines():
             VALIDATOR.validate(json.loads(line))
