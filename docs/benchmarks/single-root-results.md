@@ -7,7 +7,7 @@
 | 1 and 32 live jobs, one or four writers | 48 accepted controlled timing cells. |
 | 1,024 live jobs, fresh and five-generation churned stores, one or four writers | 48 accepted controlled timing cells. |
 | 1 and 32 live jobs, sixteen writers | 24 accepted controlled timing cells. |
-| 1,024 live jobs, sixteen writers | The whole-run guard stopped a separate run after 17 cells had logged terminal outcomes. Raw timing export did not complete, so the latency table omits that run. |
+| 1,024 live jobs, sixteen writers | The whole-run guard stopped a separate run after 17 cells had logged terminal outcomes. Raw timing export did not complete. The first six-cell restart exported raw results and was rejected as a whole after the host crossed its swap-growth threshold. [Rejected six-cell restart](results/2026-12-07-single-root/matrix-large-16-chunks/cells-0/host-result.json) |
 | Publication attempts | An instrumented small-store run recorded 54 retries across 68 successful publishes, with at most three per publish. |
 
 All 120 accepted timing cells have one repetition. The interactive report gives the latency percentiles and object growth for each cell. With at most 16 samples per cell, the percentiles describe the measured operations. Cross-repeat variability and large-store publication attempts remain open. [Interactive timings and evidence](results/2026-12-07-single-root/index.html)
@@ -19,3 +19,21 @@ The procedure fixes the source revision (`e0ef589f72d08cf9bcbbbab8373abdd0712a7b
 The runner checks loose-object page residency before launching each timing cell. Warm cells require all tested pages resident and cold cells require zero. Directory and inode caches are outside that measurement. Container and host pressure limits are recorded in the method and host preflight for each slice. Hostname and temporary path substitutions keep machine identifiers out of the retained archive. The raw timing and telemetry fields were copied intact. [Method](results/2026-12-07-single-root/matrix-large/large-timing/method.json) · [Host preflight](results/2026-12-07-single-root/matrix-large-host/host-preflight.json)
 
 The [retained recipe](results/2026-12-07-single-root/matrix-small/recipe/) records the seed, fixture construction, cache conditioning, timing and publication instrumentation. Its inputs were placed under `pilot/` in a detached checkout of the measured source. The source archive, accepted pilot, rejected pilot and interrupted sixteen-writer run are retained with the published timing slices. The repository evidence verifier checks the listed bytes and paths against the manifest. [Evidence manifest](results/2026-12-07-single-root/sha256.json)
+
+## Reproduce a bounded slice
+
+From a checkout that contains [the benchmark script](../../scripts/benchmark-single-root.py), choose a Git commit and a local `devrun` Linux image that provides Python 3, Bash, and Git. The historical measurements used Git 2.39.5. Keep the image and host fixed when comparing slices. The command below retains one timing cell and its host pressure record in a new directory on macOS.
+
+```sh
+head=$(git rev-parse HEAD)
+out=$(mktemp -d)
+monitor=docs/benchmarks/results/2026-12-07-single-root/host-monitor.py.txt
+python3 "$monitor" --out "$out/host" -- \
+  "$HOME/git/devcontainers/bin/devrun" locks . --commit "$head" \
+  --image locks-rust-ci-bookworm:local --cpus 2 --memory 2g --exclusive \
+  --timeout 730 --out "$out/raw" --export small-timing -- \
+  python3 scripts/benchmark-single-root.py --bucket small --phase timing \
+  --repeat 1 --writers 1 --cell-count 1
+```
+
+Use `--start-cell` and `--cell-count` to split an unchanged seeded schedule. Use a separate `--phase ref-attempts` run for publication counts because tracing adds I/O to each write. Keep observations from rejected runs alongside their host and worker records.
