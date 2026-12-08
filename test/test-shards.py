@@ -18,6 +18,14 @@ import tempfile
 import textwrap
 from unittest.mock import patch
 
+import yaml
+
+# The verifier and the runner must identify the same suite for a recipe line.
+tier_spec = importlib.util.spec_from_file_location('test_tier', ROOT / 'scripts/test-tier.py')
+tier = importlib.util.module_from_spec(tier_spec)
+tier_spec.loader.exec_module(tier)
+suite_file = tier.suite_file
+
 GUARD = 'node scripts/require-docker.mjs'
 FLOOR = re.search(r"^FLOOR = '([^']+)'$", (ROOT / 'scripts/git-compatibility.py').read_text(), re.MULTILINE).group(1)
 # The lint-and-test step script, exactly: any edit, such as `|| true` after the test, could let a shard fail unseen.
@@ -91,22 +99,54 @@ def matrix(job_text, key):
     return [item.strip() for item in match.group(1).split(',')] if match else None
 
 
-def suite_file(line):
-    """The file one recipe line runs (python3 <file> ... or bash <file> ...), or None for any other line."""
-    words = line.split()
-    return words[1] if len(words) > 1 and words[0] in ('python3', 'bash') else None
-
-
 def run_script(job_text):
     """The run: | block of a job's single step, dedented, or None when the job has no such block."""
     match = re.search(r'^        run: \|\n((?:          .*\n|\n)*)', job_text, re.MULTILINE)
     return textwrap.dedent(match.group(1)).strip('\n') if match else None
 
 
+def mapping(value):
+    return value if isinstance(value, dict) else {}
+
+
+def job_yaml(job_text):
+    try:
+        return mapping(yaml.safe_load(job_text))
+    except yaml.YAMLError:
+        return {}
+
+
 def floor_targets(job_text):
-    """The suite targets of the git-compatibility matrix entries for the floor release, in order."""
-    entries = re.findall(r"^\s+- \{release: '([^']+)'(?:, target: ([\w-]+))?\}$", job_text, re.MULTILINE)
-    return [target for release, target in entries if release == FLOOR]
+    """Read the floor release's matrix rows as YAML values in declared order."""
+    strategy = mapping(job_yaml(job_text).get('strategy'))
+    entries = mapping(strategy.get('matrix')).get('include')
+    if not isinstance(entries, list):
+        return []
+    return [
+        entry.get('target') for entry in entries
+        if isinstance(entry, dict) and entry.get('release') == FLOOR
+    ]
+
+
+def steps(job_text):
+    defined = job_yaml(job_text).get('steps')
+    return [step for step in defined if isinstance(step, dict)] if isinstance(defined, list) else []
+
+
+def has_run_binding(job_steps, command, variable):
+    return any(
+        isinstance(step.get('run'), str) and step['run'].strip() == command
+        and mapping(step.get('env')).get(variable[0]) == variable[1]
+        for step in job_steps
+    )
+
+
+def has_upload_name(job_steps, name):
+    return any(
+        isinstance(step.get('uses'), str) and step['uses'].startswith('actions/upload-artifact@')
+        and mapping(step.get('with')).get('name') == name
+        for step in job_steps
+    )
 
 
 # Require the host steps and their control flow in order. Comments and blank
@@ -247,17 +287,16 @@ def check(makefile, workflow, tests, hooks=None):
     for file, owners in sorted(runs.items()):
         if len(owners) > 1:
             errors.append(f'{file} runs more than once: in {owners}')
-    commands = ' '.join(union).split()
     for name in sorted(ELSEWHERE):
         if not (tests / name.removeprefix('test/')).is_file():
             errors.append(f'{name} is listed in ELSEWHERE but does not exist')
     for entry in sorted([*tests.glob('*.py'), *tests.glob('*.sh')]):
         name = f'test/{entry.name}'
         if name in ELSEWHERE:
-            if name in commands:
+            if name in runs:
                 errors.append(f'{name} is listed as running elsewhere but is in a shard')
             continue
-        if name not in commands:
+        if name not in runs:
             errors.append(f'{name} is in no shard')
     errors.extend(fast_tier(makefile, workflow, hooks or HOOKS, set(runs)))
     if 'python3 test/test-shards.py' not in recipe(makefile, 'lint-container'):
@@ -268,9 +307,11 @@ def check(makefile, workflow, tests, hooks=None):
     suite = job(text, 'suite')
     if matrix(suite, 'target') != ['lint-container', *shards]:
         errors.append(f'the suite job matrix is not lint-container plus TEST_SHARDS: {matrix(suite, "target")}')
-    if 'python3 scripts/docker-run.py make "$TARGET"' not in suite or 'TARGET: ${{ matrix.target }}' not in suite:
+    suite_steps = steps(suite)
+    if not has_run_binding(suite_steps, 'python3 scripts/docker-run.py make "$TARGET"',
+                           ('TARGET', '${{ matrix.target }}')):
         errors.append('the suite job does not run its matrix target through the guarded Docker runner')
-    if 'name: test-docker-receipts-${{ matrix.target }}' not in suite:
+    if not has_upload_name(suite_steps, 'test-docker-receipts-${{ matrix.target }}'):
         errors.append('the suite job does not upload receipts under one artifact name per target')
     parity = job(text, 'linux-parity')
     if PARITY_CALL not in parity.splitlines() or PARITY_CONDITION not in parity.splitlines():
@@ -285,9 +326,12 @@ def check(makefile, workflow, tests, hooks=None):
     bash = job(text, 'bash-compatibility')
     if matrix(bash, 'shard') != shards:
         errors.append(f'the bash-compatibility matrix is not TEST_SHARDS: {matrix(bash, "shard")}')
-    if '--suite-target "$SHARD"' not in bash or 'SHARD: ${{ matrix.shard }}' not in bash:
+    bash_steps = steps(bash)
+    bash_command = ('python3 scripts/docker-run.py python3 scripts/bash-compatibility.py test '
+                    '--interpreters bash-interpreters --full --suite-target "$SHARD"')
+    if not has_run_binding(bash_steps, bash_command, ('SHARD', '${{ matrix.shard }}')):
         errors.append('the bash-compatibility job does not run its shard through Bash 4.4')
-    if 'name: bash-compatibility-${{ matrix.shard }}-receipts' not in bash:
+    if not has_upload_name(bash_steps, 'bash-compatibility-${{ matrix.shard }}-receipts'):
         errors.append('the bash-compatibility job does not upload receipts under one artifact name per shard')
     interpreters = job(text, 'bash-interpreters')
     if ('--save-interpreters /work/artifacts/bash-interpreters' not in interpreters
@@ -299,7 +343,9 @@ def check(makefile, workflow, tests, hooks=None):
     git = job(text, 'git-compatibility')
     if floor_targets(git) != shards:
         errors.append(f'the git-compatibility floor entries are not TEST_SHARDS: {floor_targets(git)}')
-    if '${TARGET:+--suite-target "$TARGET"}' not in git or 'TARGET: ${{ matrix.target }}' not in git:
+    floor_command = ('python3 scripts/docker-run.py python3 scripts/git-compatibility.py test '
+                     '--release "$RELEASE" ${TARGET:+--suite-target "$TARGET"}')
+    if not has_run_binding(steps(git), floor_command, ('TARGET', '${{ matrix.target }}')):
         errors.append('the git-compatibility job does not run its floor shard')
     if 'name: git-compatibility-${{ matrix.release }}-${{ matrix.target || \'inventory\' }}-receipts' not in git:
         errors.append('the git-compatibility job does not upload receipts under one artifact name per entry')
@@ -393,9 +439,6 @@ with tempfile.TemporaryDirectory(prefix='git-locks-test-shards-') as tmp:
         if check(MAKEFILE, alternate_floor, TESTS):
             failed_fixtures.append(name)
 
-    tier_spec = importlib.util.spec_from_file_location('test_tier', ROOT / 'scripts/test-tier.py')
-    tier = importlib.util.module_from_spec(tier_spec)
-    tier_spec.loader.exec_module(tier)
     for line, expected_path in (
         ('python3 -u -B test/example.py', 'test/example.py'),
         ('bash -e -- test/example.sh --fixture', 'test/example.sh'),
@@ -406,7 +449,7 @@ with tempfile.TemporaryDirectory(prefix='git-locks-test-shards-') as tmp:
         ('python3 -O test/example.py', None),
         ('bash test/../scripts/other.sh', None),
     ):
-        if suite_file(line) != expected_path or tier.suite_file(line) != expected_path:
+        if suite_file(line) != expected_path:
             failed_fixtures.append(line)
 
     # Keep the old declaration in an inert comment. The active value is wrong.
