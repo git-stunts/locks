@@ -36,16 +36,9 @@ pub(super) fn planning_read(
 }
 
 pub(super) fn refs(store: &Store) -> Result<Vec<u8>, Decision> {
-    let output = store
-        .git_command(&[
-            "for-each-ref",
-            "--format=%(refname) %(objectname)",
-            "refs/locks/",
-        ])
-        .output()
-        .map_err(|error| {
-            Decision::error(Reason::StoreRead, &format!("for-each-ref failed: {error}"))
-        })?;
+    let output = store.lock_refs().map_err(|error| {
+        Decision::error(Reason::StoreRead, &format!("for-each-ref failed: {error}"))
+    })?;
     if !output.status.success() || !output.stderr.is_empty() {
         return Err(Decision::error(
             Reason::StoreRead,
@@ -94,12 +87,7 @@ fn unreadable(store: &Store, read: &ReadError) -> Decision {
 }
 
 fn missing_objects(store: &Store, root: &str) -> Vec<Finding> {
-    let exists = |oid: &str| {
-        store
-            .git_command(&["cat-file", "-e", oid])
-            .status()
-            .is_ok_and(|status| status.success())
-    };
+    let exists = |oid: &str| store.has_object(oid);
     if !exists(root) {
         return vec![Finding::new(
             Class::MissingObject,
@@ -107,7 +95,7 @@ fn missing_objects(store: &Store, root: &str) -> Vec<Finding> {
             format!("the root {root} cannot be read"),
         )];
     }
-    let Ok(listing) = store.git_command(&["ls-tree", "-r", root]).output() else {
+    let Ok(listing) = store.tree_entries(root) else {
         return Vec::new();
     };
     if !listing.status.success() {
