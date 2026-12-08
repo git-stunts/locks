@@ -4,6 +4,8 @@ import runpy
 import tempfile
 from pathlib import Path
 
+import yaml
+
 ROOT = Path(__file__).resolve().parents[1]
 runner = runpy.run_path(str(ROOT / 'scripts/linux-parity.py'))
 fixture_outcome = runner['fixture_outcome']
@@ -97,5 +99,20 @@ with tempfile.TemporaryDirectory() as scratch:
     assert schedule['outcome'] == 'failed'
     assert len(schedule['attempts']) == 1
     assert schedule['attempts'][0]['exit_code'] == 1
+
+# A manual workflow retains the schedule artifacts without enabling repeats in ordinary CI.
+workflow_path = ROOT / '.github/workflows/linux-parity.yml'
+workflow = yaml.load(workflow_path.read_text(), Loader=yaml.BaseLoader)
+manual = workflow['on'].get('workflow_dispatch') or {}
+schedules = manual.get('inputs', {}).get('schedules') or {}
+assert (schedules.get('type'), schedules.get('default')) == ('boolean', 'false'), 'missing explicit schedule opt-in'
+assert not workflow['on']['workflow_call'], 'ordinary CI does not request schedule repetition'
+parity = workflow['jobs']['parity']
+assert any(step.get('env', {}).get('PARITY_SCHEDULES') == "${{ inputs.schedules && '1' || '0' }}"
+           for step in parity['steps'])
+calibration = workflow['jobs']['schedule-calibration']
+assert calibration['if'] == "github.event_name == 'workflow_dispatch' && inputs.schedules"
+assert any('test/calibration/schedule-calibration.py' in step.get('run', '') for step in calibration['steps'])
+assert any(step.get('with', {}).get('name') == 'schedule-calibration' for step in calibration['steps'])
 
 print('parity reporting checks passed')
