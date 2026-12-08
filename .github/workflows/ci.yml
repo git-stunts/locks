@@ -296,7 +296,9 @@ jobs:
           python3 scripts/release-artifacts.py --source "$GITHUB_SHA" --output "$assets" \
             --rust-candidate "$inputs/rust-candidate-x86_64-unknown-linux-gnu" \
             --rust-candidate "$inputs/rust-candidate-aarch64-apple-darwin"
-          sed -n '/^<!-- begin release verification -->$/,/^<!-- end release verification -->$/{/^[<\x60]/d;p;}' \
+          awk '/^<!-- begin release verification -->$/ { active=1; next }
+               /^<!-- end release verification -->$/ { exit }
+               active && $0 !~ /^```/ { print }' \
             README.md > "$RUNNER_TEMP/verify-git-locks.sh"
           test -s "$RUNNER_TEMP/verify-git-locks.sh"
           cd "$assets"

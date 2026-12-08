@@ -346,6 +346,11 @@ class ReleaseWorkflow(unittest.TestCase):
         self.assertIn("cosign sign-blob", commands)
         self.assertIn("verify-git-locks.sh", commands)
         self.assertNotRegex(commands, r"\b(?:gh release|git tag|git push)\b")
+        extract, = re.findall(r"(awk '/\^<!-- begin release verification.*?verify-git-locks\.sh\")", commands, re.DOTALL)
+        with tempfile.TemporaryDirectory() as directory:
+            result = run("sh", "-c", extract, cwd=ROOT, env=os.environ | {"RUNNER_TEMP": directory})
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual((Path(directory) / "verify-git-locks.sh").read_text(), verify_block())
 
 
 if __name__ == "__main__":
