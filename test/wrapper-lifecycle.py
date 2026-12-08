@@ -388,14 +388,27 @@ DENIED_PS = 'echo "/bin/ps: Operation not permitted" >&2\nexit 126\n'
 
 
 def launch_error(base):
-    # ps runs but reports groups the supervisor cannot parse: launching would guess.
     env = setup(base)
-    ps_shim(base, env, 'echo "not a process group"\n')
     marker = base / 'forbidden'
-    result = invoke(env, 'with', '--job', 'w', '--holder', 'alice', 'x.md', '--', 'touch', str(marker))
+    args = ('with', '--job', 'w', '--holder', 'alice', 'x.md', '--', 'touch', str(marker))
+    if Path(CLI).samefile(REFERENCE):
+        # The Bash supervisor cannot establish ownership from these groups.
+        ps_shim(base, env, 'echo "not a process group"\n')
+        result = invoke(env, *args)
+    else:
+        # The Rust supervisor does not invoke ps. Refuse its launch handshake.
+        gate = base / 'launch'
+        ready = base / 'launch.ready'
+        os.mkfifo(gate)
+        os.mkfifo(ready)
+        env['GIT_LOCKS_PAUSE_IN_LAUNCH'] = str(gate)
+        with open_ready(ready), os.fdopen(os.open(gate, os.O_RDWR), 'wb', buffering=0) as verdict:
+            verdict.write(b'f')
+            result = invoke(env, *args)
     assert result.returncode == 125 and not marker.exists(), result
     events = rows(result.stderr)
-    assert any(row.get('event') == 'with-failed' and row['reason'] == 'launch' and row['command_status'] is None for row in events), events
+    assert [row['event'] for row in events] == ['claimed', 'with-failed', 'released'], events
+    assert events[1]['reason'] == 'launch' and events[1]['command_status'] is None, events
     assert not invoke(env, 'list').stdout
 
 

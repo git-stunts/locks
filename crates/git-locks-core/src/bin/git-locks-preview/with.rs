@@ -483,8 +483,7 @@ fn launch(
         Ok(spawned) => spawned,
         // The caller applies the signal's status; nothing ran.
         Err(SpawnError::Cancelled) => return 0,
-        Err(SpawnError::Gate(error)) => {
-            say(&format!("git-locks: cannot launch the command: {error}"));
+        Err(SpawnError::Gate) => {
             say(&life.failed_line("launch"));
             return 125;
         }
