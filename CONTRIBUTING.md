@@ -23,11 +23,14 @@
 
 ## Merge review
 
-The [merge-review proposal](docs/decisions/merge-review.md) records the evidence
-for merging to `main`. It calls for an author checklist, successful
-`lint-and-test`, and findings resolved with evidence on the current head.
-Safety-critical changes also need independent review and human code-owner
-approval. The proposal awaits the project owner's decision.
+Before merging to `main`, link the [author self-review](docs/decisions/merge-review.md#author-self-review),
+successful complete `lint-and-test` for the current head and base, and the
+resolution of each finding. [Safety-critical changes](docs/decisions/merge-review.md#safety-critical-paths)
+also require substantive independent review of the exact head. Report the bot's
+status separately. Link the owner approval record for explicitly owner-scoped
+decisions and for changes to live repository protection. The
+[merge-review decision](docs/decisions/merge-review.md) describes freshness,
+what counts as evidence, and the settings to be implemented in #141.
 
 ## Request a hosted fast-tier receipt
 
