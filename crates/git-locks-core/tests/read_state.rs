@@ -1354,8 +1354,8 @@ fn store_disappearing_after_selection_is_a_state_authority_error() {
         ));
         let selected =
             select_store(&environment, &fixture.base().join("subject")).expect("select live store");
-        assert_eq!(selected.path, fixture.store);
-        let store = Store::with_environment(selected.path, environment).selected();
+        assert_eq!(selected.path(), fixture.store);
+        let store = selected.into_store();
         let before = store.read_state().expect("read selected store");
         assert!(before.root.is_some(), "{format}: fixture has no state root");
 

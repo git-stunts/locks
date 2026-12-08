@@ -22,9 +22,9 @@ use std::sync::Arc;
 
 use git_locks_core::{
     ClockFault, CommitError, Committed, Deadlined, GIT_BUDGET, Gate, GitCli, Pass, PassEnd,
-    Planner, PublicationWatch, Random, RetryPolicy, SemAcquire, SemClaim, SemCreate, SemDecision,
-    SemPlanError, SemPlanned, SemRefusal, SemRelease, SemView, SlotGrant, SplitMix64, State,
-    Stopped, Store, SystemClock, Waited, acquire_and_wait, commit, plan_sem_acquire,
+    Planner, PublicationWatch, Random, RetryPolicy, SelectedStore, SemAcquire, SemClaim, SemCreate,
+    SemDecision, SemPlanError, SemPlanned, SemRefusal, SemRelease, SemView, SlotGrant, SplitMix64,
+    State, Stopped, Store, SystemClock, Waited, acquire_and_wait, commit, plan_sem_acquire,
     plan_sem_create, plan_sem_delete, plan_sem_release, remaining, view_sem,
 };
 
@@ -36,8 +36,12 @@ use crate::parse::Semaphore;
 use crate::text::json_string;
 
 /// Run `request` against `store`, which store selection has validated.
-pub(crate) fn run(request: &Semaphore, environment: &Environment, store: PathBuf) -> Decision {
-    let store = Store::with_environment(store, environment.variables().iter().cloned()).selected();
+pub(crate) fn run(
+    request: &Semaphore,
+    environment: &Environment,
+    store: SelectedStore,
+) -> Decision {
+    let store = store.into_store();
     let mut writer = Writer {
         request,
         environment,

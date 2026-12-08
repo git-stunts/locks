@@ -148,8 +148,15 @@ fi
             ("TEST_REAL_GIT", real.as_os_str()),
         ],
     );
-    assert_eq!(fs::read_link(alias).expect("selection alias moved"), replacement_store);
-    assert_eq!((run.exit, run.reason().as_str()), (Some(2), "store-read"), "{run:?}");
+    assert_eq!(
+        fs::read_link(alias).expect("selection alias moved"),
+        replacement_store
+    );
+    assert_eq!(
+        (run.exit, run.reason().as_str()),
+        (Some(2), "store-read"),
+        "{run:?}"
+    );
     assert!(run.stdout.is_empty(), "{run:?}");
     assert!(
         run.stderr.contains("the lock store must be bare"),
@@ -160,7 +167,10 @@ fi
         !original.root.join("backup.receipt.json").exists(),
         "recovery created a receipt"
     );
-    assert_eq!(fs::read(lock).expect("the stale lock remains"), b"interrupted write\n");
+    assert_eq!(
+        fs::read(lock).expect("the stale lock remains"),
+        b"interrupted write\n"
+    );
     assert_eq!((original.stored(), replacement.stored()), before);
 }
 

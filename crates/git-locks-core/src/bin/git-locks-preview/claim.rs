@@ -20,8 +20,8 @@ use std::time::Duration;
 
 use git_locks_core::{
     ClaimRequest, CommitError, Committed, Decision as Planned, Gate, GitCli, Grant, Pass,
-    PlanError, Planner, Random, ReadError, Refusal, RetryPolicy, Snapshot, Source, SplitMix64,
-    State, Store, SystemClock, commit, plan_batch,
+    PlanError, Planner, Random, ReadError, Refusal, RetryPolicy, SelectedStore, Snapshot, Source,
+    SplitMix64, State, Store, SystemClock, commit, plan_batch,
 };
 
 use crate::decision::{Decision, Reason, Stream};
@@ -32,8 +32,12 @@ use crate::text::json_string;
 
 /// Publish `claims` (one for `claim`, every record for `batch`) into `store`,
 /// which store selection has validated.
-pub(crate) fn run(claims: &[parse::Claim], environment: &Environment, store: PathBuf) -> Decision {
-    let store = Store::with_environment(store, environment.variables().iter().cloned()).selected();
+pub(crate) fn run(
+    claims: &[parse::Claim],
+    environment: &Environment,
+    store: SelectedStore,
+) -> Decision {
+    let store = store.into_store();
     let backend = GitCli::new(&store);
     let mut writer = Writer {
         claims,

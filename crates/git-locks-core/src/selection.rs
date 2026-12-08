@@ -16,6 +16,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
+use crate::Store;
 use crate::git::Runner;
 
 /// The selector that chose a store.
@@ -42,17 +43,91 @@ impl StoreSource {
 }
 
 /// A selected, existing and valid store.
-#[derive(Clone, Debug, PartialEq, Eq)]
+///
+/// ```compile_fail,E0616
+/// use git_locks_core::SelectedStore;
+/// use std::path::PathBuf;
+///
+/// fn retarget(store: &mut SelectedStore) {
+///     store.path = PathBuf::from("/different.git");
+/// }
+/// ```
+#[derive(Clone, PartialEq, Eq)]
 pub struct SelectedStore {
+    path: PathBuf,
+    source: StoreSource,
+    is_self: bool,
+    environment: Vec<(OsString, OsString)>,
+}
+
+impl fmt::Debug for SelectedStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SelectedStore")
+            .field("path", &self.path)
+            .field("source", &self.source)
+            .field("is_self", &self.is_self)
+            .finish()
+    }
+}
+
+impl SelectedStore {
     /// The store's absolute path, valid UTF-8, without trailing slashes.
-    pub path: PathBuf,
-    /// The selector that chose it.
-    pub source: StoreSource,
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Take the selected path for operations that perform their own reads.
+    #[must_use]
+    pub fn into_path(self) -> PathBuf {
+        self.path
+    }
+
+    /// The selector that chose the store.
+    #[must_use]
+    pub const fn source(&self) -> StoreSource {
+        self.source
+    }
+
     /// Whether `path`, after trailing slashes are removed, is the same text as
     /// the subject's common Git directory that Git reports, the comparison
     /// `validate_store` makes. An alias such as `subject.git/.` or a symlink is
     /// not `self`.
-    pub is_self: bool,
+    #[must_use]
+    pub const fn is_self(&self) -> bool {
+        self.is_self
+    }
+
+    /// Open the selected path with the same environment that validated it.
+    /// Reads start at the state refs. A store that subsequently disappears
+    /// still reports `store-read` when Git cannot enumerate the refs.
+    #[must_use]
+    pub fn into_store(self) -> Store {
+        Store {
+            git_dir: self.path,
+            environment: self.environment,
+            read_budget: None,
+            selected: true,
+        }
+    }
+
+    /// Open the physical path used by offline recovery. A different spelling
+    /// requires separate validation under the original selection environment.
+    ///
+    /// # Errors
+    ///
+    /// Returns the store validation error if Git cannot open the physical path
+    /// as the same kind of repository.
+    pub fn into_recovery_store(mut self, physical: &Path) -> Result<Store, SelectError> {
+        if !physical.is_absolute() {
+            return Err(read("the physical store path must be absolute"));
+        }
+        if physical.as_os_str() != self.path.as_os_str() {
+            validate(physical, self.is_self, &self.environment)?;
+            self.path = physical.to_path_buf();
+        }
+        Ok(self.into_store())
+    }
 }
 
 /// Why no store was selected. Each detail is the Bash reference's text, as
@@ -444,6 +519,7 @@ fn existing(
         path,
         source,
         is_self,
+        environment: environment.to_vec(),
     }))
 }
 
