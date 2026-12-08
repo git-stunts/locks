@@ -11,8 +11,9 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use git_locks_core::{
-    After, Backend, Clock, CommitError, Committed, Edit, Gate, Pass, Plan, Planner, Publication,
-    ReadError, RetryPolicy, Snapshot, Source, SplitMix64, State, WriteError, commit,
+    Admitted, AdmissionRequest, After, Backend, Clock, ClockFault, CommitError, Committed, Edit, Gate,
+    Lease, Pass, Plan, Planner, Publication, ReadError, RetryPolicy, Snapshot, Source, SplitMix64,
+    State, WaitClock, WriteError, admit, commit,
 };
 
 mod support {
@@ -541,6 +542,69 @@ fn stored_paths_hash_in_one_batch_per_invocation_before_the_read_gate() {
         *source.singles.borrow(),
         [b"record 1\n".to_vec(), b"record 2\n".to_vec()]
     );
+}
+
+#[test]
+fn admission_batches_requested_paths_and_prefixes_with_stored_paths() {
+    struct Fixed;
+
+    impl WaitClock for Fixed {
+        fn sample(&mut self) -> Result<u64, ClockFault> {
+            Ok(100)
+        }
+
+        fn pause(&mut self, _from: u64, _target: u64) -> Result<(), ClockFault> {
+            panic!("immediate admission should not pause")
+        }
+    }
+
+    impl Lease for Fixed {
+        fn now(&mut self) -> Result<u64, String> {
+            Ok(100)
+        }
+
+        fn generation(&mut self, _now: u64) -> String {
+            "admission-token".into()
+        }
+    }
+
+    let mut source = FakeSource::empty();
+    source.snapshot = Ok(one_lock());
+    let backend = FakeBackend::answering(&[Publication::Published("r".into())]);
+    let request = AdmissionRequest {
+        job: "wrapper".into(),
+        holder: "alice".into(),
+        ttl: 60,
+        parent: None,
+        note: None,
+        acquisition: "wrapper-acquisition".into(),
+        paths: vec!["new/a.md".into(), "new/b.md".into()],
+        semaphores: Vec::new(),
+    };
+    let result = admit(
+        &source,
+        &backend,
+        &mut Fixed,
+        &FakeClock::new(),
+        &mut Fixed,
+        &request,
+        0,
+    );
+    assert!(matches!(result, Ok(Admitted::Published { .. })), "{result:?}");
+    assert_eq!(
+        *source.batches.borrow(),
+        [vec!["x", "y/", "new/", "new/a.md", "new/b.md"]]
+    );
+    for key in ["new/", "new/a.md", "new/b.md"] {
+        assert!(
+            !source
+                .singles
+                .borrow()
+                .iter()
+                .any(|bytes| bytes == key.as_bytes()),
+            "{key}"
+        );
+    }
 }
 
 #[test]
