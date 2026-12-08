@@ -136,6 +136,8 @@ All notable changes to this project are recorded here. The format follows Keep a
 
 ### Fixed
 
+- The Rust preview reports that `migrate --offline` may have published when Git terminates without an exit code and directs the operator to `git locks doctor` (#409).
+
 - When a Rust preview `sem acquire` publication has an unknown outcome, its `store-write` detail includes the attempted slot's acquisition ID for guarded release (#228).
 
 - On Bash 4.4, cancelling `with` during publication no longer writes a blank line when the interrupted acquisition returns an empty receipt. The wrapper releases its reservations and keeps the signal exit status (#198).

@@ -90,8 +90,8 @@ pub enum Migration {
     /// The transaction that creates the root and deletes the legacy refs
     /// could not start or failed with Git's message; no ref moved.
     Transaction(String),
-    /// Contact with the transaction was lost, or it was terminated at its
-    /// budget, after Git started: it may have committed.
+    /// After Git started, contact was lost or the process terminated without
+    /// a conclusive result. The transaction may have committed.
     Uncertain(String),
 }
 
@@ -483,9 +483,9 @@ impl GitCli {
     /// Returns [`Migration::Tree`] when the root cannot be built and
     /// [`Migration::Transaction`] when the transaction cannot start or Git
     /// reports its failure; then no ref has moved. Returns
-    /// [`Migration::Uncertain`] when contact is lost or the call is
-    /// terminated at its budget after Git started; then it may have
-    /// committed.
+    /// [`Migration::Uncertain`] when contact is lost, Git terminates without
+    /// an exit code, or the Git call reaches its budget after starting. The
+    /// transaction may have committed in these cases.
     pub fn migrate(
         &self,
         entries: &[Edit],
@@ -517,10 +517,14 @@ impl GitCli {
                     self.budget_words()
                 )),
             })?;
-        if !output.status.success() {
-            return Err(Migration::Transaction(transaction_text(&output.stdout)));
+        match output.status.code() {
+            Some(0) => Ok(next),
+            Some(_) => Err(Migration::Transaction(transaction_text(&output.stdout))),
+            None => Err(Migration::Uncertain(format!(
+                "git update-ref terminated without an exit code ({})",
+                output.status
+            ))),
         }
-        Ok(next)
     }
 
     fn seed(&self) -> u64 {
