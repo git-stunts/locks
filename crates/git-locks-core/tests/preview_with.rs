@@ -7,12 +7,14 @@
 //! `GIT_LOCKS_NOW`, or a `GIT_LOCKS_CLOCK` file the test moves; no test
 //! sleeps or measures time. Linux only, as the guarded runner is.
 
+#![cfg(target_os = "linux")]
+
 use std::ffi::OsString;
 use std::fs::{self, File};
-use std::io::{BufRead as _, BufReader, Write as _};
+use std::io::{self, BufRead as _, BufReader, Write as _};
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, ChildStdin, Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread::JoinHandle;
 
@@ -38,6 +40,18 @@ struct Fifo {
 }
 
 impl Fifo {
+    fn open(path: PathBuf) -> Self {
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .expect("hold the FIFO");
+        Self {
+            path,
+            lines: BufReader::new(file),
+        }
+    }
+
     /// The next line, without its newline; `exited` once the wrapper ended.
     fn line(&mut self) -> String {
         let mut line = String::new();
@@ -58,10 +72,43 @@ impl Fifo {
 /// A running wrapper, watched until it exits.
 struct Running {
     pid: u32,
-    watcher: JoinHandle<Output>,
+    watcher: Option<JoinHandle<Output>>,
+    cleanup: Child,
 }
 
 impl Running {
+    fn watch(
+        mut child: Child,
+        terminal_input: Option<ChildStdin>,
+        fifos: &[&Fifo],
+        cleanup_signal: &str,
+    ) -> Self {
+        let pid = child.id();
+        // Open the pidfd before the watcher can reap this owned child. The
+        // helper cannot signal a process that later reuses the number.
+        let cleanup = wrapper_cleanup(pid, &[cleanup_signal]).unwrap_or_else(|error| {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("protect the fixture-owned wrapper: {error}");
+        });
+        let paths: Vec<PathBuf> = fifos.iter().map(|fifo| fifo.path.clone()).collect();
+        let watcher = std::thread::spawn(move || {
+            let output = child.wait_with_output().expect("wait for the wrapper");
+            drop(terminal_input);
+            for path in paths {
+                if let Ok(mut writer) = fs::OpenOptions::new().write(true).open(path) {
+                    let _ = writeln!(writer, "exited");
+                }
+            }
+            output
+        });
+        Self {
+            pid,
+            watcher: Some(watcher),
+            cleanup,
+        }
+    }
+
     /// Send `signal` (a `kill` name) to the wrapper.
     fn signal(&self, signal: &str) {
         let sent = Command::new("kill")
@@ -72,9 +119,55 @@ impl Running {
         assert!(sent.success());
     }
 
-    fn output(self) -> Output {
-        self.watcher.join().expect("the watcher")
+    fn output(mut self) -> Output {
+        self.watcher
+            .take()
+            .expect("a watcher")
+            .join()
+            .expect("the watcher")
     }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        if let Some(mut control) = self.cleanup.stdin.take() {
+            let _ = control.write_all(b"stop\n");
+        }
+        let _ = self.cleanup.wait();
+    }
+}
+
+/// Wait on Linux's stable process handle while the Rust watcher collects
+/// streams. The cleanup signals address only the child this fixture owns.
+fn wrapper_cleanup(pid: u32, signals: &[&str]) -> io::Result<Child> {
+    let script = r"
+import os, select, signal, sys
+pidfd = os.pidfd_open(int(sys.argv[1]))
+print('ready', flush=True)
+if sys.stdin.readline() == 'stop\n':
+    for name in sys.argv[2:]:
+        try:
+            signal.pidfd_send_signal(pidfd, getattr(signal, name))
+        except ProcessLookupError:
+            break
+    select.select([pidfd], [], [])
+";
+    let mut helper = Command::new("python3")
+        .args(["-c", script, &pid.to_string()])
+        .args(signals)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let mut ready = String::new();
+    let pipe = helper.stdout.take().expect("the readiness pipe");
+    if BufReader::new(pipe).read_line(&mut ready).is_ok() && ready == "ready\n" {
+        return Ok(helper);
+    }
+    drop(helper.stdin.take());
+    let status = helper.wait()?;
+    Err(io::Error::other(format!(
+        "pidfd helper was not ready: {status}"
+    )))
 }
 
 impl Fixture {
@@ -105,18 +198,15 @@ impl Fixture {
 
     /// A FIFO under the fixture, held open.
     fn fifo(&self, name: &str) -> Fifo {
+        Fifo::open(self.fifo_path(name))
+    }
+
+    /// Create a FIFO without holding a descriptor open.
+    fn fifo_path(&self, name: &str) -> PathBuf {
         let path = self.path(name);
         let made = Command::new("mkfifo").arg(&path).status().expect("mkfifo");
         assert!(made.success());
-        let file = fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(&path)
-            .expect("hold the FIFO");
-        Fifo {
-            path,
-            lines: BufReader::new(file),
-        }
+        path
     }
 
     fn environment(&self) -> Vec<(OsString, OsString)> {
@@ -175,18 +265,7 @@ impl Fixture {
     /// Start `command` and write `exited` to each of `fifos` when it ends.
     fn watch(command: &mut Command, fifos: &[&Fifo]) -> Running {
         let child = command.spawn().expect("spawn with");
-        let pid = child.id();
-        let paths: Vec<PathBuf> = fifos.iter().map(|fifo| fifo.path.clone()).collect();
-        let watcher = std::thread::spawn(move || {
-            let output = child.wait_with_output().expect("wait for with");
-            for path in paths {
-                if let Ok(mut writer) = fs::OpenOptions::new().write(true).open(path) {
-                    let _ = writeln!(writer, "exited");
-                }
-            }
-            output
-        });
-        Running { pid, watcher }
+        Running::watch(child, None, fifos, "SIGKILL")
     }
 
     /// Nothing is held: no path reservation and no live slot of `gpu`.
@@ -603,6 +682,87 @@ fn a_caller_ignored_interrupt_stays_ignored_in_the_command() {
 }
 
 #[test]
+fn path_lookup_skips_a_file_the_caller_cannot_execute() {
+    let fixture = Fixture::new();
+    let first = fixture.path("first");
+    let second = fixture.path("second");
+    for (directory, mode, status) in [(&first, 0o001, 4), (&second, 0o700, 9)] {
+        fs::create_dir(directory).expect("create the PATH directory");
+        let command = directory.join("path-fixture");
+        fs::write(&command, format!("exit {status}\n")).expect("write the script");
+        fs::set_permissions(&command, fs::Permissions::from_mode(mode)).expect("chmod");
+    }
+    let caller_can_execute = Command::new("test")
+        .arg("-x")
+        .arg(first.join("path-fixture"))
+        .status()
+        .expect("check the caller's access")
+        .success();
+    // Root may execute a file with any execute bit. The guarded non-root
+    // run exercises the denial, and both cases check the caller's selection.
+    let expected = if caller_can_execute { 4 } else { 9 };
+    let inherited = std::env::var_os("PATH").unwrap_or_default();
+    let path = std::env::join_paths(
+        [first, second]
+            .into_iter()
+            .chain(std::env::split_paths(&inherited)),
+    )
+    .expect("join PATH");
+    let output = fixture
+        .with(&["--job", "w", "--holder", "h", "x.md", "--", "path-fixture"])
+        .env("PATH", path)
+        .output()
+        .expect("run with");
+    assert_eq!(output.status.code(), Some(expected), "{output:?}");
+    fixture.assert_empty();
+}
+
+#[test]
+fn path_lookup_uses_empty_dot_and_relative_entries() {
+    let fixture = Fixture::new();
+    let relative = fixture.path("relative");
+    fs::create_dir(&relative).expect("create the relative PATH directory");
+    for (file, status) in [
+        (fixture.path("path-fixture"), 4),
+        (relative.join("path-fixture"), 9),
+    ] {
+        fs::write(&file, format!("exit {status}\n")).expect("write the script");
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o700)).expect("chmod");
+    }
+    let inherited = std::env::var_os("PATH").unwrap_or_default();
+    for (entry, status) in [("", 4), (".", 4), ("relative", 9)] {
+        let path = std::env::join_paths(
+            std::iter::once(PathBuf::from(entry)).chain(std::env::split_paths(&inherited)),
+        )
+        .expect("join PATH");
+        let output = fixture
+            .with(&["--job", "w", "--holder", "h", "x.md", "--", "path-fixture"])
+            .env("PATH", path)
+            .output()
+            .expect("run with");
+        assert_eq!(output.status.code(), Some(status), "{entry:?}: {output:?}");
+        fixture.assert_empty();
+    }
+}
+
+#[test]
+fn path_lookup_uses_the_system_search_path_when_unset() {
+    let fixture = Fixture::new();
+    let decoy = fixture.path("sh");
+    fs::write(&decoy, "exit 4\n").expect("write the local decoy");
+    fs::set_permissions(&decoy, fs::Permissions::from_mode(0o700)).expect("chmod");
+    let output = fixture
+        .with(&[
+            "--job", "w", "--holder", "h", "x.md", "--", "sh", "-c", "exit 9",
+        ])
+        .env_remove("PATH")
+        .output()
+        .expect("run with unset PATH");
+    assert_eq!(output.status.code(), Some(9), "{output:?}");
+    fixture.assert_empty();
+}
+
+#[test]
 fn a_command_that_cannot_run_ends_like_the_shell_and_cleans_up() {
     let fixture = Fixture::new();
     let plain = fixture.path("plain");
@@ -703,6 +863,106 @@ fn term_during_the_wait_ends_with_143_and_takes_nothing() {
 }
 
 #[test]
+fn abandoning_a_running_fixture_stops_its_owned_wrapper() {
+    let fixture = Fixture::new().with_clock_file();
+    fixture.ok(&["claim", "--job", "blocker", "--holder", "o", "held.md"]);
+    let mut paused = fixture.fifo("clock.ready");
+    let running = Fixture::watch(
+        &mut fixture.with(&[
+            "--job", "waiter", "--holder", "h", "--wait", "30", "held.md", "--", "true",
+        ]),
+        &[&paused],
+    );
+    assert_eq!(paused.line(), "1000001");
+    let pid = running.pid.to_string();
+    drop(running);
+    let survived = alive(&pid);
+    if survived {
+        // Let the original fixture exit even when the cleanup check fails.
+        fixture.set_clock(START + 31);
+    }
+    assert_eq!(paused.line(), "exited");
+    assert!(!survived, "the abandoned fixture left its wrapper alive");
+}
+
+fn admission_waiting_for_ready_reader(fixture: &Fixture, waiting: &Fifo) -> Running {
+    fixture.ok(&["claim", "--job", "blocker", "--holder", "o", "held.md"]);
+    Fixture::watch(
+        &mut fixture.with(&[
+            "--job", "waiter", "--holder", "h", "--wait", "30", "held.md", "--", "true",
+        ]),
+        &[waiting],
+    )
+}
+
+#[test]
+fn int_interrupts_admission_at_a_readerless_ready_fifo() {
+    let fixture = Fixture::new().with_clock_file();
+    let _ready = fixture.fifo_path("clock.ready");
+    let mut waiting = fixture.fifo("clock.ready.waiting");
+    let running = admission_waiting_for_ready_reader(&fixture, &waiting);
+    assert_eq!(waiting.line(), "1000001");
+    let root = fixture.root();
+    running.signal("INT");
+    eprintln!("admission reached its readerless ready FIFO and received INT");
+    let output = running.output();
+    assert_eq!(output.status.code(), Some(130), "{output:?}");
+    assert!(
+        output.stdout.is_empty() && output.stderr.is_empty(),
+        "{output:?}"
+    );
+    assert_eq!(
+        fixture.root(),
+        root,
+        "interrupted admission changed the root"
+    );
+}
+
+#[test]
+fn a_late_ready_fifo_reader_receives_the_admission_target() {
+    let fixture = Fixture::new().with_clock_file();
+    let ready = fixture.fifo_path("clock.ready");
+    let mut waiting = fixture.fifo("clock.ready.waiting");
+    let running = admission_waiting_for_ready_reader(&fixture, &waiting);
+    assert_eq!(waiting.line(), "1000001");
+    let mut reader = Fifo::open(ready);
+    assert_eq!(reader.line(), "1000001");
+    running.signal("INT");
+    let output = running.output();
+    assert_eq!(output.status.code(), Some(130), "{output:?}");
+}
+
+#[test]
+fn term_interrupts_renewal_at_a_readerless_ready_fifo() {
+    let fixture = Fixture::new().with_clock_file();
+    let _ready = fixture.fifo_path("clock.ready");
+    let mut waiting = fixture.fifo("clock.ready.waiting");
+    let mut started = fixture.fifo("command-started");
+    let control = fixture.fifo("command-control");
+    let command = format!(
+        "printf '%s\n' started > '{}'; exec cat '{}'",
+        started.path.display(),
+        control.path.display(),
+    );
+    let running = Fixture::watch(
+        &mut fixture.with(&renewal_args(true, &["x.md"], &command)),
+        &[&started, &waiting],
+    );
+    assert_eq!(started.line(), "started");
+    assert_eq!(waiting.line(), "1000001");
+    running.signal("TERM");
+    eprintln!("running renewal reached its readerless ready FIFO and received TERM");
+    let output = running.output();
+    assert_eq!(output.status.code(), Some(143), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    assert_eq!(
+        lines_with(&output, r#"{"event":"released""#),
+        [r#"{"event":"released","job":"w","paths":1}"#],
+    );
+    fixture.assert_empty();
+}
+
+#[test]
 fn a_stopped_command_stops_the_wrapper_until_it_is_continued() {
     // Under `set -m`, Bash's `wait` (without `-f`) returns when the job
     // stops, with 128 plus SIGSTOP: the stop itself is the event.
@@ -730,6 +990,153 @@ fn a_stopped_command_stops_the_wrapper_until_it_is_continued() {
         "{events:?}"
     );
     fixture.assert_empty();
+}
+
+struct TstpDriver {
+    ready: Fifo,
+    finish: Fifo,
+    phase: Fifo,
+    resume: Fifo,
+}
+
+impl TstpDriver {
+    fn new(fixture: &Fixture) -> Self {
+        Self {
+            ready: fixture.fifo("command-ready"),
+            finish: fixture.fifo("finish-command"),
+            phase: fixture.fifo("wrapper-phase"),
+            resume: fixture.fifo("resume-wrapper"),
+        }
+    }
+
+    fn start(&self, fixture: &Fixture, phase: &str) -> Running {
+        // Bash owns the wrapper job and sends TSTP to that PID alone after the
+        // command announces startup. Job-control wait reports the actual stop.
+        let driver = r#"
+set -m
+trap '' HUP
+cleanup_driver() {
+    trap '' TERM
+    # The driver has at most two jobs: the wrapper and the TSTP sender.
+    # Resume a stopped job so it can handle TERM and complete its cleanup.
+    for job in %1 %2; do
+        kill -TERM "$job" 2>/dev/null
+        kill -CONT "$job" 2>/dev/null
+    done
+    wait -f %2 2>/dev/null
+    wait -f "${wrapper:-%1}" 2>/dev/null
+    printf 'reaped=%s\n' "$?" >"$1"
+    exit 143
+}
+trap 'cleanup_driver "$4"' TERM
+"$1" with --job w --holder h x.md -- sh -c '
+    printf "ready\n" >"$1"
+    IFS= read -r _ <"$2"
+    exit 5
+' command "$2" "$3" &
+wrapper=$!
+printf '%s\n' "$wrapper" >"$6"
+if [[ "$7" == running ]]; then
+    IFS= read -r _ <"$2"
+    printf 'running\n' >"$4"
+    wait -f "$wrapper"
+    exit "$?"
+fi
+(
+    IFS= read -r _ <"$2"
+    kill -TSTP "$wrapper"
+) &
+sender=$!
+wait "$wrapper"
+status=$?
+case "$status" in
+    147|148)
+        wait "$sender"
+        printf '%s\n' "$status" >"$4"
+        IFS= read -r _ <"$5"
+        kill -CONT "$wrapper"
+        wait -f "$wrapper"
+        exit "$?" ;;
+    *)
+        kill -KILL "$sender" 2>/dev/null
+        wait "$sender" 2>/dev/null
+        exit "$status" ;;
+esac
+"#;
+        let child = Command::new("bash")
+            .args(["-c", driver, "driver", PREVIEW])
+            .args([
+                &self.ready.path,
+                &self.finish.path,
+                &self.phase.path,
+                &self.resume.path,
+            ])
+            .arg(fixture.path("wrapper.pid"))
+            .arg(phase)
+            .env_clear()
+            .envs(fixture.environment())
+            .current_dir(&fixture.root)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("start the job-control driver");
+        Running::watch(child, None, &[&self.phase], "SIGTERM")
+    }
+}
+
+#[test]
+fn tstp_to_the_wrapper_suspends_the_job_and_continues_it_with_the_reservation() {
+    let fixture = Fixture::new();
+    let mut tstp = TstpDriver::new(&fixture);
+    let running = tstp.start(&fixture, "stopped");
+    let stop = tstp.phase.line();
+    let held = fixture.reference(&["show", "--job", "w"]);
+    tstp.resume.send("resume");
+    tstp.finish.send("finish");
+    let output = running.output();
+    // 147 is SIGSTOP after handling TSTP. The default TSTP action stops only
+    // the wrapper and reports 148 instead.
+    assert_eq!(stop, "147", "{output:?}");
+    assert!(held.status.success(), "{held:?}");
+    assert_eq!(output.status.code(), Some(5), "{output:?}");
+    fixture.assert_empty();
+}
+
+fn abandon_tstp_driver(phase: &str, announcement: &str) {
+    let fixture = Fixture::new();
+    let mut tstp = TstpDriver::new(&fixture);
+    let driver = tstp.start(&fixture, phase);
+    assert_eq!(tstp.phase.line(), announcement);
+    let wrapper = fs::read_to_string(fixture.path("wrapper.pid")).expect("the driver's child PID");
+    let wrapper = wrapper.trim();
+    assert_eq!(stat(wrapper)[1], driver.pid.to_string());
+    let pid = wrapper.parse().expect("numeric wrapper PID");
+    let mut fallback = wrapper_cleanup(pid, &["SIGTERM", "SIGCONT"]).expect("protect test cleanup");
+    drop(driver);
+    let survived = alive(wrapper);
+    if let Some(mut control) = fallback.stdin.take()
+        && survived
+    {
+        control
+            .write_all(b"stop\n")
+            .expect("clean a surviving fixture");
+    }
+    assert!(fallback.wait().expect("wait for fixture cleanup").success());
+    assert!(!survived, "the driver's abandoned {phase} wrapper survived");
+    assert_eq!(tstp.phase.line(), "reaped=143");
+    assert_eq!(tstp.phase.line(), "exited");
+    fixture.assert_empty();
+}
+
+#[test]
+fn abandoning_the_tstp_driver_cleans_up_its_stopped_wrapper() {
+    abandon_tstp_driver("stopped", "147");
+}
+
+#[test]
+fn abandoning_the_tstp_driver_cleans_up_its_running_wrapper() {
+    abandon_tstp_driver("running", "running");
 }
 
 /// `/proc/<pid>/stat` fields after the command name: state, ppid, pgrp,
@@ -760,22 +1167,10 @@ fn in_terminal(fixture: &Fixture, line: &str, input: &[u8], fifos: &[&Fifo]) -> 
         .stderr(Stdio::piped())
         .spawn()
         .expect("spawn script");
-    let pid = child.id();
     let mut stdin = child.stdin.take().expect("stdin");
     stdin.write_all(input).expect("type on the terminal");
-    let paths: Vec<PathBuf> = fifos.iter().map(|fifo| fifo.path.clone()).collect();
-    let watcher = std::thread::spawn(move || {
-        // The terminal's input stays open until the session ends.
-        let output = child.wait_with_output().expect("wait for script");
-        drop(stdin);
-        for path in paths {
-            if let Ok(mut writer) = fs::OpenOptions::new().write(true).open(path) {
-                let _ = writeln!(writer, "exited");
-            }
-        }
-        output
-    });
-    Running { pid, watcher }
+    // The terminal's input stays open until the session ends.
+    Running::watch(child, Some(stdin), fifos, "SIGKILL")
 }
 
 /// The terminal's lines, without carriage returns.
@@ -1284,6 +1679,153 @@ fn real_git() -> PathBuf {
         .map(|directory| directory.join("git"))
         .find(|candidate| candidate.is_file())
         .expect("git on PATH")
+}
+
+#[derive(Clone, Copy)]
+enum PublicationInterruption {
+    IntWithReceipt,
+    IntWithoutReceipt,
+    BudgetWithoutInt,
+}
+
+fn interrupt_during_publication(case: PublicationInterruption) {
+    let fixture = Fixture::new().with_clock_file();
+    fixture.ok(&["claim", "--job", "seed", "--holder", "seed", "seed.md"]);
+    fixture.ok(&["sem", "create", "gpu", "--capacity", "1"]);
+    let before = fixture.root();
+    let mut committed = fixture.fifo("publication-committed");
+    let release = fixture.fifo("publication-receipt-gate");
+    let once = fixture.path("first-publication");
+    let receipt_path = fixture.path("publication-receipt");
+    let launched = fixture.path("launched");
+    fs::write(&once, "").expect("arm the shim");
+    let shim = fixture.path("shim");
+    fs::create_dir(&shim).expect("create the Git shim directory");
+    let git = shim.join("git");
+    fs::write(
+        &git,
+        format!(
+            "#!/bin/sh\ncase \" $* \" in *' update-ref '*)\n\
+             if rm '{once}' 2>/dev/null; then\n\
+               '{real_git}' \"$@\" > '{receipt}' || exit $?\n\
+               printf '%s\\n' \"$$\" > '{committed}'\n\
+               IFS= read -r _ < '{release}'\n\
+               exec cat '{receipt}'\n\
+             fi;;\nesac\nexec '{real_git}' \"$@\"\n",
+            once = once.display(),
+            receipt = receipt_path.display(),
+            committed = committed.path.display(),
+            release = release.path.display(),
+            real_git = real_git().display(),
+        ),
+    )
+    .expect("write the Git shim");
+    fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).expect("chmod");
+    let inherited = std::env::var_os("PATH").unwrap_or_default();
+    let path = std::env::join_paths(std::iter::once(shim).chain(std::env::split_paths(&inherited)))
+        .expect("join PATH");
+    let running = Fixture::watch(
+        fixture
+            .with(&[
+                "--job",
+                "w",
+                "--holder",
+                "h",
+                "--sem",
+                "gpu",
+                "x.md",
+                "--",
+                "touch",
+                launched.to_str().expect("UTF-8 path"),
+            ])
+            .env("PATH", path),
+        &[&committed],
+    );
+    let shim_pid = committed.line();
+    assert!(shim_pid.parse::<u32>().is_ok(), "{shim_pid:?}");
+    let during = fixture.root();
+    let entries = fixture.store_git(&["ls-tree", "-r", "--name-only", &during]);
+    let launched_before_receipt = launched.exists();
+    if matches!(
+        case,
+        PublicationInterruption::IntWithReceipt | PublicationInterruption::IntWithoutReceipt
+    ) {
+        running.signal("INT");
+    }
+    match case {
+        PublicationInterruption::IntWithReceipt => release.send("deliver"),
+        PublicationInterruption::IntWithoutReceipt | PublicationInterruption::BudgetWithoutInt => {
+            fixture.set_clock(START + 10);
+        }
+    }
+    let output = running.output();
+
+    assert_ne!(during, before, "the real Git transaction did not commit");
+    assert!(entries.lines().any(|entry| entry == "jobs/w"), "{entries}");
+    assert!(
+        entries.lines().any(|entry| entry == "sem/gpu/slots/w"),
+        "{entries}"
+    );
+    assert!(!launched_before_receipt && !launched.exists(), "{output:?}");
+    assert!(!alive(&shim_pid), "the Git shim survived");
+    check_interrupted_publication_output(&output, case);
+
+    let after = fixture.root();
+    let retained = fixture.store_git(&["ls-tree", "-r", "--name-only", &after]);
+    assert!(!retained.lines().any(|entry| entry == "jobs/w"));
+    assert!(!retained.lines().any(|entry| entry == "sem/gpu/slots/w"));
+    assert_eq!(
+        fixture.store_git(&["rev-parse", &format!("{before}:jobs/seed")]),
+        fixture.store_git(&["rev-parse", &format!("{after}:jobs/seed")])
+    );
+    fixture.ok(&["doctor"]);
+}
+
+fn check_interrupted_publication_output(output: &Output, case: PublicationInterruption) {
+    let status = match case {
+        PublicationInterruption::IntWithReceipt | PublicationInterruption::IntWithoutReceipt => 130,
+        PublicationInterruption::BudgetWithoutInt => 2,
+    };
+    assert!(output.stdout.is_empty(), "{output:?}");
+    assert_eq!(output.status.code(), Some(status), "{output:?}");
+    let lines = stderr_lines(output);
+    let releases = [
+        r#"{"event":"released","job":"w","paths":1}"#,
+        r#"{"event":"released","semaphore":"gpu","job":"w","live":0,"capacity":1}"#,
+    ];
+    match case {
+        PublicationInterruption::IntWithReceipt => {
+            assert_eq!(lines.len(), 4, "{lines:?}");
+            assert!(lines[0].starts_with(r#"{"event":"acquired""#), "{lines:?}");
+            assert!(lines[1].starts_with(r#"{"event":"claimed""#), "{lines:?}");
+            assert_eq!(lines[2..], releases);
+        }
+        PublicationInterruption::IntWithoutReceipt => assert_eq!(lines, releases),
+        PublicationInterruption::BudgetWithoutInt => {
+            assert_eq!(lines.len(), 3, "{lines:?}");
+            assert!(
+                lines[0].starts_with(r#"{"event":"error","reason":"store-write""#)
+                    && lines[0].contains("whether it published is unknown"),
+                "{lines:?}"
+            );
+            assert_eq!(lines[1..], releases);
+        }
+    }
+}
+
+#[test]
+fn int_during_publication_waits_for_its_receipt_and_releases_the_reservation() {
+    interrupt_during_publication(PublicationInterruption::IntWithReceipt);
+}
+
+#[test]
+fn int_during_publication_releases_its_reservation_when_the_receipt_is_lost() {
+    interrupt_during_publication(PublicationInterruption::IntWithoutReceipt);
+}
+
+#[test]
+fn an_uncertain_admission_releases_its_reservation_and_reports_store_write() {
+    interrupt_during_publication(PublicationInterruption::BudgetWithoutInt);
 }
 
 /// Stall one Git invocation on a FIFO. Advance the fake clock only after
