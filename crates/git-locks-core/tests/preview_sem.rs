@@ -967,6 +967,45 @@ fn damaged_semaphores_are_store_read() {
     }
 }
 
+#[test]
+fn create_refuses_a_root_with_only_its_generation() {
+    let fixture = Fixture::new();
+    fixture.reference(&["sem", "create", "gpu", "--capacity", "2"], NOW);
+    fixture.replace_entry("sem/gpu/meta", None);
+    assert_eq!(fixture.entries(), ["sem/gpu/gen"]);
+
+    let refs = ["for-each-ref", "--format=%(refname) %(objectname)"];
+    let objects = [
+        "cat-file",
+        "--batch-all-objects",
+        "--batch-check=%(objectname)",
+    ];
+    let before_refs = fixture.store_git(&refs, None, None);
+    let before_objects = fixture.store_git(&objects, None, None);
+
+    for program in [Program::Reference, Program::Preview] {
+        let output = fixture.run(program, &["sem", "create", "gpu", "--capacity", "1"], NOW);
+        assert_eq!(output.status.code(), Some(2), "{program:?}: {output:?}");
+        assert!(output.stdout.is_empty(), "{program:?}: {output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.lines().count() == 1
+                && stderr.starts_with(r#"{"event":"error","reason":"store-read","detail":"#),
+            "{program:?}: {stderr}"
+        );
+        assert_eq!(
+            fixture.store_git(&refs, None, None),
+            before_refs,
+            "{program:?}"
+        );
+        assert_eq!(
+            fixture.store_git(&objects, None, None),
+            before_objects,
+            "{program:?}"
+        );
+    }
+}
+
 /// What a waiting preview did next: wrote a line to its clock's readiness
 /// FIFO, or exited.
 enum Next {
