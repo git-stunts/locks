@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import re
+import runpy
 import shutil
 import subprocess
 import tempfile
@@ -115,6 +116,58 @@ class ReleaseVerification(unittest.TestCase):
                 result = self.verify()
                 self.assertEqual(result.returncode, 0, result.stderr)
                 (self.assets / manifest["rust_candidates"][0]["filename"]).unlink()
+
+    def test_linux_parity_selects_only_the_verified_executable(self):
+        verify = runpy.run_path(str(ROOT / "scripts/signed-parity-input.py"))["verify_signed_linux"]
+        target = RUST_TARGETS[0]
+        self.rust_inventory([target])
+        binary = self.assets / f"git-locks-preview-{target}"
+        original = binary.read_bytes()
+        linux = b"\x7fELF\x02\x01" + bytes(12) + b"\x3e\x00" + bytes(44)
+        binary.write_bytes(linux)
+        binary.chmod(0o755)
+        sums = self.assets / "SHA256SUMS"
+        sha = hashlib.sha256(linux).hexdigest()
+        sums.write_text(sums.read_text().replace(hashlib.sha256(original).hexdigest(), sha))
+        trust = self.tools / "trusted_root.json"
+        trust.write_text('{}\n')
+        cosign = self.tools / "parity-cosign"
+        cosign.write_text(
+            '#!/bin/sh\n'
+            '[ "$1" = verify-blob ] && [ "$2" = --trusted-root ] && [ "$3" = "$PARITY_SIGSTORE_ROOT" ] || exit 1\n'
+            'shift 3\n'
+            'exec "${PARITY_COSIGN%/*}/cosign" verify-blob "$@"\n',
+        )
+        cosign.chmod(0o755)
+        log = self.home / 'verification.log'
+
+        selected, metadata = verify(self.assets, SOURCE, cosign, trust, log)
+        self.assertEqual(selected, binary)
+        self.assertEqual(selected.read_bytes(), linux)
+        self.assertEqual((metadata['source_commit'], metadata['target'], metadata['sha256']), (SOURCE, target, sha))
+        self.assertEqual(metadata['signature']['workflow'], IDENTITY)
+        self.assertTrue(log.is_file())
+
+        with self.assertRaisesRegex(ValueError, 'source commit mismatch'):
+            verify(self.assets, '0' * 40, cosign, trust, log)
+        binary.chmod(0o600)
+        with self.assertRaisesRegex(ValueError, 'executable'):
+            verify(self.assets, SOURCE, cosign, trust, log)
+        binary.chmod(0o755)
+        binary.write_bytes(linux + b'changed')
+        with self.assertRaisesRegex(ValueError, 'release verification failed'):
+            verify(self.assets, SOURCE, cosign, trust, log)
+        binary.write_bytes(linux)
+        self.bundle.write_text(json.dumps({'identity': 'wrong', 'issuer': ISSUER}))
+        with self.assertRaisesRegex(ValueError, 'release verification failed'):
+            verify(self.assets, SOURCE, cosign, trust, log)
+        self.bundle.write_text(json.dumps({'identity': IDENTITY, 'issuer': ISSUER}))
+        binary.unlink()
+        with self.assertRaisesRegex(ValueError, 'release verification failed'):
+            verify(self.assets, SOURCE, cosign, trust, log)
+        self.rust_inventory([RUST_TARGETS[1]])
+        with self.assertRaisesRegex(ValueError, 'signed Linux target is missing'):
+            verify(self.assets, SOURCE, cosign, trust, log)
 
     def test_bash_only_asset_update_keeps_both_rust_candidates_verifiable(self):
         manifest = self.rust_inventory(RUST_TARGETS)
