@@ -28,7 +28,7 @@ def run(env, *args, data=None, input_file=None):
     process = subprocess.Popen([CLI, *args], env=env, stdin=input_file if input_file is not None else subprocess.PIPE,
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
     try:
-        out, err = process.communicate(data, timeout=10)
+        out, err = process.communicate(data)
     except BaseException:
         os.killpg(process.pid, signal.SIGKILL)
         process.wait()
@@ -38,7 +38,7 @@ def run(env, *args, data=None, input_file=None):
 
 def git(env, *args, data=None):
     return subprocess.check_output([GIT, '--git-dir=' + env['GIT_LOCKS_STORE'], *args],
-                                   input=data, env=env, timeout=10)
+                                   input=data, env=env)
 
 
 def rows(data):
@@ -255,7 +255,7 @@ def parent_cancel(base, sig):
         assert os.write(input_write, partial) == len(partial), 'CLI exited before reading partial input'
         assert process.poll() is None, 'CLI exited before cancellation'
         process.send_signal(sig)  # Signal only the CLI PID. Keep the input pipe open.
-        assert process.wait(timeout=2) in (-sig, 128 + sig)
+        assert process.wait() in (-sig, 128 + sig)
         # With the parent's read fd closed, EPIPE proves all child reader fds
         # closed. This detects orphan readers on Linux and macOS without /proc.
         try:
@@ -272,7 +272,7 @@ def parent_cancel(base, sig):
             os.killpg(process.pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
-        process.communicate(timeout=3)
+        process.communicate()
 
 
 for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):

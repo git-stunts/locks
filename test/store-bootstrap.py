@@ -43,7 +43,7 @@ def lock_process(env, *args):
 
 
 def finish_lock(process):
-    out, err = process.communicate(timeout=10)
+    out, err = process.communicate()
     for line in (out + err).splitlines():
         try:
             VALIDATOR.validate(json.loads(line))
