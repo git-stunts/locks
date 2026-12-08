@@ -895,12 +895,7 @@ impl Group {
         if unsafe { libc::kill(target, signal.number()) } == 0 {
             return Ok(true);
         }
-        let error = io::Error::last_os_error();
-        match error.raw_os_error() {
-            Some(libc::ESRCH) => Ok(false),
-            Some(libc::EPERM) => Ok(true),
-            _ => Err(error),
-        }
+        group_signal_error(io::Error::last_os_error())
     }
 
     /// How the group's leader, the spawned child, has stopped since the
@@ -969,6 +964,14 @@ impl Group {
     }
 }
 
+fn group_signal_error(error: io::Error) -> io::Result<bool> {
+    match error.raw_os_error() {
+        Some(libc::ESRCH) => Ok(false),
+        Some(libc::EPERM) => Ok(true),
+        _ => Err(error),
+    }
+}
+
 /// Stop the wrapper as a job-control stop does, until it is continued.
 ///
 /// # Errors
@@ -981,4 +984,29 @@ pub(crate) fn stop_self() -> io::Result<()> {
         return Err(io::Error::last_os_error());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io;
+
+    use super::group_signal_error;
+
+    #[test]
+    fn a_group_that_denies_signalling_is_still_present() {
+        assert!(
+            group_signal_error(io::Error::from_raw_os_error(libc::EPERM))
+                .expect("permission denial means the process group is still present")
+        );
+        assert!(
+            !group_signal_error(io::Error::from_raw_os_error(libc::ESRCH))
+                .expect("an absent process group is gone")
+        );
+        assert_eq!(
+            group_signal_error(io::Error::from_raw_os_error(libc::EINVAL))
+                .expect_err("an unexpected error must reach the caller")
+                .raw_os_error(),
+            Some(libc::EINVAL)
+        );
+    }
 }
