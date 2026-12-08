@@ -585,6 +585,11 @@ mod tests {
         let ended = supervise(&mut target, &clock, &mut Manual).unwrap();
         assert_eq!(ended.status, 4);
         assert_eq!(target.suspended, 1);
+        assert!(
+            matches!(target.acts[..2], [Act::Sent(_), Act::Suspend]),
+            "the group must be told to stop before the wrapper: {:?}",
+            target.acts
+        );
         assert_eq!(target.sent.first(), Some(&GroupSignal::Continue));
         // Without a terminal nothing is handed or reclaimed.
         assert!(

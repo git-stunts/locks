@@ -732,6 +732,69 @@ fn a_stopped_command_stops_the_wrapper_until_it_is_continued() {
     fixture.assert_empty();
 }
 
+#[test]
+fn tstp_to_the_wrapper_suspends_the_job_and_continues_it_with_the_reservation() {
+    let fixture = Fixture::new();
+    let ready = fixture.fifo("command-ready");
+    let mut stopped = fixture.fifo("wrapper-stopped");
+    let resume = fixture.fifo("resume-wrapper");
+    let finish = fixture.fifo("finish-command");
+    // Bash owns the wrapper job and sends TSTP to that PID alone after the
+    // command announces startup. Job-control wait reports the actual stop.
+    let driver = r#"
+set -m
+"$1" with --job w --holder h x.md -- sh -c '
+    printf "ready\n" >"$1"
+    IFS= read -r _ <"$2"
+    exit 5
+' command "$2" "$3" &
+wrapper=$!
+(
+    IFS= read -r _ <"$2"
+    kill -TSTP "$wrapper"
+) &
+sender=$!
+wait "$wrapper"
+status=$?
+case "$status" in
+    147|148)
+        wait "$sender"
+        printf '%s\n' "$status" >"$4"
+        IFS= read -r _ <"$5"
+        kill -CONT "$wrapper"
+        wait -f "$wrapper"
+        exit "$?" ;;
+    *)
+        kill -KILL "$sender" 2>/dev/null
+        wait "$sender" 2>/dev/null
+        exit "$status" ;;
+esac
+"#;
+    let running = Fixture::watch(
+        Command::new("bash")
+            .args(["-c", driver, "driver", PREVIEW])
+            .args([&ready.path, &finish.path, &stopped.path, &resume.path])
+            .env_clear()
+            .envs(fixture.environment())
+            .current_dir(&fixture.root)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped()),
+        &[&stopped],
+    );
+    let stop = stopped.line();
+    let held = fixture.reference(&["show", "--job", "w"]);
+    resume.send("resume");
+    finish.send("finish");
+    let output = running.output();
+    // 147 is SIGSTOP after handling TSTP. The default TSTP action stops only
+    // the wrapper and reports 148 instead.
+    assert_eq!(stop, "147", "{output:?}");
+    assert!(held.status.success(), "{held:?}");
+    assert_eq!(output.status.code(), Some(5), "{output:?}");
+    fixture.assert_empty();
+}
+
 /// `/proc/<pid>/stat` fields after the command name: state, ppid, pgrp,
 /// session, `tty_nr` and tpgid (the terminal's foreground group) first.
 fn stat(pid: &str) -> Vec<String> {
