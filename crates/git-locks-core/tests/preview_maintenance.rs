@@ -601,9 +601,8 @@ fn migrate_refuses_a_root_beside_legacy_refs() {
 
 /// A legacy ref whose entry name breaks the state name rule (Git accepts
 /// `+`, `@` and non-ASCII bytes in ref names) must never reach a published
-/// root that every later read refuses: the preview's migration refuses it as
-/// `store-read` with nothing written. A deliberate difference: the reference
-/// migrates `dirs/a+b` (exit 0) into a root its own reads then refuse.
+/// root that every later read refuses. Both implementations report
+/// `store-read` and leave the legacy store unchanged.
 #[test]
 fn migrate_refuses_a_legacy_name_outside_the_entry_rule() {
     for bad in ["dirs/a+b", "jobs/live@x", "jobs/\u{fc}"] {
@@ -619,17 +618,14 @@ fn migrate_refuses_a_legacy_name_outside_the_entry_rule() {
         fixture.to_legacy();
         fixture.git(&["update-ref", &format!("refs/locks/{bad}"), &oid]);
         let before = fixture.stored();
-        let run = fixture.run(Program::Preview, &["migrate", "--offline"], &[]);
-        assert_eq!(
-            (run.exit, run.stdout.as_str(), run.reason().as_str()),
-            (Some(2), "", "store-read"),
-            "{bad}: {run:?}"
-        );
+        let runs = fixture.both(&["migrate", "--offline"], &[]);
+        same_unreadable(&runs, Some(&before), bad);
+        same(&runs, bad);
+        let run = &runs[0].0;
         assert!(
             run.stderr.contains("invalid legacy state entry name"),
             "{bad}: {run:?}"
         );
-        assert_eq!(fixture.stored(), before, "{bad}: the store changed");
     }
 }
 

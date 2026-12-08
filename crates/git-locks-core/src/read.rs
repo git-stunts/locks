@@ -117,7 +117,7 @@ fn root(
                 )));
             }
             // A name the root's entry rule refuses would publish a root that
-            // every later read refuses; the reference accepts it here.
+            // every later read refuses.
             let entry = name.strip_prefix(NAMESPACE).unwrap_or(name);
             if !valid_name(entry.as_bytes()) {
                 return Err(ReadError::UnsupportedFormat(format!(
