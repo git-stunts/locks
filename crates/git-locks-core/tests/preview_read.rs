@@ -579,12 +579,20 @@ fn git_processes(fixture: &Fixture, program: Program, args: &[&str]) -> usize {
 }
 
 fn read_git_process_count(count: &Path) -> io::Result<usize> {
-    Ok(fs::read(count).map_or(0, |bytes| bytes.len()))
+    match fs::read(count) {
+        Ok(bytes) if bytes.is_empty() => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Git process count file is empty",
+        )),
+        Ok(bytes) => Ok(bytes.len()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(0),
+        Err(error) => Err(error),
+    }
 }
 
 fn assert_git_process_budget(args: &[&str], preview: usize, reference: usize, budget: usize) {
     assert!(
-        preview <= reference && preview <= budget,
+        reference > 0 && preview <= reference && preview <= budget,
         "{args:?}: the preview starts {preview} Git processes, the reference starts {reference} Git processes, the budget is {budget}"
     );
 }
