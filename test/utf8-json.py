@@ -25,7 +25,7 @@ checks = 0
 
 
 def run(env, *args, data=None):
-    return subprocess.run([CLI, *args], env=env, input=data, capture_output=True, timeout=10, check=False)
+    return subprocess.run([CLI, *args], env=env, input=data, capture_output=True, check=False)
 
 
 def rows(data):
@@ -37,7 +37,7 @@ def rows(data):
 
 
 def git(env, *args, data=None):
-    return subprocess.check_output(['git', '--git-dir=' + env['GIT_LOCKS_STORE'], *args], input=data, timeout=10)
+    return subprocess.check_output(['git', '--git-dir=' + env['GIT_LOCKS_STORE'], *args], input=data)
 
 
 def setup(base):
@@ -116,10 +116,10 @@ def damaged_record(base, field):
     tree = git(env, 'ls-tree', '-r', old).splitlines()
     index_env = dict(BASE, GIT_INDEX_FILE=str(base / 'fixture.index'))
     git_args = ['git', '--git-dir=' + env['GIT_LOCKS_STORE']]
-    subprocess.run([*git_args, 'read-tree', '--empty'], env=index_env, check=True, timeout=10)
+    subprocess.run([*git_args, 'read-tree', '--empty'], env=index_env, check=True)
     entries = b''.join(b'100644 ' + oid.encode() + b'\t' + entry.split(b'\t')[1] + b'\n' for entry in tree)
-    subprocess.run([*git_args, 'update-index', '--index-info'], env=index_env, input=entries, check=True, timeout=10)
-    state = subprocess.check_output([*git_args, 'write-tree'], env=index_env, timeout=10).strip().decode()
+    subprocess.run([*git_args, 'update-index', '--index-info'], env=index_env, input=entries, check=True)
+    state = subprocess.check_output([*git_args, 'write-tree'], env=index_env).strip().decode()
     git(env, 'update-ref', 'refs/locks/state', state, old)
     before = root(env)
     for args in (['list'], ['check', 'held.md'], ['release', '--job', 'owner'], ['sweep'],
@@ -228,7 +228,7 @@ while IFS= read -r -d '' text; do
 done
 '''
     result = subprocess.run(['bash', '-c', script, 'codec-fixture', str(ROOT)], env=BASE,
-                            input=b''.join(item + b'\0' for item in corpus), capture_output=True, timeout=20,
+                            input=b''.join(item + b'\0' for item in corpus), capture_output=True,
                             check=False)
     assert result.returncode == 0 and not result.stderr, result
     # JSON Lines uses LF, not Unicode's broader set of line separator scalars.

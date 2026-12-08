@@ -1,6 +1,6 @@
 # Rust cutover migration guide
 
-The Rust cutover ([#155](https://github.com/git-stunts/locks/issues/155)) replaces the installed Bash implementation of `git locks`. This guide covers D1, D4, D6, and D8 in the [deliberate-difference register](contract.md#deliberate-differences-from-the-bash-reference). It does not yet cover D3, D5, D7, or D9. See the register for those differences and [#285](https://github.com/git-stunts/locks/issues/285) for their cutover disposition.
+The Rust cutover ([#155](https://github.com/git-stunts/locks/issues/155)) replaces the installed Bash implementation of `git locks`. This guide covers D1, D4, D6, D8, X43, and X46 in the [deliberate-difference register](contract.md#deliberate-differences-from-the-bash-reference). It does not yet cover D3, D5, D7, or D9. See the register for those differences and [#285](https://github.com/git-stunts/locks/issues/285) for their cutover disposition.
 
 ## Breaking changes
 
@@ -47,3 +47,13 @@ What to do: a script that passes `--parent "$PARENT"` with `PARENT` possibly emp
 At cutover, the installed CLI removes the empty-value exception. The Bash fallback still treats `--parent ''` as no parent for its supported lifetime. The register retains D8 while that fallback is supported.
 
 An explicitly empty job, parent, or semaphore name uses the same grammar diagnostic. The reported role is `job id ''`, `parent id ''`, or `semaphore name ''`. A missing `--parent` value instead reports `--parent needs a value`.
+
+### Wrapper launch when ps is unavailable or fails (X46)
+
+Rust's `with` checks the terminal and process groups directly. A missing or
+unexecutable `ps` no longer keeps an eligible foreground command in the
+background. If `ps` would return another error, Bash would refuse launch with
+exit 125. After cutover, the command can run if the operating system permits
+the launch, and its normal status is reported. Use an explicit launch check
+if your script relied on a failing `ps` to prevent the command from running.
+See the [terminal ownership contract](contract.md#terminal-ownership-when-ps-is-unavailable).

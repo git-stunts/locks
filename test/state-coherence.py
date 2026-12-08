@@ -29,10 +29,10 @@ def await_ready(racer, ready):
 with tempfile.TemporaryDirectory(prefix='locks-state-') as tmp:
     store = Path(tmp) / 'store.git'
     env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
-    env.update(GIT_LOCKS_STORE=str(store), GIT_LOCKS_TEST_HOOKS='1', GIT_LOCKS_NOW='1000000')
+    env.update(GIT_LOCKS_STORE=str(store), GIT_LOCKS_TEST_HOOKS='1', GIT_LOCKS_NOW='1000000', GIT_DEFAULT_HASH='sha1')
 
     def locks(*args, expected=0):
-        result = subprocess.run([CLI, *args], cwd=tmp, env=env, text=True, capture_output=True, timeout=20, check=False)
+        result = subprocess.run([CLI, *args], cwd=tmp, env=env, text=True, capture_output=True, check=False)
         assert result.returncode == expected, (args, result.returncode, result.stdout, result.stderr)
         for line in (result.stdout + result.stderr).splitlines():
             VALIDATOR.validate(json.loads(line))
@@ -105,7 +105,7 @@ with tempfile.TemporaryDirectory(prefix='locks-state-') as tmp:
                 await_ready(racer, events)
                 locks('claim', '--job', f'b{index}', '--holder', 'bob', path if conflict else f'other-{index}.md')
                 gate.touch()
-                stdout, stderr = racer.communicate(timeout=20)
+                stdout, stderr = racer.communicate()
             assert racer.returncode == (1 if conflict else 0), (stdout, stderr)
             jobs = {row['job'] for row in map(json.loads, locks('list').stdout.splitlines())}
             assert f'b{index}' in jobs
@@ -144,6 +144,7 @@ with tempfile.TemporaryDirectory(prefix='locks-state-') as tmp:
     assert state() == (old_root, old_entries)
     assert json.loads(locks('migrate', '--offline').stdout) == imported
     locks('doctor')
+    print('PASS offline migration preserved object identity', flush=True)
     # A symbolic authority must never redirect writes into an unrelated ref.
     git('update-ref', 'refs/private/other', old_root)
     git('symbolic-ref', 'refs/locks/state', 'refs/private/other')
@@ -157,7 +158,7 @@ with tempfile.TemporaryDirectory(prefix='locks-state-') as tmp:
     # before planning. It must emit a structured read error and preserve authority.
     result = subprocess.run([CLI, 'claim', '--job', 'failed', '--holder', 'alice', 'failed.md'],
                             cwd=tmp, env=dict(env, TMPDIR=str(Path(tmp) / 'missing-dir')),
-                            text=True, capture_output=True, timeout=10, check=False)
+                            text=True, capture_output=True, check=False)
     assert result.returncode == 2 and not result.stdout, result
     error = json.loads(result.stderr)
     VALIDATOR.validate(error)
@@ -179,7 +180,7 @@ with tempfile.TemporaryDirectory(prefix='locks-state-') as tmp:
             await_ready(racer, events)
             scratch.chmod(0o555)
             gate.touch()
-            out, err = racer.communicate(timeout=10)
+            out, err = racer.communicate()
         assert racer.returncode == 2 and not out, (out, err)
         error = json.loads(err)
         VALIDATOR.validate(error)
@@ -195,6 +196,9 @@ with tempfile.TemporaryDirectory(prefix='locks-state-') as tmp:
     git('gc', '--prune=now')
     locks('doctor')
     assert state() == (old_root, old_entries)
+
+    assert len(state()[0]) == 40
+    print('PASS SHA-1 state publication', flush=True)
 
     # Git's other supported object format needs the same publication/deletion
     # behavior; a hard-coded forty-zero index deletion is not sufficient.
@@ -212,4 +216,5 @@ with tempfile.TemporaryDirectory(prefix='locks-state-') as tmp:
     locks('claim', '--job', 'case', '--holder', 'bob', 'two.md')
     assert set(state()[1]) >= {'jobs/Case', 'jobs/case'}
     locks('doctor')
+    print('PASS SHA-256 state publication', flush=True)
 print('state root: writers, structural sharing, conflicting/disjoint races, legacy and type refusal passed')

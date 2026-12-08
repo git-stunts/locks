@@ -9,10 +9,12 @@
 //! whose objects cannot be written complete it. Every clock is
 //! `GIT_LOCKS_NOW`; no test sleeps or measures time.
 
+use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::fs;
 use std::io::Write as _;
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::{Arc, Barrier};
@@ -94,6 +96,26 @@ impl Fixture {
             .status
             .success()
             .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    }
+
+    /// Read the exact blob the current authority names for this claim.
+    fn claimed_record(&self, line: &str) -> String {
+        let store = self.store();
+        let args = ["--git-dir", store.to_str().expect("UTF-8 store")];
+        let entry = format!("refs/locks/state:jobs/{}", field(line, "job"));
+        let oid = git(&[args[0], args[1], "rev-parse", &entry], &self.root);
+        assert!(oid.status.success(), "{entry}: {oid:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&oid.stdout).trim_end(),
+            field(line, "record"),
+            "{line}"
+        );
+        let record = git(&[args[0], args[1], "cat-file", "blob", &entry], &self.root);
+        assert!(record.status.success(), "{entry}: {record:?}");
+        let text = String::from_utf8(record.stdout).expect("UTF-8 record");
+        let acquisition = format!("\nacquisition: {}\n", field(line, "acquisition"));
+        assert_eq!(text.matches(&acquisition).count(), 1, "{line}: {text:?}");
+        text.replace(&acquisition, "\nacquisition: <opaque>\n")
     }
 
     /// Every file under the store's object directory.
@@ -432,6 +454,16 @@ fn claims_and_batches_match_the_reference() {
         );
         if case.exit == 0 {
             assert_ne!(preview.root_oid(), before, "{name}: published");
+            let expected = String::from_utf8(expected.stdout).expect("reference claim lines");
+            let got = String::from_utf8(got.stdout).expect("preview claim lines");
+            assert!(!expected.is_empty(), "{name}: no claim output");
+            for (reference_line, preview_line) in expected.lines().zip(got.lines()) {
+                assert_eq!(
+                    preview.claimed_record(preview_line),
+                    reference.claimed_record(reference_line),
+                    "{name}: stored record differs"
+                );
+            }
         } else {
             assert_eq!(preview.root_oid(), before, "{name}: nothing published");
         }
@@ -440,6 +472,33 @@ fn claims_and_batches_match_the_reference() {
             masked(preview.reference(&["list"], case.step.now).as_bytes()),
             masked(reference.reference(&["list"], case.step.now).as_bytes()),
             "{name}: list"
+        );
+    }
+}
+
+#[test]
+fn a_batch_reports_every_duplicate_overlap() {
+    let input = "job: files\nholder: h\npaths:\nsrc/z.rs\nsrc/a.rs\nsrc/m.rs\n\njob: prefix\nholder: h\npaths:\nsrc/\n";
+    let expected = [
+        r#"{"event":"refused","reason":"duplicate","path":"src/","via":"src/a.rs"}"#,
+        r#"{"event":"refused","reason":"duplicate","path":"src/","via":"src/m.rs"}"#,
+        r#"{"event":"refused","reason":"duplicate","path":"src/","via":"src/z.rs"}"#,
+    ];
+    for program in [Program::Reference, Program::Preview] {
+        let fixture = Fixture::new();
+        fixture.reference(&["claim", "--job", "seed", "--holder", "h", "seed"], NOW);
+        let before = fixture.root_oid().expect("seed claim published a root");
+        let output = fixture.run(program, &["batch"], input, NOW);
+        assert_eq!(output.status.code(), Some(1), "{program:?}: {output:?}");
+        assert!(output.stdout.is_empty(), "{program:?}: {output:?}");
+        let stderr = String::from_utf8(output.stderr).expect("UTF-8 refusals");
+        let mut refusals: Vec<_> = stderr.lines().collect();
+        refusals.sort_unstable();
+        assert_eq!(refusals, expected, "{program:?}");
+        assert_eq!(
+            fixture.root_oid().as_deref(),
+            Some(before.as_str()),
+            "{program:?}"
         );
     }
 }
@@ -510,6 +569,13 @@ fn refused_names_change_nothing() {
     ] {
         let output = fixture.run(Program::Preview, &["batch"], input, NOW);
         assert_eq!(output.status.code(), Some(2), "{input}: {output:?}");
+        assert!(output.stdout.is_empty(), "{input}: {output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(stderr.lines().count(), 1, "{input}: {stderr}");
+        assert!(
+            stderr.starts_with("{\"event\":\"error\",\"reason\":\"usage\","),
+            "{input}: {stderr}"
+        );
         assert_eq!(fixture.root_oid(), root, "{input}");
         assert_eq!(fixture.objects(), objects, "{input}");
     }
@@ -623,15 +689,132 @@ fn ten_concurrent_claims_of_one_path_have_one_winner() {
         let transaction = stderr.starts_with("{\"event\":\"refused\",\"reason\":\"transaction\",");
         assert_eq!(output.status.code(), Some(1), "{output:?}");
         assert!(live || transaction, "{stderr}");
+        assert_eq!(stderr.lines().count(), 1, "{stderr}");
         assert!(output.stdout.is_empty(), "{output:?}");
     }
     fixture.assert_healthy("after the race");
+}
+
+#[test]
+fn a_claim_that_loses_the_root_replans_without_publishing() {
+    let fixture = Fixture::new();
+    fixture.reference(&["claim", "--job", "seed", "--holder", "h", "seed"], NOW);
+    let original = fixture.root_oid().expect("seed authority");
+    let gate = fixture.root.join("commit");
+    let ready = fixture.root.join("commit.ready");
+    let trace = fixture.root.join("transaction");
+    assert!(
+        Command::new("mkfifo")
+            .arg(&ready)
+            .status()
+            .expect("mkfifo")
+            .success()
+    );
+    let shim = fixture.root.join("git");
+    fs::write(
+        &shim,
+        r#"#!/bin/sh
+case " $* " in
+    *" update-ref "*" --stdin "*)
+        tee -a "$CLAIM_TRANSACTION" | PATH="$CLAIM_REAL_PATH" git "$@"
+        exit "$?" ;;
+esac
+PATH="$CLAIM_REAL_PATH" exec git "$@"
+"#,
+    )
+    .expect("write Git shim");
+    fs::set_permissions(&shim, fs::Permissions::from_mode(0o755)).expect("chmod Git shim");
+    let real_path = std::env::var_os("PATH").expect("PATH");
+    let path = std::env::join_paths(
+        std::iter::once(fixture.root.clone()).chain(std::env::split_paths(&real_path)),
+    )
+    .expect("prepend Git shim");
+    let losing = fixture
+        .command(Program::Preview)
+        .env("GIT_LOCKS_NOW", NOW.to_string())
+        .env("GIT_LOCKS_PAUSE_BEFORE_COMMIT", &gate)
+        .env("CLAIM_TRANSACTION", &trace)
+        .env("CLAIM_REAL_PATH", real_path)
+        .env("PATH", path)
+        .args(["claim", "--job", "loser", "--holder", "h", "shared"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start gated claim");
+    let announcement = fs::read_to_string(&ready).expect("read commit gate announcement");
+    fs::remove_file(&ready).expect("allow later attempts to pass the gate");
+    let won = fixture.run(
+        Program::Reference,
+        &["claim", "--job", "winner", "--holder", "h", "shared"],
+        "",
+        NOW,
+    );
+    let winner_root = fixture.root_oid();
+    fs::write(&gate, b"").expect("release commit gate");
+    let lost = losing.wait_with_output().expect("wait for losing claim");
+    assert_eq!(announcement, "ready\n");
+    assert!(won.status.success(), "{won:?}");
+    let winner_root = winner_root.expect("winner authority");
+    assert_ne!(winner_root, original);
+    let attempted = fs::read_to_string(&trace).expect("the losing CAS reached Git");
+    let lines: Vec<_> = attempted.lines().collect();
+    assert_eq!(lines.len(), 4, "{attempted}");
+    assert_eq!(lines[0], "start", "{attempted}");
+    assert!(
+        lines[1].starts_with("update refs/locks/state ") && lines[1].ends_with(&original),
+        "{attempted}"
+    );
+    assert_eq!(&lines[2..], ["prepare", "commit"], "{attempted}");
+    assert_eq!(lost.status.code(), Some(1), "{lost:?}");
+    assert!(lost.stdout.is_empty(), "{lost:?}");
+    let refusal = String::from_utf8(lost.stderr).expect("UTF-8 refusal");
+    assert_eq!(refusal.lines().count(), 1, "{refusal}");
+    assert!(
+        refusal.starts_with("{\"event\":\"refused\",\"path\":\"shared\","),
+        "{refusal}"
+    );
+    assert_eq!(field(&refusal, "job"), "winner", "{refusal}");
+    assert_eq!(fixture.root_oid().as_deref(), Some(winner_root.as_str()));
+    fixture.assert_healthy("after the forced root loss");
+}
+
+fn account_number(args: &[&str]) -> u32 {
+    let output = Command::new("id").args(args).output().expect("run id");
+    assert!(output.status.success(), "{args:?}: {output:?}");
+    String::from_utf8_lossy(&output.stdout)
+        .trim()
+        .parse()
+        .expect("numeric account ID")
 }
 
 /// With the object directory read-only, a claim is `store-write`, exit 2,
 /// and publishes nothing.
 #[test]
 fn a_store_whose_objects_cannot_be_written_is_store_write() {
+    // Run the whole fixture as an unprivileged account in the hosted Rust
+    // container so Git sees a repository owned by the invoking process.
+    if account_number(&["-u"]) == 0 {
+        let uid = account_number(&["-u", "nobody"]);
+        let gid = account_number(&["-g", "nobody"]);
+        assert_ne!(uid, 0);
+        let output = Command::new(std::env::current_exe().expect("test binary"))
+            .args([
+                "--exact",
+                "a_store_whose_objects_cannot_be_written_is_store_write",
+                "--nocapture",
+            ])
+            .uid(uid)
+            .gid(gid)
+            .output()
+            .expect("run the read-only fixture as nobody");
+        assert!(output.status.success(), "{output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("verified read-only object directory"),
+            "{output:?}"
+        );
+        return;
+    }
     let fixture = Fixture::new();
     fixture.reference(&["claim", "--job", "seed", "--holder", "h", "s"], NOW);
     let root = fixture.root_oid();
@@ -639,14 +822,12 @@ fn a_store_whose_objects_cannot_be_written_is_store_write() {
     for directory in walk(&objects).into_iter().filter(|path| path.is_dir()) {
         fs::set_permissions(&directory, fs::Permissions::from_mode(0o555)).expect("chmod");
     }
-    let probe = objects.join("probe");
-    if fs::write(&probe, b"").is_ok() {
-        // A privileged user ignores directory permissions (the CI container
-        // runs as root); test/store-failures.py covers the case there.
-        eprintln!("permissions are not enforced for this user");
-        let _ = fs::remove_file(&probe);
-        return;
-    }
+    assert_eq!(
+        fs::write(objects.join("probe"), b"")
+            .expect_err("object directory must refuse writes")
+            .kind(),
+        std::io::ErrorKind::PermissionDenied
+    );
     let output = fixture.run(
         Program::Preview,
         &["claim", "--job", "new", "--holder", "h", "new.md"],
@@ -660,7 +841,9 @@ fn a_store_whose_objects_cannot_be_written_is_store_write() {
         "{stderr}"
     );
     assert_eq!(stderr.lines().count(), 1, "{stderr}");
+    assert!(output.stdout.is_empty(), "{output:?}");
     assert_eq!(fixture.root_oid(), root);
+    eprintln!("verified read-only object directory");
 }
 
 #[test]
@@ -849,4 +1032,78 @@ fn a_missing_tmpdir_on_a_store_without_paths_is_store_write() {
         assert_eq!(stderr.lines().count(), 1, "{who}: {stderr}");
     }
     assert_eq!(fixture.root_oid(), None, "nothing published");
+}
+
+#[test]
+fn a_refused_claim_or_batch_leaves_its_authority_intact() {
+    let claim = at(&["claim", "--job", "blocked", "--holder", "bob", "held.md"]);
+    let batch = batch(
+        "job: free\nholder: bob\npaths:\nfree.md\n\njob: blocked\nholder: bob\npaths:\nheld.md\n",
+    );
+    for step in [claim, batch] {
+        for program in [Program::Reference, Program::Preview] {
+            let fixture = Fixture::new();
+            fixture.reference(
+                &[
+                    "claim", "--job", "owner", "--holder", "alice", "--ttl", "60", "held.md",
+                ],
+                NOW,
+            );
+            let store = fixture.store();
+            let store = store.to_str().expect("UTF-8 store");
+            let inventory = |args: &[&str]| -> BTreeSet<String> {
+                let mut full = vec!["--git-dir", store];
+                full.extend_from_slice(args);
+                let output = git(&full, &fixture.root);
+                assert!(output.status.success(), "{full:?}: {output:?}");
+                String::from_utf8(output.stdout)
+                    .expect("UTF-8 object inventory")
+                    .lines()
+                    .map(str::to_owned)
+                    .collect()
+            };
+            let objects = [
+                "cat-file",
+                "--batch-all-objects",
+                "--batch-check=%(objectname)",
+            ];
+            let refs = ["for-each-ref", "--format=%(objectname) %(refname)"];
+            let root = fixture.root_oid().expect("seed claim published a root");
+            let before = inventory(&objects);
+            let before_refs = inventory(&refs);
+
+            let result = fixture.run(program, step.args, step.input, step.now);
+            let case = (program, step.args[0]);
+            assert_eq!(result.status.code(), Some(1), "{case:?}: {result:?}");
+            assert!(result.stdout.is_empty(), "{case:?}: {result:?}");
+            assert_eq!(
+                String::from_utf8(result.stderr).expect("UTF-8 refusal"),
+                format!(
+                    "{{\"event\":\"refused\",\"path\":\"held.md\",\"holder\":\"alice\",\"job\":\"owner\",\"expires\":{}}}\n",
+                    NOW + 60
+                ),
+                "{case:?}"
+            );
+            assert_eq!(
+                fixture.root_oid().as_deref(),
+                Some(root.as_str()),
+                "{case:?}"
+            );
+            assert_eq!(inventory(&refs), before_refs, "{case:?} changed refs");
+            let after = inventory(&objects);
+            match program {
+                Program::Preview => assert_eq!(after, before, "{case:?} wrote an object"),
+                Program::Reference => {
+                    assert!(before.is_subset(&after), "{case:?} removed an object");
+                    let unreachable = inventory(&["fsck", "--unreachable", "--no-progress"]);
+                    for oid in after.difference(&before) {
+                        assert!(
+                            unreachable.contains(&format!("unreachable blob {oid}")),
+                            "{case:?} added an object other than an unreachable blob: {oid}"
+                        );
+                    }
+                }
+            }
+        }
+    }
 }

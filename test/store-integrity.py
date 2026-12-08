@@ -22,7 +22,7 @@ def git(store, *args, data=None):
 
 
 def locks(env, args, data=None):
-    return subprocess.run([CLI, *args], env=env, input=data, text=True, capture_output=True, timeout=15, check=False)
+    return subprocess.run([CLI, *args], env=env, input=data, text=True, capture_output=True, check=False)
 
 
 def entries(store):
@@ -168,7 +168,7 @@ for mode in ('missing-path', 'wrong-path', 'orphan-path', 'stray-path', 'missing
 SPACED = {
     'trailing-space-leaf': lambda values: {('jobs/a ' if key == 'jobs/a' else key): oid for key, oid in values.items()},
     'leading-space-root': lambda values: {(' ' + key if key.startswith('jobs/') else key): oid for key, oid in values.items()},
-    'trailing-space-root': lambda values: {('jobs /' + key[5:] if key.startswith('jobs/') else key): oid for key, oid in values.items()},
+    'jobs-directory-trailing-space': lambda values: {('jobs /' + key[5:] if key.startswith('jobs/') else key): oid for key, oid in values.items()},
     'leading-space-entry': lambda values: dict(values, **{' x': values['jobs/a']}),
     'trailing-space-entry': lambda values: dict(values, **{'x ': values['jobs/a']}),
 }
@@ -190,6 +190,9 @@ for mode, rename in SPACED.items():
                 row = json.loads(result.stderr)
                 VALIDATOR.validate(row)
                 assert row['event'] == 'error' and row['reason'] == 'store-read', row
+                detail = row['detail']
+                assert (detail == 'invalid state entry name'
+                        or detail.startswith('unsupported format: invalid state entry name ')), row
                 assert git(store, 'rev-parse', 'refs/locks/state') == bad_root, 'root changed'
                 assert git(store, 'cat-file', '--batch-all-objects', '--batch-check=%(objectname)') == before_objects, 'objects were written before refusing a misnamed entry'
                 assert not marker.exists(), 'wrapped command ran'

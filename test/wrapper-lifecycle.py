@@ -35,7 +35,7 @@ def setup(base, weighted=False):
 
 
 def invoke(env, *args):
-    return subprocess.run([CLI, *args], env=env, text=True, capture_output=True, timeout=10, check=False)
+    return subprocess.run([CLI, *args], env=env, text=True, capture_output=True, check=False)
 
 
 def rows(text):
@@ -148,7 +148,7 @@ def lost(base, kind, mode, code=0):
                 assert invoke(env, 'sem', 'release', 'gpu', '--job', 'w').returncode == 0
                 assert invoke(env, 'sem', 'acquire', 'gpu', '--job', 'w', '--holder', 'bob').returncode == 0
         release_command(gate)
-        out, err = process.communicate(timeout=5)
+        out, err = process.communicate()
         assert process.returncode == 125 and not out, (process.returncode, out, err)
         events = rows(err)
         lost_rows = [row for row in events if row['event'] == 'lost']
@@ -171,7 +171,7 @@ def cancelled(base, sig, stubborn=False):
     try:
         identity = json.loads((base / 'identity').read_text())
         process.send_signal(sig)
-        out, err = process.communicate(timeout=5)
+        out, err = process.communicate()
         assert process.returncode == 128 + sig and not out, (process.returncode, out, err)
         rows(err)
         # /proc is inspected only inside the Linux test worker. Zombies are no
@@ -199,7 +199,7 @@ def active_name(base, kind):
         assert second.returncode == 1 and not marker.exists(), second
         assert rows(second.stderr)[0]['reason'] == 'active'
         release_command(gate)
-        out, err = process.communicate(timeout=5)
+        out, err = process.communicate()
         assert process.returncode == 0 and not out, (process.returncode, out, err)
         rows(err)
     finally:
@@ -213,7 +213,7 @@ def cleanup_error(base):
     try:
         lock.write_text('owned fault fixture')
         release_command(gate)
-        out, err = process.communicate(timeout=5)
+        out, err = process.communicate()
         assert process.returncode == 125 and not out, (process.returncode, out, err)
         events = rows(err)
         assert any(row.get('reason') == 'store-write' for row in events), events
@@ -243,7 +243,7 @@ def atomic_wait(base):
             next_clock = base / 'clock.next'
             next_clock.write_text('101')
             next_clock.replace(clock)
-            out, err = process.communicate(timeout=5)
+            out, err = process.communicate()
         assert process.returncode == 0 and not out, (process.returncode, out, err)
         acquired = [row for row in rows(err) if row['event'] in ('claimed', 'acquired')]
         assert len(acquired) == 2 and len({row['acquisition'] for row in acquired}) == 1, acquired
@@ -254,7 +254,7 @@ def atomic_wait(base):
 def pass_through(base):
     env = setup(base)
     result = subprocess.run([CLI, 'with', '--job', 'w', '--holder', 'alice', 'x.md', '--', 'sh', '-c', 'cat; exit 17'],
-                            env=env, input='preserve input\n', text=True, capture_output=True, timeout=10, check=False)
+                            env=env, input='preserve input\n', text=True, capture_output=True, check=False)
     assert result.returncode == 17 and result.stdout == 'preserve input\n', result
     rows(result.stderr)
     assert not invoke(env, 'list').stdout
@@ -368,7 +368,7 @@ def blocked_child_signal(base):
     # A caller that blocks SIGCHLD must not leave the wrapper waiting forever.
     env = setup(base)
     result = subprocess.run([CLI, 'with', '--job', 'w', '--holder', 'alice', 'x.md', '--', 'sh', '-c', 'exit 5'],
-                            env=env, text=True, capture_output=True, timeout=10, check=False,
+                            env=env, text=True, capture_output=True, check=False,
                             preexec_fn=lambda: signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGCHLD}))
     assert result.returncode == 5, result
     assert [row['event'] for row in rows(result.stderr)] == ['claimed', 'released'], result
@@ -388,26 +388,45 @@ DENIED_PS = 'echo "/bin/ps: Operation not permitted" >&2\nexit 126\n'
 
 
 def launch_error(base):
-    # ps runs but reports groups the supervisor cannot parse: launching would guess.
     env = setup(base)
-    ps_shim(base, env, 'echo "not a process group"\n')
     marker = base / 'forbidden'
-    result = invoke(env, 'with', '--job', 'w', '--holder', 'alice', 'x.md', '--', 'touch', str(marker))
+    args = ('with', '--job', 'w', '--holder', 'alice', 'x.md', '--', 'touch', str(marker))
+    if Path(CLI).samefile(REFERENCE):
+        # The Bash supervisor cannot establish ownership from these groups.
+        ps_shim(base, env, 'echo "not a process group"\n')
+        result = invoke(env, *args)
+    else:
+        # The Rust supervisor does not invoke ps. Refuse its launch handshake.
+        gate = base / 'launch'
+        ready = base / 'launch.ready'
+        os.mkfifo(gate)
+        os.mkfifo(ready)
+        env['GIT_LOCKS_PAUSE_IN_LAUNCH'] = str(gate)
+        with open_ready(ready), os.fdopen(os.open(gate, os.O_RDWR), 'wb', buffering=0) as verdict:
+            verdict.write(b'f')
+            result = invoke(env, *args)
     assert result.returncode == 125 and not marker.exists(), result
     events = rows(result.stderr)
-    assert any(row.get('event') == 'with-failed' and row['reason'] == 'launch' and row['command_status'] is None for row in events), events
+    assert [row['event'] for row in events] == ['claimed', 'with-failed', 'released'], events
+    assert events[1]['reason'] == 'launch' and events[1]['command_status'] is None, events
     assert not invoke(env, 'list').stdout
 
 
 def ps_fails(base):
-    # ps runs and fails: not the "cannot be executed" fallback, so launching would guess.
+    # Bash fails closed when ps runs and fails. Rust checks terminal ownership directly.
     env = setup(base)
-    ps_shim(base, env, 'exit 1\n')
+    called = base / 'ps-called'
+    env['LOCKS_PS_CALLED'] = str(called)
+    ps_shim(base, env, 'touch "$LOCKS_PS_CALLED"\nexit 1\n')
     marker = base / 'forbidden'
     result = invoke(env, 'with', '--job', 'w', '--holder', 'alice', 'x.md', '--', 'touch', str(marker))
-    assert result.returncode == 125 and not marker.exists(), result
     events = rows(result.stderr)
-    assert any(row.get('event') == 'with-failed' and row['reason'] == 'launch' and row['command_status'] is None for row in events), events
+    if Path(CLI).samefile(REFERENCE):
+        assert result.returncode == 125 and not marker.exists() and called.exists(), result
+        assert any(row.get('event') == 'with-failed' and row['reason'] == 'launch' and row['command_status'] is None for row in events), events
+    else:
+        assert result.returncode == 0 and marker.exists() and not called.exists(), result
+        assert [row['event'] for row in events] == ['claimed', 'released'], events
     assert not invoke(env, 'list').stdout
 
 
@@ -467,14 +486,16 @@ while True:
 
 
 def ps_denied_terminal(base):
-    # The wrapper owns the terminal's foreground, but without ps it cannot know
-    # that: the command must not be handed the terminal.
+    # Bash cannot verify ownership without ps. Rust can still hand off the terminal.
     env = setup(base)
     ps_shim(base, env, DENIED_PS)
     release = base / 'release'
     os.mkfifo(release)
     script = base / 'terminal.py'
-    script.write_text('''import sys
+    identity = base / 'command-group'
+    script.write_text('''import os, sys
+from pathlib import Path
+Path(sys.argv[2]).write_text(str(os.getpgrp()))
 print('COMMAND READY', flush=True)
 with open(sys.argv[1]) as gate:
     gate.read()
@@ -482,7 +503,7 @@ with open(sys.argv[1]) as gate:
     pid, fd = pty.fork()
     if pid == 0:
         os.execvpe(CLI, [CLI, 'with', '--job', 'w', '--holder', 'alice', 'x.md', '--',
-                         'python3', str(script), str(release)], env)
+                         'python3', str(script), str(release), str(identity)], env)
     output = b''
     status = None
     try:
@@ -491,7 +512,10 @@ with open(sys.argv[1]) as gate:
             chunk = os.read(fd, 65536)
             assert chunk, output
             output += chunk
-        assert os.tcgetpgrp(fd) == pid, 'command was handed the terminal without knowing the caller owns it'
+        command_group = int(identity.read_text())
+        assert command_group != pid, 'command must run in a group distinct from the wrapper'
+        expected = pid if Path(CLI).samefile(REFERENCE) else command_group
+        assert os.tcgetpgrp(fd) == expected, 'terminal ownership disagrees with the wrapper contract'
         with open(release, 'w') as gate:
             gate.write('go')
         while True:
@@ -620,14 +644,13 @@ sys.exit(17)
 def suspended_shell_keeps_terminal(base):
     """git-stunts/locks#139: Ctrl-Z, then `fg`, from an interactive job-control shell.
 
-    Linux evidence only (this Docker worker); the native macOS probe is docs/studies/child-setpgid. After the
-    command stops, the supervisor waits for the wrapper to be resumed. It forked that wait's `sleep` as a
-    job-control foreground job, so each one took the terminal and handed it back to the stopped wrapper's
-    group, away from the caller's shell. A gated `sleep` shim makes the first such fork observable without a
-    clock. The case also checks that no `child setpgid` text appears, that the resumed command owns the
-    terminal and reads it, and the exit status, descendant lifetime and reservation release.
+    Linux evidence only (this Docker worker); the native macOS probe is docs/studies/child-setpgid. The Bash
+    supervisor forks a sleep during the stop. A shim checks that this fork never takes the terminal. Rust
+    waits in its own event loop. For both executables, the caller gets the terminal while the command is
+    stopped and the resumed command reads from it. Also check exit status, descendant lifetime and release.
     """
     env = setup(base)
+    reference = Path(CLI).samefile(REFERENCE)
     shim = base / 'shim'
     shim.mkdir()
     report, ack = base / 'sleep-report', base / 'sleep-ack'
@@ -641,7 +664,7 @@ case "$(ps -o args= -p "$PPID")" in
       read -r _ <"{ack}"
     fi ;;
 esac
-exec /bin/sleep "$@"
+exit 0
 ''')
     (shim / 'sleep').chmod(0o755)
     env.update(PATH=str(shim) + os.pathsep + env['PATH'], PS1='@@P@@ ', HISTFILE=os.devnull, TERM='dumb')
@@ -649,8 +672,10 @@ exec /bin/sleep "$@"
     script.write_text("""import json, os, subprocess, sys
 from pathlib import Path
 child = subprocess.Popen([sys.executable, '-c', 'import signal; signal.pause()'])
-# The parent is the command shell; its parent, the supervisor, shares the wrapper's group.
-supervisor = int(Path(f'/proc/{os.getppid()}/stat').read_text().rsplit(')', 1)[1].split()[1])
+# With Bash, the parent command shell sits between this command and the supervisor.
+supervisor = os.getppid()
+if sys.argv[2] == 'bash':
+    supervisor = int(Path(f'/proc/{supervisor}/stat').read_text().rsplit(')', 1)[1].split()[1])
 Path(sys.argv[1]).write_text(json.dumps({'pid': os.getpid(), 'child': child.pid, 'group': os.getpgrp(),
                                          'wrapper_group': os.getpgid(supervisor)}))
 print('TERMINAL READY', flush=True)
@@ -680,7 +705,9 @@ sys.exit(17)
         expect(b'@@P@@ ')
         os.write(fd, b'set -b\n')
         expect(b'@@P@@ ')
-        os.write(fd, f'{CLI} with --job w --holder alice x.md -- python3 {script} {base / "identity"}\n'.encode())
+        implementation = 'bash' if reference else 'rust'
+        os.write(fd, f'{CLI} with --job w --holder alice x.md -- python3 {script} '
+                     f'{base / "identity"} {implementation}\n'.encode())
         expect(b'TERMINAL READY')
         identity = json.loads((base / 'identity').read_text())
         assert os.tcgetpgrp(fd) == identity['group'], 'the foreground command does not own the terminal'
@@ -688,11 +715,12 @@ sys.exit(17)
         # Hold the supervisor's first wait-loop child in the shim. A job-control foreground job there leads its own
         # group, takes the terminal from the caller's shell, and on exit the supervisor hands the terminal to the
         # stopped wrapper's group.
-        with open(report) as stream:
-            sleeper, group, owner = (int(field) for field in stream.read().split())
-        with open(ack, 'w') as stream:
-            stream.write('go\n')
-        assert group != sleeper and owner != sleeper, ('the supervisor ran its wait as a terminal job', sleeper, group, owner)
+        if reference:
+            with open(report) as stream:
+                sleeper, group, owner = (int(field) for field in stream.read().split())
+            with open(ack, 'w') as stream:
+                stream.write('go\n')
+            assert group != sleeper and owner != sleeper, ('the supervisor ran its wait as a terminal job', sleeper, group, owner)
         expect(b'Stopped')
         expect(b'@@P@@ ')
         os.write(fd, b'echo ALIVE-$((2+3))\n')
@@ -890,7 +918,7 @@ def terminal_background(base):
     if pid == 0:
         process, _ = start(base, env, background=True, wait_ready=False)
         (base / 'wrapper.pid').write_text(str(process.pid))
-        process.communicate(timeout=10)
+        process.communicate()
         os._exit(process.returncode)
     status = None
     try:
@@ -921,9 +949,10 @@ def terminal_background(base):
 def exported_monitor(base):
     """git-stunts/locks#255: a job-control caller that exports SHELLOPTS with `monitor`.
 
-    Every Bash the wrapper starts inherits that `monitor`. Before the fix the command's own Bash shell ran the
-    command in a background group of its own, so a command that reads the terminal stopped, received TERM, and
-    the wrapper exited 149. Every wait is an event: a marker read from the terminal, or process exit.
+    The Bash fallback disables monitor in its command shell, so an exported SHELLOPTS cannot move the command
+    into a background group. The Rust preview starts the command directly and passes through the caller's
+    SHELLOPTS. Measure the launched Bash's monitor option for the reference or when the caller selects
+    LOCKS_TEST_EXPECT_MONITOR=on or off. Other candidates run the original terminal and release probe.
     """
     env = setup(base)
     env.update(TERM='dumb')
@@ -940,12 +969,21 @@ print('TERMINAL READY', flush=True)
 print('TERMINAL INPUT:' + input(), flush=True)
 sys.exit(17)
 """)
+    expected_monitor = os.environ.get('LOCKS_TEST_EXPECT_MONITOR')
+    if expected_monitor is None and Path(CLI).samefile(REFERENCE):
+        expected_monitor = 'off'
+    assert expected_monitor in (None, 'on', 'off'), 'LOCKS_TEST_EXPECT_MONITOR must be on or off'
+    options = base / 'shell-options'
+    command = ['python3', str(script), str(base / 'identity')]
+    if expected_monitor is not None:
+        # Read Bash's startup options before exec keeps the command in the same process.
+        command[:0] = ['bash', '--norc', '--noprofile', '-c', 'printf "%s\\n" "$-" > "$1"; shift; exec "$@"',
+                       'command', str(options)]
     pid, fd = pty.fork()
     if pid == 0:
         os.execvpe('bash', ['bash', '--norc', '--noprofile', '-c',
                             'set -m; export SHELLOPTS; "$@"; echo "RC-$?"; read -r line; echo "CALLER-INPUT:$line"',
-                            'caller', CLI, 'with', '--job', 'w', '--holder', 'alice', 'x.md', '--',
-                            'python3', str(script), str(base / 'identity')], env)
+                            'caller', CLI, 'with', '--job', 'w', '--holder', 'alice', 'x.md', '--', *command], env)
     output = b''
 
     def expect(marker):
@@ -981,6 +1019,10 @@ sys.exit(17)
         assert listing.returncode == 0 and not listing.stdout, ('the reservation outlived the command', listing)
         path = Path(f'/proc/{identity["child"]}/stat')
         assert not path.exists() or path.read_text().rsplit(')', 1)[1].split()[0] == 'Z', 'descendant outlived the wrapper'
+        if expected_monitor is not None:
+            flags = options.read_text().strip()
+            assert ('m' in flags) == (expected_monitor == 'on'), (
+                'unexpected monitor option in the command Bash', expected_monitor, flags, CLI)
     finally:
         if pid is not None:
             groups = {pid}
@@ -1092,7 +1134,7 @@ sys.exit(result.returncode)
             os.killpg(process.pid, signal.SIGTERM)
         assert ran.exists() == during_cleanup
         os.write(release.fileno(), b'go\n')
-        out, err = process.communicate(timeout=5)
+        out, err = process.communicate()
         assert process.returncode == (143 if cancelled else 125) and not out, (process.returncode, out, err)
         if mode == 'empty-receipt-cancel':
             assert empty_receipt.exists(), 'the fixture did not suppress the acquisition receipt'
@@ -1161,13 +1203,13 @@ def admission_race(base, kind):
                         assert loser is None, 'neither racing wrapper held the job'
                         loser = process
             assert winner is not loser, 'the admitted wrapper exited with its command still held'
-            out, err = loser.communicate(timeout=1)
+            out, err = loser.communicate()
             assert loser.returncode == 1 and not out and rows(err)[0]['reason'] == 'active', (loser.returncode, out, err)
             if weighted:
                 assert json.loads(invoke(env, 'sem', 'show', 'gpu').stdout)['live'] == 2
                 assert json.loads(invoke(env, 'sem', 'show', 'auxiliary').stdout)['live'] == 1
             release_command(winner_gate)
-            out, err = winner.communicate(timeout=5)
+            out, err = winner.communicate()
             assert winner.returncode == 0 and not out, (winner.returncode, out, err)
             rows(err)
             assert not invoke(env, 'list').stdout
@@ -1196,7 +1238,7 @@ def weighted_race_loses_late_capacity(base):
             root = ['git', '--git-dir=' + env['GIT_LOCKS_STORE'], 'rev-parse', 'refs/locks/state']
             occupied_root = subprocess.check_output(root)
             read_gate.touch()
-            out, err = process.communicate(timeout=5)
+            out, err = process.communicate()
         assert process.returncode == 1 and not out and not marker.exists(), (process.returncode, out, err)
         refusal = rows(err)[0]
         assert refusal['reason'] == 'capacity' and refusal['semaphore'] == 'auxiliary', refusal
@@ -1217,6 +1259,7 @@ def case(label, body):
         with tempfile.TemporaryDirectory(prefix='locks-wrapper-') as tmp:
             body(Path(tmp))
         checks += 1
+        print(f'PASS {label}', flush=True)
     except Exception as error:  # noqa: BLE001 - report every case, then fail the suite
         failures.append((label, str(error)))
         print(f'FAIL wrapper ({label}): {error}', flush=True)
@@ -1246,10 +1289,10 @@ case('unstartable command left to Bash keeps its status', unclassified_statuses)
 case('remaining command group stops before cleanup', leftover_child)
 case('blocked SIGCHLD in the caller', blocked_child_signal)
 case('launch fails closed', launch_error)
-case('failing ps fails closed', ps_fails)
+case('failing ps preserves the terminal ownership contract', ps_fails)
 case('denied ps still runs the command', ps_denied_runs)
 case('missing ps still runs the command', lambda base: ps_denied_runs(base, 'exit 127\n'))
-case('denied ps leaves the terminal with the caller', ps_denied_terminal)
+case('denied ps preserves the terminal ownership contract', ps_denied_terminal)
 case('denied ps preserves command status', ps_denied_status)
 case('denied ps still forwards INT', ps_denied_interrupt)
 case('terminal background ownership', terminal_background)

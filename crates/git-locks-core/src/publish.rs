@@ -10,6 +10,7 @@
 //! is a `store-write` failure, and a transaction killed at the caller's
 //! deadline has an unknown outcome.
 
+use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
 use std::fmt;
@@ -89,8 +90,8 @@ pub enum Migration {
     /// The transaction that creates the root and deletes the legacy refs
     /// could not start or failed with Git's message; no ref moved.
     Transaction(String),
-    /// Contact with the transaction was lost, or it was terminated at its
-    /// budget, after Git started: it may have committed.
+    /// After Git started, contact was lost or the process terminated without
+    /// a conclusive result. The transaction may have committed.
     Uncertain(String),
 }
 
@@ -137,6 +138,48 @@ pub trait Backend {
         edits: &[Edit],
         deadline: Option<Instant>,
     ) -> Publication;
+}
+
+/// Observe whether a publication had an unknown outcome while delegating all
+/// writes to the underlying backend.
+pub struct PublicationWatch<'b> {
+    backend: &'b dyn Backend,
+    uncertain: Cell<bool>,
+}
+
+impl<'b> PublicationWatch<'b> {
+    /// Create a watch for an operation whose backend outcomes matter.
+    pub const fn new(backend: &'b dyn Backend) -> Self {
+        Self {
+            backend,
+            uncertain: Cell::new(false),
+        }
+    }
+
+    /// Whether the watched backend returned [`Publication::Uncertain`].
+    #[must_use]
+    pub fn was_uncertain(&self) -> bool {
+        self.uncertain.get()
+    }
+}
+
+impl Backend for PublicationWatch<'_> {
+    fn write_blob(&self, bytes: &[u8], deadline: Option<Instant>) -> Result<String, WriteError> {
+        self.backend.write_blob(bytes, deadline)
+    }
+
+    fn publish(
+        &self,
+        expected: Option<&str>,
+        edits: &[Edit],
+        deadline: Option<Instant>,
+    ) -> Publication {
+        let publication = self.backend.publish(expected, edits, deadline);
+        if matches!(publication, Publication::Uncertain(_)) {
+            self.uncertain.set(true);
+        }
+        publication
+    }
 }
 
 /// The Git CLI backend for one store.
@@ -440,9 +483,9 @@ impl GitCli {
     /// Returns [`Migration::Tree`] when the root cannot be built and
     /// [`Migration::Transaction`] when the transaction cannot start or Git
     /// reports its failure; then no ref has moved. Returns
-    /// [`Migration::Uncertain`] when contact is lost or the call is
-    /// terminated at its budget after Git started; then it may have
-    /// committed.
+    /// [`Migration::Uncertain`] when contact is lost, Git terminates without
+    /// an exit code, or the Git call reaches its budget after starting. The
+    /// transaction may have committed in these cases.
     pub fn migrate(
         &self,
         entries: &[Edit],
@@ -474,10 +517,14 @@ impl GitCli {
                     self.budget_words()
                 )),
             })?;
-        if !output.status.success() {
-            return Err(Migration::Transaction(transaction_text(&output.stdout)));
+        match output.status.code() {
+            Some(0) => Ok(next),
+            Some(_) => Err(Migration::Transaction(transaction_text(&output.stdout))),
+            None => Err(Migration::Uncertain(format!(
+                "git update-ref terminated without an exit code ({})",
+                output.status
+            ))),
         }
-        Ok(next)
     }
 
     fn seed(&self) -> u64 {

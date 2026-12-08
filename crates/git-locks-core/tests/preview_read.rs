@@ -20,6 +20,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::fs;
+use std::io;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -102,6 +103,14 @@ struct Answer {
 }
 
 impl Answer {
+    fn from_output(output: Output) -> Self {
+        Self {
+            exit: output.status.code(),
+            stdout: String::from_utf8(output.stdout).expect("UTF-8 stdout"),
+            stderr: String::from_utf8(output.stderr).expect("UTF-8 stderr"),
+        }
+    }
+
     /// The `reason` of the one `error` line on stderr.
     fn reason(&self) -> Option<&str> {
         let line = self.stderr.strip_suffix('\n')?;
@@ -288,11 +297,7 @@ impl Fixture {
             before,
             "{program:?} {args:?} changed the root or wrote an object"
         );
-        Answer {
-            exit: output.status.code(),
-            stdout: String::from_utf8(output.stdout).expect("UTF-8 stdout"),
-            stderr: String::from_utf8(output.stderr).expect("UTF-8 stderr"),
-        }
+        Answer::from_output(output)
     }
 
     /// Both implementations print the same bytes and exit alike at `now`;
@@ -565,7 +570,61 @@ fn git_processes(fixture: &Fixture, program: Program, args: &[&str]) -> usize {
         output.status.code().is_some_and(|code| code < 2),
         "{program:?} {args:?}: {output:?}"
     );
-    fs::read(&count).map_or(0, |bytes| bytes.len())
+    read_git_process_count(&count).unwrap_or_else(|error| {
+        panic!(
+            "cannot read Git process count at {}: {error}",
+            count.display()
+        )
+    })
+}
+
+fn read_git_process_count(count: &Path) -> io::Result<usize> {
+    match fs::read(count) {
+        Ok(bytes) if bytes.is_empty() => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Git process count file is empty",
+        )),
+        Ok(bytes) => Ok(bytes.len()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(0),
+        Err(error) => Err(error),
+    }
+}
+
+fn assert_git_process_budget(args: &[&str], preview: usize, reference: usize, budget: usize) {
+    assert!(
+        reference > 0 && preview <= reference && preview <= budget,
+        "{args:?}: the preview starts {preview} Git processes, the reference starts {reference} Git processes, the budget is {budget}"
+    );
+}
+
+#[test]
+fn a_missing_git_process_count_means_zero() {
+    let fixture = Fixture::new();
+    let count = fixture.root.join("missing-count");
+    assert_eq!(
+        read_git_process_count(&count).expect("the count is absent"),
+        0
+    );
+}
+
+#[test]
+fn a_present_empty_git_process_count_is_an_error() {
+    let fixture = Fixture::new();
+    let count = fixture.root.join("empty-count");
+    fs::write(&count, "").expect("create an empty count file");
+    read_git_process_count(&count).expect_err("a present empty file is invalid evidence");
+}
+
+#[test]
+fn an_unreadable_git_process_count_is_an_error() {
+    let fixture = Fixture::new();
+    read_git_process_count(&fixture.root).expect_err("reading a directory is not a missing count");
+}
+
+#[test]
+#[should_panic(expected = "the reference starts 0 Git processes")]
+fn the_git_process_budget_rejects_a_zero_reference() {
+    assert_git_process_budget(&["list"], 0, 0, 9);
 }
 
 /// `list`, `check` of three known paths, `show` and `sem show` start no more
@@ -583,10 +642,7 @@ fn read_commands_fit_the_git_process_budget() {
     ] {
         let preview = git_processes(&fixture, Program::Preview, args);
         let reference = git_processes(&fixture, Program::Reference, args);
-        assert!(
-            preview <= reference && preview <= BUDGET,
-            "{args:?}: the preview starts {preview} Git processes, the reference {reference}, the budget is {BUDGET}"
-        );
+        assert_git_process_budget(args, preview, reference, BUDGET);
     }
 }
 
@@ -671,26 +727,32 @@ fn list_no_init_reads_present_stores_without_writing() {
 }
 
 #[test]
-fn list_no_init_reports_a_missing_store_without_creating_it() {
+fn read_and_maintenance_report_the_selected_missing_store_without_creating_it() {
     let fixture = Fixture::new();
-    let args = &["list", "--no-init"];
-    let reference = fixture.run(Program::Reference, args, NOW);
-    assert_eq!(reference.status.code(), Some(1));
-    assert!(reference.stdout.is_empty());
-    assert_eq!(
-        std::str::from_utf8(&reference.stderr).expect("UTF-8 stderr"),
-        format!(
+    let parent = fixture.root.join("absent stores");
+    let store = parent.join("store.git");
+    let expected = Answer {
+        exit: Some(1),
+        stdout: String::new(),
+        stderr: format!(
             "{{\"event\":\"store-missing\",\"store\":\"{}\"}}\n",
-            fixture.store().display()
-        )
-    );
-    assert!(!fixture.store().exists());
-
-    let preview = fixture.run(Program::Preview, args, NOW);
-    assert!(!fixture.store().exists());
-    assert_eq!(preview.status.code(), reference.status.code());
-    assert_eq!(preview.stdout, reference.stdout);
-    assert_eq!(preview.stderr, reference.stderr);
+            store.display()
+        ),
+    };
+    for args in [["list", "--no-init"], ["gc", "--offline"]] {
+        for program in [Program::Reference, Program::Preview] {
+            let output = fixture.run_with(program, &args, NOW, &[("GIT_LOCKS_STORE", &store)]);
+            assert_eq!(
+                Answer::from_output(output),
+                expected,
+                "{program:?} {args:?}"
+            );
+            assert!(
+                !parent.exists(),
+                "{program:?} {args:?} created the store parent"
+            );
+        }
+    }
 }
 
 #[test]
@@ -699,9 +761,17 @@ fn list_no_init_reports_unusable_store_paths_without_creating_them() {
     let file = fixture.root.join("file");
     fs::write(&file, b"ordinary file").expect("create a regular file");
     let missing = fixture.root.join("missing");
-    for (path, cause) in [
-        (file.join("store"), "Not a directory"),
-        (missing.join("a".repeat(300)), "File name too long"),
+    let through_file = file.join("store");
+    let overlong = "a".repeat(300);
+    // A probe can name the overlong component beneath the nearest existing
+    // ancestor, without the intermediate directories that do not exist.
+    for (path, subject, cause) in [
+        (
+            through_file.clone(),
+            through_file.to_str().expect("UTF-8 path"),
+            "Not a directory",
+        ),
+        (missing.join(&overlong), &overlong, "File name too long"),
     ] {
         for program in [Program::Reference, Program::Preview] {
             let output = fixture.run_with(
@@ -710,11 +780,7 @@ fn list_no_init_reports_unusable_store_paths_without_creating_them() {
                 NOW,
                 &[("GIT_LOCKS_STORE", &path)],
             );
-            let answer = Answer {
-                exit: output.status.code(),
-                stdout: String::from_utf8(output.stdout).expect("UTF-8 stdout"),
-                stderr: String::from_utf8(output.stderr).expect("UTF-8 stderr"),
-            };
+            let answer = Answer::from_output(output);
             assert_eq!(answer.exit, Some(2), "{program:?} {path:?}: {answer:?}");
             assert!(answer.stdout.is_empty(), "{program:?} {answer:?}");
             assert_eq!(
@@ -723,6 +789,10 @@ fn list_no_init_reports_unusable_store_paths_without_creating_them() {
                 "{program:?} {answer:?}"
             );
             assert!(answer.stderr.contains(cause), "{program:?} {answer:?}");
+            assert!(
+                answer.stderr.contains(subject),
+                "{program:?}: {answer:?} did not name {subject:?}"
+            );
             assert!(!missing.exists(), "{program:?} {path:?}");
             assert_eq!(
                 fs::read(&file).expect("read regular file"),
@@ -791,17 +861,24 @@ fn a_missing_store_is_created_and_read_alike() {
 /// before any line for the valid paths before it.
 #[test]
 fn an_invalid_path_is_refused_before_the_store() {
+    let args = &["check", "free.md", "/abs"];
     for program in [Program::Reference, Program::Preview] {
         let fixture = Fixture::new();
-        let output = fixture.run(program, &["check", "free.md", "/abs"], NOW);
-        assert_eq!(output.status.code(), Some(2), "{program:?}: {output:?}");
-        assert!(output.stdout.is_empty(), "{program:?}: {output:?}");
-        assert!(
-            String::from_utf8_lossy(&output.stderr)
-                .starts_with("{\"event\":\"error\",\"reason\":\"usage\","),
-            "{program:?}: {output:?}"
-        );
+        let without_store = Answer::from_output(fixture.run(program, args, NOW));
         assert!(!fixture.store().exists(), "{program:?} created the store");
+        fixture.reference(
+            &["claim", "--job", "existing", "--holder", "alice", "held.md"],
+            NOW,
+        );
+        let with_store = fixture.answer(program, args, NOW);
+        for answer in [without_store, with_store] {
+            assert_eq!(
+                (answer.exit, answer.stdout.as_str(), answer.reason()),
+                (Some(2), "", Some("usage")),
+                "{program:?}: {answer:?}"
+            );
+            assert!(answer.stderr.contains("/abs"), "{program:?}: {answer:?}");
+        }
     }
 }
 
@@ -888,6 +965,36 @@ fn corrupt(fixture: &Fixture, entries: &mut BTreeMap<String, String>, mode: &str
             }
         }
         _ => unreachable!("{mode}"),
+    }
+}
+
+#[test]
+fn the_first_invalid_root_diagnostic_identifies_a_real_violation() {
+    let (fixture, mut entries) = integrity_store();
+    fixture.rewrite(
+        &mut entries,
+        "jobs/a",
+        ("holder: alice", "holder: alice\nparent: absent-a"),
+    );
+    fixture.rewrite(&mut entries, "jobs/b", ("parent: a", "parent: absent-b"));
+    fixture.publish(&entries);
+
+    for program in [Program::Reference, Program::Preview] {
+        let answer = fixture.answer(program, &["list"], INTEGRITY_NOW);
+        assert_eq!(
+            (answer.exit, answer.stdout.as_str(), answer.reason()),
+            (Some(2), "", Some("store-read")),
+            "{program:?}: {answer:?}"
+        );
+        assert!(
+            [
+                "job a: missing parent absent-a",
+                "job b: missing parent absent-b"
+            ]
+            .iter()
+            .any(|violation| answer.stderr.contains(violation)),
+            "{program:?}: {answer:?} did not identify either missing parent"
+        );
     }
 }
 

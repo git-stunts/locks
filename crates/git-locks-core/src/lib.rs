@@ -16,7 +16,7 @@
 //! [`view_sem`] do the same for semaphores, admitting several semaphores
 //! together or not at all. Its lifecycle planners ([`plan_extend`],
 //! [`plan_release`], [`plan_sweep`]) renew a lease, release jobs with their
-//! descendants, and sweep every expired family the same way. Its one
+//! descendants, and sweep each candidate from one [`SweepListing`]. Its one
 //! publication retry loop ([`commit`]) reads a
 //! root, checks its invariants, asks a writer's [`Planner`] for a plan, and
 //! publishes it over that root, replanning a lost race a bounded number of
@@ -55,7 +55,8 @@ mod wait;
 pub use offline::ObjectInventory;
 
 pub use selection::{
-    SelectError, SelectedStore, Selection, StoreSource, select_existing_store, select_store,
+    BootstrapControl, SelectError, SelectedStore, Selection, StoreSource, select_existing_store,
+    select_store, select_store_with_bootstrap,
 };
 
 pub use acquire::{
@@ -85,7 +86,8 @@ pub use decode::{
 pub use doctor::{DOCTOR_CHECKS, Finding, HookPolicy, diagnose};
 pub use lifecycle::{
     ExtendDecision, ExtendPlanned, ExtendRequest, LifecycleError, ReleaseDecision, ReleasePlanned,
-    ReleaseRequest, RenewalRefusal, SweepPlanned, Swept, plan_extend, plan_release, plan_sweep,
+    ReleaseRequest, RenewalRefusal, SweepCandidate, SweepListing, SweepPlanned, Swept, plan_extend,
+    plan_release, plan_sweep,
 };
 pub use plan::{After, Plan, PlanConflict, Transition};
 pub use predicates::{
@@ -97,7 +99,9 @@ pub use publication_guard::{
     GuardAcquireError, PublicationGuard, PublicationGuardRecovery, PublicationOutcome,
     PublicationRefEdit,
 };
-pub use publish::{Backend, Edit, GIT_BUDGET, GitCli, Migration, Publication, WriteError};
+pub use publish::{
+    Backend, Edit, GIT_BUDGET, GitCli, Migration, Publication, PublicationWatch, WriteError,
+};
 pub use recovery::{
     RecoveryDecision, RecoveryFinding, RecoveryPlan, RecoveryProblem, plan_recovery,
 };
@@ -339,6 +343,16 @@ impl Store {
             )));
         }
         Ok(said)
+    }
+
+    /// Check that a private scratch directory can be created in the store
+    /// environment's temporary directory. Remove it before returning.
+    ///
+    /// # Errors
+    ///
+    /// Returns the underlying I/O error if the directory cannot be created.
+    pub fn check_scratch_space(&self) -> std::io::Result<()> {
+        publish::PrivateIndex::named(&publish::temp_dir(self), "git-locks-scratch").map(drop)
     }
 
     /// The object IDs of blobs holding exactly each of `paths`, in order, from

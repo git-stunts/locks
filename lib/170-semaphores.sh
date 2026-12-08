@@ -131,6 +131,7 @@ sem_show_line() { # name, after sem_read -> one JSON line or the text block
 
 sem_acquire_once() { # name job holder ttl -> 0 acquired (line printed), 1 refused, 2 usage/missing, 3 past the wait deadline before a replan
   local attempt rc
+  local GIT_ADMISSION_BUDGET=1
   for ((attempt = 0; attempt < RETRIES; attempt++)); do
     if ((attempt > 0)); then
       replan_allowed || return
@@ -146,13 +147,14 @@ sem_acquire_once() { # name job holder ttl -> 0 acquired (line printed), 1 refus
 }
 
 sem_acquire_attempt() { # one read-plan-transact; 0 acquired, 1 refused, 2 stale
+  local attempted_acquisition=''
   plan_reset
-  plan_sem_acquire "$1" "$2" "$3" "$4" '' || return 1
-  transact || return 2
+  plan_sem_acquire "$1" "$2" "$3" "$4" '' '' attempted_acquisition || return 1
+  transact "${attempted_acquisition}" || return 2
   printf '%s\n' "${SEM_ACQUIRED_LINE}"
 }
 
-plan_sem_acquire() { # name job holder ttl acquisition-or-empty [count] -> append to the plan
+plan_sem_acquire() { # name job holder ttl acquisition-or-empty [count [acquisition-var]] -> append to plan
   ensure_snapshot    # in this shell, so the $(…) reads below inherit one fresh snapshot instead of each taking their own
   local name="$1" job="$2" holder="$3" ttl="$4" i at expires record oid _j1 _j2 _j3 _j4 _j5 own_oid='' own_live=0 slot_ref live_after acq="$5"
   local count="${6:-}" schema="${SLOT_SCHEMA}" count_field='' count_json=''
@@ -200,6 +202,7 @@ plan_sem_acquire() { # name job holder ttl acquisition-or-empty [count] -> appen
   json_str _j5 "${acq}"
   printf -v SEM_ACQUIRED_LINE '{"event":"acquired","semaphore":%s,"job":%s,"holder":%s,"claimed":%s,"expires":%s,"live":%s,"capacity":%s,"record":%s,"acquisition":%s%s}' \
     "${_j1}" "${_j2}" "${_j3}" "${at}" "${expires}" "${live_after}" "${SEM_CAP}" "${_j4}" "${_j5}" "${count_json}"
+  [[ -z "${7:-}" ]] || printf -v "$7" '%s' "${acq}"
   return 0
 }
 

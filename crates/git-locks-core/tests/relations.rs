@@ -1,6 +1,7 @@
 //! The predicates and the two relationship modes on states built in memory, in
 //! both hash formats. `tests/read_state.rs` pairs the same table with the Bash
-//! reference; the source checks at the end keep the predicates single-sourced.
+//! reference. The source checks keep the predicates and unsafe code in their
+//! designated modules.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -1133,6 +1134,27 @@ fn rust_files(directory: &Path) -> Vec<PathBuf> {
     }
     files.sort();
     files
+}
+
+#[test]
+fn only_the_unix_boundary_uses_or_enables_unsafe_code() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let boundary = source.join("bin/git-locks-preview/unix.rs");
+    let files = rust_files(&source);
+    assert!(files.contains(&boundary), "the Unix boundary is missing");
+    for path in files.into_iter().filter(|path| path != &boundary) {
+        let text = fs::read_to_string(&path).expect("read a source file");
+        let code = code_only(&text);
+        let forbidden = code
+            .split(|c| !is_ident(Some(&c)))
+            .find(|token| matches!(*token, "unsafe" | "unsafe_code"));
+        assert!(
+            forbidden.is_none(),
+            "{} contains {} outside the Unix boundary",
+            path.display(),
+            forbidden.unwrap_or_default()
+        );
+    }
 }
 
 #[test]

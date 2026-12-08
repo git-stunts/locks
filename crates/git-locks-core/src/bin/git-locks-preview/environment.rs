@@ -4,10 +4,10 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fs::OpenOptions;
-use std::io::Write as _;
+use std::io::{self, Write as _};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::FileTypeExt;
-use std::path::PathBuf;
+use std::os::unix::fs::{FileTypeExt, OpenOptionsExt as _};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -255,19 +255,12 @@ impl Pace {
     }
 
     /// Announce `target` on `<clock>.ready` when the test made it a FIFO, as
-    /// [`FileWaitClock`]'s pause announces its target. The write blocks until
-    /// the test reads it, so the test learns that the previous cycle has
-    /// ended, or that the wrapper has read a clock it stepped, before it
-    /// moves the clock again.
+    /// [`FileWaitClock`]'s pause announces its target. The announcement waits
+    /// for a reader or cancellation. This lets the test wait for the cycle
+    /// to end or for the wrapper to read a stepped clock before moving it again.
     pub(crate) fn announce(&self, target: u64) {
-        let Some(file) = &self.file else {
-            return;
-        };
-        let mut ready = file.clone().into_os_string();
-        ready.push(".ready");
-        let fifo = std::fs::metadata(&ready).is_ok_and(|metadata| metadata.file_type().is_fifo());
-        if fifo && let Ok(mut pipe) = OpenOptions::new().write(true).open(&ready) {
-            let _ = writeln!(pipe, "{target}");
+        if let Some(file) = &self.file {
+            announce_ready(file, target);
         }
     }
 }
@@ -284,17 +277,12 @@ impl WaitClock for FileWaitClock {
     }
 
     /// Announce `target` on `<clock>.ready` when the test made it a FIFO
-    /// (the write blocks until the test reads it), then re-read the file
+    /// (the announcement waits for a reader or cancellation), then re-read the file
     /// until it reaches `target`. The test, not the poll interval, decides
     /// when time passes. A `with` wrapper's INT or TERM ends the pause, as
     /// `clock_pause` ends it on `W_SIGNAL`; the caller then sees the signal.
     fn pause(&mut self, from: u64, target: u64) -> Result<(), ClockFault> {
-        let mut ready = self.file.clone().into_os_string();
-        ready.push(".ready");
-        let fifo = std::fs::metadata(&ready).is_ok_and(|metadata| metadata.file_type().is_fifo());
-        if fifo && let Ok(mut pipe) = OpenOptions::new().write(true).open(&ready) {
-            let _ = writeln!(pipe, "{target}");
-        }
+        announce_ready(&self.file, target);
         while !crate::unix::interrupted() {
             let now = self.sample()?;
             if now < from {
@@ -306,6 +294,66 @@ impl WaitClock for FileWaitClock {
             std::thread::sleep(Duration::from_millis(10));
         }
         Ok(())
+    }
+}
+
+fn fifo_writer(path: &Path) -> io::Result<std::fs::File> {
+    OpenOptions::new()
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
+}
+
+fn fifo_exists(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|metadata| metadata.file_type().is_fifo())
+}
+
+/// Trace an actual readerless open to a fixture that made the adjacent FIFO.
+fn announce_waiting_for_reader(ready: &Path, target: u64) {
+    let mut waiting = ready.as_os_str().to_owned();
+    waiting.push(".waiting");
+    let waiting = Path::new(&waiting);
+    if fifo_exists(waiting)
+        && let Ok(mut pipe) = fifo_writer(waiting)
+    {
+        let _ = writeln!(pipe, "{target}");
+    }
+}
+
+fn announce_ready(file: &Path, target: u64) {
+    let mut ready = file.as_os_str().to_owned();
+    ready.push(".ready");
+    let ready = Path::new(&ready);
+    if !fifo_exists(ready) {
+        return;
+    }
+    let mut waiting = false;
+    let mut pipe = loop {
+        if crate::unix::interrupted() {
+            return;
+        }
+        match fifo_writer(ready) {
+            Ok(pipe) => break pipe,
+            Err(error) if error.raw_os_error() == Some(libc::ENXIO) => {
+                if !waiting {
+                    announce_waiting_for_reader(ready, target);
+                    waiting = true;
+                }
+                std::thread::sleep(TEST_CLOCK_POLL);
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(_) => return,
+        }
+    };
+    // A decimal clock reading and its newline fit in one atomic FIFO write.
+    let line = format!("{target}\n");
+    while !crate::unix::interrupted() {
+        match pipe.write_all(line.as_bytes()) {
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                std::thread::sleep(TEST_CLOCK_POLL);
+            }
+            _ => return,
+        }
     }
 }
 
