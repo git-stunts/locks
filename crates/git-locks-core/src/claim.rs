@@ -418,15 +418,15 @@ pub(crate) fn delete_job(
     };
     let oid = lock.raw().oid();
     plan.set(&job_entry(job), Some(oid), After::Delete)?;
-    let mut deleted = 0_usize;
+    let mut deleted = BTreeSet::new();
     for path in lock.paths() {
         let entry = path_entry(hash, path);
         if view.oid(&entry) == Some(oid) {
             plan.set(&entry, Some(oid), After::Delete)?;
-            deleted = deleted.saturating_add(1);
+            deleted.insert(entry);
         }
     }
-    Ok(deleted)
+    Ok(deleted.len())
 }
 
 fn held(path: &str, lock: &LockRecord, via: Option<&str>) -> Refusal {

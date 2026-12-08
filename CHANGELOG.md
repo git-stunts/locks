@@ -5,6 +5,7 @@ All notable changes to this project are recorded here. The format follows Keep a
 ## [Unreleased]
 
 - Report the attempted acquisition ID when a Bash semaphore admission times out during publication, so a caller can release a possibly committed slot using its acquisition guard (#228).
+- Compare authoritative Rust claim and batch record bytes, verify exactly one refusal per racing claimant, and cover a failed root update and read-only object store in Rust CI (#236). Ignore local `preview-candidate/` exports.
 
 - Bash sweep skips duplicate reporting for descendants removed by an earlier cascade in the same run (#239).
 
@@ -154,6 +155,8 @@ All notable changes to this project are recorded here. The format follows Keep a
 - Correct the upgrade notes: clients older than 0.3.0 do not refuse a migrated store; they ignore the root and grant conflicting claims.
 
 - Correct the 0.9.0 note that older clients refuse the weighted slot record: clients 0.3.0 through 0.8.x refuse it, but 0.1.x and 0.2.x ignore the state root entirely and grant conflicting claims. Never run them against a current store.
+
+- Bash and Rust report each released path index entry once when a stored lock record repeats a path line (#242).
 
 - `sem acquire` refuses the release-only guards `--acquisition` and `--record` with a `usage` error (exit 2) that names the option, before it reads the semaphore or writes a reservation (#130). It used to accept them, ignore them, and acquire or refresh the slot, so a caller that passed a stale guard could renew a slot it no longer owned. This closes the known gap documented above: `docs/usage.md` and the decision record no longer carry it. Compatibility: a caller that passed either option to `sem acquire` now fails on its first run; drop the option. `sem release` guards are unchanged.
 
