@@ -81,4 +81,21 @@ assert configuration_outcome(schedule_case, f'FAIL wrapper ({witness}): cleanup 
 assert configuration_outcome(schedule_case, f'PASS {witness}\n', 'failed')[0] == 'failed'
 assert configuration_outcome(schedule_case, '', 'passed')[0] == 'failed'
 
+with tempfile.TemporaryDirectory() as scratch:
+    directory = Path(scratch)
+    fixture = directory / 'witness.py'
+    fixture.write_text(f'print({f"PASS {witness}"!r})\n')
+    schedule = {**schedule_case, 'implementation': 'bash', 'fixture': str(fixture), 'attempts': []}
+    runner['run_schedule'](schedule, (), None, directory, repeats=2)
+    assert schedule['outcome'] == 'passed'
+    assert [attempt['iteration'] for attempt in schedule['attempts']] == [1, 2]
+    assert all((directory / attempt['log']).is_file() for attempt in schedule['attempts'])
+
+    fixture.write_text(f'print({f"PASS {witness}"!r})\nraise SystemExit(1)\n')
+    schedule['attempts'] = []
+    runner['run_schedule'](schedule, (), None, directory, repeats=2)
+    assert schedule['outcome'] == 'failed'
+    assert len(schedule['attempts']) == 1
+    assert schedule['attempts'][0]['exit_code'] == 1
+
 print('parity reporting checks passed')
