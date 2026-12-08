@@ -99,7 +99,9 @@ pub use publication_guard::{
     GuardAcquireError, PublicationGuard, PublicationGuardRecovery, PublicationOutcome,
     PublicationRefEdit,
 };
-pub use publish::{Backend, Edit, GIT_BUDGET, GitCli, Migration, Publication, WriteError};
+pub use publish::{
+    Backend, Edit, GIT_BUDGET, GitCli, Migration, Publication, PublicationWatch, WriteError,
+};
 pub use recovery::{
     RecoveryDecision, RecoveryFinding, RecoveryPlan, RecoveryProblem, plan_recovery,
 };

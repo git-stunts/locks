@@ -136,6 +136,8 @@ All notable changes to this project are recorded here. The format follows Keep a
 
 ### Fixed
 
+- When a Rust preview `sem acquire` publication has an unknown outcome, its `store-write` detail includes the attempted slot's acquisition ID for guarded release (#228).
+
 - On Bash 4.4, cancelling `with` during publication no longer writes a blank line when the interrupted acquisition returns an empty receipt. The wrapper releases its reservations and keeps the signal exit status (#198).
 
 - `git locks with` no longer names its internal command shell and a line in it when the wrapped command cannot start (#210). Instead of `git-locks-command: line <n>: <command>: <reason>` it prints `git-locks: <command>: <reason>`, with Bash's status: `command not found` (127) for a bare name `PATH` lookup does not find, a missing path and a dangling symlink whose target is missing, the Rust preview's wording; `Is a directory`, `Permission denied` or `Not a directory` (126) for a directory, a file without execute permission, a path below a directory that cannot be searched, and a path through a file. A dangling symlink is classified by its target, so one whose target runs through a file gets `Not a directory`, and one whose target runs through a directory that cannot be searched gets `Permission denied`, both 126. The lifecycle lines are unchanged. A missing path of 256 bytes or more, a symlink loop or unresolved chain of links, and a script whose `#!` interpreter is missing keep Bash's message and status. `test/wrapper-lifecycle.py` gains ten `unstartable command` cases; one pins that the kinds left to Bash exit with the status plain Bash gives them. See [Wrapper lifetime](docs/wrapper-lifetime.md#cancellation).
