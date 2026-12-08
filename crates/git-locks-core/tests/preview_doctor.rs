@@ -747,10 +747,11 @@ fn read_only_directories_are_inferred_access_observations() {
         fs::set_permissions(&directory, fs::Permissions::from_mode(0o755)).expect("chmod");
         assert_eq!(report.exit, Some(0), "{subject}: {report:?}");
         if !root {
-            let observation = operational(&report);
+            let access = format!("\"check\":\"access\",\"subject\":\"{subject}\",");
             assert!(
-                observation.contains(&format!("\"check\":\"access\",\"subject\":\"{subject}\""))
-                    && observation.ends_with("\"basis\":\"inferred\"}]}"),
+                operational(&report).split("},{").any(|observation| {
+                    observation.contains(&access) && observation.contains("\"basis\":\"inferred\"")
+                }),
                 "{subject}: {report:?}"
             );
         }
