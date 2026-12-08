@@ -52,7 +52,7 @@ def verify_signed_linux(bundle, revision, cosign, trusted_root, log):
         result = subprocess.run(['sh', '-c', offline + verification_block(), 'verify-git-locks.sh', WORKFLOW], cwd=bundle,
                                 env=environment, stdout=stream, stderr=subprocess.STDOUT, check=False)
     if result.returncode:
-        raise ValueError(f'release verification failed (exit {result.returncode}); see {log}')
+        raise ValueError(f'release verification failed (exit {result.returncode})')
     candidate, identity = identify_linux(bundle, revision)
     identity['signature'] = {
         'method': 'host README verifier', 'workflow': WORKFLOW, 'issuer': ISSUER, 'cosign_sha256': digest(cosign),
