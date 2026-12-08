@@ -837,6 +837,27 @@ fn assert_live_jobs_outside_families_remain(
     }
 }
 
+fn assert_release_successor(
+    before: &State,
+    after: &State,
+    decisions: &[ReleaseDecision],
+    label: &str,
+) -> usize {
+    let remaining: Vec<String> = jobs_of(after).into_iter().map(|(job, _)| job).collect();
+    let mut released_roots = BTreeSet::new();
+    for decision in decisions {
+        if let ReleaseDecision::Released { job, cascaded, .. } = decision {
+            released_roots.insert(job.as_str());
+            assert!(!remaining.contains(job), "{label}: {job} remains");
+            for descendant in cascaded {
+                assert!(!remaining.contains(descendant), "{label}: {descendant}");
+            }
+        }
+    }
+    assert_live_jobs_outside_families_remain(before, after, &released_roots, label);
+    released_roots.len()
+}
+
 /// Every plan of every planner, applied to its random root, leaves a root the
 /// mutation mode accepts. A renewal keeps the job's acquisition; a release
 /// removes the released jobs and their descendants; a sweep leaves no expired
@@ -910,19 +931,7 @@ fn every_plan_preserves_the_invariants_of_its_random_root() {
             &apply(&state, &planned.plan, &BTreeMap::new()),
             &label,
         );
-        let remaining: Vec<String> = jobs_of(&after).into_iter().map(|(job, _)| job).collect();
-        let mut released_roots = BTreeSet::new();
-        for decision in &planned.decisions {
-            if let ReleaseDecision::Released { job, cascaded, .. } = decision {
-                released += 1;
-                released_roots.insert(job.as_str());
-                assert!(!remaining.contains(job), "{label}: {job} remains");
-                for descendant in cascaded {
-                    assert!(!remaining.contains(descendant), "{label}: {descendant}");
-                }
-            }
-        }
-        assert_live_jobs_outside_families_remain(&state, &after, &released_roots, &label);
+        released += assert_release_successor(&state, &after, &planned.decisions, &label);
 
         let planned = plan_sweep(&state, NOW, hash(format))
             .unwrap_or_else(|error| panic!("{label}: {error}"));
