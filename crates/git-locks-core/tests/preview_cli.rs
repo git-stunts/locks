@@ -350,7 +350,9 @@ fn help_version_and_schema_match_the_reference() {
         let expected = if args[0] == "with" {
             let usage = String::from_utf8(reference.stdout).expect("UTF-8 help");
             assert!(usage.contains(" [--sem "), "{usage}");
-            usage.replacen(" [--sem ", " [--renew] [--sem ", 1).into_bytes()
+            usage
+                .replacen(" [--sem ", " [--renew] [--sem ", 1)
+                .into_bytes()
         } else {
             reference.stdout
         };
