@@ -95,6 +95,7 @@ test-shard-4: # about 190 s
 	python3 test/input-contract.py
 	python3 test/store-integrity.py
 	python3 test/release-guards.py
+	python3 test/release-verify.py
 	python3 test/workflow-pins.py
 	python3 test/parity-results.py
 	python3 test/capacity.py
@@ -132,6 +133,7 @@ rust-container: # inside the guarded runner or the CI rust image only; build out
 	cargo fmt --all --check
 	cargo clippy --locked --workspace --all-targets -- -D warnings
 	cargo test --locked --workspace
+	python3 test/publication-guard-artifact.py
 
 parity-linux: # the shared contract suites on the worker's Git
 	git diff --quiet HEAD --

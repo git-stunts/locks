@@ -4,11 +4,19 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+    inputs:
+      guard-version:
+        description: Numeric version to stage for PublicationGuard
+        type: string
+        required: true
 
-# A new push to a pull request cancels that pull request's superseded run, so stale
-# heads do not hold the runners the current head needs. Runs on main are never cancelled.
+# Pull requests deduplicate superseded heads. Pushes and staging dispatches
+# use separate groups, and each staging dispatch has its own run identity.
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.sha }}
+  group: >-
+    ci-${{ github.event_name }}-${{ github.event_name == 'workflow_dispatch' && github.run_id ||
+    github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -206,30 +214,98 @@ jobs:
 
   release:
     needs: [lint-and-test, unicode-without-en-us, bash-interpreters, bash-compatibility, git-compatibility, rust-core]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      id-token: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:
           fetch-depth: 0
-      - name: Tag and release when VERSION has no tag yet
+          persist-credentials: ${{ github.event_name == 'push' }}
+      - name: Validate PublicationGuard stage input
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GUARD_VERSION: ${{ inputs.guard-version }}
+        run: |
+          set -euo pipefail
+          [[ "$GUARD_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "invalid PublicationGuard version" >&2; exit 1; }
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Check whether this version needs a release
+        id: release_version
+        if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          version="$(sed -n "s/^VERSION='\(.*\)'$/\1/p" bin/git-locks)" # the built script; lib/000-prelude.sh is the source
-          [ -n "$version" ] || { echo "no VERSION in bin/git-locks"; exit 1; }
+          version="$(sed -n "s/^VERSION='\(.*\)'$/\1/p" bin/git-locks)"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "invalid VERSION in bin/git-locks"; exit 1; }
           tag="v${version}"
           if git rev-parse -q --verify "refs/tags/${tag}" >/dev/null 2>&1 || gh release view "$tag" >/dev/null 2>&1; then
             echo "${tag} already exists; nothing to release"
             exit 0
           fi
-          notes="$(awk -v v="$version" '$0 ~ "^## \\[" v "\\]" {f=1; next} /^## \[/ {if (f) exit} f' CHANGELOG.md)"
-          [ -n "$notes" ] || { echo "CHANGELOG.md has no section for ${version}"; exit 1; }
+          printf 'version=%s\ntag=%s\n' "$version" "$tag" >> "$GITHUB_OUTPUT"
+      - name: Install pinned Cosign
+        if: >-
+          github.event_name == 'workflow_dispatch' ||
+          (github.event_name == 'push' && steps.release_version.outputs.tag != '')
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab  # v4.1.4
+        with:
+          cosign-release: v3.1.6
+      - name: Prepare and sign release assets
+        if: github.event_name == 'push' && steps.release_version.outputs.tag != ''
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          make build
+          git diff --exit-code -- bin/git-locks schema/git-locks.schema.json
+          assets="$RUNNER_TEMP/git-locks-release"
+          python3 scripts/release-artifacts.py --source "$GITHUB_SHA" --output "$assets"
+          cd "$assets"
+          cosign sign-blob --yes --bundle SHA256SUMS.sigstore.json SHA256SUMS
+          cosign verify-blob --bundle SHA256SUMS.sigstore.json \
+            --certificate-identity 'https://github.com/git-stunts/locks/.github/workflows/ci.yml@refs/heads/main' \
+            --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' SHA256SUMS
+      - name: Tag and publish the signed release
+        if: github.event_name == 'push' && steps.release_version.outputs.tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ steps.release_version.outputs.version }}
+          RELEASE_TAG: ${{ steps.release_version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          assets="$RUNNER_TEMP/git-locks-release"
+          notes="$(awk -v v="$RELEASE_VERSION" 'index($0, "## [" v "]") == 1 {f=1; next} /^## \[/ {if (f) exit} f' CHANGELOG.md)"
+          [ -n "$notes" ] || { echo "CHANGELOG.md has no section for ${RELEASE_VERSION}"; exit 1; }
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git tag -a "$tag" -m "git-locks ${version}"
-          git push origin "$tag"
-          gh release create "$tag" --title "git-locks ${tag}" --notes "$notes" bin/git-locks schema/git-locks.schema.json
+          git tag -a "$RELEASE_TAG" -m "git-locks ${RELEASE_VERSION}"
+          git push origin "$RELEASE_TAG"
+          gh release create "$RELEASE_TAG" --verify-tag --title "git-locks ${RELEASE_TAG}" --notes "$notes" \
+            "$assets/git-locks" "$assets/git-locks.schema.json" "$assets/release-manifest.json" \
+            "$assets/SHA256SUMS" "$assets/SHA256SUMS.sigstore.json"
+      - name: Stage signed PublicationGuard candidate
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GUARD_VERSION: ${{ inputs.guard-version }}
+        run: |
+          set -euo pipefail
+          cargo fetch --locked
+          python3 scripts/stage-publication-guard.py --source "$GITHUB_SHA" --version "$GUARD_VERSION" \
+            --output "$RUNNER_TEMP/publication-guard"
+      - name: Upload staged PublicationGuard files
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: publication-guard-v${{ inputs.guard-version }}-${{ github.sha }}-attempt-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/publication-guard/publication-guard-source.tar.gz
+            ${{ runner.temp }}/publication-guard/publication-guard-manifest.json
+            ${{ runner.temp }}/publication-guard/publication-guard-SHA256SUMS
+            ${{ runner.temp }}/publication-guard/publication-guard-SHA256SUMS.sigstore.json
+          if-no-files-found: error
+          retention-days: 7

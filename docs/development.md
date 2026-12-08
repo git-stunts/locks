@@ -102,6 +102,12 @@ Both targets run `make rust-container` in the container: `cargo fmt --all --chec
 
 Build output goes only to the image's `CARGO_TARGET_DIR`, `/target`, which `devrun` backs with a named Docker volume per worktree: `locks-target-pinned-<key>` for `rust-test` and `locks-target-<key>` for `rust-dev`. Nothing is written under the checkout, and `/target/` is ignored in case a build runs there by mistake. Remove the volumes of deleted worktrees with `bin/devrun --gc locks`. The devcontainers hygiene rules set a 20 GiB budget per project for these volumes; `devrun` does not enforce that cap yet (flyingrobots/devcontainers#5). Do not run `rust-container` on the host: it builds into the host's default `target/`.
 
+### Repository publication guard
+
+`PublicationGuard` acquires a non-expiring resource claim in the repository's Git common directory. It runs caller validation under that claim and verifies the same claim in the prepared ref transaction. The caller supplies only expected-value edits to repository-shared refs. Worktree-private and Git Locks internal refs are refused. Guard claims live under `refs/git-locks-publication/` outside the lease store and require cooperating writers. They belong to the local repository. Consumer history transfers must exclude this namespace, including when selecting refs for a mirror. The initial implementation targets the files ref backend on Unix.
+
+A confirmed commit and a refusal before commit dispatch are distinct from an indeterminate outcome. An indeterminate outcome retains the claim. An operator must reconcile the outcome before using `PublicationGuardRecovery` to revoke the inspected claim. Revocation compares the exact claim token. A prepared publisher holds that ref lock until it finishes. If revocation wins before prepare, the earlier publisher cannot pass its expected-token check. A ref lock left by a terminated Git process requires repository maintenance with writers quiesced. Time, missing heartbeats, and caller exit do not authorize automatic cleanup. The guard provides exclusion for its cooperating resource. Git's reader visibility and durability retain their separate contracts.
+
 ### Rust preview binary
 
 `crates/git-locks-core/src/bin/git-locks-preview` is the non-default Rust preview of `git locks` ([#68](https://github.com/git-stunts/locks/issues/68)). `make install` does not install it, and nothing calls it. It parses the whole argument vector against the synopses and grammar of the [input contract](contract.md) into a typed request before it reads the environment's store selection or any store, and turns every refusal into one `usage` error line that names the offending argument. `gc` and `recover` refuse their arguments with the reference's lines of `gc_args` and `recover_args`, in its order, and a `migrate` without `--offline` with the line of `migrate_args`. `help`, `version`, `schema` and every `<command> --help` print the text of the built `bin/git-locks` (the usage heredoc, `sub_usage_text`, `VERSION` and the one-line schema), embedded at compile time, so `lib/000-prelude.sh` and `schema/git-locks.schema.json` stay the single sources; rebuild the preview after `make build`. Every other command then checks what `main` in `lib/990-main.sh` checks before store discovery (the test-control opt-in, `GIT_LOCKS_NOW` and `GIT_LOCKS_CLOCK`), the clock-relative `--ttl` and `--wait` limits, and, when neither `GIT_LOCKS_STORE`, `GIT_LOCKS_HOME` nor `HOME` is set, whether `locks.store` selects a store, as `resolve_store` would. A returned `Decision` holds the lines, each with its stream, and the exit status; it is the emitter every later port uses.
@@ -170,6 +176,52 @@ Historical [per-ref counterexamples](studies/membership-observation/README.md) r
 They do not describe the current implementation.
 Passing tests establish the covered cases, not a proof for every possible execution.
 
+## Verify and use the guard source package
+
+For releases that carry the guard, download these four files from the same Git Locks release.
+
+- `publication-guard-source.tar.gz`
+- `publication-guard-manifest.json`
+- `publication-guard-SHA256SUMS`
+- `publication-guard-SHA256SUMS.sigstore.json`
+
+The initial package target is `x86_64-unknown-linux-gnu`, using Git's files ref backend on a local filesystem. The original [guard review and race evidence](https://github.com/git-stunts/locks/pull/359) includes linked worktrees, SHA-1 and SHA-256 object formats, competing publishers, and interrupted Git transactions. The artifact consumer check builds a clean external Cargo project offline, commits a protected ref on the files backend, and requires a typed refusal for unsupported repository format before any ref changes. See the [guard contract](#repository-publication-guard) for the cooperation boundary.
+
+Use Python 3.11 or later, a locally installed Rust 1.96.0 toolchain, and [Cosign](https://docs.sigstore.dev/cosign/system_config/installation/) to verify. Take the version and full commit from your review or dependency lock. Use the verifier from a trusted Git Locks checkout.
+
+Verify and extract in one step. The command creates a private, empty directory and stops if verification or directory creation fails. Continue to the Cargo steps only after it succeeds.
+
+```sh
+(
+  set -eu
+  target="$(rustc +1.96.0 -vV | sed -n 's/^host: //p')"
+  python3 trusted-locks/scripts/publication-guard-artifacts.py verify \
+    --source "$PINNED_GIT_LOCKS_COMMIT" --version "$PINNED_GIT_LOCKS_VERSION" \
+    --target "$target" --assets downloads
+  umask 077
+  mkdir verified-guard
+  tar -xzf downloads/publication-guard-source.tar.gz -C verified-guard
+)
+```
+
+The verifier uses the same pinned GitHub Actions issuer and release workflow identity as the Bash release. It checks the signed list, the SHA-256 of both files, and the exact manifest for the requested version, commit and target.
+
+Use the archive as a path dependency in your own `Cargo.toml`. Set the path relative to your manifest.
+
+```toml
+[dependencies]
+git-locks-core = { path = "verified-guard/git-locks-publication-guard/crates/git-locks-core" }
+```
+
+With the Rust toolchain pinned in the archive, use the vendor configuration for the offline build. Keep the resulting application `Cargo.lock` under review. If your application already has sources or vendors of its own, include the package's locked dependency in that configuration instead.
+
+```sh
+cargo +1.96.0 --config "$PWD/verified-guard/git-locks-publication-guard/.cargo/config.toml" generate-lockfile --offline
+cargo +1.96.0 --config "$PWD/verified-guard/git-locks-publication-guard/.cargo/config.toml" build --locked --offline
+```
+
+Use `git_locks_core::PublicationGuard::acquire` for a named resource and pass expected-value `PublicationRefEdit` values and a validation closure to `publish`. See the [external consumer fixture](../test/publication-guard-consumer.rs) for a minimal API exercise.
+
 ## Releases and installation
 
 `VERSION` in `lib/000-prelude.sh` supplies the version in the built script.
@@ -181,14 +233,27 @@ For a release:
 4. Pass the required checks and merge the change.
 
 After successful checks on `main`, the [release job](../.github/workflows/ci.yml) checks for an existing tag or release.
-For a new version, it creates an annotated `v<version>` tag and a GitHub release.
-The release uses the changelog section and attaches the script and schema.
+For a new version, the job builds the script, records the exact source revision in the release copy and manifest, and hashes the script, schema, and manifest. It signs `SHA256SUMS` using the release job’s GitHub Actions OIDC identity and verifies the signature before creating the annotated `v<version>` tag. The GitHub release includes those assets and the Sigstore bundle. See [Verify a download](../README.md#verify-a-download) for the pinned consumer identity.
 An existing version causes no new release.
 
 `make install` copies the committed script to `$(PREFIX)/bin/git-locks`; the default prefix is `~/.local`.
 It does not build or install a symlink.
 Install a reviewed checkout or release, then repeat installation when you intend to upgrade.
 A development symlink exposes every uncommitted edit to all consumers.
+
+### Prepare a PublicationGuard release candidate
+
+After the reviewed staging workflow is on `main`, dispatch the existing CI workflow on that branch with the exact numeric version proposed for the guard.
+
+```sh
+gh workflow run ci.yml --ref main -f guard-version=0.1.0
+```
+
+After CI passes, the release job packs the checked-out commit, signs the guard checksums under the pinned production identity, and verifies them in a clean offline Docker consumer. It uploads only the four signed candidate files as an Actions artifact. Its name includes the requested version, exact commit, and run attempt. Artifacts expire after seven days. Verify that the run, commit, version, and file hashes match the candidate approved for promotion.
+
+The staging job fetches the locked dependency before assembly. The packer uses Python 3.11.4 or newer with the `tarfile` data extraction filter. Cargo vendoring runs offline. The consumer starts with an empty Cargo home, a read-only root, and no network.
+
+Before production publication, obtain the repository owner's [release publication approval](planning/baseline.md#release_publication_approval) for the exact version and verified files. Publish only the files from the approved staging run. The dispatch creates no tag or release. The existing Bash automatic release flow still runs on pushes to `main`.
 
 ## Lessons from earlier versions
 
