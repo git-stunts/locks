@@ -165,10 +165,15 @@ differences for the Bash fallback. Rust checks process groups and the
 controlling terminal directly. It does not invoke `ps` to decide whether to
 launch or transfer foreground ownership.
 
-| Process status utility | Bash fallback | Rust contract |
-| --- | --- | --- |
-| `ps` runs and returns an unexpected error | Reports `with-failed` with reason `launch`, exits 125, and releases the reservation without starting the command. | Launches when the operating system's own process-group and terminal checks allow it. The command's status and the usual reservation lifecycle apply. |
-| `ps` cannot execute or cannot be found | Uses the background launch path and leaves the foreground terminal group in place. | An eligible foreground invocation hands the terminal to the wrapped command even when `ps` is unavailable. |
+- If `ps` runs and returns an unexpected error, Bash reports `with-failed`
+  with reason `launch`, exits 125, and releases the reservation without
+  starting the command. Rust starts the command when its own process-group
+  and terminal checks permit launch. The command's status and normal
+  reservation lifecycle apply.
+- If `ps` cannot execute or cannot be found, Bash uses the background launch
+  path and leaves the foreground terminal group in place. Rust hands the
+  terminal to the command when the invocation is eligible for foreground
+  handoff, even when `ps` is unavailable.
 
 The Linux parity runner checks the launch outcome and foreground process group
 using separate cases in [the wrapper lifecycle suite](../test/wrapper-lifecycle.py).
