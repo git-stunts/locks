@@ -1056,6 +1056,15 @@ fn gc_accepts_a_store_named_lock_and_refuses_a_lock_inside_it() {
     let store = fixture.root.join("dedicated.lock");
     fs::rename(fixture.store(), &store).expect("rename the dedicated store");
     let extra = [("GIT_LOCKS_STORE", store.as_os_str())];
+    let reference = fixture.run(Program::Reference, &["gc", "--offline"], &extra);
+    assert_eq!(reference.exit, Some(2), "{reference:?}");
+    assert_eq!(reference.reason(), "store-write", "{reference:?}");
+    assert_eq!(
+        fixture.run(Program::Reference, &["doctor"], &extra).exit,
+        Some(0),
+        "the Bash refusal left an unhealthy store"
+    );
+
     let lock = store.join("refs/locks/state.lock");
     fs::write(&lock, "held\n").expect("create a Git lock in the store");
 

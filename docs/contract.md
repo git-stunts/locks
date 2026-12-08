@@ -170,6 +170,26 @@ that failed the preflight check. The shared `test/nul-streams.py` fixture
 verifies the stable error fields, root, and object inventory on an
 initialized empty store ([#353](https://github.com/git-stunts/locks/issues/353)).
 
+### Offline maintenance of a store whose name ends in `.lock`
+
+X20 is a permanent difference in the Bash fallback. Bash `gc --offline`
+refuses a selected store directory whose name ends in `.lock`. The Rust
+implementation permits maintenance of that directory when it is a healthy
+store. A Git lock file inside the store still blocks maintenance and is left
+in place. The paired `gc_accepts_a_store_named_lock_and_refuses_a_lock_inside_it`
+fixture checks the fallback refusal, the Rust maintenance result, and the
+actual Git lock case.
+
+### Commands supplied to `with`
+
+X43 is a permanent difference in the Bash fallback. Bash recognizes its
+builtins and imported functions as commands. The Rust supervisor starts an
+executable, looked up on `PATH` or named by a path. A builtin or imported
+function without a matching executable therefore exits 127 in Rust. Both
+implementations release the reservation. The
+`shell_builtins_and_exported_functions_need_an_explicit_shell_in_the_preview`
+fixture covers both implementations and an explicit Bash invocation.
+
 ### Backward clock samples between admission replans
 
 The [difference register](https://github.com/git-stunts/locks/issues/169) permits this clock behavior during the cutover. For `with --wait` and `sem acquire --wait`, the [Bash reference](../lib/160-with.sh) checks each replan's waiting-clock sample against the sample at the start of that pass. In a pass that starts at 101 with a deadline of 110, Bash permits replans at 104 and 102. The Rust preview rejects the sample at 102 with a `clock` error and exit 2 before another replan, following the [reservation lifecycle decision](decisions/reservation-lifecycle.md#clocks). The Bash behavior stays supported during the cutover ([#251](https://github.com/git-stunts/locks/issues/251)). `backwards_sample_between_replans_is_a_registered_difference` in `crates/git-locks-core/tests/wait.rs` checks both outcomes.

@@ -22,6 +22,15 @@ For example, `claim --note -h` gives the reservation a note of `-h` when the oth
 
 Pass help as an explicit option when you mean to show help. When you need to pass `-h` or `--help` as a literal value, select the Rust implementation. Callers that continue to use the Bash fallback need to avoid these exact values before the delimiter.
 
+### Bash builtins and exported functions need an explicit shell (X43)
+
+An invocation such as `git locks with --job build --holder ci build/ -- :`
+uses a Bash builtin on the fallback. Rust resolves `:` as an executable
+name and exits 127 if none exists. To run a Bash builtin explicitly, use
+`git locks with --job build --holder ci build/ -- bash -c ':'`. Start the
+shell explicitly for an exported Bash function as well. The function must be
+available in that Bash process. See the [command contract](contract.md#commands-supplied-to-with).
+
 ### An empty `--parent` is a usage error
 
 Register row D8 ([#211](https://github.com/git-stunts/locks/issues/211)).
