@@ -456,6 +456,20 @@ pub const CASES: &[LifecycleCase] = &[
         ],
     },
     LifecycleCase {
+        label: "sweep an expired parent before its expired child with a live grandchild",
+        locks: &[
+            lock("a", NOW, &["a.md"]),
+            child("b", "a", NOW, &["b.md"]),
+            child("c", "b", LIVE, &["c.md"]),
+            lock("x", LIVE, &["x.md"]),
+        ],
+        command: Command::Sweep,
+        exit: 0,
+        lines: &[
+            r#"{"event":"swept","job":"a","holder":"h","expires":1000000,"cascaded":["b","c"]}"#,
+        ],
+    },
+    LifecycleCase {
         label: "sweep an expired child before its expired parent",
         locks: &[
             lock("b", NOW, &["b.md"]),
