@@ -768,7 +768,7 @@ cd "${R}" || exit 2
 term_store=''
 line="$("${term_cli}" store)" || exit 1
 jstr term_store "${line}" store
-term_original="$(fixture_git --git-dir="${term_store}" rev-parse refs/locks/state)" || exit 1
+term_original="$(fixture_git --git-dir="${term_store}" rev-parse --verify refs/locks/state)" || exit 1
 open_events 1000000
 mkdir "${EV}/git-shim"
 mkfifo "${EV}/compare" "${EV}/receipt"
@@ -799,7 +799,7 @@ spawn "${EV}/out" "${EV}/err" env PATH="${EV}/git-shim:${PATH}" \
   "${term_cli}" with --job cancelled --holder alice cancelled.md -- touch "${EV}/ran"
 announced "the contended wrapper prepared its first comparison" compare
 "${term_cli}" claim --job competitor --holder bob competitor.md >/dev/null 2>&1 || exit 1
-term_winner="$(fixture_git --git-dir="${term_store}" rev-parse refs/locks/state)" || exit 1
+term_winner="$(fixture_git --git-dir="${term_store}" rev-parse --verify refs/locks/state)" || exit 1
 term_moved=no
 [[ "${term_winner}" == "${term_original}" ]] || term_moved=yes
 check "the competing publication advanced the root" "${term_moved}" yes
@@ -813,7 +813,7 @@ next_event term_result
 check "wrapper-only TERM ends the contended pass without a second attempt" "${term_result}" 'exit 143'
 finish_bg rc
 check "the cancelled wrapper made exactly one publication attempt" "$(<"${EV}/attempts")" attempt
-term_after="$(fixture_git --git-dir="${term_store}" rev-parse refs/locks/state)" || exit 1
+term_after="$(fixture_git --git-dir="${term_store}" rev-parse --verify refs/locks/state)" || exit 1
 check "the cancelled wrapper left the competing root intact" "${term_after}" "${term_winner}"
 term_launched=no
 [[ ! -e "${EV}/ran" ]] || term_launched=yes
