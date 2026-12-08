@@ -6,7 +6,7 @@ PREFIX ?= $(HOME)/.local
 DEVRUN ?= $(HOME)/git/devcontainers/bin/devrun
 RUST_COMMIT ?= HEAD
 
-.PHONY: build lint lint-host lint-container lint-python test test-container test-docker check-fast check-fast-container push-verified rust-test rust-dev rust-container study-observation test-observation-calibration install uninstall
+.PHONY: build lint lint-host lint-container lint-python lint-test-clocks test test-container test-docker check-fast check-fast-container push-verified rust-test rust-dev rust-container study-observation test-observation-calibration install uninstall
 
 build: # assemble bin/git-locks from lib/*.sh and schema/git-locks.schema.json; commit the result with the lib change
 	bash scripts/build.sh
@@ -18,6 +18,7 @@ lint-host: # host shellcheck and shfmt without Docker, as the git hooks run them
 	bash scripts/hooks/lint-host.sh
 
 lint-container: lint-python
+	$(MAKE) lint-test-clocks
 	node scripts/require-docker.mjs
 	shellcheck -S style -o all $(SCRIPTS)
 	shfmt -d -i 2 -ci -bn $(SCRIPTS)
@@ -29,6 +30,10 @@ lint-python:
 	node scripts/require-docker.mjs
 	@command -v ruff >/dev/null || { echo 'lint-python: ruff is not on PATH; the guarded toolchain image (scripts/docker/Dockerfile) pins it. The Python lint never skips and never runs on the host.' >&2; exit 1; }
 	ruff check
+
+lint-test-clocks:
+	python3 scripts/test-clock-lint-test.py
+	python3 scripts/lint-test-clocks.py
 
 test test-docker:
 	python3 scripts/docker-run.py make test-container

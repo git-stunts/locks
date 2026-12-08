@@ -22,7 +22,7 @@ def git(store, *args, data=None):
 
 
 def locks(env, args, data=None):
-    return subprocess.run([CLI, *args], env=env, input=data, text=True, capture_output=True, timeout=15, check=False)
+    return subprocess.run([CLI, *args], env=env, input=data, text=True, capture_output=True, check=False)
 
 
 def entries(store):

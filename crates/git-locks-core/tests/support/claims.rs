@@ -89,6 +89,20 @@ pub const CASES: &[ClaimCase] = &[
         ]],
     },
     ClaimCase {
+        label: "one claim refuses a held path, a prefix above, and a path under",
+        locks: &[
+            live("direct", "other", &["z.md"]),
+            live("above", "other", &["m/"]),
+            live("under", "other", &["a/child.md"]),
+        ],
+        claims: &[claim("j", &["m/child.md", "a/", "z.md"])],
+        refusals: &[&[
+            r#"{"event":"refused","path":"z.md","holder":"other","job":"direct","expires":2000000}"#,
+            r#"{"event":"refused","path":"m/child.md","holder":"other","job":"above","via":"m/","expires":2000000}"#,
+            r#"{"event":"refused","path":"a/","holder":"other","job":"under","via":"a/child.md","expires":2000000}"#,
+        ]],
+    },
+    ClaimCase {
         label: "case-distinct jobs are different jobs",
         locks: &[live("A", "h", &["a.md"])],
         claims: &[claim("a", &["a.md"])],

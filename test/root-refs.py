@@ -25,7 +25,7 @@ TARGET = 'refs/private/target'
 
 def git(store, *args, data=None, status=0):
     result = subprocess.run([GIT, '--git-dir=' + str(store), *args], env=ENV, input=data,
-                            text=True, capture_output=True, timeout=10, check=False)
+                            text=True, capture_output=True, check=False)
     assert result.returncode == status, result
     return result.stdout.strip()
 
@@ -37,7 +37,7 @@ def setup(base):
 
 
 def locks(env, args):
-    result = subprocess.run([CLI, *args], env=env, text=True, capture_output=True, timeout=15, check=False)
+    result = subprocess.run([CLI, *args], env=env, text=True, capture_output=True, check=False)
     for line in (result.stdout + result.stderr).splitlines():
         VALIDATOR.validate(json.loads(line))
     return result
@@ -137,7 +137,7 @@ sys.exit(subprocess.run([os.environ['REAL_GIT'], *sys.argv[1:]], input=data, tex
             assert events.read(6) == b'ready\n'
             git(store, 'symbolic-ref', STATE, TARGET)
             release.write(b'1')
-            out, err = racer.communicate(timeout=15)
+            out, err = racer.communicate()
         assert racer.returncode in (0, 2), (racer.returncode, out, err)
         for line in (out + err).splitlines():
             VALIDATOR.validate(json.loads(line))

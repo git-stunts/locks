@@ -32,7 +32,7 @@ with tempfile.TemporaryDirectory(prefix='locks-state-') as tmp:
     env.update(GIT_LOCKS_STORE=str(store), GIT_LOCKS_TEST_HOOKS='1', GIT_LOCKS_NOW='1000000')
 
     def locks(*args, expected=0):
-        result = subprocess.run([CLI, *args], cwd=tmp, env=env, text=True, capture_output=True, timeout=20, check=False)
+        result = subprocess.run([CLI, *args], cwd=tmp, env=env, text=True, capture_output=True, check=False)
         assert result.returncode == expected, (args, result.returncode, result.stdout, result.stderr)
         for line in (result.stdout + result.stderr).splitlines():
             VALIDATOR.validate(json.loads(line))
@@ -105,7 +105,7 @@ with tempfile.TemporaryDirectory(prefix='locks-state-') as tmp:
                 await_ready(racer, events)
                 locks('claim', '--job', f'b{index}', '--holder', 'bob', path if conflict else f'other-{index}.md')
                 gate.touch()
-                stdout, stderr = racer.communicate(timeout=20)
+                stdout, stderr = racer.communicate()
             assert racer.returncode == (1 if conflict else 0), (stdout, stderr)
             jobs = {row['job'] for row in map(json.loads, locks('list').stdout.splitlines())}
             assert f'b{index}' in jobs
@@ -157,7 +157,7 @@ with tempfile.TemporaryDirectory(prefix='locks-state-') as tmp:
     # before planning. It must emit a structured read error and preserve authority.
     result = subprocess.run([CLI, 'claim', '--job', 'failed', '--holder', 'alice', 'failed.md'],
                             cwd=tmp, env=dict(env, TMPDIR=str(Path(tmp) / 'missing-dir')),
-                            text=True, capture_output=True, timeout=10, check=False)
+                            text=True, capture_output=True, check=False)
     assert result.returncode == 2 and not result.stdout, result
     error = json.loads(result.stderr)
     VALIDATOR.validate(error)
@@ -179,7 +179,7 @@ with tempfile.TemporaryDirectory(prefix='locks-state-') as tmp:
             await_ready(racer, events)
             scratch.chmod(0o555)
             gate.touch()
-            out, err = racer.communicate(timeout=10)
+            out, err = racer.communicate()
         assert racer.returncode == 2 and not out, (out, err)
         error = json.loads(err)
         VALIDATOR.validate(error)
