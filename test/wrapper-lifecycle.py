@@ -962,9 +962,11 @@ from pathlib import Path
 child = subprocess.Popen([sys.executable, '-c', 'import signal; signal.pause()'])
 # The parent is the command shell; its parent, the supervisor, shares the wrapper's group.
 supervisor = int(Path(f'/proc/{os.getppid()}/stat').read_text().rsplit(')', 1)[1].split()[1])
-Path(sys.argv[1]).write_text(json.dumps({'pid': os.getpid(), 'child': child.pid, 'group': os.getpgrp(),
-                                         'shell_group': os.getpgid(os.getppid()),
-                                         'wrapper_group': os.getpgid(supervisor)}))
+identity = Path(sys.argv[1])
+staged = identity.with_suffix('.next')
+staged.write_text(json.dumps({'pid': os.getpid(), 'child': child.pid, 'group': os.getpgrp(),
+                              'shell_group': os.getpgid(os.getppid()), 'wrapper_group': os.getpgid(supervisor)}))
+staged.replace(identity)
 print('TERMINAL READY', flush=True)
 print('TERMINAL INPUT:' + input(), flush=True)
 sys.exit(17)
@@ -1024,8 +1026,8 @@ sys.exit(17)
             assert ('m' in flags) == (expected_monitor == 'on'), (
                 'unexpected monitor option in the command Bash', expected_monitor, flags, CLI)
     finally:
-        if pid is not None:
-            groups = {pid}
+        try:
+            groups = {pid} if pid is not None else set()
             if (base / 'identity').exists():
                 data = json.loads((base / 'identity').read_text())
                 groups.update((data['group'], data['shell_group'], data['wrapper_group']))
@@ -1034,8 +1036,12 @@ sys.exit(17)
                     os.killpg(group, signal.SIGKILL)
                 except ProcessLookupError:
                     pass
-            os.waitpid(pid, 0)
-        os.close(fd)
+        finally:
+            try:
+                if pid is not None:
+                    os.waitpid(pid, 0)
+            finally:
+                os.close(fd)
 
 
 def exported_monitor_cleanup(base):
@@ -1046,6 +1052,11 @@ def exported_monitor_cleanup(base):
     (base / 'identity').write_text(json.dumps({
         'child': 4105, 'group': command_group, 'shell_group': command_group, 'wrapper_group': wrapper_group,
     }))
+
+    def send(group, _):
+        if group == command_group:
+            raise ProcessLookupError
+
     for caller_reaped in (True, False):
         status = b'17' if caller_reaped else b'99'
         transcript = b'TERMINAL READY\nTERMINAL INPUT:typed\nRC-' + status + b'\nCALLER-INPUT:caller\n'
@@ -1059,7 +1070,7 @@ def exported_monitor_cleanup(base):
             patch.object(os, 'tcgetpgrp', side_effect=(command_group, caller)),
             patch.object(os, 'waitpid', return_value=(caller, 0)) as reap,
             patch.object(os, 'getpgrp', return_value=fixture_group),
-            patch.object(os, 'killpg') as signal_group,
+            patch.object(os, 'killpg', side_effect=send) as signal_group,
             patch.object(os, 'close') as close,
         ):
             try:
