@@ -733,6 +733,86 @@ fn release_guards_are_independent_and_per_job() {
     assert!(fixture.entries().is_empty());
 }
 
+#[test]
+fn release_counts_each_path_once_for_a_record_with_a_repeated_line() {
+    let mut results = Vec::new();
+    for format in ["sha1", "sha256"] {
+        for program in [Program::Reference, Program::Preview] {
+            let fixture = Fixture::new();
+            fixture.store_git(
+                &["init", "-q", "--bare", &format!("--object-format={format}")],
+                None,
+                None,
+            );
+            assert_eq!(
+                fixture.store_git(&["rev-parse", "--show-object-format"], None, None),
+                format
+            );
+            fixture.reference(
+                &[
+                    "claim", "--job", "repeated", "--holder", "alice", "a b.md", "c.md",
+                ],
+                NOW,
+            );
+            fixture.reference(
+                &["claim", "--job", "keep", "--holder", "bob", "keep.md"],
+                NOW,
+            );
+            let record = fixture.store_git(&["show", "refs/locks/state:jobs/repeated"], None, None);
+            let repeated = format!("{record}\na b.md\n");
+            fixture.replace_entry("jobs/repeated", repeated.as_bytes());
+            for path in ["a b.md", "c.md"] {
+                let hash =
+                    fixture.store_git(&["hash-object", "--stdin"], None, Some(path.as_bytes()));
+                fixture.replace_entry(&format!("paths/{hash}"), repeated.as_bytes());
+            }
+            let keep = fixture.store_git(
+                &["ls-tree", "-r", "refs/locks/state", "jobs/keep"],
+                None,
+                None,
+            );
+            let output = fixture.run(program, &["release", "--job", "repeated"], NOW);
+            assert!(
+                output.status.success() && output.stderr.is_empty(),
+                "{format} {program:?}: {output:?}"
+            );
+            let keep_hash = fixture.store_git(&["hash-object", "--stdin"], None, Some(b"keep.md"));
+            assert_eq!(
+                fixture.reservations(),
+                ["jobs/keep", &format!("paths/{keep_hash}")]
+            );
+            assert_eq!(
+                fixture.store_git(
+                    &["ls-tree", "-r", "refs/locks/state", "jobs/keep"],
+                    None,
+                    None
+                ),
+                keep
+            );
+            fixture.assert_healthy("release with a repeated path");
+            results.push((
+                format,
+                program,
+                String::from_utf8(output.stdout).expect("UTF-8"),
+            ));
+        }
+    }
+    let actual: Vec<_> = results
+        .iter()
+        .map(|(format, program, line)| (*format, *program, line.as_str()))
+        .collect();
+    let expected = "{\"event\":\"released\",\"job\":\"repeated\",\"paths\":2}\n";
+    assert_eq!(
+        actual,
+        [
+            ("sha1", Program::Reference, expected),
+            ("sha1", Program::Preview, expected),
+            ("sha256", Program::Reference, expected),
+            ("sha256", Program::Preview, expected),
+        ]
+    );
+}
+
 /// A family release and a sweep of an expired parent with live children
 /// each take one root update in the preview, with the reference's lines.
 #[test]
