@@ -31,6 +31,7 @@ import stat
 import sys
 import tempfile
 import threading
+from contextlib import nullcontext
 
 import jsonschema
 from candidate import CANDIDATE, CLI, REFERENCE  # bin/git-locks, or LOCKS_TEST_CANDIDATE
@@ -167,11 +168,13 @@ def command_key(args):
 class Proc:
     """A CLI process whose exit is an event, so a readiness read cannot outlive it."""
 
-    def __init__(self, env, args, stdin=None):
+    def __init__(self, env, args, stdin=None, stdout_file=None):
         self.args = args
-        self.process = subprocess.Popen([CLI, *args], env=env, text=True,
-                                        stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
-                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+        self.stdout_file = stdout_file
+        with stdout_file.open('w') if stdout_file else nullcontext(subprocess.PIPE) as stdout:
+            self.process = subprocess.Popen([CLI, *args], env=env, text=True,
+                                            stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
+                                            stdout=stdout, stderr=subprocess.PIPE, start_new_session=True)
         STARTED.append(self.process)
         self.events = queue.Queue()
         self.result = None
@@ -179,6 +182,8 @@ class Proc:
 
     def _drain(self, stdin):
         stdout, stderr = self.process.communicate(stdin)
+        if self.stdout_file:
+            stdout = self.stdout_file.read_text()
         self.result = subprocess.CompletedProcess(self.process.args, self.process.returncode, stdout, stderr)
         self.events.put(('exit', None))
 
@@ -196,8 +201,11 @@ class Proc:
         """Read every later line on fifo, so a gate pass never blocks the process."""
         def read():
             while self.process.poll() is None:
-                with open(fifo, encoding='utf-8') as stream:
-                    stream.read()
+                try:
+                    with open(fifo, encoding='utf-8') as stream:
+                        stream.read()
+                except FileNotFoundError:
+                    return
         threading.Thread(target=read, daemon=True).start()
 
     def finish(self):
@@ -341,6 +349,10 @@ if [[ " $* " == *" update-ref "* ]]; then
     input="$(cat)"
     while read -r verb ref new old; do
       if [[ "${verb}" == update && "${ref}" == refs/locks/state && "${LOCKS_SHIM_FAULT}" == write ]]; then
+        if [[ -n "${LOCKS_SHIM_READY:-}" ]]; then
+          printf 'ready\n' >"${LOCKS_SHIM_READY}"
+          read -r verdict <"${LOCKS_SHIM_RESUME}"
+        fi
         printf 'fatal: unable to write refs/locks/state: No space left on device\n' >&2
         exit 128
       elif [[ "${verb}" == update && "${ref}" == refs/locks/state ]]; then
@@ -651,16 +663,51 @@ def sweep_store_write_after_swept(f):
     # Each expired lock is its own publication: the second fails after the first line was printed.
     f.setup('claim', '--job', 'a', '--holder', 'alice', '--ttl', '10', 'x.md')
     f.setup('claim', '--job', 'b', '--holder', 'alice', '--ttl', '10', 'y.md')
-    later = dict(f.lose_every_swap(passing=1, fault='write'), GIT_LOCKS_NOW=str(NOW + 20))
-    result = f.run('sweep', env=later, expect=['swept', 'error/exit-2'], status=2)
+    ready = f.fifo('write.ready')
+    resume = f.fifo('write.resume')
+    stdout = f.dir / 'sweep.stdout'
+    later = dict(f.lose_every_swap(passing=1, fault='write'), GIT_LOCKS_NOW=str(NOW + 20),
+                 LOCKS_SHIM_READY=str(ready), LOCKS_SHIM_RESUME=str(resume))
+    proc = Proc(later, ('sweep',), stdout_file=stdout)
+    proc.ready(ready)
+    try:
+        first = stdout.read_text()
+    finally:
+        with resume.open('w') as gate:
+            gate.write('continue\n')
+    result = f.run('sweep', proc=proc, expect=['swept', 'error/exit-2'], status=2)
+    assert first and json.loads(first)['job'] == 'a', first
+    assert json.loads(result.stdout)['job'] == 'a', result.stdout
     assert json.loads(result.stderr)['reason'] == 'store-write', result.stderr
+    remaining = f.git('ls-tree', '-r', '--name-only', 'refs/locks/state', 'jobs').splitlines()
+    assert remaining == ['jobs/b'], remaining
 
 
 @fixture
 def sweep_skipped_contended(f):
     f.setup('claim', '--job', 'a', '--holder', 'alice', '--ttl', '10', 'x.md')
+    before = f.git('rev-parse', 'refs/locks/state')
     later = dict(f.lose_every_swap(), GIT_LOCKS_NOW=str(NOW + 20))
-    f.run('sweep', env=later, expect=['skipped'], status=0)
+    result = f.run('sweep', env=later, expect=['skipped'], status=0)
+    assert json.loads(result.stderr)['job'] == 'a', result.stderr
+    assert f.git('rev-parse', 'refs/locks/state') == before
+
+
+@fixture
+def sweep_refreshes_the_snapshot_clock(f):
+    f.setup('claim', '--job', 'a', '--holder', 'alice', '--ttl', '10', 'x.md')
+    before = f.git('rev-parse', 'refs/locks/state')
+    later, clock = f.clock(NOW + 20)
+    gate = f.dir / 'sweep-gate'
+    ready = f.fifo('sweep-gate.ready')
+    proc = f.start('sweep', env=dict(later, GIT_LOCKS_PAUSE_AFTER_READ=str(gate)))
+    proc.ready(ready)
+    clock.write_text('invalid\n')
+    gate.touch()
+    proc.keep_reading(ready)
+    result = f.run('sweep', proc=proc, expect=['error/exit-2'], status=2)
+    assert json.loads(result.stderr)['reason'] == 'clock', result.stderr
+    assert f.git('rev-parse', 'refs/locks/state') == before
 
 
 # store, version, help, usage, store errors, doctor, migrate
