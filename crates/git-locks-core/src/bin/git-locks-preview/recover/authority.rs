@@ -17,22 +17,23 @@ pub(super) fn planning_read(
         .read_recovery_state()
         .map_err(|error| unreadable(store, &error))?;
     if probe.root.is_none() && !probe.entries.is_empty() {
-        return Err(Decision::error(
-            Reason::StoreRead,
-            "legacy per-ref state: stop all writers, then run git locks migrate --offline",
-        ));
+        return Err(legacy_store());
     }
     let observed = refs(store)?;
     let snapshot = reader
         .read_recovery_state()
         .map_err(|error| unreadable(store, &error))?;
     if snapshot.root.is_none() && !snapshot.entries.is_empty() {
-        return Err(Decision::error(
-            Reason::StoreRead,
-            "legacy per-ref state: stop all writers, then run git locks migrate --offline",
-        ));
+        return Err(legacy_store());
     }
     Ok((observed, snapshot))
+}
+
+fn legacy_store() -> Decision {
+    Decision::error(
+        Reason::StoreRead,
+        "legacy per-ref state: stop all writers, then run git locks migrate --offline",
+    )
 }
 
 pub(super) fn refs(store: &Store) -> Result<Vec<u8>, Decision> {
@@ -82,6 +83,8 @@ fn unreadable(store: &Store, read: &ReadError) -> Decision {
                 return refusals(missing);
             }
         }
+    } else if other > 0 && store.state_ref_is_direct_or_absent() {
+        return legacy_store();
     }
     refused(Class::Other, STATE_REF, &read.to_string())
 }

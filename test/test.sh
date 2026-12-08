@@ -2178,6 +2178,16 @@ out="$(git-locks doctor 2>&1)"
 check 'doctor still diagnoses an undecodable lock' "$?" 1
 contains 'doctor preserves record-decodes finding' "${out}" '"check":"record-decodes"'
 
+# An unreadable legacy store still needs migration, before any recovery backup.
+legacy_recovery_store="${R}/legacy-recovery.git"
+git init -q --bare "${legacy_recovery_store}"
+legacy_recovery_oid="$(printf 'opaque legacy token\000\n' | git --git-dir="${legacy_recovery_store}" hash-object -w --stdin)"
+git --git-dir="${legacy_recovery_store}" update-ref refs/locks/dirs/invalid+legacy "${legacy_recovery_oid}"
+out="$(GIT_LOCKS_STORE="${legacy_recovery_store}" git-locks recover --offline --backup "${R}/legacy-backup" 2>&1)"
+check 'recover refuses unreadable legacy authority with exit 2' "$?" 2
+jfields 'recover directs unreadable legacy authority to migration' "${out}" 'reason="store-read"' \
+  'detail="legacy per-ref state: stop all writers, then run git locks migrate --offline"'
+
 # A fixed adversarial corpus checks missing, duplicate, unsafe arithmetic, and
 # role-confused fields. Case order is deterministic, seed 33, no random sleeps.
 corruptions=('' '-1' '1+1' '08x' '9223372036854775808' '18446744073709551616' 'a[0]' '1.5')

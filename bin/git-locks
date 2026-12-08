@@ -4309,18 +4309,59 @@ recover_refused() { # print every refusal and exit 1
   exit 1
 }
 
+recover_legacy_store() {
+  store_error 'legacy per-ref state: stop all writers, then run git locks migrate --offline'
+}
+
+recover_nul_is_only_in_reservations() { # OID_TO_ENTRIES from the root listing
+  local -n _rv_entries="$1"
+  local oid detail path sem_entry found=0
+  # The failed batch only tells us that some blob held a NUL. Read the blobs
+  # individually on this refusal path to learn which entry roles name them.
+  for oid in "${!_rv_entries[@]}"; do
+    if detail="$(capture_text g cat-file blob "${oid}" 2>&1)"; then continue; fi
+    [[ "${detail}" == 'input contains a NUL byte' ]] || return 1
+    found=1
+    while IFS= read -r path; do
+      case "${path}" in
+        '' | jobs/* | paths/*) ;;
+        sem/*)
+          sem_entry="${path#sem/}"
+          [[ "${sem_entry#*/}" == slots/* ]] || return 1
+          ;;
+        *) return 1 ;;
+      esac
+    done <<<"${_rv_entries[${oid}]}"
+  done
+  ((found))
+}
+
 recover_unreadable() { # the store cannot be read: name the class from what Git can still see
-  local detail="$1" rows root='' others=0 ref oid mode kind path
+  local detail="$1" rows root='' others=0 complete=1 ref oid mode kind path
   rows="$(g for-each-ref --format='%(refname) %(objectname)' "${NS}/" 2>&1)" || store_error "for-each-ref failed: ${rows}"
   while IFS=' ' read -r ref oid; do
     [[ -n "${ref}" ]] || continue
+    if [[ "${ref}" != "${NS}/"* ]] || ! valid_oid "${oid}"; then
+      complete=0 # Git's warning may describe a ref omitted from the listing.
+      continue
+    fi
     if [[ "${ref}" == "${STATE_REF}" ]]; then root="${oid}"; else others=$((others + 1)); fi
   done <<<"${rows}"
   if [[ -n "${root}" ]] && ((others > 0)); then
     recover_refuse incomplete-migration "${NS}" "the state root and ${others} legacy refs coexist: restore the backup taken before migration and migrate again"
     return
   fi
-  if g symbolic-ref --quiet --no-recurse "${STATE_REF}" >/dev/null 2>&1 || [[ -z "${root}" ]]; then
+  local symbolic status
+  symbolic="$(g symbolic-ref --quiet --no-recurse "${STATE_REF}" 2>&1)"
+  status=$?
+  if [[ -z "${root}" ]]; then
+    if ((status == 1 && complete && others > 0)) && [[ -z "${symbolic}" ]]; then
+      recover_legacy_store
+    fi
+    recover_refuse other "${STATE_REF}" "${detail}"
+    return
+  fi
+  if ((status == 0)); then
     recover_refuse other "${STATE_REF}" "${detail}"
     return
   fi
@@ -4353,7 +4394,7 @@ recover_unreadable() { # the store cannot be read: name the class from what Git 
     done <<<"${rows}"
   fi
   ((${#RV_REFUSALS[@]} == 0)) || return
-  if [[ "${detail}" == *'NUL byte'* ]]; then
+  if [[ "${detail}" == *'NUL byte'* ]] && recover_nul_is_only_in_reservations where; then
     recover_refuse malformed-record "${STATE_REF}" "a record holds a NUL byte, so its expiry cannot be read: ${detail}"
   else
     recover_refuse other "${STATE_REF}" "${detail}"
@@ -4724,7 +4765,7 @@ cmd_recover() {
   RV_REFS="$(g for-each-ref --format='%(refname) %(objectname)' "${NS}/" 2>&1)" || store_error "for-each-ref failed: ${RV_REFS}"
   snapshot
   if [[ -z "${STATE_OID}" ]] && ((${#REF_OID[@]} > 0)); then
-    store_error 'legacy per-ref state: stop all writers, then run git locks migrate --offline'
+    recover_legacy_store
   fi
   SNAP_LEGACY_ALLOWED=0
   recover_doctor

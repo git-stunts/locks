@@ -140,8 +140,14 @@ class Fixture:
             oid = blob(self.store, LEGACY_030.format(job='old', path='src/a.md'))
             self.values['jobs/old'] = oid
             self.values[pa] = oid
-        elif mode == 'nul-record':
-            self.values['jobs/old'] = blob(self.store, LEGACY_030.format(job='old', path='legacy/a.md') + '\0\n')
+        elif mode in ('nul-record', 'nul-shared-with-token'):
+            oid = blob(self.store, LEGACY_030.format(job='old', path='legacy/a.md') + '\0\n')
+            self.values['jobs/old'] = oid
+            if mode == 'nul-shared-with-token':
+                self.values['sem/gpu/gen'] = oid
+        elif mode in ('nul-meta', 'nul-generation'):
+            entry = 'sem/gpu/meta' if mode == 'nul-meta' else 'sem/gpu/gen'
+            self.values[entry] = blob(self.store, git(self.store, 'cat-file', 'blob', self.values[entry]) + '\0\n')
         elif mode in ('legacy-030', 'legacy-022'):
             text = LEGACY_030.format(job='old', path='legacy/a.md') if mode == 'legacy-030' else LEGACY_022
             oid = blob(self.store, text)
@@ -373,6 +379,9 @@ REFUSALS = [
     # name, damage mode, clock, classes named
     ('legacy-030-live', 'legacy-030', 50, ['malformed-record']),
     ('nul-record', 'nul-record', 100, ['malformed-record']),
+    ('nul-meta', 'nul-meta', 100, ['other']),
+    ('nul-generation', 'nul-generation', 100, ['other']),
+    ('nul-shared-with-token', 'nul-shared-with-token', 100, ['other']),
     ('legacy-parent', 'legacy-parent', 100, ['malformed-record']),
     ('bad-meta', 'bad-meta', 100, ['other']),
     ('missing-object', 'missing-object', 100, ['missing-object']),
@@ -517,6 +526,56 @@ def _():
         assert rows(result.stdout)[0]['root'] == git(fixture.store, 'rev-parse', 'refs/locks/state'), result
         assert authority(fixture.store) == before, 'objects were written'
         assert not fixture.backup.exists()
+
+
+@case('an unreadable legacy store points to offline migration')
+def _():
+    with tempfile.TemporaryDirectory(prefix='locks-recovery-') as tmp:
+        fixture = Fixture(Path(tmp), 'sha1')
+        oid = blob(fixture.store, 'unknown legacy directory token\0\n')
+        git(fixture.store, 'update-ref', '-d', 'refs/locks/state')
+        git(fixture.store, 'update-ref', 'refs/locks/dirs/invalid+legacy', oid)
+        before = authority(fixture.store)
+        result = fixture.recover()
+        assert result.returncode == 2 and not result.stdout, result
+        assert rows(result.stderr) == [{
+            'event': 'error', 'reason': 'store-read',
+            'detail': 'legacy per-ref state: stop all writers, then run git locks migrate --offline',
+        }], result
+        assert authority(fixture.store) == before
+        assert not fixture.backup.exists() and not Path(str(fixture.backup) + '.receipt.json').exists()
+        keep_evidence('legacy-unreadable', result)
+
+
+@case('a dangling symbolic root is refused even beside a legacy ref')
+def _():
+    with tempfile.TemporaryDirectory(prefix='locks-recovery-') as tmp:
+        fixture = Fixture(Path(tmp), 'sha1')
+        git(fixture.store, 'update-ref', '-d', 'refs/locks/state')
+        git(fixture.store, 'symbolic-ref', 'refs/locks/state', 'refs/locks/absent')
+        git(fixture.store, 'update-ref', 'refs/locks/jobs/legacy', fixture.values['jobs/a'])
+        before = tree_state(fixture.store)
+        result = fixture.recover()
+        assert result.returncode == 1 and not result.stdout, result
+        assert [line['class'] for line in rows(result.stderr)] == ['other'], result
+        assert tree_state(fixture.store) == before and not fixture.backup.exists()
+        keep_evidence('legacy-beside-dangling-root', result)
+
+
+@case('a store whose only finding is parent-expired needs no repair')
+def _():
+    with tempfile.TemporaryDirectory(prefix='locks-recovery-') as tmp:
+        fixture = Fixture(Path(tmp), 'sha1')
+        before = tree_state(fixture.store)
+        doctor = doctor_healthy(fixture, 200)
+        assert doctor.returncode == 1, doctor
+        result = fixture.recover(200)
+        assert result.returncode == 0 and not result.stderr, result
+        assert [line['status'] for line in rows(result.stdout)] == ['clean'], result
+        assert rows(result.stdout)[0]['root'] == git(fixture.store, 'rev-parse', 'refs/locks/state'), result
+        assert tree_state(fixture.store) == before
+        assert not fixture.backup.exists() and not Path(str(fixture.backup) + '.receipt.json').exists()
+        keep_evidence('parent-expired-clean', result, doctor)
 
 
 @case('without --offline nothing is read or written')
@@ -753,6 +812,47 @@ def _():
 def after_copy(fixture, then):
     """fixture's environment with a cp that copies, then runs the shell line `then` (another writer)."""
     return shimmed(fixture, 'cp', f'#!/bin/sh\n{shutil.which("cp")} "$@" || exit\n{then}\n')
+
+
+@case('a backup verification mismatch leaves the original store and creates no receipt')
+def _():
+    with tempfile.TemporaryDirectory(prefix='locks-recovery-') as tmp:
+        fixture = Fixture(Path(tmp), 'sha1')
+        fixture.damage('legacy-030')
+        before = tree_state(fixture.store)
+        env = after_copy(fixture, f"printf 'verification fixture\n' > '{fixture.backup}/different'")
+        result = locks(env, ['recover', '--offline', '--backup', str(fixture.backup)])
+        assert result.returncode == 1 and not result.stdout, result
+        assert rows(result.stderr) == [{
+            'event': 'refused', 'reason': 'recovery', 'class': 'backup', 'subject': str(fixture.backup),
+            'detail': 'the copy differs from the store and is left for inspection; the store is untouched',
+        }], result
+        assert tree_state(fixture.store) == before and (fixture.backup / 'different').is_file()
+        assert not Path(str(fixture.backup) + '.receipt.json').exists()
+        keep_evidence('backup-verification-mismatch', result)
+
+
+@case('a publication failure writes a failed receipt and leaves the old root')
+def _():
+    with tempfile.TemporaryDirectory(prefix='locks-recovery-') as tmp:
+        fixture = Fixture(Path(tmp), 'sha1')
+        root = fixture.damage('legacy-030')
+        before = tree_state(fixture.store)
+        before_refs = git(fixture.store, 'for-each-ref', '--format=%(refname) %(objectname)')
+        env = shimmed(fixture, 'git', '#!/bin/sh\ncase " $* " in *" update-ref --no-deref --stdin "*)\n'
+                      '  echo "fatal: fixture denies publication" >&2; exit 128;;\nesac\n'
+                      f'exec {shutil.which("git")} "$@"\n')
+        result = locks(env, ['recover', '--offline', '--backup', str(fixture.backup)])
+        assert result.returncode == 2, result
+        error, = rows(result.stderr)
+        assert error['event'] == 'error' and error['reason'] == 'store-write', error
+        assert 'could not publish the repaired root' in error['detail'] and 'fixture denies publication' in error['detail'], error
+        pending, failed = rows(result.stdout)
+        assert (pending['status'], failed['status'], failed['root']) == ('pending', 'failed', root), result
+        assert json.loads(Path(failed['receipt']).read_text()) == failed
+        assert git(fixture.store, 'for-each-ref', '--format=%(refname) %(objectname)') == before_refs
+        assert tree_state(fixture.backup) == before
+        keep_evidence('publication-nonconflict-failure', result)
 
 
 @case('a lock file replaced at the same path after the backup is a concurrent writer')
