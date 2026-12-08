@@ -475,6 +475,33 @@ fn claims_and_batches_match_the_reference() {
     }
 }
 
+#[test]
+fn a_batch_reports_every_duplicate_overlap() {
+    let input = "job: files\nholder: h\npaths:\nsrc/z.rs\nsrc/a.rs\nsrc/m.rs\n\njob: prefix\nholder: h\npaths:\nsrc/\n";
+    let expected = [
+        r#"{"event":"refused","reason":"duplicate","path":"src/","via":"src/a.rs"}"#,
+        r#"{"event":"refused","reason":"duplicate","path":"src/","via":"src/m.rs"}"#,
+        r#"{"event":"refused","reason":"duplicate","path":"src/","via":"src/z.rs"}"#,
+    ];
+    for program in [Program::Reference, Program::Preview] {
+        let fixture = Fixture::new();
+        fixture.reference(&["claim", "--job", "seed", "--holder", "h", "seed"], NOW);
+        let before = fixture.root_oid().expect("seed claim published a root");
+        let output = fixture.run(program, &["batch"], input, NOW);
+        assert_eq!(output.status.code(), Some(1), "{program:?}: {output:?}");
+        assert!(output.stdout.is_empty(), "{program:?}: {output:?}");
+        let stderr = String::from_utf8(output.stderr).expect("UTF-8 refusals");
+        let mut refusals: Vec<_> = stderr.lines().collect();
+        refusals.sort_unstable();
+        assert_eq!(refusals, expected, "{program:?}");
+        assert_eq!(
+            fixture.root_oid().as_deref(),
+            Some(before.as_str()),
+            "{program:?}"
+        );
+    }
+}
+
 /// `--note -h` is the note `-h` (`F-claim-note-dash-h`); the Bash reference
 /// prints the claim synopsis instead, a registered difference, so this case
 /// is not in the parity table.
