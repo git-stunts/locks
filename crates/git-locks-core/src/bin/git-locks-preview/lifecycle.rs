@@ -169,15 +169,11 @@ pub(crate) fn sweep(environment: &Environment, store: PathBuf) -> Decision {
         SplitMix64::new(random.next_u64()),
         &mut SweepListing(environment),
     );
-    let (now, jobs) = match listed {
+    let jobs = match listed {
         Ok(Committed::Refused(value) | Committed::Published { value, .. }) => value,
         Err(error) => return failure(error),
     };
     let mut done = BTreeSet::new();
-    let mut result = Decision {
-        lines: Vec::new(),
-        exit: 0,
-    };
     for item in &jobs {
         if done.contains(item.job.as_str()) {
             continue;
@@ -188,11 +184,7 @@ pub(crate) fn sweep(environment: &Environment, store: PathBuf) -> Decision {
             &SystemClock,
             RetryPolicy::REPLAN,
             SplitMix64::new(random.next_u64()),
-            &mut SweepJob {
-                item,
-                now,
-                environment,
-            },
+            &mut SweepJob { item, environment },
         );
         match outcome {
             Ok(Committed::Published {
@@ -201,40 +193,34 @@ pub(crate) fn sweep(environment: &Environment, store: PathBuf) -> Decision {
             }) => {
                 descendants.retain(|job| !done.contains(job));
                 done.insert(item.job.clone());
-                result.lines.push((
-                    Stream::Stdout,
-                    format!(
-                        "{{\"event\":\"swept\",\"job\":{},\"holder\":{},\"expires\":{}{}}}",
-                        json_string(&item.job),
-                        json_string(&item.holder),
-                        item.expires,
-                        cascaded(&descendants),
-                    ),
+                Stream::Stdout.write_line(&format!(
+                    "{{\"event\":\"swept\",\"job\":{},\"holder\":{},\"expires\":{}{}}}",
+                    json_string(&item.job),
+                    json_string(&item.holder),
+                    item.expires,
+                    cascaded(&descendants),
                 ));
                 done.extend(descendants);
             }
-            Ok(Committed::Refused(_)) | Err(CommitError::Transaction(_)) => result.lines.push((
-                Stream::Stderr,
-                format!(
+            Ok(Committed::Refused(_)) | Err(CommitError::Transaction(_)) => {
+                Stream::Stderr.write_line(&format!(
                     "{{\"event\":\"skipped\",\"job\":{},\"reason\":\"changed underneath\"}}",
                     json_string(&item.job),
-                ),
-            )),
-            Err(error) => {
-                let error = failure(error);
-                result.lines.extend(error.lines);
-                result.exit = error.exit;
-                break;
+                ));
             }
+            Err(error) => return failure(error),
         }
     }
-    result
+    Decision {
+        lines: Vec::new(),
+        exit: 0,
+    }
 }
 
 struct SweepListing<'e>(&'e Environment);
 
 impl Planner for SweepListing<'_> {
-    type Value = (u64, Vec<Listed>);
+    type Value = Vec<Listed>;
     type Error = Decision;
 
     fn now(&mut self) -> Result<u64, Decision> {
@@ -247,7 +233,7 @@ impl Planner for SweepListing<'_> {
         now: u64,
         _hash: &dyn Fn(&[u8]) -> String,
     ) -> Result<Pass<Self::Value>, Decision> {
-        Ok(Pass::Refused((now, expired_jobs(state, now))))
+        Ok(Pass::Refused(expired_jobs(state, now)))
     }
 
     fn gate(&mut self, gate: Gate) {
@@ -257,7 +243,6 @@ impl Planner for SweepListing<'_> {
 
 struct SweepJob<'a> {
     item: &'a Listed,
-    now: u64,
     environment: &'a Environment,
 }
 
@@ -266,7 +251,7 @@ impl Planner for SweepJob<'_> {
     type Error = Decision;
 
     fn now(&mut self) -> Result<u64, Decision> {
-        Ok(self.now)
+        environment::clocks(self.environment).map(|clocks| clocks.lease)
     }
 
     fn plan(
