@@ -951,9 +951,8 @@ fn ends_declaration_type(chars: &[char], end: usize) -> bool {
     let mut angles = 1_usize;
     for (i, &c) in chars[..end].iter().enumerate().rev() {
         match c {
-            '}' if depth == 0 => return false,
+            '(' | '[' | '{' | '}' | ';' if depth == 0 => return false,
             ')' | ']' | '}' => depth += 1,
-            '(' | '[' | '{' | ';' if depth == 0 => return false,
             '(' | '[' | '{' => depth -= 1,
             '>' if depth == 0 && chars.get(i.wrapping_sub(1)) != Some(&'-') => angles += 1,
             '<' if depth == 0 => {
