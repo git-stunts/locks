@@ -25,7 +25,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use git_locks_core::{
-    After, ExtendDecision, ExtendPlanned, ExtendRequest, LifecycleError, Plan, Record,
+    After, ExtendDecision, ExtendPlanned, ExtendRequest, LifecycleError, LockRecord, Plan, Record,
     ReleaseDecision, ReleasePlanned, ReleaseRequest, RenewalRefusal, State, SweepPlanned, Swept,
     Transition, decode, is_live, lease_expiry, plan_extend, plan_release, plan_sweep,
     validate_relations,
@@ -793,16 +793,19 @@ fn successor(format: &str, rows: &BTreeMap<String, Vec<u8>>, label: &str) -> Sta
     state
 }
 
-fn jobs_of(state: &State) -> Vec<(String, u64)> {
+fn job_records(state: &State) -> impl Iterator<Item = &LockRecord> {
     state
         .entries
         .iter()
         .filter_map(|entry| match &entry.record {
-            Record::Lock(lock) if entry.name.starts_with(b"jobs/") => {
-                Some((lock.job().to_owned(), lock.expires()))
-            }
+            Record::Lock(lock) if entry.name.starts_with(b"jobs/") => Some(lock),
             _ => None,
         })
+}
+
+fn jobs_of(state: &State) -> Vec<(String, u64)> {
+    job_records(state)
+        .map(|lock| (lock.job().to_owned(), lock.expires()))
         .collect()
 }
 
@@ -814,14 +817,7 @@ fn assert_live_jobs_outside_families_remain(
     removed_roots: &BTreeSet<&str>,
     label: &str,
 ) {
-    let locks: BTreeMap<_, _> = before
-        .entries
-        .iter()
-        .filter_map(|entry| match &entry.record {
-            Record::Lock(lock) if entry.name.starts_with(b"jobs/") => Some((lock.job(), lock)),
-            _ => None,
-        })
-        .collect();
+    let locks: BTreeMap<_, _> = job_records(before).map(|lock| (lock.job(), lock)).collect();
     for lock in locks.values().filter(|lock| is_live(lock.expires(), NOW)) {
         let mut family = std::iter::successors(Some(lock.job()), |job| {
             locks.get(job).and_then(|record| record.parent())
@@ -840,9 +836,28 @@ fn assert_live_jobs_outside_families_remain(
 fn assert_release_successor(
     before: &State,
     after: &State,
+    requests: &[ReleaseRequest],
     decisions: &[ReleaseDecision],
     label: &str,
 ) -> usize {
+    // Eligibility comes from the original records and guards, even when an
+    // earlier request in the same batch has already cascaded over a child.
+    let requested_roots: BTreeSet<_> = job_records(before)
+        .filter(|lock| {
+            requests.iter().any(|request| {
+                request.job == lock.job()
+                    && request
+                        .record
+                        .as_deref()
+                        .is_none_or(|id| id == lock.raw().oid())
+                    && request
+                        .acquisition
+                        .as_deref()
+                        .is_none_or(|id| id == lock.acquisition().as_str())
+            })
+        })
+        .map(LockRecord::job)
+        .collect();
     let remaining: Vec<String> = jobs_of(after).into_iter().map(|(job, _)| job).collect();
     let mut released_roots = BTreeSet::new();
     for decision in decisions {
@@ -854,7 +869,11 @@ fn assert_release_successor(
             }
         }
     }
-    assert_live_jobs_outside_families_remain(before, after, &released_roots, label);
+    assert_eq!(
+        released_roots, requested_roots,
+        "{label}: released roots must match original guarded requests"
+    );
+    assert_live_jobs_outside_families_remain(before, after, &requested_roots, label);
     released_roots.len()
 }
 
@@ -931,7 +950,7 @@ fn every_plan_preserves_the_invariants_of_its_random_root() {
             &apply(&state, &planned.plan, &BTreeMap::new()),
             &label,
         );
-        released += assert_release_successor(&state, &after, &planned.decisions, &label);
+        released += assert_release_successor(&state, &after, &requests, &planned.decisions, &label);
 
         let planned = plan_sweep(&state, NOW, hash(format))
             .unwrap_or_else(|error| panic!("{label}: {error}"));
