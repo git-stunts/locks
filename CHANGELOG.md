@@ -4,6 +4,8 @@ All notable changes to this project are recorded here. The format follows Keep a
 
 ## [Unreleased]
 
+- Synchronize the state, root-ref and store-bootstrap race tests on FIFO readiness and process exit, and give root CAS calibration a unique temporary output directory (#181).
+
 - Retain the guarded single-root Bash timing evidence, including cold-cache controls, publication-attempt measurements, and pressure-rejected large-store runs (#91).
 
 - Extend the signed CLI release manifest to verify Rust candidate binaries alongside the Bash fallback (#152).
