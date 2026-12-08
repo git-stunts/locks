@@ -617,6 +617,22 @@ fn standard_signals(line: &str) -> String {
 }
 
 #[test]
+fn standard_signal_filter_ignores_only_libc_reserved_bits() {
+    assert_eq!(
+        standard_signals("SigBlk:\tffffffffffffffff"),
+        "SigBlk:\tfffffffe7fffffff"
+    );
+    assert_eq!(
+        standard_signals("SigIgn:\t8000000380000000"),
+        "SigIgn:\t8000000200000000"
+    );
+    assert_eq!(
+        standard_signals("SigCgt:\t0000000000000002"),
+        "SigCgt:\t0000000000000002"
+    );
+}
+
+#[test]
 fn the_command_gets_the_default_signal_mask_and_dispositions() {
     let fields = |status: &[u8]| -> Vec<String> {
         String::from_utf8_lossy(status)
