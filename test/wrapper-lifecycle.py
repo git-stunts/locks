@@ -10,11 +10,13 @@ import fnmatch
 import json
 import os
 import pty
+import runpy
 import select
 import signal
 import sys
 import tempfile
 from contextlib import ExitStack
+from unittest.mock import Mock, patch
 
 import jsonschema
 from candidate import CLI, REFERENCE  # bin/git-locks, or LOCKS_TEST_CANDIDATE
@@ -85,6 +87,49 @@ def stop(process, base):
                     os.killpg(pgid, signal.SIGKILL)
                 except ProcessLookupError:
                     pass
+
+
+def cleanup_after_wrapper_exit(base):
+    (base / 'identity').write_text(json.dumps({'group': 3102, 'supervisor': 3103}))
+    process = Mock(pid=3101)
+    process.poll.return_value = None
+
+    def kill(group, signum):
+        assert signum == signal.SIGKILL
+        if group == process.pid:
+            raise ProcessLookupError
+
+    with patch.object(os, 'getpgrp', return_value=3103), patch.object(os, 'killpg', side_effect=kill) as sent:
+        stop(process, base)
+    assert {call.args[0] for call in sent.call_args_list} == {3101, 3102}
+    process.wait.assert_called_once_with()
+
+
+def probe_ready_or_exit(base):
+    probe = runpy.run_path(str(ROOT / 'docs/studies/child-setpgid/probe.py'))
+    fifo = base / 'launch.ready'
+    os.mkfifo(fifo)
+    with ExitStack() as owned:
+        for payload in (b'RC-127\r\n', b''):
+            descriptor, writer = os.pipe()
+            owned.callback(os.close, descriptor)
+            with os.fdopen(writer, 'wb') as transcript:
+                transcript.write(payload)
+            with os.fdopen(os.open(fifo, os.O_RDWR), 'rb', buffering=0) as readiness:
+                terminal = probe['Term'](descriptor)
+                expected = 'wrapper exited before the launch gate' if payload else 'terminal closed before the launch gate'
+                try:
+                    terminal.await_launch_ready(readiness.fileno())
+                except AssertionError as error:
+                    assert expected in str(error), error
+                else:
+                    raise AssertionError('an absent gate was accepted')
+        descriptor, writer = os.pipe()
+        owned.callback(os.close, descriptor)
+        owned.callback(os.close, writer)
+        with os.fdopen(os.open(fifo, os.O_RDWR), 'r+b', buffering=0) as readiness:
+            readiness.write(b'closed\n')
+            probe['Term'](descriptor).await_launch_ready(readiness.fileno())
 
 
 def start(base, env, kind='path', code=0, stubborn=False, wait_ready=True, background=False):
@@ -1265,6 +1310,8 @@ def case(label, body):
         print(f'FAIL wrapper ({label}): {error}', flush=True)
 
 
+case('fixture cleanup after wrapper exit', cleanup_after_wrapper_exit)
+case('probe readiness or wrapper exit', probe_ready_or_exit)
 for kind in ('path', 'sem'):
     for mode in ('expired', 'missing', 'superseded'):
         case(f'{kind} lost {mode}', lambda base, k=kind, m=mode: lost(base, k, m))
