@@ -1,0 +1,400 @@
+"""Guarded consumer tests for the signed release's artifact contract."""
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+import yaml
+from jsonschema import Draft202012Validator
+
+ROOT = Path(__file__).resolve().parent.parent
+SOURCE = "1234567890abcdef1234567890abcdef12345678"
+IDENTITY = "https://github.com/git-stunts/locks/.github/workflows/ci.yml@refs/heads/main"
+ISSUER = "https://token.actions.githubusercontent.com"
+ASSETS = ("git-locks", "git-locks.schema.json", "release-manifest.json")
+RUST_TARGETS = ("x86_64-unknown-linux-gnu", "aarch64-apple-darwin")
+
+
+def run(*command, cwd=None, env=None):
+    return subprocess.run(command, cwd=cwd, env=env, text=True, capture_output=True, check=False)
+
+
+def verify_block():
+    document = (ROOT / "README.md").read_text()
+    section = re.search(
+        r"<!-- begin release verification -->\n\x60\x60\x60sh\n(.*?)\x60\x60\x60\n<!-- end release verification -->",
+        document,
+        re.DOTALL,
+    )
+    if section is None:
+        raise AssertionError("README must provide an executable release verification block")
+    return section.group(1)
+
+
+class ReleaseVerification(unittest.TestCase):
+    def setUp(self):
+        self.scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(self.scratch.cleanup)
+        self.home = Path(self.scratch.name)
+        self.assets = self.home / "consumer with spaces"
+        prepared = run(
+            "python3", str(ROOT / "scripts/release-artifacts.py"),
+            "--source", SOURCE, "--output", str(self.assets), cwd=ROOT,
+        )
+        self.assertEqual(prepared.returncode, 0, prepared.stderr)
+        self.tools = self.home / "tools"
+        self.tools.mkdir()
+        shim = self.tools / "cosign"
+        shim.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, pathlib, sys\n"
+            "bundle = pathlib.Path('SHA256SUMS.sigstore.json')\n"
+            "if not bundle.is_file(): sys.exit('missing test signature')\n"
+            "data = json.loads(bundle.read_text())\n"
+            "expected = ['verify-blob', '--bundle', bundle.name, '--certificate-identity',\n"
+            "            data['identity'], '--certificate-oidc-issuer', data['issuer'], 'SHA256SUMS']\n"
+            "if sys.argv[1:] != expected: sys.exit('test signature identity mismatch')\n"
+        )
+        shim.chmod(0o755)
+        self.env = os.environ | {"PATH": f"{self.tools}{os.pathsep}{os.environ['PATH']}"}
+        self.bundle = self.assets / "SHA256SUMS.sigstore.json"
+        self.bundle.write_text(json.dumps({"identity": IDENTITY, "issuer": ISSUER}))
+
+    def verify(self):
+        return run("sh", "-c", verify_block(), "verify-git-locks.sh", IDENTITY, cwd=self.assets, env=self.env)
+
+    def rust_inventory(self, targets):
+        path = self.assets / "release-manifest.json"
+        manifest = json.loads(path.read_text())
+        entries = []
+        for target in targets:
+            name = f"git-locks-preview-{target}"
+            (self.assets / name).write_bytes(f"test candidate for {target}\n".encode())
+            entries.append({
+                "filename": name,
+                "target": target,
+                "rustc_version": "rustc 1.96.0 (4c9b5df 2026-05-25)",
+                "cargo_lock_sha256": hashlib.sha256((ROOT / "Cargo.lock").read_bytes()).hexdigest(),
+                "source_commit": SOURCE,
+                "build_command": f"cargo build --release --locked --bin git-locks-preview --target {target}",
+            })
+        manifest["rust_candidates"] = entries
+        path.write_text(json.dumps(manifest) + "\n")
+        (self.assets / "SHA256SUMS").write_text("".join(
+            f"{hashlib.sha256((self.assets / name).read_bytes()).hexdigest()}  {name}\n"
+            for name in (*ASSETS, *(entry["filename"] for entry in entries))
+        ))
+        return manifest
+
+    def test_one_signed_inventory_verifies_bash_and_each_rust_candidate(self):
+        manifest = self.rust_inventory(RUST_TARGETS)
+        schema = json.loads((ROOT / "schema/release-manifest.schema.json").read_text())
+        Draft202012Validator(schema).validate(manifest)
+        verified = self.verify()
+        self.assertEqual(verified.returncode, 0, verified.stderr)
+        for entry in manifest["rust_candidates"]:
+            with self.subTest(target=entry["target"]):
+                candidate = self.assets / entry["filename"]
+                original = candidate.read_bytes()
+                candidate.write_bytes(bytes([original[0] ^ 1]) + original[1:])
+                self.assertIn("checksum mismatch", self.verify().stderr)
+                candidate.write_bytes(original)
+
+    def test_one_target_inventory_verifies_for_either_supported_target(self):
+        schema = json.loads((ROOT / "schema/release-manifest.schema.json").read_text())
+        for target in RUST_TARGETS:
+            with self.subTest(target=target):
+                manifest = self.rust_inventory([target])
+                Draft202012Validator(schema).validate(manifest)
+                result = self.verify()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                (self.assets / manifest["rust_candidates"][0]["filename"]).unlink()
+
+    def test_bash_only_asset_update_keeps_both_rust_candidates_verifiable(self):
+        manifest = self.rust_inventory(RUST_TARGETS)
+        sums = self.assets / "SHA256SUMS"
+        original_sums = sums.read_text().splitlines(keepends=True)
+        bash = self.assets / "git-locks"
+        bash.write_bytes(bash.read_bytes() + b"\n# Bash-only fixture update\n")
+        stale = self.verify()
+        self.assertNotEqual(stale.returncode, 0)
+        self.assertIn("release checksum mismatch", stale.stderr)
+        sums.write_text(f"{hashlib.sha256(bash.read_bytes()).hexdigest()}  git-locks\n"
+                        + "".join(original_sums[1:]))
+        for entry in manifest["rust_candidates"]:
+            candidate = self.assets / entry["filename"]
+            digest = hashlib.sha256(candidate.read_bytes()).hexdigest()
+            self.assertIn(f"{digest}  {candidate.name}\n", original_sums)
+        result = self.verify()
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_verifier_refuses_unsupported_rust_platform(self):
+        target = "x86_64-pc-windows-msvc"
+        self.rust_inventory([target])
+        rejected = self.verify()
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertIn(f"unsupported Rust candidate platform: {target}", rejected.stderr)
+
+        manifest = self.rust_inventory(RUST_TARGETS[:1])
+        name = f"git-locks-preview-{target}"
+        candidate = manifest["rust_candidates"][0]
+        (self.assets / candidate["filename"]).rename(self.assets / name)
+        candidate["filename"] = name
+        (self.assets / "release-manifest.json").write_text(json.dumps(manifest) + "\n")
+        (self.assets / "SHA256SUMS").write_text("".join(
+            f"{hashlib.sha256((self.assets / entry).read_bytes()).hexdigest()}  {entry}\n"
+            for entry in (*ASSETS, name)
+        ))
+        rejected = self.verify()
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertIn(f"unsupported Rust candidate filename: {name}", rejected.stderr)
+
+    def test_manifest_is_checked_before_using_its_rust_inventory(self):
+        manifest = self.rust_inventory(RUST_TARGETS)
+        manifest["rust_candidates"][0]["target"] = "x86_64-pc-windows-msvc"
+        (self.assets / "release-manifest.json").write_text(json.dumps(manifest) + "\n")
+        rejected = self.verify()
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertIn("release manifest checksum mismatch", rejected.stderr)
+
+    def test_artifact_assembly_includes_each_requested_candidate_in_signed_inventory(self):
+        fixture = self.rust_inventory(RUST_TARGETS)
+        directories = []
+        for entry in reversed(fixture["rust_candidates"]):
+            directory = self.home / entry["target"]
+            directory.mkdir()
+            (directory / "candidate.json").write_text(json.dumps(entry))
+            shutil.copyfile(self.assets / entry["filename"], directory / "git-locks-preview")
+            directories.append(directory)
+        output = self.home / "assembled"
+        flags = [arg for directory in directories for arg in ("--rust-candidate", str(directory))]
+        prepared = run("python3", str(ROOT / "scripts/release-artifacts.py"), "--source", SOURCE,
+                       "--output", str(output), *flags)
+        self.assertEqual(prepared.returncode, 0, prepared.stderr)
+        self.assertEqual(json.loads((output / "release-manifest.json").read_text()), fixture)
+        for entry in fixture["rust_candidates"]:
+            artifact = output / entry["filename"]
+            self.assertTrue(os.access(artifact, os.X_OK))
+            self.assertEqual(artifact.read_bytes(), (self.assets / artifact.name).read_bytes())
+        shutil.copyfile(self.bundle, output / self.bundle.name)
+        verified = run("sh", "-c", verify_block(), "verify-git-locks.sh", IDENTITY, cwd=output, env=self.env)
+        self.assertEqual(verified.returncode, 0, verified.stderr)
+
+    def test_consumer_uses_the_readme_and_manifest_matches_its_schema(self):
+        manifest = json.loads((self.assets / "release-manifest.json").read_text())
+        schema = json.loads((ROOT / "schema/release-manifest.schema.json").read_text())
+        Draft202012Validator.check_schema(schema)
+        Draft202012Validator(schema).validate(manifest)
+        self.assertEqual(manifest["source_commit"], SOURCE)
+        self.assertEqual(manifest["build_command"], "make build")
+        self.assertEqual(manifest["bash_floor"], "4.4")
+        self.assertIn(f"sh verify-git-locks.sh '{IDENTITY}'", (ROOT / "README.md").read_text())
+        result = self.verify()
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_each_tampered_asset_is_refused(self):
+        for name in ASSETS[:2]:
+            with self.subTest(name=name):
+                target = self.assets / name
+                before = target.read_bytes()
+                target.write_bytes(before[:-1] + bytes([before[-1] ^ 1]))
+                self.assertNotEqual(self.verify().returncode, 0)
+                target.write_bytes(before)
+
+    def test_signed_manifest_cannot_disagree_with_embedded_source(self):
+        path = self.assets / "release-manifest.json"
+        manifest = json.loads(path.read_text())
+        manifest["source_commit"] = "b" * 40
+        path.write_text(json.dumps(manifest) + "\n")
+        sums = self.assets / "SHA256SUMS"
+        sums.write_text("".join(
+            f"{hashlib.sha256((self.assets / name).read_bytes()).hexdigest()}  {name}\n"
+            for name in ASSETS
+        ))
+        result = self.verify()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("source", result.stderr)
+
+    def test_missing_signature_and_wrong_identity_are_refused(self):
+        other = self.bundle.with_suffix(".held")
+        shutil.move(self.bundle, other)
+        self.assertNotEqual(self.verify().returncode, 0)
+        self.bundle.write_text(json.dumps({"identity": IDENTITY + "-other", "issuer": ISSUER}))
+        self.assertNotEqual(self.verify().returncode, 0)
+
+
+class ReleaseWorkflow(unittest.TestCase):
+    def test_staging_refuses_a_candidate_with_a_missing_command(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            binary = root / "preview"
+            binary.write_text(
+                "#!/usr/bin/env python3\n"
+                "import json, os, sys\n"
+                "command = sys.argv[1]\n"
+                "if command == os.environ.get('MISSING_COMMAND'):\n"
+                "    sys.exit(2)\n"
+                "print(json.dumps({'event': 'usage', 'usage': f'usage: git locks {command}'}))\n"
+            )
+            binary.chmod(0o755)
+            output = root / "stage"
+            command = ("python3", str(ROOT / "scripts/stage-rust-candidate.py"),
+                       "--target", RUST_TARGETS[0], "--source", SOURCE,
+                       "--rustc-version", "rustc 1.96.0 (4c9b5df 2026-05-25)",
+                       "--binary", str(binary), "--output", str(output))
+            missing = run(*command, env=os.environ | {"MISSING_COMMAND": "recover"})
+            self.assertNotEqual(missing.returncode, 0)
+            self.assertIn("incomplete command set: recover", missing.stderr)
+            self.assertFalse(output.exists())
+            ready = run(*command)
+            self.assertEqual(ready.returncode, 0, ready.stderr)
+            self.assertTrue(os.access(output / "git-locks-preview", os.X_OK))
+            record = json.loads((output / "candidate.json").read_text())
+            self.assertEqual(record["source_commit"], SOURCE)
+            self.assertEqual(record["target"], RUST_TARGETS[0])
+
+    def test_publication_extracts_only_the_requested_changelog_section(self):
+        workflow = yaml.load((ROOT / ".github/workflows/ci.yml").read_text(), Loader=yaml.BaseLoader)
+        publish, = (
+            step["run"] for step in workflow["jobs"]["release"]["steps"]
+            if "gh release create" in step.get("run", "")
+        )
+        preflight, before_write, _ = publish.partition("\ngit config ")
+        self.assertTrue(before_write, "isolate changelog validation before Git writes")
+        changelog = (
+            "## [0.11.0]\nNext release\n"
+            "## [0x10x0]\nSimilar heading\n"
+            "## [0.10.0] - YYYY-MM-DD\nRequested release\n"
+            "## [0.9.0]\nPrevious release\n"
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / "CHANGELOG.md").write_text(changelog)
+            for version in ("0.10.0", "0.10.1"):
+                with self.subTest(version=version):
+                    result = run(
+                        "bash", "-c", preflight + '\nprintf "%s\\n" "$notes"\n',
+                        cwd=directory,
+                        env=os.environ | {"RELEASE_VERSION": version, "RUNNER_TEMP": directory},
+                    )
+                    if version == "0.10.0":
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertEqual(result.stdout, "Requested release\n")
+                    else:
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertIn("CHANGELOG.md has no section for 0.10.1", result.stdout)
+
+    def test_guard_dispatch_stages_only_from_main_and_cannot_publish_bash(self):
+        workflow = yaml.load((ROOT / ".github/workflows/ci.yml").read_text(), Loader=yaml.BaseLoader)
+        self.assertEqual(workflow["on"]["push"], {"branches": ["main"]})
+        self.assertEqual(
+            workflow["concurrency"]["group"],
+            "ci-${{ github.event_name }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || "
+            "github.event.pull_request.number || github.sha }}",
+        )
+        self.assertEqual(workflow["concurrency"]["cancel-in-progress"], "${{ github.event_name == 'pull_request' }}")
+        self.assertIn("workflow_dispatch", workflow["on"])
+        self.assertEqual(workflow["on"]["workflow_dispatch"]["inputs"]["guard-version"]["required"], "false")
+        release = workflow["jobs"]["release"]
+        self.assertEqual(
+            release["if"],
+            "github.ref == 'refs/heads/main' && "
+            "(github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.guard-version != ''))",
+        )
+        steps = release["steps"]
+        push = "github.event_name == 'push'"
+        dispatch = "github.event_name == 'workflow_dispatch'"
+        steps_by_name = {step.get("name"): step for step in steps}
+        self.assertEqual(steps[0]["with"]["persist-credentials"], "${{ github.event_name == 'push' }}")
+        for name in ("Check whether this version needs a release", "Prepare and sign release assets",
+                     "Tag and publish the signed release"):
+            self.assertTrue(steps_by_name[name]["if"].startswith(push))
+        guard = steps_by_name["Stage signed PublicationGuard candidate"]
+        upload = steps_by_name["Upload staged PublicationGuard files"]
+        for step in (steps_by_name["Validate PublicationGuard stage input"], guard, upload):
+            self.assertEqual(step["if"], dispatch)
+        self.assertLess(steps.index(guard), steps.index(upload))
+        self.assertIn('scripts/stage-publication-guard.py --source "$GITHUB_SHA" --version "$GUARD_VERSION"', guard["run"])
+        self.assertEqual(guard["env"]["GUARD_VERSION"], "${{ inputs.guard-version }}")
+        self.assertNotIn("--identity", guard["run"])
+        self.assertNotIn("gh release", guard["run"])
+        self.assertNotIn("git tag", guard["run"])
+        self.assertNotIn("git push", guard["run"])
+        self.assertEqual(upload["with"]["retention-days"], "7")
+        self.assertEqual(upload["with"]["if-no-files-found"], "error")
+        self.assertEqual(
+            [path.rsplit("/", 1)[1] for path in upload["with"]["path"].splitlines()],
+            [
+                "publication-guard-source.tar.gz", "publication-guard-manifest.json",
+                "publication-guard-SHA256SUMS", "publication-guard-SHA256SUMS.sigstore.json",
+            ],
+        )
+        preflight = steps_by_name["Validate PublicationGuard stage input"]["run"]
+        for version, accepted in (("0.1.0", True), ("0.1", False), ("0.1.0-rc1", False),
+                                  ("0.1.0\n2.0.0", False), ("$(touch untrusted)", False)):
+            with self.subTest(version=version):
+                result = run(
+                    "bash", "-c", preflight, cwd=ROOT,
+                    env=os.environ | {
+                        "GUARD_VERSION": version,
+                        "GITHUB_SHA": run("git", "rev-parse", "HEAD", cwd=ROOT).stdout.strip(),
+                    },
+                )
+                self.assertEqual(result.returncode == 0, accepted, result.stdout + result.stderr)
+
+    def test_signs_and_verifies_before_publication_with_release_only_oidc(self):
+        workflow = yaml.load((ROOT / ".github/workflows/ci.yml").read_text(), Loader=yaml.BaseLoader)
+        enabled = [
+            name for name, job in workflow["jobs"].items()
+            if job.get("permissions", {}).get("id-token") == "write"
+        ]
+        self.assertEqual(enabled, ["rust-candidate-release", "release"])
+        self.assertNotEqual(workflow.get("permissions", {}).get("id-token"), "write")
+        release = workflow["jobs"]["release"]
+        self.assertEqual(
+            release["if"],
+            "github.ref == 'refs/heads/main' && "
+            "(github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.guard-version != ''))",
+        )
+        steps = release["steps"]
+        sign, = (index for index, step in enumerate(steps) if "cosign sign-blob" in step.get("run", ""))
+        publish, = (index for index, step in enumerate(steps) if "gh release create" in step.get("run", ""))
+        self.assertLess(sign, publish)
+        self.assertIn("cosign verify-blob", steps[sign]["run"])
+        self.assertIn(IDENTITY, steps[sign]["run"])
+        self.assertIn(ISSUER, steps[sign]["run"])
+        self.assertIn('SHA256SUMS.sigstore.json', steps[publish]["run"])
+
+    def test_rust_candidate_signing_is_main_dispatch_only_and_never_publishes(self):
+        workflow = yaml.load((ROOT / ".github/workflows/ci.yml").read_text(), Loader=yaml.BaseLoader)
+        builders = workflow["jobs"]["rust-candidates"]
+        targets = [cell["target"] for cell in builders["strategy"]["matrix"]["include"]]
+        self.assertEqual(targets, list(RUST_TARGETS))
+        self.assertNotEqual(builders.get("permissions", {}).get("id-token"), "write")
+        build, = (step["run"] for step in builders["steps"] if "scripts/stage-rust-candidate.py" in step.get("run", ""))
+        self.assertIn('test "$(rustc -vV | sed -n \'s/^host: //p\')" = "$TARGET"', build)
+        self.assertIn('cargo build --release --locked --bin git-locks-preview --target "$TARGET"', build)
+        stage = workflow["jobs"]["rust-candidate-release"]
+        self.assertEqual(stage["if"], "github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.rust-candidate")
+        self.assertEqual(stage["needs"], ["rust-candidates", "lint-and-test", "rust-core"])
+        self.assertEqual(stage["permissions"], {"contents": "read", "id-token": "write"})
+        commands = "\n".join(step.get("run", "") for step in stage["steps"])
+        self.assertIn(IDENTITY, commands)
+        self.assertIn("cosign sign-blob", commands)
+        self.assertIn("verify-git-locks.sh", commands)
+        self.assertNotRegex(commands, r"\b(?:gh release|git tag|git push)\b")
+        extract, = re.findall(r"(awk '/\^<!-- begin release verification.*?verify-git-locks\.sh\")", commands, re.DOTALL)
+        with tempfile.TemporaryDirectory() as directory:
+            result = run("sh", "-c", extract, cwd=ROOT, env=os.environ | {"RUNNER_TEMP": directory})
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual((Path(directory) / "verify-git-locks.sh").read_text(), verify_block())
+
+
+if __name__ == "__main__":
+    subprocess.run(["node", str(ROOT / "scripts/require-docker.mjs")], check=True)
+    unittest.main()

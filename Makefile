@@ -94,6 +94,7 @@ test-shard-4: # about 190 s
 	python3 test/input-contract.py
 	python3 test/store-integrity.py
 	python3 test/release-guards.py
+	python3 test/release-verify.py
 	python3 test/with-existing-store.py
 	python3 test/workflow-pins.py
 	python3 test/capacity.py
@@ -131,6 +132,7 @@ rust-container: # inside the guarded runner or the CI rust image only; build out
 	cargo fmt --all --check
 	cargo clippy --locked --workspace --all-targets -- -D warnings
 	cargo test --locked --workspace
+	python3 test/publication-guard-artifact.py
 
 # The study deliberately returns 1 if it exposes a production invariant hole.
 # Choose a fresh output directory; retained receipts are never overwritten.
