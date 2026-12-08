@@ -920,7 +920,10 @@ fn a_root_moved_after_pruning_is_refused_and_preserved() {
         let pruned = !fixture.stored().objects.lines().any(|oid| oid == garbage);
         let maintained = fixture.git(&["rev-parse", "refs/locks/state"]);
         // Publish only after real Git finished pruning and before the final read.
-        fixture.ok(&["claim", "--job", "late", "--holder", "lee", "late.md"], NOW);
+        fixture.ok(
+            &["claim", "--job", "late", "--holder", "lee", "late.md"],
+            NOW,
+        );
         let moved = fixture.git(&["rev-parse", "refs/locks/state"]);
         fs::write(&release, "go\n").expect("complete the Git GC call");
         let run = exited(&events);
