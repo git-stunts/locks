@@ -181,6 +181,18 @@ Both cases check that the reservation is released. The runner records these
 as deliberate differences only after the applicable implementation's
 assertions and its wrapper suite pass.
 
+### Doctor diagnostics
+
+The [difference register](https://github.com/git-stunts/locks/issues/169) permits these two read-only diagnostic differences during the cutover ([#268](https://github.com/git-stunts/locks/issues/268)). The paired fixtures in [`preview_doctor.rs`](../crates/git-locks-core/tests/preview_doctor.rs) check each implementation's report and confirm that `doctor` leaves the store root and objects untouched.
+
+#### Successful Git hook configuration
+
+When `git config --path --get core.hooksPath` succeeds and writes to both streams, Bash includes the stderr diagnostic in `hooks.configured_path` because it captures the streams together. Rust reads the configured value from stdout and keeps diagnostics out of the path.
+
+#### Cycles through undecodable records
+
+If a parent chain can return to a decodable job only through an undecodable record, Bash can emit a secondary `family-cycle` finding. Rust follows decoded records when checking for cycles and suppresses that secondary finding. Both report `record-decodes` for the invalid record, report `healthy: false`, and exit 1. Both report fully decodable cycles.
+
 ### Missing temporary directory during semaphore reads
 
 The [difference register](https://github.com/git-stunts/locks/issues/169) permits one operational diagnostic detail to differ for `sem` on a store with records when `TMPDIR` names a missing directory ([#238](https://github.com/git-stunts/locks/issues/238)). Both implementations write one `error` line with reason `store-read` to stderr, exit 2, and leave the store unchanged. Bash reports its `mktemp` capture failure after `cat-file --batch exited 2: cannot prepare text capture:`. Rust reports its filesystem error after `operational failure: cannot prepare record capture in TMPDIR:`. The detail identifies the failed operation in each implementation and can include platform-specific text. `semaphore_commands_on_an_existing_store_with_a_missing_tmpdir` in `crates/git-locks-core/tests/preview_sem.rs` checks both complete lines for all six verbs.
