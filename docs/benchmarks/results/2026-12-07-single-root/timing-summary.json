@@ -1678,5 +1678,95 @@
     "objects": 96,
     "bytes": 7725,
     "rejected": []
+  },
+  {
+    "size": 1024,
+    "history": "churned",
+    "cache": "warm",
+    "workload": "prefix",
+    "writers": 16,
+    "n": 16,
+    "p50": null,
+    "p95": null,
+    "p99": null,
+    "objects": 281,
+    "bytes": 4330448,
+    "rejected": [
+      "operation or store invariant failed"
+    ]
+  },
+  {
+    "size": 1024,
+    "history": "churned",
+    "cache": "cold",
+    "workload": "overlap",
+    "writers": 16,
+    "n": 16,
+    "p50": 40279.414743,
+    "p95": 41493.8557845,
+    "p99": 41641.150520099996,
+    "objects": 95,
+    "bytes": 1237538,
+    "rejected": []
+  },
+  {
+    "size": 1024,
+    "history": "fresh",
+    "cache": "cold",
+    "workload": "disjoint",
+    "writers": 16,
+    "n": 16,
+    "p50": null,
+    "p95": null,
+    "p99": null,
+    "objects": 170,
+    "bytes": 2629398,
+    "rejected": [
+      "operation or store invariant failed"
+    ]
+  },
+  {
+    "size": 1024,
+    "history": "fresh",
+    "cache": "cold",
+    "workload": "semaphore",
+    "writers": 16,
+    "n": 16,
+    "p50": 53918.0587915,
+    "p95": 55424.84938125,
+    "p99": 55528.715036249996,
+    "objects": 96,
+    "bytes": 7666,
+    "rejected": []
+  },
+  {
+    "size": 1024,
+    "history": "fresh",
+    "cache": "cold",
+    "workload": "scan",
+    "writers": 16,
+    "n": 16,
+    "p50": 27271.500655,
+    "p95": 27984.934539,
+    "p99": 28185.234523799998,
+    "objects": 0,
+    "bytes": 0,
+    "rejected": []
+  },
+  {
+    "size": 1024,
+    "history": "churned",
+    "cache": "cold",
+    "workload": "prefix",
+    "writers": 16,
+    "n": 16,
+    "p50": null,
+    "p95": null,
+    "p99": null,
+    "objects": 332,
+    "bytes": 5105630,
+    "rejected": [
+      "operation or store invariant failed"
+    ]
   }
 ]
