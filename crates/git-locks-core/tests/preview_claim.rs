@@ -9,6 +9,7 @@
 //! whose objects cannot be written complete it. Every clock is
 //! `GIT_LOCKS_NOW`; no test sleeps or measures time.
 
+use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::fs;
 use std::io::Write as _;
@@ -1004,4 +1005,78 @@ fn a_missing_tmpdir_on_a_store_without_paths_is_store_write() {
         assert_eq!(stderr.lines().count(), 1, "{who}: {stderr}");
     }
     assert_eq!(fixture.root_oid(), None, "nothing published");
+}
+
+#[test]
+fn a_refused_claim_or_batch_leaves_its_authority_intact() {
+    let claim = at(&["claim", "--job", "blocked", "--holder", "bob", "held.md"]);
+    let batch = batch(
+        "job: free\nholder: bob\npaths:\nfree.md\n\njob: blocked\nholder: bob\npaths:\nheld.md\n",
+    );
+    for step in [claim, batch] {
+        for program in [Program::Reference, Program::Preview] {
+            let fixture = Fixture::new();
+            fixture.reference(
+                &[
+                    "claim", "--job", "owner", "--holder", "alice", "--ttl", "60", "held.md",
+                ],
+                NOW,
+            );
+            let store = fixture.store();
+            let store = store.to_str().expect("UTF-8 store");
+            let inventory = |args: &[&str]| -> BTreeSet<String> {
+                let mut full = vec!["--git-dir", store];
+                full.extend_from_slice(args);
+                let output = git(&full, &fixture.root);
+                assert!(output.status.success(), "{full:?}: {output:?}");
+                String::from_utf8(output.stdout)
+                    .expect("UTF-8 object inventory")
+                    .lines()
+                    .map(str::to_owned)
+                    .collect()
+            };
+            let objects = [
+                "cat-file",
+                "--batch-all-objects",
+                "--batch-check=%(objectname)",
+            ];
+            let refs = ["for-each-ref", "--format=%(objectname) %(refname)"];
+            let root = fixture.root_oid().expect("seed claim published a root");
+            let before = inventory(&objects);
+            let before_refs = inventory(&refs);
+
+            let result = fixture.run(program, step.args, step.input, step.now);
+            let case = (program, step.args[0]);
+            assert_eq!(result.status.code(), Some(1), "{case:?}: {result:?}");
+            assert!(result.stdout.is_empty(), "{case:?}: {result:?}");
+            assert_eq!(
+                String::from_utf8(result.stderr).expect("UTF-8 refusal"),
+                format!(
+                    "{{\"event\":\"refused\",\"path\":\"held.md\",\"holder\":\"alice\",\"job\":\"owner\",\"expires\":{}}}\n",
+                    NOW + 60
+                ),
+                "{case:?}"
+            );
+            assert_eq!(
+                fixture.root_oid().as_deref(),
+                Some(root.as_str()),
+                "{case:?}"
+            );
+            assert_eq!(inventory(&refs), before_refs, "{case:?} changed refs");
+            let after = inventory(&objects);
+            match program {
+                Program::Preview => assert_eq!(after, before, "{case:?} wrote an object"),
+                Program::Reference => {
+                    assert!(before.is_subset(&after), "{case:?} removed an object");
+                    let unreachable = inventory(&["fsck", "--unreachable", "--no-progress"]);
+                    for oid in after.difference(&before) {
+                        assert!(
+                            unreachable.contains(&format!("unreachable blob {oid}")),
+                            "{case:?} added an object other than an unreachable blob: {oid}"
+                        );
+                    }
+                }
+            }
+        }
+    }
 }
