@@ -602,6 +602,16 @@ fn a_renewal_moves_every_member_in_one_publication_and_never_shortens() {
         );
     }
     assert!(record_of(&fixture, &root, "sem/a/slots/w").ends_with("\ncount: 2\n"));
+    let old_expiry = format!("\nexpires: {}\n", NOW + 60);
+    for entry in ["sem/a/slots/w", "sem/b/slots/w"] {
+        let old = record_of(&fixture, &before, entry);
+        assert!(old.contains(&old_expiry), "{entry}: {old}");
+        assert_eq!(
+            record_of(&fixture, &root, entry),
+            old.replacen(&old_expiry, &expires, 1),
+            "{entry}: the renewed record changes only its expiry"
+        );
+    }
     // An earlier lease clock would shorten the lease: nothing to extend.
     assert_eq!(
         renew_at(&fixture, &claimant, NOW + 5, 60, LATER),

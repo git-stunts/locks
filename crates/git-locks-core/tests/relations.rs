@@ -1165,16 +1165,17 @@ fn no_module_but_predicates_compares_an_expiry() {
         let text = fs::read_to_string(path).expect("read a source file");
         let found = expires_comparisons(&text);
         if path.file_name().is_some_and(|name| name == "predicates.rs") {
-            // The one definition of liveness, the integer bound of the one
-            // definition of a new expiry (`lease_expiry`), and the time left.
+            // Liveness, the integer bound of a new expiry, the supervised
+            // renewal comparison, and the amount of time left.
             assert_eq!(
                 found,
                 [
                     "expires > now",
                     "Some(expires) if expires <= INTEGER_MAX",
+                    "if expires > current",
                     "expires.saturating_sub(now)"
                 ],
-                "the definitions of liveness, of a new expiry and of the time left"
+                "the definitions of liveness, new expiry, renewed expiry, and time left"
             );
         } else {
             assert!(
