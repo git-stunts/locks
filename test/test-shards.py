@@ -96,27 +96,63 @@ def floor_targets(job_text):
     return [target for release, target in entries if release == FLOOR]
 
 
-# A hook line that would start Docker or the fast tier: a docker command, the fast-tier targets, or any make target
-# (make lint and make test run in the Docker worker).
-DOCKER_LINE = re.compile(r'docker|check-fast|push-verified|(?:^|[;&|(!]\s*|\b(?:if|then|else|do|exec|env|command|time)\s+)make\b')
-# The one kind of hook line that may name the fast tier: an echo of a single-quoted string and nothing else.
-ECHO_LINE = re.compile(r"^echo '[^']*'$")
+# Each line is an approved host statement, including any fixed shell substitution.
+# An added shell construct needs review even if it does not mention Docker or Make.
+HOOK_SETUP = (
+    'set -euo pipefail',
+    'hooks="$(cd "${BASH_SOURCE[0]%/*}" && pwd)"',
+    'unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_PREFIX',
+    'top="$(git rev-parse --show-toplevel)"',
+    'cd "${top}"',
+)
+HOST_LINT = 'bash "${hooks}/lint-host.sh"'
+HOOK_STATEMENTS = {
+    'pre-commit': {*HOOK_SETUP, HOST_LINT, 'python3 scripts/lint-test-clocks.py'},
+    'pre-push': {*HOOK_SETUP, HOST_LINT, 'python3 scripts/roadmap.py --check'},
+    'lint-host.sh': {
+        'set -euo pipefail',
+        'list=$(sed -n \'s/^SCRIPTS := //p\' Makefile)',
+        'read -r -a scripts <<<"${list}"',
+        '((${#scripts[@]})) || {',
+        "echo 'lint-host: no SCRIPTS list in Makefile' >&2",
+        'exit 1',
+        '}',
+        'shellcheck -S style -o all "${scripts[@]}"',
+        'shfmt -d -i 2 -ci -bn "${scripts[@]}"',
+    },
+}
+NEXT_STEP = re.compile(r"echo '[^']*make check-fast[^']*'")
 
 
 def hook_errors(hooks):
-    """Return an error for each git hook line that would run Docker, and if pre-push does not name make check-fast."""
+    """Check the hook inventory and supported host statements without running shell text."""
     errors = []
-    for hook in sorted(path for path in hooks.iterdir() if path.is_file()):
-        for line in hook.read_text().splitlines():
-            command = line.strip()
-            if command.startswith('#') or ECHO_LINE.match(command):
+    for hook in sorted(hooks.iterdir()):
+        if hook.name not in HOOK_STATEMENTS or hook.is_symlink() or not hook.is_file():
+            errors.append(f'scripts/hooks/{hook.name} is not a supported host hook file')
+    for name, allowed in HOOK_STATEMENTS.items():
+        hook = hooks / name
+        if not hook.exists():
+            if not hook.is_symlink():
+                errors.append(f'scripts/hooks/{name} is missing')
+            continue
+        if hook.is_symlink() or not hook.is_file():
+            continue
+        lines = hook.read_text().split('\n')
+        if lines[0] != '#!/usr/bin/env bash':
+            errors.append(f'scripts/hooks/{name} does not start with the supported Bash shebang')
+        statements = [line for raw in lines[1:] if (line := raw.strip(' \t')) and not line.startswith('#')]
+        for statement in statements:
+            if statement in allowed or (name == 'pre-push' and NEXT_STEP.fullmatch(statement)):
                 continue
-            if DOCKER_LINE.search(command):
-                errors.append(f'scripts/hooks/{hook.name} runs Docker or the fast tier, not host checks: {command!r}')
-    pre_push = hooks / 'pre-push'
-    lines = [line for line in pre_push.read_text().splitlines() if line.strip()] if pre_push.is_file() else []
-    if not lines or not re.fullmatch(r"echo '[^']*make check-fast[^']*'", lines[-1]):
-        errors.append('the pre-push hook does not end by naming make check-fast as the next step')
+            errors.append(f'scripts/hooks/{name} has an unsupported host hook statement: {statement!r}')
+        # Establish the checkout before running any relative helper path.
+        if name in ('pre-commit', 'pre-push'):
+            approved = tuple(statement for statement in statements if statement in allowed)
+            if approved[:len(HOOK_SETUP)] != HOOK_SETUP:
+                errors.append(f'scripts/hooks/{name} does not establish the checkout before running host checks')
+        if name == 'pre-push' and (not statements or not NEXT_STEP.fullmatch(statements[-1])):
+            errors.append('the pre-push hook does not end by naming make check-fast as the next step')
     return errors
 
 
@@ -333,25 +369,54 @@ with tempfile.TemporaryDirectory(prefix='git-locks-test-shards-') as tmp:
     # A fast tier wired to CI is reported.
     wired = mutated(scratch, 'wired.yml', WORKFLOW, '[lint-container, ', '[lint-container, check-fast, ')
     expect(check(MAKEFILE, wired, TESTS), 'the workflow mentions check-fast')
-    # A hook that runs Docker, the fast tier or a make target is reported, and so is a pre-push hook without its
-    # next-step line; naming make check-fast in that echo line is not running it.
+    # These are inert fixture strings. The check must reject every statement without running the hook.
     roadmap = 'python3 scripts/roadmap.py --check\n'
-    for added in ('make check-fast\n', 'python3 scripts/docker-run.py make test-container\n', 'make lint\n',
-                  'true && make test\n', 'docker ps\n', 'if make test; then :; fi\n', "echo 'x'; make test\n"):
-        hooks = scratch / f'hooks-{len(added)}-{added.split()[0].strip(";")}'
+    disallowed = (
+        'while make lint; do :; done', 'until make lint; do :; done', ': `make lint`',
+        'sudo make lint', 'xargs make lint', 'bash -c "make lint"', '${MAKE} lint',
+        'make check-fast', 'python3 scripts/docker-run.py make test-container', 'make lint',
+        'true && make test', 'docker ps', 'if make test; then :; fi', "echo 'x'; make test",
+    )
+    checked = {}
+    for index, statement in enumerate(disallowed):
+        hooks = scratch / f'hooks-wrapper-{index}'
         shutil.copytree(HOOKS, hooks)
-        mutated(hooks, 'pre-push', HOOKS / 'pre-push', roadmap, roadmap + added)
-        expect(check(MAKEFILE, WORKFLOW, TESTS, hooks), f'scripts/hooks/pre-push runs Docker or the fast tier, not host checks: {added.strip()!r}')
+        mutated(hooks, 'pre-push', HOOKS / 'pre-push', roadmap, f'{roadmap}{statement}\n')
+        checked[statement] = hook_errors(hooks)
+    assert checked == {
+        statement: [f'scripts/hooks/pre-push has an unsupported host hook statement: {statement!r}']
+        for statement in disallowed
+    }, checked
+    inert = scratch / 'hooks-inert'
+    shutil.copytree(HOOKS, inert)
+    mutated(inert, 'pre-push', HOOKS / 'pre-push', roadmap, '  # ${MAKE} lint\n\n  ' + roadmap)
+    assert hook_errors(inert) == []
+    unfixed = scratch / 'hooks-unfixed-checkout'
+    shutil.copytree(HOOKS, unfixed)
+    mutated(unfixed, 'pre-push', HOOKS / 'pre-push', 'cd "${top}"\n', '')
+    assert hook_errors(unfixed) == ['scripts/hooks/pre-push does not establish the checkout before running host checks']
+    extra_hook = scratch / 'hooks-extra'
+    shutil.copytree(HOOKS, extra_hook)
+    (extra_hook / 'post-commit').write_text('#!/usr/bin/env bash\nmake lint\n')
+    assert hook_errors(extra_hook) == ['scripts/hooks/post-commit is not a supported host hook file']
+    interpreter = scratch / 'hooks-interpreter'
+    shutil.copytree(HOOKS, interpreter)
+    mutated(interpreter, 'pre-commit', HOOKS / 'pre-commit', '#!/usr/bin/env bash', '#!/bin/sh')
+    assert hook_errors(interpreter) == ['scripts/hooks/pre-commit does not start with the supported Bash shebang']
     silent = scratch / 'hooks-silent'
     shutil.copytree(HOOKS, silent)
     mutated(silent, 'pre-push', HOOKS / 'pre-push', "\necho 'pre-push: host checks passed;", "\n: 'pre-push: host checks passed;")
-    expect(check(MAKEFILE, WORKFLOW, TESTS, silent), 'the pre-push hook does not end by naming make check-fast')
+    notice = ": 'pre-push: host checks passed; next, run make check-fast before marking a pull request ready'"
+    assert hook_errors(silent) == [
+        f'scripts/hooks/pre-push has an unsupported host hook statement: {notice!r}',
+        'the pre-push hook does not end by naming make check-fast as the next step',
+    ]
     # The next-step line must be the last one, not merely present.
     early = scratch / 'hooks-early'
     shutil.copytree(HOOKS, early)
     mutated(early, 'pre-push', HOOKS / 'pre-push', roadmap, '')
     (early / 'pre-push').write_text((early / 'pre-push').read_text() + roadmap)
-    expect(check(MAKEFILE, WORKFLOW, TESTS, early), 'the pre-push hook does not end by naming make check-fast')
+    assert hook_errors(early) == ['the pre-push hook does not end by naming make check-fast as the next step']
     # A fast-tier receipt proves only the clean commit it names, with the same suites, after a pass.
     spec = importlib.util.spec_from_file_location('check_fast', CHECK_FAST)
     check_fast = importlib.util.module_from_spec(spec)
