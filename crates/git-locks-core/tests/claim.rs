@@ -564,6 +564,7 @@ fn an_invalid_new_record_is_an_error_not_a_refusal() {
 fn random_state(random: &mut Bytes, format: &str) -> Option<State> {
     const JOBS: [&str; 4] = ["a", "b", "c", "A"];
     const PATHS: [&str; 6] = ["src/", "src/x.md", "src/x/", "docs/a.md", "a", "a/"];
+    const DIRS: [&str; 4] = ["src/", "src/x/", "docs/", "a/"];
     const EXPIRES: [u64; 4] = [NOW - 1, NOW, NOW + 1, 2_000_000];
     let hash = |text: &str| blob_oid(format, text.as_bytes());
     let mut used: Vec<&str> = Vec::new();
@@ -593,6 +594,14 @@ fn random_state(random: &mut Bytes, format: &str) -> Option<State> {
         rows.push((format!("jobs/{job}"), text.clone()));
         for path in paths {
             rows.push((format!("paths/{}", hash(path)), text.clone()));
+        }
+    }
+    for directory in DIRS {
+        if random.below(2) == 0 {
+            rows.push((
+                format!("dirs/{}", hash(directory)),
+                format!("old directory token for {directory}"),
+            ));
         }
     }
     let rows: Vec<(&str, &[u8])> = rows
@@ -686,8 +695,10 @@ fn apply(state: &State, planned: &Planned) -> Vec<(String, Vec<u8>)> {
 fn every_granted_plan_preserves_the_invariants_of_its_random_root() {
     let mut random = Bytes(0x9E37_79B9_7F4A_7C15);
     let (mut granted, mut refused, mut conflicts, mut roots) = (0, 0, 0, 0);
+    let mut directory_moves = [0; FORMATS.len()];
     for round in 0..4_000 {
-        let format = FORMATS[round % 2];
+        let format_index = round % FORMATS.len();
+        let format = FORMATS[format_index];
         let Some(state) = random_state(&mut random, format) else {
             continue;
         };
@@ -712,6 +723,17 @@ fn every_granted_plan_preserves_the_invariants_of_its_random_root() {
         }
         granted += 1;
         let rows = apply(&state, &planned);
+        directory_moves[format_index] += planned
+            .plan
+            .transitions()
+            .filter(|(entry, transition)| {
+                entry.starts_with(b"dirs/")
+                    && matches!(
+                        (&transition.before, &transition.after),
+                        (Some(before), After::Write(after)) if before != after
+                    )
+            })
+            .count();
         let rows: Vec<(&str, &[u8])> = rows
             .iter()
             .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
@@ -728,6 +750,10 @@ fn every_granted_plan_preserves_the_invariants_of_its_random_root() {
     assert!(
         roots > 1_000 && granted > 300 && refused > 300 && conflicts < roots / 10,
         "the generator must reach both verdicts: {roots} roots, {granted} granted, {refused} refused, {conflicts} conflicts"
+    );
+    assert!(
+        directory_moves.iter().all(|moves| *moves > 0),
+        "the generator must move an existing directory entry in both formats: {directory_moves:?}"
     );
 }
 

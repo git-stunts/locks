@@ -8,14 +8,23 @@ subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
 
 import json
 import os
+import select
 import signal
 import tempfile
-import time
 
 import jsonschema
 from candidate import CLI  # bin/git-locks, or LOCKS_TEST_CANDIDATE
 
 VALIDATOR = jsonschema.Draft202012Validator(json.loads((ROOT / 'schema/git-locks.schema.json').read_text()))
+
+
+def await_ready(racer, ready):
+    # The Linux worker can signal process exit without polling either the process or the FIFO.
+    with os.fdopen(os.pidfd_open(racer.pid), 'rb') as exited:
+        readable, _, _ = select.select([ready, exited], [], [])
+    if ready not in readable:
+        raise AssertionError(('racer exited before gate', racer.communicate()))
+    assert ready.read(6) == b'ready\n'
 
 with tempfile.TemporaryDirectory(prefix='locks-state-') as tmp:
     store = Path(tmp) / 'store.git'
@@ -83,20 +92,20 @@ with tempfile.TemporaryDirectory(prefix='locks-state-') as tmp:
     for index, mode in enumerate(('conflict', 'disjoint', 'sem-create')):
         conflict = mode == 'conflict'
         gate = Path(tmp) / f'gate-{index}'
+        ready = gate.with_suffix('.ready')
+        os.mkfifo(ready)
         racer_env = dict(env, GIT_LOCKS_PAUSE_BEFORE_COMMIT=str(gate))
         path = f'race-{index}.md'
         action = ['sem', 'create', 'new-sem', '--capacity', '1'] if mode == 'sem-create' else ['claim', '--job', f'a{index}', '--holder', 'alice', path]
         racer = subprocess.Popen([CLI, *action],
                                  cwd=tmp, env=racer_env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         try:
-            deadline = time.monotonic() + 10
-            while not Path(str(gate) + '.ready').exists():
-                assert racer.poll() is None, racer.communicate()
-                assert time.monotonic() < deadline, 'publication gate not reached'
-                time.sleep(0.02)
-            locks('claim', '--job', f'b{index}', '--holder', 'bob', path if conflict else f'other-{index}.md')
-            gate.touch()
-            stdout, stderr = racer.communicate(timeout=20)
+            # Keep the reader open when a stale writer plans again and signals another pass.
+            with os.fdopen(os.open(ready, os.O_RDWR), 'rb', buffering=0) as events:
+                await_ready(racer, events)
+                locks('claim', '--job', f'b{index}', '--holder', 'bob', path if conflict else f'other-{index}.md')
+                gate.touch()
+                stdout, stderr = racer.communicate(timeout=20)
             assert racer.returncode == (1 if conflict else 0), (stdout, stderr)
             jobs = {row['job'] for row in map(json.loads, locks('list').stdout.splitlines())}
             assert f'b{index}' in jobs
@@ -160,18 +169,17 @@ with tempfile.TemporaryDirectory(prefix='locks-state-') as tmp:
     scratch = Path(tmp) / 'index-scratch'
     scratch.mkdir()
     gate = Path(tmp) / 'index-gate'
+    ready = gate.with_suffix('.ready')
+    os.mkfifo(ready)
     racer = subprocess.Popen([CLI, 'claim', '--job', 'failed-index', '--holder', 'alice', 'failed.md'],
                              cwd=tmp, env=dict(env, TMPDIR=str(scratch), GIT_LOCKS_PAUSE_AFTER_READ=str(gate)),
                              text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
     try:
-        deadline = time.monotonic() + 10
-        while not Path(str(gate) + '.ready').exists():
-            assert racer.poll() is None, racer.communicate()
-            assert time.monotonic() < deadline, 'snapshot gate not reached'
-            time.sleep(.02)
-        scratch.chmod(0o555)
-        gate.touch()
-        out, err = racer.communicate(timeout=10)
+        with os.fdopen(os.open(ready, os.O_RDWR), 'rb', buffering=0) as events:
+            await_ready(racer, events)
+            scratch.chmod(0o555)
+            gate.touch()
+            out, err = racer.communicate(timeout=10)
         assert racer.returncode == 2 and not out, (out, err)
         error = json.loads(err)
         VALIDATOR.validate(error)
