@@ -1210,12 +1210,83 @@ fn sigterm_during_git_gc_is_store_write_and_keeps_a_healthy_store() {
     assert_eq!(runs[0], runs[1]);
 }
 
-#[test]
-fn sigterm_during_git_gc_terminates_a_descendant_in_the_git_group() {
-    let fixture = Fixture::new(false);
-    churned(&fixture);
+struct GcDescendant {
+    release: Option<fs::File>,
+    observer: Option<std::process::Child>,
+}
+
+impl GcDescendant {
+    fn observe(&mut self, pid: &str) {
+        self.observer = Some(
+            Command::new("python3")
+                .args([
+                    "-c",
+                    r"import os, select, sys
+with os.fdopen(os.pidfd_open(int(sys.argv[1])), 'rb') as exited:
+    os.write(1, b'1')
+    select.select([exited], [], [])
+",
+                    pid,
+                ])
+                .stdout(Stdio::piped())
+                .spawn()
+                .expect("start the descendant observer"),
+        );
+        let mut ready = [0];
+        self.observer
+            .as_mut()
+            .expect("observer was started")
+            .stdout
+            .take()
+            .expect("observer stdout")
+            .read_exact(&mut ready)
+            .expect("the observer opened the descendant pidfd");
+        assert_eq!(ready, *b"1");
+    }
+
+    fn finish(mut self) {
+        use std::io::Write as _;
+
+        self.release
+            .as_mut()
+            .expect("the fixture still owns the gate")
+            .write_all(b"check for queued TERM\n")
+            .expect("release the descendant");
+        drop(self.release.take());
+        assert!(
+            self.observer
+                .as_mut()
+                .expect("descendant observer")
+                .wait()
+                .expect("wait for the descendant observer")
+                .success()
+        );
+    }
+}
+
+impl Drop for GcDescendant {
+    fn drop(&mut self) {
+        // EOF also releases the descendant when the test abandons the fixture.
+        drop(self.release.take());
+        if let Some(observer) = self.observer.as_mut() {
+            let _ = observer.wait();
+        }
+    }
+}
+
+fn gc_with_descendant(fixture: &Fixture) -> (GcDescendant, u32, mpsc::Receiver<Event>, PathBuf) {
     let ready = fixture.fifo("descendant.ready");
     let release = fixture.fifo("descendant.release");
+    let mut guard = GcDescendant {
+        release: Some(
+            fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&release)
+                .expect("hold the descendant release FIFO open"),
+        ),
+        observer: None,
+    };
     let identity = fixture.root.join("descendant.identity");
     let receipt = fixture.root.join("descendant.receipt");
     let git = real_git();
@@ -1228,19 +1299,26 @@ from pathlib import Path
 if 'gc' not in sys.argv[1:]:
     os.execv('{git}', ['{git}', *sys.argv[1:]])
 leader = os.getpid()
-if os.fork() == 0:
+descendant = os.fork()
+if descendant == 0:
     # Hold TERM pending until the fixture has observed the CLI's exit.
     signal.signal(signal.SIGTERM, signal.SIG_DFL)
     signal.pthread_sigmask(signal.SIG_BLOCK, {{signal.SIGTERM}})
-    Path('{identity}').write_text('%s %s %s\n' % (leader, os.getpid(), os.getpgrp()))
-    Path('{ready}').write_text('descendant ready\n')
-    Path('{release}').read_text()
+    release_fd = os.open('{release}', os.O_RDONLY | os.O_NONBLOCK)
+    os.set_blocking(release_fd, True)
+    with os.fdopen(release_fd) as release:
+        Path('{identity}').write_text('%s %s %s\n' % (leader, os.getpid(), os.getpgrp()))
+        Path('{ready}').write_text('descendant ready\n')
+        if not release.readline():
+            Path('{receipt}').write_text('released by fixture cleanup\n')
+            os._exit(1)
     if signal.SIGTERM in signal.sigpending():
         Path('{receipt}').write_text('TERM\n')
     signal.pthread_sigmask(signal.SIG_UNBLOCK, {{signal.SIGTERM}})
     Path('{receipt}').write_text('descendant was not terminated by TERM\n')
     os._exit(1)
-signal.pause()
+os.waitpid(descendant, 0)
+os._exit(1)
 ",
             git = git.display(),
             identity = identity.display(),
@@ -1250,40 +1328,34 @@ signal.pause()
         ),
     );
     let (pid, events) = until_ready(
-        &fixture,
+        fixture,
         Program::Preview,
         &["gc", "--offline"],
         &[("PATH", &path)],
         &ready,
     );
-    let published = fixture.stored();
     let identity = fs::read_to_string(identity).expect("read the fixture process identity");
     let [leader, descendant, group]: [&str; 3] = identity
         .split_whitespace()
         .collect::<Vec<_>>()
         .try_into()
         .expect("Git PID, descendant PID and process group");
-    signal("TERM", pid);
-    let run = exited(&events);
-    must(
-        "python3",
-        &[
-            OsStr::new("-c"),
-            OsStr::new(
-                r"import os, select, sys
-from pathlib import Path
-with os.fdopen(os.pidfd_open(int(sys.argv[1])), 'rb') as exited:
-    Path(sys.argv[2]).write_text('check for queued TERM\n')
-    select.select([exited], [], [])
-",
-            ),
-            OsStr::new(descendant),
-            release.as_os_str(),
-        ],
-    );
+    guard.observe(descendant);
     assert_eq!(group, leader, "the descendant was in the Git group");
     assert_ne!(group, pid.to_string(), "Git had its own process group");
     assert_ne!(leader, descendant, "Git spawned a separate descendant");
+    (guard, pid, events, receipt)
+}
+
+#[test]
+fn sigterm_during_git_gc_terminates_a_descendant_in_the_git_group() {
+    let fixture = Fixture::new(false);
+    churned(&fixture);
+    let (guard, pid, events, receipt) = gc_with_descendant(&fixture);
+    let published = fixture.stored();
+    signal("TERM", pid);
+    let run = exited(&events);
+    guard.finish();
     assert_eq!(
         fs::read_to_string(receipt).expect("signal receipt"),
         "TERM\n"
@@ -1296,6 +1368,26 @@ with os.fdopen(os.pidfd_open(int(sys.argv[1])), 'rb') as exited:
         published,
         "cancelled GC changed authority"
     );
+    healthy(&fixture);
+}
+
+#[test]
+fn abandoning_the_gc_fixture_releases_its_descendant() {
+    let fixture = Fixture::new(false);
+    churned(&fixture);
+    let (guard, _, events, receipt) = gc_with_descendant(&fixture);
+    let abandoned = std::panic::catch_unwind(|| {
+        let _guard = guard;
+        panic!("abandon the fixture after readiness");
+    });
+    assert!(abandoned.is_err());
+    let run = exited(&events);
+    assert_eq!(
+        fs::read_to_string(receipt).expect("cleanup receipt"),
+        "released by fixture cleanup\n"
+    );
+    assert_eq!(run.exit, Some(2), "{run:?}");
+    assert_eq!(run.reason(), "store-write", "{run:?}");
     healthy(&fixture);
 }
 
