@@ -308,46 +308,67 @@ def unstartable(base, kind):
     assert not invoke(env, 'list').stdout
 
 
-def symlink_loop(base):
-    # A loop is ELOOP, not a missing command: Bash's status 126 and its own
-    # message stay, as for every failure the wrapper does not classify.
-    env = setup(base)
-    (base / 'loop1').symlink_to(base / 'loop2')
-    (base / 'loop2').symlink_to(base / 'loop1')
-    for command in ('./loop1', './loop1/tool'):
-        result = subprocess.run([CLI, 'with', '--job', 'w', '--holder', 'alice', 'x.md', '--', command],
-                                check=False, env=env, cwd=base, text=True, capture_output=True)
-        assert result.returncode == 126, result
-        lines = result.stderr.splitlines()
-        diagnostics = [line for line in lines if not line.startswith('{')]
-        assert len(diagnostics) == 1 and diagnostics[0].endswith(f'{command}: Too many levels of symbolic links'), result.stderr
-        assert 'command not found' not in result.stderr, result.stderr
-        assert [row['event'] for row in rows('\n'.join(line for line in lines if line.startswith('{')))] == ['claimed', 'released']
-    assert not invoke(env, 'list').stdout
-
-
-def unclassified_statuses(base):
-    # Failures the wrapper leaves to Bash keep the status Bash itself gives
-    # them: a missing path of 256 bytes or more (127, or 126 for a name too
-    # long) and a script whose #! interpreter is missing (126 or 127,
-    # depending on the Bash version). Their message is a follow-up.
-    env = setup(base)
+def launch_diagnostic(base, label):
+    # Bash itself is the independent exit-status oracle on each supported
+    # version. The wrapper owns the prefix and still releases the reservation.
+    env = dict(setup(base), LC_ALL='C')
     comparison_bash = os.environ.get('GIT_LOCKS_TEST_WRAPPER_BASH', 'bash')
     (base / 'interpreted').write_text('#!/nonexistent/interpreter\n')
     (base / 'interpreted').chmod(0o755)
-    long_missing = './' + 'd' * 200 + '/' + 'e' * 60
-    too_long = './' + 'n' * 300
-    for command in (long_missing, too_long, './interpreted'):
+    (base / 'loop1').symlink_to('loop2')
+    (base / 'loop2').symlink_to('loop1')
+    (base / 'broken1').symlink_to('broken2')
+    (base / 'broken2').symlink_to('missing')
+    restricted = base / 'restricted'
+    restricted.mkdir()
+    restricted.chmod(0o000)
+    cases = {
+        'long missing path': ('./' + 'd' * 200 + '/' + 'e' * 60, 'command not found'),
+        'overlong component': ('./' + 'n' * (os.pathconf(base, 'PC_NAME_MAX') + 1), 'File name too long'),
+        'symlink loop': ('./loop1', 'Too many levels of symbolic links'),
+        'symlink loop in parent': ('./loop1/tool', 'Too many levels of symbolic links'),
+        'dangling chain': ('./broken1', 'command not found'),
+        'missing interpreter': ('./interpreted', 'No such file or directory'),
+        'missing interpreter on PATH': ('interpreted', 'No such file or directory'),
+        'unsearchable parent': ('./restricted/tool', 'Permission denied'),
+    }
+    command, reason = cases[label]
+    if label == 'missing interpreter on PATH':
+        env['PATH'] = str(base) + os.pathsep + env['PATH']
+    try:
+        if label == 'unsearchable parent':
+            assert os.geteuid() != 0, 'lookup permission fixture requires the worker user'
         plain = subprocess.run([comparison_bash, '--noprofile', '--norc', '-c', '"$@"', 'bash', command],
-                               check=False, env=env, cwd=base, text=True, capture_output=True)
+                               check=False, env=env, cwd=base, capture_output=True, timeout=10)
         assert plain.returncode in (126, 127), (command, plain)
         result = subprocess.run([CLI, 'with', '--job', 'w', '--holder', 'alice', 'x.md', '--', command],
-                                check=False, env=env, cwd=base, text=True, capture_output=True)
+                                check=False, env=env, cwd=base, text=True, capture_output=True, timeout=10)
         assert result.returncode == plain.returncode, (command, plain.returncode, result)
         lines = result.stderr.splitlines()
-        assert len([line for line in lines if not line.startswith('{')]) == 1, result.stderr
-        assert [row['event'] for row in rows('\n'.join(line for line in lines if line.startswith('{')))] == ['claimed', 'released']
-    assert not invoke(env, 'list').stdout
+        diagnostics = [line for line in lines if not line.startswith('{')]
+        if Path(CLI).samefile(REFERENCE):
+            assert diagnostics == [f'git-locks: {command}: {reason}'], result.stderr
+        else:
+            assert len(diagnostics) == 1, result.stderr
+        lifecycle = rows('\n'.join(line for line in lines if line.startswith('{')))
+        assert [event['event'] for event in lifecycle] == ['claimed', 'released'], lifecycle
+        assert not invoke(env, 'list').stdout
+    finally:
+        restricted.chmod(0o700)
+
+
+def command_owns_diagnostic(base):
+    env = setup(base)
+    message = 'git-locks-command: line 80: tool: File name too long'
+    script = base / 'command-stderr'
+    script.write_text('#!/bin/sh\nprintf "%s\\n" "$1" >&2\nexit 126\n')
+    script.chmod(0o755)
+    result = invoke(env, 'with', '--job', 'w', '--holder', 'alice', 'x.md', '--', str(script), message)
+    assert result.returncode == 126 and result.stdout == '', result
+    lines = result.stderr.splitlines()
+    assert [line for line in lines if not line.startswith('{')] == [message], result.stderr
+    lifecycle = rows('\n'.join(line for line in lines if line.startswith('{')))
+    assert [event['event'] for event in lifecycle] == ['claimed', 'released'], lifecycle
 
 
 def leftover_child(base):
@@ -1241,8 +1262,10 @@ case('stdin and command status', pass_through)
 case('command exit statuses', command_statuses)
 for kind in UNSTARTABLE:
     case(f'unstartable command {kind}', lambda base, k=kind: unstartable(base, k))
-case('unstartable command symlink loop', symlink_loop)
-case('unstartable command left to Bash keeps its status', unclassified_statuses)
+for kind in ('long missing path', 'overlong component', 'symlink loop', 'symlink loop in parent',
+             'dangling chain', 'missing interpreter', 'missing interpreter on PATH', 'unsearchable parent'):
+    case(f'launcher diagnostic {kind}', lambda base, k=kind: launch_diagnostic(base, k))
+case('wrapped command owns diagnostic text', command_owns_diagnostic)
 case('remaining command group stops before cleanup', leftover_child)
 case('blocked SIGCHLD in the caller', blocked_child_signal)
 case('launch fails closed', launch_error)

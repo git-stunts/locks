@@ -295,72 +295,88 @@ with_supervise() { # wrapper-pid work input-fd error-fd command...; fresh Bash
     kill -STOP "${BASHPID}"
     while [[ ! -e "${work}/run" ]]; do sleep 0.01; done
     exec {command_error}>&2
-    # Bash would prefix a command that cannot start with this shell'\''s name
-    # and a line in this script (#210). Report it as the tool instead, with
-    # Bash'\''s status: "git-locks: <command>: <reason>". A name PATH lookup does
-    # not find reaches the hook below. A path, or the file PATH lookup finds
-    # for a name that is not executable, is classified here before it runs,
-    # as execve would fail on it: a directory, a file without execute
-    # permission, a lookup through a file or an unsearchable directory (126),
-    # or a missing file or dangling symlink (127, "command not found"). A
-    # missing path of 256 bytes or more, where a name may be too long, a
-    # symlink loop or chain that does not resolve, and a file that fails only
-    # inside execve (a missing #! interpreter) keep Bash'\''s own message.
+    # Bash prefixes a command-lookup error with this launcher and its line
+    # number. Report known lookup failures before running the command. The
+    # command keeps its own stderr, including text that resembles a shell error.
     command_not_found_handle() {
       printf "git-locks: %s: command not found\n" "$1" >&2
       return 127
     }
-    _git_locks_path="$1" _git_locks_reason="" _git_locks_walk=""
-    if [[ "$1" != */* ]] && ! hash -- "$1" 2>/dev/null; then
+    _git_locks_missing_interpreter() {
+      local probe_fd probe_pid interpreter error status=0
+      # Bound the header read and keep its open off the command shell. A
+      # replacement FIFO can block open even after the regular-file check.
+      exec {probe_fd}< <(
+        export LC_ALL=C
+        {
+          IFS= read -r -d "" -n 256 sample || :
+          if [[ "${sample}" == "#!"* ]] &&
+            { ((${#sample} < 256)) || [[ "${sample}" == *$'\''\n'\''* ]]; }; then
+            read -r interpreter _ <<<"${sample:2}"
+            [[ -z "${interpreter}" ]] || printf "%s\n" "${interpreter}"
+          fi
+        } 2>/dev/null <"$1"
+      )
+      probe_pid=$!
+      IFS= read -r -t 1 -u "${probe_fd}" interpreter || status=$?
+      exec {probe_fd}<&-
+      if ((status != 0)); then
+        ((status <= 128)) || kill -TERM "${probe_pid}" 2>/dev/null || :
+        return 0
+      fi
+      if error="$(CDPATH="" LC_ALL=C builtin cd -P -- "${interpreter}" 2>&1)" ||
+        [[ "${error}" != *": No such file or directory" || -e "${interpreter}" || ! -e "$1" ]]; then
+        return 0
+      fi
+      # A missing shebang interpreter can produce 126 or 127, depending on
+      # the launcher Bash. Ask that same shell with a private, empty script
+      # whose interpreter cannot exist. Never execute the user script twice.
+      if printf "%s\n" "#!./absent-interpreter" >"${work}/interpreter-probe" &&
+        chmod u+x "${work}/interpreter-probe"; then
+        status=0
+        (CDPATH="" builtin cd -P -- "${work}" && ./interpreter-probe) >/dev/null 2>&1 || status=$?
+        case "${status}" in 126|127) return "${status}" ;; esac
+      fi
+      return 0
+    }
+    _git_locks_path="$1" _git_locks_reason="" _git_locks_status=126
+    if [[ "$1" != */* ]]; then
       _git_locks_path=""
-      [[ "$(type -t -- "$1")" != file ]] || _git_locks_path="$(type -P -- "$1")"
+      [[ "$(builtin type -t -- "$1")" != file ]] || _git_locks_path="$(builtin type -P -- "$1")"
     fi
     if [[ "${_git_locks_path}" == */* ]]; then
       if [[ -d "${_git_locks_path}" ]]; then
         _git_locks_reason="Is a directory"
       elif [[ -e "${_git_locks_path}" ]]; then
-        [[ -x "${_git_locks_path}" ]] || _git_locks_reason="Permission denied"
-      else
-        # A symlink that does not resolve is followed once, and only when
-        # its target is not itself a link: a loop, or a chain, keeps Bash'\''s
-        # message and status.
-        _git_locks_walk="${_git_locks_path}"
-        if [[ -L "${_git_locks_path}" ]]; then
-          _git_locks_walk=""
-          if _git_locks_target="$(readlink -- "${_git_locks_path}")"; then
-            [[ "${_git_locks_target}" == /* ]] || _git_locks_target="${_git_locks_path%/*}/${_git_locks_target}"
-            [[ -e "${_git_locks_target}" || -L "${_git_locks_target}" ]] || _git_locks_walk="${_git_locks_target}"
-          fi
-        fi
-      fi
-      if [[ -n "${_git_locks_walk}" ]] && (($(LC_ALL=C; printf %s "${#_git_locks_walk}") < 256)); then
-        # The nearest existing ancestor decides the lookup error.
-        _git_locks_parent="${_git_locks_walk}"
-        while
-          case "${_git_locks_parent}" in
-            */*)
-              _git_locks_parent="${_git_locks_parent%/*}"
-              _git_locks_parent="${_git_locks_parent:-/}"
-              ;;
-            *) _git_locks_parent=. ;;
-          esac
-          [[ ! -e "${_git_locks_parent}" && ! -L "${_git_locks_parent}" ]]
-        do :; done
-        if [[ ! -e "${_git_locks_parent}" ]]; then
-          : # a link on the way that does not resolve keeps Bash'\''s message
-        elif [[ ! -d "${_git_locks_parent}" ]]; then
-          _git_locks_reason="Not a directory"
-        elif [[ ! -x "${_git_locks_parent}" ]]; then
+        if [[ ! -x "${_git_locks_path}" ]]; then
           _git_locks_reason="Permission denied"
-        else
-          _git_locks_reason="command not found"
+        elif [[ -f "${_git_locks_path}" && -r "${_git_locks_path}" ]]; then
+          _git_locks_missing_interpreter "${_git_locks_path}" || {
+            _git_locks_status=$?
+            _git_locks_reason="No such file or directory"
+          }
+        fi
+      else
+        # A physical directory lookup asks the kernel about the whole path
+        # without opening a file, following link chains and applying the
+        # filesystem limits to each component. An existent file can make cd
+        # fail too, so leave a file that just appeared to Bash.
+        if ! _git_locks_lookup="$(CDPATH="" LC_ALL=C builtin cd -P -- "${_git_locks_path}" 2>&1)" &&
+          [[ ! -e "${_git_locks_path}" ]]; then
+          case "${_git_locks_lookup}" in
+            *": No such file or directory") _git_locks_reason="command not found" ;;
+            *": Permission denied") _git_locks_reason="Permission denied" ;;
+            *": Not a directory") _git_locks_reason="Not a directory" ;;
+            *": File name too long") _git_locks_reason="File name too long" ;;
+            *": Too many levels of symbolic links") _git_locks_reason="Too many levels of symbolic links" ;;
+          esac
         fi
       fi
     fi
     if [[ -n "${_git_locks_reason}" ]]; then
       printf "git-locks: %s: %s\n" "$1" "${_git_locks_reason}" >&"${command_error}"
       [[ "${_git_locks_reason}" == "command not found" ]] && exit 127
-      exit 126
+      exit "${_git_locks_status}"
     fi
     { "$@" 2>&"${command_error}" {command_error}>&-; } 2>/dev/null
   ' git-locks-command "${input_fd}" "${work}" "${command[@]}" <&"${input_fd}" &
