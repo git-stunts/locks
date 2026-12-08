@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Calibrate the #173 schedule assertions in disposable Bash executables.
 
-Run with: python3 scripts/docker-run.py python3 test/schedule-calibration.py
+Run with: python3 scripts/docker-run.py python3 test/calibration/schedule-calibration.py
 """
 import subprocess
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
 
 import hashlib
