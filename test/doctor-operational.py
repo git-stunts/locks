@@ -72,11 +72,16 @@ def lock_observed(summary, subject):
 
 failures = []
 checks = 0
+skips = 0
 
 
-def case(name):
+def case(name, *, requires_unprivileged=False):
     def wrap(function):
-        global checks
+        global checks, skips
+        if requires_unprivileged and os.geteuid() == 0:
+            skips += 1
+            print('SKIP', name, '(root can write directories with mode 0555)', flush=True)
+            return function
         with tempfile.TemporaryDirectory(prefix='locks-doctor-op-') as tmp:
             try:
                 function(Store(Path(tmp)))
@@ -147,8 +152,10 @@ def _(s):
     assert not (s.store / 'refs/locks/state.lock').exists()
 
 
+# The runner uses an unprivileged UID. These fixtures need chmod to deny
+# access to the caller because doctor reports the caller's permissions.
 for subject in ('objects', 'refs', 'refs/locks', '.'):
-    @case(f'a read-only {subject} is an inferred access observation')
+    @case(f'a read-only {subject} is an inferred access observation', requires_unprivileged=True)
     def _(s, subject=subject):
         directory = s.store / subject
         mode = directory.stat().st_mode
@@ -163,7 +170,7 @@ for subject in ('objects', 'refs', 'refs/locks', '.'):
         assert 'not a guarantee' in summary['operational'][0]['detail'], summary
 
 
-@case('read-only object fan-out directories are inferred access observations')
+@case('read-only object fan-out directories are inferred access observations', requires_unprivileged=True)
 def _(s):
     subjects = ('objects/ab', 'objects/9f', 'objects/zz')
     for subject in subjects:
@@ -177,11 +184,9 @@ def _(s):
         for directory, mode in modes:
             directory.chmod(mode)
     assert not findings, findings
-    # Root can write these directories despite the mode bits.
-    if os.geteuid() != 0:
-        assert [(o['check'], o['subject'], o['basis']) for o in summary['operational']] == [
-            ('access', 'objects/9f', 'inferred'), ('access', 'objects/ab', 'inferred'),
-        ], summary
+    assert [(o['check'], o['subject'], o['basis']) for o in summary['operational']] == [
+        ('access', 'objects/9f', 'inferred'), ('access', 'objects/ab', 'inferred'),
+    ], summary
 
 
 @case('an executable reference-transaction hook is an operational observation and is not run')
@@ -223,5 +228,5 @@ def _(s):
     lock_observed(summary, 'packed-refs.lock')
 
 
-print(f'doctor operational: {checks} passed; {len(failures)} failed')
+print(f'doctor operational: {checks} passed; {len(failures)} failed; {skips} skipped')
 raise SystemExit(bool(failures))
