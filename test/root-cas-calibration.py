@@ -8,9 +8,8 @@ subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
 
 import json
 import tempfile
-import time
 
-output = Path('/work/artifacts') / f'root-cas-calibration-{time.time_ns()}'
+output = Path(tempfile.mkdtemp(prefix='root-cas-calibration-', dir='/work/artifacts')) / 'study'
 with tempfile.TemporaryDirectory(prefix='locks-mutant-') as tmp:
     mutant = Path(tmp) / 'git-locks'
     source = (ROOT / 'bin/git-locks').read_text()
