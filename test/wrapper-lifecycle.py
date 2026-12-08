@@ -921,9 +921,10 @@ def terminal_background(base):
 def exported_monitor(base):
     """git-stunts/locks#255: a job-control caller that exports SHELLOPTS with `monitor`.
 
-    Every Bash the wrapper starts inherits that `monitor`. Before the fix the command's own Bash shell ran the
-    command in a background group of its own, so a command that reads the terminal stopped, received TERM, and
-    the wrapper exited 149. Every wait is an event: a marker read from the terminal, or process exit.
+    The Bash fallback disables monitor in its command shell, so an exported SHELLOPTS cannot move the command
+    into a background group. The Rust preview starts the command directly and passes through the caller's
+    SHELLOPTS. Measure the launched Bash's monitor option for the reference or when the caller selects
+    LOCKS_TEST_EXPECT_MONITOR=on or off. Other candidates run the original terminal and release probe.
     """
     env = setup(base)
     env.update(TERM='dumb')
@@ -940,12 +941,21 @@ print('TERMINAL READY', flush=True)
 print('TERMINAL INPUT:' + input(), flush=True)
 sys.exit(17)
 """)
+    expected_monitor = os.environ.get('LOCKS_TEST_EXPECT_MONITOR')
+    if expected_monitor is None and Path(CLI).samefile(REFERENCE):
+        expected_monitor = 'off'
+    assert expected_monitor in (None, 'on', 'off'), 'LOCKS_TEST_EXPECT_MONITOR must be on or off'
+    options = base / 'shell-options'
+    command = ['python3', str(script), str(base / 'identity')]
+    if expected_monitor is not None:
+        # Read Bash's startup options before exec keeps the command in the same process.
+        command[:0] = ['bash', '--norc', '--noprofile', '-c', 'printf "%s\\n" "$-" > "$1"; shift; exec "$@"',
+                       'command', str(options)]
     pid, fd = pty.fork()
     if pid == 0:
         os.execvpe('bash', ['bash', '--norc', '--noprofile', '-c',
                             'set -m; export SHELLOPTS; "$@"; echo "RC-$?"; read -r line; echo "CALLER-INPUT:$line"',
-                            'caller', CLI, 'with', '--job', 'w', '--holder', 'alice', 'x.md', '--',
-                            'python3', str(script), str(base / 'identity')], env)
+                            'caller', CLI, 'with', '--job', 'w', '--holder', 'alice', 'x.md', '--', *command], env)
     output = b''
 
     def expect(marker):
@@ -981,6 +991,10 @@ sys.exit(17)
         assert listing.returncode == 0 and not listing.stdout, ('the reservation outlived the command', listing)
         path = Path(f'/proc/{identity["child"]}/stat')
         assert not path.exists() or path.read_text().rsplit(')', 1)[1].split()[0] == 'Z', 'descendant outlived the wrapper'
+        if expected_monitor is not None:
+            flags = options.read_text().strip()
+            assert ('m' in flags) == (expected_monitor == 'on'), (
+                'unexpected monitor option in the command Bash', expected_monitor, flags, CLI)
     finally:
         if pid is not None:
             groups = {pid}
