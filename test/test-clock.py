@@ -434,20 +434,22 @@ case('GIT_LOCKS_CLOCK and GIT_LOCKS_NOW together exit 2', exclusive)
 # so the test can move the root or the clock in between. before, after and competitor: the first
 # publication stalls (after running the real one, for after and after-competitor) until a signal ends it.
 STUB_GIT = """#!/usr/bin/env bash
-advance_clock_on_launch() {
+stall_git() {
   if [[ -n "${STUB_LAUNCH_EPOCH:-}" ]]; then
+    printf '%s\\n' "$$" >"${STUB_DIR}/stall.pid"
     printf '%s\\n' "${STUB_LAUNCH_EPOCH}" >"${GIT_LOCKS_CLOCK}.next"
     mv "${GIT_LOCKS_CLOCK}.next" "${GIT_LOCKS_CLOCK}"
+  else
+    printf '%s\\n' "$1" >"${STUB_DIR}/stall.ready"
   fi
+  : <"${STUB_DIR}/never" # a FIFO that no writer opens: only a signal ends this wait
 }
 if [[ "${STUB_MODE}" == admission ]]; then
   if [[ " $* " == *" ${STUB_ADMISSION_CALL} "* ]]; then
     if [[ "${STUB_SKIP_FIRST}" == 1 && ! -e "${STUB_DIR}/first-read" ]]; then
       : >"${STUB_DIR}/first-read"
     else
-      advance_clock_on_launch
-      printf '%s\\n' "$$" >"${STUB_DIR}/stall.ready"
-      : <"${STUB_DIR}/never"
+      stall_git "$$"
     fi
   fi
 elif [[ " $* " == *' update-ref --no-deref --stdin'* ]]; then
@@ -462,9 +464,7 @@ elif [[ " $* " == *' update-ref --no-deref --stdin'* ]]; then
         if [[ "${STUB_MODE}" == after* ]]; then
           "${STUB_REAL_GIT}" "$@" || exit
         fi
-        advance_clock_on_launch
-        printf 'stalled\\n' >"${STUB_DIR}/stall.ready"
-        : <"${STUB_DIR}/never" # a FIFO that no writer opens: only a signal ends this wait
+        stall_git stalled
       fi
       ;;
   esac
@@ -601,13 +601,16 @@ def stalled_publication(base, command, mode, wait=(), advance_on_launch=False):
     if advance_on_launch:
         shim['STUB_LAUNCH_EPOCH'] = str(T + 10)
     waiter = Run(shim, *args)
-    assert waiter.ready(base / 'stall.ready') == 'stalled\n'
+    if not advance_on_launch:
+        assert waiter.ready(base / 'stall.ready') == 'stalled\n'
     lock = store / 'refs/locks/state.lock'
     if mode == 'competitor':
         lock.write_text('another publisher\n')  # a competitor's ref lock, which cleanup must never remove
     if not advance_on_launch:
         set_clock(clock, T + 10)  # the Git budget is 10 seconds on the waiting clock
     result = waiter.finish()
+    if advance_on_launch:
+        assert clock.read_text() == f'{T + 10}\n'
     assert result.returncode == 2 and not result.stdout, result
     rows = lines(result.stderr)
     errors = [row for row in rows if row['event'] == 'error']
@@ -653,8 +656,8 @@ case('a sem acquire --wait 2 whose every publication stalls ends at the 10-secon
      lambda base: stalled_publication(base, 'sem', 'before', ('--wait', '2')))
 
 
-# The shim advances the clock itself before announcing readiness, immediately
-# after launch. The waiter never moves the clock again in these cases.
+# The shim advances the clock immediately after launch. The timeout may
+# kill it before it can announce readiness, so the clock update is the witness.
 case('a stalled publication times out when Git advances the clock at launch',
      lambda base: stalled_publication(base, 'with', 'before', advance_on_launch=True))
 
@@ -672,11 +675,14 @@ def stalled_admission_git(base, command, git_call, reason, skip_first, advance_o
     if advance_on_launch:
         shim['STUB_LAUNCH_EPOCH'] = str(T + 10)
     waiter = Run(shim, *args)
-    pid = waiter.ready(base / 'stall.ready').strip()
-    assert pid.isdecimal(), pid
     if not advance_on_launch:
+        pid = waiter.ready(base / 'stall.ready').strip()
         set_clock(clock, T + 10)
     result = waiter.finish()
+    if advance_on_launch:
+        assert clock.read_text() == f'{T + 10}\n'
+        pid = (base / 'stall.pid').read_text().strip()
+    assert pid.isdecimal(), pid
     assert result.returncode == 2 and not result.stdout, result
     rows = lines(result.stderr)
     assert len(rows) == 1 and rows[0]['event'] == 'error' and rows[0]['reason'] == reason, rows

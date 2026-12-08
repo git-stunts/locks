@@ -109,6 +109,14 @@ fn acquire(store: Store, writer: &mut Writer<'_>, wait: u64) -> Decision {
     ) {
         return failure(error);
     }
+    // Bash prepares the acquire scratch directory after the initial read,
+    // before asking whether the semaphore exists or admission is possible.
+    if let Err(error) = store.check_scratch_space() {
+        return Decision::error(
+            Reason::Failed,
+            &format!("cannot create a temporary directory: {error}"),
+        );
+    }
     let mut clock = environment::wait_clock(environment);
     let waited = acquire_and_wait(wait, &mut *clock, &*monotonic, |deadline| {
         let seed = writer.random.next_u64();

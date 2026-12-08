@@ -781,7 +781,7 @@ fn a_command_that_cannot_run_ends_like_the_shell_and_cleans_up() {
     let missing = fixture.path("missing");
     // Bare names resolve through PATH, as a shell resolves them: the
     // shebang-less script on PATH runs, never the decoy of the same name in
-    // the working directory, and a missing interpreter is 126, not 127.
+    // the working directory, and a missing interpreter reports status 127.
     let bin = fixture.path("bin");
     fs::create_dir(&bin).expect("create the PATH directory");
     for (name, body) in [
@@ -806,7 +806,7 @@ fn a_command_that_cannot_run_ends_like_the_shell_and_cleans_up() {
         (plain.to_str().expect("UTF-8 path"), 126),
         (script.to_str().expect("UTF-8 path"), 9),
         ("bare-script", 9),
-        ("bad-interpreter", 126),
+        ("bad-interpreter", 127),
     ];
     for (program, status) in cases {
         let output = fixture

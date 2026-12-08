@@ -21,16 +21,15 @@ unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_PREFIX GIT_OBJECT_
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 export PATH="${HERE}/../bin:${PATH}"
+# shellcheck source=test/candidate.sh
+source "${HERE}/candidate.sh" || exit 1
+select_test_cli "${HERE}/../bin/git-locks" || exit 1
 # LOCKS_TEST_CANDIDATE=<path> runs every case against a candidate implementation, such as the Rust
 # preview, under the name git-locks (#68). Unset or empty, the cases drive bin/git-locks as before.
 # A candidate that is not an executable file is refused: a dangling link would let PATH fall back to
 # bin/git-locks and pass as candidate evidence.
 if [[ -n "${LOCKS_TEST_CANDIDATE:-}" ]]; then
-  [[ "${LOCKS_TEST_CANDIDATE}" == /* ]] || LOCKS_TEST_CANDIDATE="${PWD}/${LOCKS_TEST_CANDIDATE}"
-  if [[ ! -f "${LOCKS_TEST_CANDIDATE}" || ! -x "${LOCKS_TEST_CANDIDATE}" ]]; then
-    printf 'LOCKS_TEST_CANDIDATE is not an executable file: %s\n' "${LOCKS_TEST_CANDIDATE}" >&2
-    exit 1
-  fi
+  LOCKS_TEST_CANDIDATE="${LOCKS_TEST_CLI}"
   export LOCKS_TEST_CANDIDATE
   CANDIDATE_BIN="$(mktemp -d "${TMPDIR:-/tmp}/git-locks-candidate.XXXXXX")" || exit 1
   trap 'rm -rf "${CANDIDATE_BIN}"' EXIT

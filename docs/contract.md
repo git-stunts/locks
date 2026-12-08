@@ -159,6 +159,29 @@ Each row is a place where the Bash reference intentionally does not meet the con
 | D8 | `claim --parent ''` and `with --parent ''` read the empty value as no parent: they exit 0 and claim without a `parent`, as if `--parent` were left out ([#211](https://github.com/git-stunts/locks/issues/211)). | An explicitly supplied empty identifier is an invalid name, not an absent one: a usage error, exit 2, before the store is discovered, created or changed. | The owner ruled that the contract and the Rust preview keep refusing the empty name, and that the Bash reference keeps its historical behavior for the rest of its supported lifecycle, because refusing it there narrows accepted input, which is breaking under the [version policy](#version-and-upgrade-policy). The fixtures witness the Bash behavior without making it part of the contract. | Transitional: accepted for the Bash-to-Rust transition only. The installed CLI starts refusing `--parent ''` at the Rust cutover ([#155](https://github.com/git-stunts/locks/issues/155)), a breaking change stated in the [Rust cutover migration guide](rust-cutover-migration.md#an-empty---parent-is-a-usage-error). |
 | D9 | `list --no-init --no-init` exits 2 with the whole usage object. `migrate --offline --offline` exits 2 with a usage error naming `--offline`. Both leave the store unchanged. | Each repetition has the effect of a single flag. | The contract follows the preview's argument parsing and preserves the Bash reference's released behavior ([#212](https://github.com/git-stunts/locks/issues/212)). | Permanent in the Bash reference. |
 
+### Terminal ownership when ps is unavailable
+
+[X46](https://github.com/git-stunts/locks/issues/285) records two permanent
+differences for the Bash fallback. Rust checks process groups and the
+controlling terminal directly. It does not invoke `ps` to decide whether to
+launch or transfer foreground ownership.
+
+- If `ps` runs and returns an unexpected error, Bash reports `with-failed`
+  with reason `launch`, exits 125, and releases the reservation without
+  starting the command. Rust starts the command when its own process-group
+  and terminal checks permit launch. The command's status and normal
+  reservation lifecycle apply.
+- If `ps` cannot execute or cannot be found, Bash uses the background launch
+  path and leaves the foreground terminal group in place. Rust hands the
+  terminal to the command when the invocation is eligible for foreground
+  handoff, even when `ps` is unavailable.
+
+The Linux parity runner checks the launch outcome and foreground process group
+using separate cases in [the wrapper lifecycle suite](../test/wrapper-lifecycle.py).
+Both cases check that the reservation is released. The runner records these
+as deliberate differences only after the applicable implementation's
+assertions and its wrapper suite pass.
+
 ### Doctor diagnostics
 
 The [difference register](https://github.com/git-stunts/locks/issues/169) permits these two read-only diagnostic differences during the cutover ([#268](https://github.com/git-stunts/locks/issues/268)). The paired fixtures in [`preview_doctor.rs`](../crates/git-locks-core/tests/preview_doctor.rs) check each implementation's report and confirm that `doctor` leaves the store root and objects untouched.

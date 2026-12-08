@@ -21,11 +21,22 @@ GUARD = 'node scripts/require-docker.mjs'
 FLOOR = re.search(r"^FLOOR = '([^']+)'$", (ROOT / 'scripts/git-compatibility.py').read_text(), re.MULTILINE).group(1)
 # The lint-and-test step script, exactly: any edit, such as `|| true` after the test, could let a shard fail unseen.
 GATE_SCRIPT = '''set -euo pipefail
-printf 'suite results: %s\\n' "${RESULTS}"
-[ -n "${RESULTS}" ]
-for result in ${RESULTS}; do
-  [ "${result}" = success ]
-done'''
+printf 'suite: %s\\nLinux parity: %s\\n' "$SUITE_RESULT" "$PARITY_RESULT"
+[ "$SUITE_RESULT" = success ]
+if [ "$EVENT" = workflow_dispatch ]; then
+  [ "$PARITY_RESULT" = skipped ]
+else
+  [ "$PARITY_RESULT" = success ]
+fi'''
+GATE_ENV = (
+    '        env:\n'
+    '          EVENT: ${{ github.event_name }}\n'
+    '          SUITE_RESULT: ${{ needs.suite.result }}\n'
+    '          PARITY_RESULT: ${{ needs.linux-parity.result }}\n'
+)
+GATE_NEEDS = '    needs: [suite, linux-parity]'
+PARITY_CALL = '    uses: ./.github/workflows/linux-parity.yml'
+PARITY_CONDITION = "    if: github.event_name != 'workflow_dispatch'"
 # The Python lint, exactly, after its Docker guard: ruff must be on PATH (the toolchain image pins it), or the
 # target fails naming ruff; it never skips, never ignores a finding and never runs on the host.
 LINT_PYTHON = [
@@ -39,6 +50,7 @@ ELSEWHERE = {
     'test/bash-floor-suite.py': 'scripts/bash-compatibility.py --full (bash-compatibility job)',
     'test/bash-input-integrity.py': 'scripts/bash-compatibility.py (bash-compatibility job)',
     'test/candidate.py': 'a module the suites import',
+    'test/candidate.sh': 'a module the Bash suites source',
     'test/child-setpgid-evidence.py': 'test/test.sh',
     'test/cooperating-workers.py': 'test/test.sh',
     'test/family-model.py': 'test/family-replacement.sh',
@@ -216,13 +228,16 @@ def check(makefile, workflow, tests, hooks=None):
         errors.append('the suite job does not run its matrix target through the guarded Docker runner')
     if 'name: test-docker-receipts-${{ matrix.target }}' not in suite:
         errors.append('the suite job does not upload receipts under one artifact name per target')
+    parity = job(text, 'linux-parity')
+    if PARITY_CALL not in parity.splitlines() or PARITY_CONDITION not in parity.splitlines():
+        errors.append('complete CI does not call Linux parity except on staging dispatches')
     gate = job(text, 'lint-and-test')
-    if not re.search(r'^    needs: suite$', gate, re.MULTILINE):
-        errors.append('lint-and-test does not need the suite job')
+    if GATE_NEEDS not in gate.splitlines():
+        errors.append('lint-and-test does not need both suite and Linux parity jobs')
     if not re.search(r'^    if: always\(\)$', gate, re.MULTILINE):
         errors.append('lint-and-test does not run with if: always(), so a failed or cancelled shard could skip it')
-    if 'RESULTS: ${{ join(needs.*.result, \' \') }}' not in gate or run_script(gate) != GATE_SCRIPT:
-        errors.append('lint-and-test does not require every needed result to be success')
+    if GATE_ENV not in gate or run_script(gate) != GATE_SCRIPT:
+        errors.append('lint-and-test does not require successful suite and parity results with the staging exception')
     bash = job(text, 'bash-compatibility')
     if matrix(bash, 'shard') != shards:
         errors.append(f'the bash-compatibility matrix is not TEST_SHARDS: {matrix(bash, "shard")}')
@@ -296,14 +311,30 @@ with tempfile.TemporaryDirectory(prefix='git-locks-test-shards-') as tmp:
     unrun_errors = check(MAKEFILE, unrun, TESTS)
     expect(unrun_errors, 'the suite job matrix is not lint-container plus TEST_SHARDS')
     expect(unrun_errors, 'the bash-compatibility matrix is not TEST_SHARDS')
-    # A gate that a cancelled or failed shard could skip or pass is reported.
-    skippable = mutated(scratch, 'skippable.yml', WORKFLOW, '\n    needs: suite\n    if: always()\n', '\n    needs: suite\n')
+    # A gate that could miss a failed or cancelled dependency is reported.
+    skippable = mutated(scratch, 'skippable.yml', WORKFLOW, GATE_NEEDS + '\n    if: always()\n', GATE_NEEDS + '\n')
     expect(check(MAKEFILE, skippable, TESTS), 'lint-and-test does not run with if: always()')
-    lenient = mutated(scratch, 'lenient.yml', WORKFLOW, '[ "${result}" = success ]', '[ "${result}" != failure ]')
-    expect(check(MAKEFILE, lenient, TESTS), 'lint-and-test does not require every needed result to be success')
-    # A gate that keeps the success test but ignores its status is reported: the step script must match exactly.
-    ignored = mutated(scratch, 'ignored.yml', WORKFLOW, '[ "${result}" = success ]', '[ "${result}" = success ] || true')
-    expect(check(MAKEFILE, ignored, TESTS), 'lint-and-test does not require every needed result to be success')
+    missing_parity = mutated(scratch, 'missing-parity.yml', WORKFLOW, GATE_NEEDS, '    needs: suite')
+    expect(check(MAKEFILE, missing_parity, TESTS), 'lint-and-test does not need both suite and Linux parity jobs')
+    wrong_trigger = mutated(scratch, 'wrong-parity-trigger.yml', WORKFLOW, PARITY_CONDITION,
+                            "    if: github.event_name == 'push'")
+    expect(check(MAKEFILE, wrong_trigger, TESTS), 'complete CI does not call Linux parity except on staging dispatches')
+    for name, old, new in (
+        ('lenient-suite', '[ "$SUITE_RESULT" = success ]', '[ "$SUITE_RESULT" != failure ]'),
+        ('ignored-parity', '[ "$PARITY_RESULT" = success ]', '[ "$PARITY_RESULT" = success ] || true'),
+        ('wrong-result', 'PARITY_RESULT: ${{ needs.linux-parity.result }}',
+         'PARITY_RESULT: ${{ needs.suite.result }}'),
+        ('wide-exception', '[ "$EVENT" = workflow_dispatch ]', '[ "$EVENT" != push ]'),
+    ):
+        changed_gate = mutated(scratch, f'{name}.yml', WORKFLOW, old, new)
+        expect(check(MAKEFILE, changed_gate, TESTS), 'lint-and-test does not require successful suite and parity results')
+    for event in ('pull_request', 'push', 'workflow_dispatch'):
+        for suite in ('success', 'failure', 'cancelled', 'skipped'):
+            for parity in ('success', 'failure', 'cancelled', 'skipped'):
+                result = subprocess.run(['bash', '-c', GATE_SCRIPT], capture_output=True, check=False,
+                                        env=dict(os.environ, EVENT=event, SUITE_RESULT=suite, PARITY_RESULT=parity))
+                expected = suite == 'success' and parity == ('skipped' if event == 'workflow_dispatch' else 'success')
+                assert (result.returncode == 0) == expected, (event, suite, parity, result)
     # A bash-compatibility shard that builds its own interpreters again is reported.
     rebuilt = mutated(scratch, 'rebuilt.yml', WORKFLOW, ' --interpreters bash-interpreters', '')
     expect(check(MAKEFILE, rebuilt, TESTS), 'the bash-compatibility shards do not reuse the interpreters')

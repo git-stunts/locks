@@ -1,0 +1,101 @@
+name: Linux parity matrix
+
+on:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  preview:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Use the same Rust release as rust-core, on the guarded worker's Bookworm ABI.
+    container:
+      image: rust@sha256:5e2214abe154fe26e39f64488952e5c991eeed1d6d6da7cc8381ae83927f0cfc
+    env:
+      CARGO_TARGET_DIR: /tmp/git-locks-parity
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Fetch locked dependencies
+        run: cargo fetch --locked
+      - name: Build the preview and run Rust-only renewal
+        shell: bash
+        env:
+          CARGO_NET_OFFLINE: 'true'
+          EXPECTED_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          source_commit=$(git -c safe.directory="$GITHUB_WORKSPACE" rev-parse --verify 'HEAD^{commit}')
+          test "$source_commit" = "$EXPECTED_COMMIT"
+          cargo build --locked --bin git-locks-preview
+          mkdir parity-input
+          outcome=passed
+          if ! cargo test --locked --test preview_with -- renew > parity-input/renewal.txt 2>&1; then
+            outcome=failed
+          fi
+          if ! grep -Eq '^test result: ok\. [1-9][0-9]* passed;' parity-input/renewal.txt; then
+            outcome=failed
+          fi
+          cat parity-input/renewal.txt
+          install -m 755 "$CARGO_TARGET_DIR/debug/git-locks-preview" parity-input/git-locks-preview
+          strip --strip-debug parity-input/git-locks-preview
+          digest=$(sha256sum parity-input/git-locks-preview | cut -d ' ' -f 1)
+          printf '{"source_commit":"%s","sha256":"%s","rustc":"%s","renewal":{"outcome":"%s","log":"renewal.txt"}}\n' \
+            "$source_commit" "$digest" "$(rustc --version)" "$outcome" > parity-input/preview-build.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: linux-parity-preview
+          path: parity-input/
+          if-no-files-found: error
+
+  parity:
+    needs: preview
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        git: [worker, floor]
+        implementation: [bash, rust]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          name: linux-parity-preview
+          path: parity-input
+      - name: Prepare the pinned Git floor
+        if: matrix.git == 'floor'
+        run: python3 scripts/git-compatibility.py fetch --release 2.39.0
+      - name: Run the selected executable in the guarded worker
+        env:
+          GIT_PROFILE: ${{ matrix.git }}
+          PARITY_IMPLEMENTATION: ${{ matrix.implementation }}
+        run: |
+          set -euo pipefail
+          chmod u+x parity-input/git-locks-preview
+          if [[ "$GIT_PROFILE" == floor ]]; then
+            make parity-linux-floor PARITY_IMPL="$PARITY_IMPLEMENTATION"
+          else
+            make parity-linux PARITY_IMPL="$PARITY_IMPLEMENTATION"
+          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        if: always()
+        with:
+          name: linux-parity-${{ matrix.git }}-${{ matrix.implementation }}
+          path: |
+            .test-results/artifacts/parity-${{ matrix.git }}/
+            .test-results/isolation.json
+            .test-results/resources.json
+            .test-results/result.json
+            .test-results/latest.log
+          include-hidden-files: true
+          if-no-files-found: error
