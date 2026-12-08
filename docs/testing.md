@@ -40,6 +40,39 @@ Before a pull request that changes code is marked ready, its head commit needs a
 
 A new suite always goes into a shard. Add it to `FAST_TIER` as well only if the fast tier, measured again, stays within 120 seconds. Cargo format, lint and tests (git-stunts/locks#73) and the cross-implementation parity matrix (git-stunts/locks#153) join the complete tier as CI jobs that the merge requires, in the Rust toolchain container or the guarded runner with its one capped `CARGO_TARGET_DIR`; they never join the fast tier, and they never fall back to host tools.
 
+## In-memory Rust parity semantics
+
+The focused Rust tests exercise the existing planner, publication retry loop,
+admission and cleanup functions, and process supervisor. The store keeps
+immutable snapshots and blobs in memory, and scripted clocks and process
+events supply the ordering. The tests run with ordinary Cargo validation and
+spawn no Git subprocesses or real child commands. They use no wall-clock
+waits.
+
+```sh
+~/git/devcontainers/bin/devrun locks . --commit HEAD -- \
+  cargo test --locked --test commit --bin git-locks-preview -- parity_
+```
+
+| #173 schedule | In-memory check | Real adapter coverage retained under #173 |
+| --- | --- | --- |
+| `root-conflict` | The conflicting writer rereads and refuses. The competing snapshot remains unchanged. Running the same witness with the expected-root guard bypassed fails. | Git locks the root ref and refuses the stale expected OID. |
+| `root-stale` | The disjoint writer retries against the competing root, preserving the winner's job and path entries. Both claims are present in the new root. | Git reads the refreshed tree and publishes it with the observed OID. |
+| `cancel-admission` | An unacknowledged successful publication is uncertain. Cleanup can remove its job and slot using the original acquisition. | Delivery of TERM, cancellation during Git publication, and suppression of child launch. |
+| `cancel-child` | Scripted INT and TERM yield the corresponding status; the supervisor forwards the signal and stops the remaining group. | Signal delivery to a real child group, receipt of its exit status, and wrapper cleanup. |
+| `cancel-cleanup` | A stale cleanup retries, removes only its owned job and slot, advances the semaphore generation, and preserves unrelated authority. | Delivery of TERM while Git cleanup is in flight, final status and emitted release lines. |
+| `stale-acquisition` | At expiry equality, extend refuses. After replacement, both guarded release and extend leave an empty plan and preserve the replacement. | A different invocation serializes a distinct acquisition and leaves exact refs and record objects intact when the old owner retries. |
+| `family-child-wins` | On replan, replacing a parent with a live child returns the descendants refusal and preserves the winning family. | Git publishes the child and parent update together; a real guarded parent release cascades. |
+| `family-replacement-wins` | On replan, the stale child sees the new holder and is refused without changing the winning root. | Git publishes the replacement and preserves the exact acquisition that the real CLI reports. |
+| `semaphore-contention` | Capacity lost after the initial read causes an atomic refusal. Neither the path nor the other requested slot is granted. | Git rechecks the published capacity and the wrapper starts no child after refusal. |
+
+The [guarded Linux qualification](#linux-cli-parity) covers the real adapter
+column, including both executables and both Git versions. The dedicated
+[#173 schedule runner](https://github.com/git-stunts/locks/pull/432)
+adds 50 repetitions per case with `PARITY_SCHEDULES=1`. Native terminal
+qualification is tracked separately in [#153](https://github.com/git-stunts/locks/issues/153).
+The in-memory check establishes Rust semantics only.
+
 ## Linux CLI parity
 
 Run the full parity validation with `make parity-linux` for the Git shipped
