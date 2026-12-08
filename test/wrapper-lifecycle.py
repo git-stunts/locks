@@ -400,14 +400,20 @@ def launch_error(base):
 
 
 def ps_fails(base):
-    # ps runs and fails: not the "cannot be executed" fallback, so launching would guess.
+    # Bash fails closed when ps runs and fails. Rust checks terminal ownership directly.
     env = setup(base)
-    ps_shim(base, env, 'exit 1\n')
+    called = base / 'ps-called'
+    env['LOCKS_PS_CALLED'] = str(called)
+    ps_shim(base, env, 'touch "$LOCKS_PS_CALLED"\nexit 1\n')
     marker = base / 'forbidden'
     result = invoke(env, 'with', '--job', 'w', '--holder', 'alice', 'x.md', '--', 'touch', str(marker))
-    assert result.returncode == 125 and not marker.exists(), result
     events = rows(result.stderr)
-    assert any(row.get('event') == 'with-failed' and row['reason'] == 'launch' and row['command_status'] is None for row in events), events
+    if Path(CLI).samefile(REFERENCE):
+        assert result.returncode == 125 and not marker.exists() and called.exists(), result
+        assert any(row.get('event') == 'with-failed' and row['reason'] == 'launch' and row['command_status'] is None for row in events), events
+    else:
+        assert result.returncode == 0 and marker.exists() and not called.exists(), result
+        assert [row['event'] for row in events] == ['claimed', 'released'], events
     assert not invoke(env, 'list').stdout
 
 
@@ -467,14 +473,16 @@ while True:
 
 
 def ps_denied_terminal(base):
-    # The wrapper owns the terminal's foreground, but without ps it cannot know
-    # that: the command must not be handed the terminal.
+    # Bash cannot verify ownership without ps. Rust can still hand off the terminal.
     env = setup(base)
     ps_shim(base, env, DENIED_PS)
     release = base / 'release'
     os.mkfifo(release)
     script = base / 'terminal.py'
-    script.write_text('''import sys
+    identity = base / 'command-group'
+    script.write_text('''import os, sys
+from pathlib import Path
+Path(sys.argv[2]).write_text(str(os.getpgrp()))
 print('COMMAND READY', flush=True)
 with open(sys.argv[1]) as gate:
     gate.read()
@@ -482,7 +490,7 @@ with open(sys.argv[1]) as gate:
     pid, fd = pty.fork()
     if pid == 0:
         os.execvpe(CLI, [CLI, 'with', '--job', 'w', '--holder', 'alice', 'x.md', '--',
-                         'python3', str(script), str(release)], env)
+                         'python3', str(script), str(release), str(identity)], env)
     output = b''
     status = None
     try:
@@ -491,7 +499,8 @@ with open(sys.argv[1]) as gate:
             chunk = os.read(fd, 65536)
             assert chunk, output
             output += chunk
-        assert os.tcgetpgrp(fd) == pid, 'command was handed the terminal without knowing the caller owns it'
+        expected = pid if Path(CLI).samefile(REFERENCE) else int(identity.read_text())
+        assert os.tcgetpgrp(fd) == expected, 'terminal ownership disagrees with the wrapper contract'
         with open(release, 'w') as gate:
             gate.write('go')
         while True:
@@ -1250,10 +1259,10 @@ case('unstartable command left to Bash keeps its status', unclassified_statuses)
 case('remaining command group stops before cleanup', leftover_child)
 case('blocked SIGCHLD in the caller', blocked_child_signal)
 case('launch fails closed', launch_error)
-case('failing ps fails closed', ps_fails)
+case('failing ps preserves the terminal ownership contract', ps_fails)
 case('denied ps still runs the command', ps_denied_runs)
 case('missing ps still runs the command', lambda base: ps_denied_runs(base, 'exit 127\n'))
-case('denied ps leaves the terminal with the caller', ps_denied_terminal)
+case('denied ps preserves the terminal ownership contract', ps_denied_terminal)
 case('denied ps preserves command status', ps_denied_status)
 case('denied ps still forwards INT', ps_denied_interrupt)
 case('terminal background ownership', terminal_background)
