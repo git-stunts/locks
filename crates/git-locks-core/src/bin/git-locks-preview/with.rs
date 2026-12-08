@@ -84,9 +84,7 @@ pub(crate) fn run(with: &parse::With, environment: &Environment, store: PathBuf)
     let store = Store::with_environment(store, environment.variables().iter().cloned());
     let source = Traced::new(&store, environment);
     let monotonic = environment::monotonic(environment);
-    let budgeted_store = store
-        .clone()
-        .with_read_budget(GIT_BUDGET, Arc::clone(&monotonic));
+    let budgeted_store = budgeted(&store, &monotonic);
     let budgeted_source = Traced::new(&budgeted_store, environment);
     let backend = GitCli::new(&store)
         .with_clock(Arc::clone(&monotonic))
@@ -176,6 +174,13 @@ pub(crate) fn run(with: &parse::With, environment: &Environment, store: PathBuf)
         lines: Vec::new(),
         exit: status,
     }
+}
+
+/// Use the same per-call budget and clock for admission and renewal reads.
+fn budgeted(store: &Store, monotonic: &Arc<dyn Clock>) -> Store {
+    store
+        .clone()
+        .with_read_budget(GIT_BUDGET, Arc::clone(monotonic))
 }
 
 /// The store and the monotonic clock every renewal cycle uses.
