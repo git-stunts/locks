@@ -8,9 +8,10 @@
 | 1,024 live jobs, fresh and five-generation churned stores, one or four writers | 48 accepted controlled timing cells. |
 | 1 and 32 live jobs, sixteen writers | 24 accepted controlled timing cells. |
 | 1,024 live jobs, sixteen writers | The whole-run guard stopped a separate run after 17 cells had logged terminal outcomes. Raw timing export did not complete. All four six-cell restarts exported raw results. The first, second, and fourth crossed the host's swap-growth threshold. The third restart stayed within host limits. It accepted three of six cells and rejected three after write operations exceeded 90 seconds. [Third restart](results/2026-12-07-single-root/matrix-large-16-chunks/cells-12/observations.jsonl) [First restart](results/2026-12-07-single-root/matrix-large-16-chunks/cells-0/host-result.json) · [Second restart](results/2026-12-07-single-root/matrix-large-16-chunks/cells-6/host-result.json) · [Fourth restart](results/2026-12-07-single-root/matrix-large-16-chunks/cells-18/host-result.json) |
+| Single-writer check, release, and doctor | 24 accepted cells across all fixture shapes and cache treatments. |
 | Publication attempts | An instrumented small-store run recorded 54 retries across 68 successful publishes, with at most three per publish. |
 
-All 123 accepted timing cells have one repetition. The interactive report gives the latency percentiles and object growth for each cell. With at most 16 samples per cell, the percentiles describe the measured operations. Cross-repeat variability and large-store publication attempts remain open. [Interactive timings and evidence](results/2026-12-07-single-root/index.html)
+All 147 accepted timing cells have one repetition. The interactive report gives the latency percentiles and object growth for each cell. With at most 16 samples per cell, the percentiles describe the measured operations. Cross-repeat variability and large-store publication attempts remain open. [Interactive timings and evidence](results/2026-12-07-single-root/index.html)
 
 ## Method and environment
 
@@ -19,6 +20,12 @@ The procedure fixes the source revision (`e0ef589f72d08cf9bcbbbab8373abdd0712a7b
 The runner checks loose-object page residency before launching each timing cell. Warm cells require all tested pages resident and cold cells require zero. Directory and inode caches are outside that measurement. Container and host pressure limits are recorded in the method and host preflight for each slice. Hostname and temporary path substitutions keep machine identifiers out of the retained archive. The raw timing and telemetry fields were copied intact. [Method](results/2026-12-07-single-root/matrix-large/large-timing/method.json) · [Host preflight](results/2026-12-07-single-root/matrix-large-host/host-preflight.json)
 
 The [retained recipe](results/2026-12-07-single-root/matrix-small/recipe/) records the seed, fixture construction, cache conditioning, timing and publication instrumentation. Its inputs were placed under `pilot/` in a detached checkout of the measured source. The source archive, accepted pilot, rejected pilot and interrupted sixteen-writer run are retained with the published timing slices. The repository evidence verifier checks the listed bytes and paths against the manifest. [Evidence manifest](results/2026-12-07-single-root/sha256.json)
+
+The supplemental check, release, and doctor cells used the same Bash executable
+bytes and Git version from benchmark checkout `98a261b64e86a23bd170549d93087e79f67690e6`.
+Both slices finished inside the host pressure thresholds. Each cell has one
+operation, so its displayed percentiles are the same observation.
+[Small-store host result](results/2026-12-07-single-root/comparison-operations/small/host-result.json) · [Large-store host result](results/2026-12-07-single-root/comparison-operations/large/host-result.json)
 
 ## Reproduce a bounded slice
 
