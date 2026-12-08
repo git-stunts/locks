@@ -61,7 +61,7 @@ A valid invocation of each synopsis is accepted:
 | `sweep`, `store` | `F-sweep`, `F-store`, `F-store-objects` |
 | `show`, `ttl`, `extend` | `F-show`, `F-ttl`, `F-extend` |
 | `with` | `F-with` |
-| `doctor`, `migrate`, `recover`, `gc` | `F-doctor`, `F-migrate`, `F-recover`, `F-gc` |
+| `doctor`, `migrate`, `recover`, `gc` | `F-doctor`, `F-migrate`, `F-recover`, `F-recover-no-offline`, `F-recover-no-backup`, `F-recover-backup-no-value`, `F-recover-backup-twice`, `F-recover-unknown-option`, `F-gc` |
 | `sem` | `F-sem-create`, `F-sem-acquire`, `F-sem-release`, `F-sem-show`, `F-sem-list`, `F-sem-delete` |
 | `version`, `schema`, `help` | `F-version`, `F-version-alias`, `F-schema`, `F-help` |
 

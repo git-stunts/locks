@@ -27,7 +27,7 @@ The Bash reference implements this procedure on `main` ([#142](https://github.co
 
 ## Why
 
-At the baseline every command validates the whole snapshot before it reports or writes anything. One damaged entry therefore makes every ordinary command, including `release` and `sweep`, exit 2 with `store-read` ([state integrity](../state-integrity.md), [snapshot](../../lib/050-the-snapshot.sh), [record validation](../../lib/055-record-validation.sh)). That fail-closed reader is what stops a damaged store from showing a held path as free, and this record keeps it. The cost is that damage which nothing could ever have granted, such as an expired record that `sweep` can no longer parse, still takes down the whole store. The only way out today is a hand-written `git update-ref -d` or a hand-built tree.
+At the baseline every command validates the whole snapshot before it reports or writes anything. One damaged entry therefore makes every ordinary command, including `release` and `sweep`, exit 2 with `store-read` ([state integrity](../state-integrity.md), [snapshot](../../lib/050-the-snapshot.sh), [record validation](../../lib/055-record-validation.sh)). That fail-closed reader is what stops a damaged store from showing a held path as free, and this record keeps it. The cost is that damage which nothing could ever have granted, such as an expired record that `sweep` can no longer parse, still takes down the whole store. At that baseline, intervention required a hand-written `git update-ref -d` or a hand-built tree.
 
 The issue offered four options. Each has a consequence:
 
