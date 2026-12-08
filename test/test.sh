@@ -760,6 +760,65 @@ check "with without a path is a usage error" "$?" "2"
 got="$(refs "${R}" jobs/w6)"
 check "a usage error in with leaves no lock" "${got}" ""
 
+# Bash wrapper-only TERM must stop a pass whose real root comparison lost.
+term_cli="${HERE}/../bin/git-locks"
+R="$(mkrepo)"
+cd "${R}" || exit 2
+"${term_cli}" claim --job incumbent --holder alice incumbent.md >/dev/null 2>&1 || exit 1
+term_store=''
+line="$("${term_cli}" store)" || exit 1
+jstr term_store "${line}" store
+term_original="$(fixture_git --git-dir="${term_store}" rev-parse refs/locks/state)" || exit 1
+open_events 1000000
+mkdir "${EV}/git-shim"
+mkfifo "${EV}/compare" "${EV}/receipt"
+cat >"${EV}/git-shim/git" <<'TERM_GIT'
+#!/usr/bin/env bash
+if [[ "$*" == *'update-ref --no-deref --stdin'* ]]; then
+  printf 'attempt\n' >>"${TERM_EVENTS}/attempts"
+  if [[ -e "${TERM_EVENTS}/first" ]]; then
+    printf 'unexpected retry\n' >&9
+    exit 1
+  fi
+  : >"${TERM_EVENTS}/first"
+  printf 'compare\n' >&9
+  read -r go <"${TERM_EVENTS}/compare"
+  "${TERM_REAL_GIT}" "$@" 2>"${TERM_EVENTS}/compare.err"
+  rc=$?
+  printf 'compare status %s\n' "${rc}" >&9
+  read -r go <"${TERM_EVENTS}/receipt"
+  cat "${TERM_EVENTS}/compare.err" >&2
+  exit "${rc}"
+fi
+exec "${TERM_REAL_GIT}" "$@"
+TERM_GIT
+chmod +x "${EV}/git-shim/git"
+term_real_git="$(command -v git)" || exit 1
+spawn "${EV}/out" "${EV}/err" env PATH="${EV}/git-shim:${PATH}" \
+  TERM_REAL_GIT="${term_real_git}" TERM_EVENTS="${EV}" \
+  "${term_cli}" with --job cancelled --holder alice cancelled.md -- touch "${EV}/ran"
+announced "the contended wrapper prepared its first comparison" compare
+"${term_cli}" claim --job competitor --holder bob competitor.md >/dev/null 2>&1 || exit 1
+term_winner="$(fixture_git --git-dir="${term_store}" rev-parse refs/locks/state)" || exit 1
+term_moved=no
+[[ "${term_winner}" == "${term_original}" ]] || term_moved=yes
+check "the competing publication advanced the root" "${term_moved}" yes
+printf 'go\n' >"${EV}/compare"
+announced "the wrapper's real comparison lost before it received TERM" 'compare status 128'
+contains "Git reports the competing root on the failed comparison" "$(<"${EV}/compare.err")" "is at ${term_winner} but expected ${term_original}"
+signal_bg TERM
+printf 'go\n' >"${EV}/receipt"
+term_result=''
+next_event term_result
+check "wrapper-only TERM ends the contended pass without a second attempt" "${term_result}" 'exit 143'
+finish_bg rc
+check "the cancelled wrapper made exactly one publication attempt" "$(<"${EV}/attempts")" attempt
+term_after="$(fixture_git --git-dir="${term_store}" rev-parse refs/locks/state)" || exit 1
+check "the cancelled wrapper left the competing root intact" "${term_after}" "${term_winner}"
+term_launched=no
+[[ ! -e "${EV}/ran" ]] || term_launched=yes
+check "the cancelled contended wrapper never launched its command" "${term_launched}" no
+
 # ---------------------------------------------------------------- outside a git repository
 
 D="$(mktemp -d "${TMPDIR:-/tmp}/git-locks-plain.XXXXXX")"
