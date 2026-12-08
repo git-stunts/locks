@@ -261,6 +261,50 @@ def pass_through(base):
 
 
 
+def caller_shell_options(base, exported, nounset, pipefail):
+    env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_') and k not in {
+        'BASH_ENV', 'SHELLOPTS', 'LOCKS_TEST_UNSET',
+    }}
+    env.update(GIT_LOCKS_STORE=str(base / 'store.git'), GIT_LOCKS_TEST_HOOKS='1', GIT_LOCKS_NOW='100')
+    caller = '; '.join([
+        'set -f',
+        'set -u' if nounset else 'set +u',
+        'set -o pipefail' if pipefail else 'set +o pipefail',
+        'export SHELLOPTS' if exported else 'export -n SHELLOPTS',
+        '"$@"',
+    ])
+    probe = (
+        'case $- in *f*) echo "noglob:on";; *) echo "noglob:off";; esac\n'
+        'false | true; printf "pipeline:%s\n" "$?"\n'
+        'printf "unset:<%s>\n" "$LOCKS_TEST_UNSET"'
+    )
+    shell = ['bash', '--noprofile', '--norc', '-c']
+    child = [*shell, probe, 'locks-option-probe']
+    direct = subprocess.run([*shell, caller, 'caller', *child],
+                            env=env, text=True, capture_output=True, check=False)
+    command = [CLI, 'with', '--job', 'w', '--holder', 'alice', 'x.md', '--', *child]
+    wrapped = subprocess.run([*shell, caller, 'caller', *command],
+                             env=env, text=True, capture_output=True, check=False)
+
+    pipeline = int(exported and pipefail)
+    unset = '' if exported and nounset else 'unset:<>\n'
+    glob = 'on' if exported else 'off'
+    assert direct.stdout == f'noglob:{glob}\npipeline:{pipeline}\n{unset}', direct
+    assert (wrapped.returncode, wrapped.stdout) == (direct.returncode, direct.stdout), (direct, wrapped)
+    events = []
+    diagnostics = []
+    for line in wrapped.stderr.splitlines():
+        if line.startswith('{'):
+            events.extend(rows(line))
+        else:
+            diagnostics.append(line)
+    assert diagnostics == direct.stderr.splitlines(), (direct, wrapped)
+    assert [entry['event'] for entry in events] == ['claimed', 'released'], events
+    listed = subprocess.run([CLI, 'list'], env=env, text=True, capture_output=True, check=False)
+    assert listed.returncode == 0 and not listed.stdout, listed
+
+
+
 def command_statuses(base):
     env = setup(base)
     for status in (0, 1, 17, 125, 126, 127, 130, 143, 255):
@@ -1281,6 +1325,10 @@ case('atomic resources while waiting', atomic_wait)
 for kind in ('path', 'sem', 'both', 'weighted'):
     case(f'stale admission race {kind}', lambda base, k=kind: admission_race(base, k))
 case('stdin and command status', pass_through)
+for nounset, pipefail in ((False, False), (True, False), (False, True), (True, True)):
+    case(f'exported SHELLOPTS nounset={nounset} pipefail={pipefail}',
+         lambda base, n=nounset, p=pipefail: caller_shell_options(base, True, n, p))
+case('unexported SHELLOPTS leaves command defaults', lambda base: caller_shell_options(base, False, True, True))
 case('command exit statuses', command_statuses)
 for kind in UNSTARTABLE:
     case(f'unstartable command {kind}', lambda base, k=kind: unstartable(base, k))
