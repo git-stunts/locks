@@ -1084,8 +1084,19 @@ sys.exit(result.returncode)
     if cleanup_cancel:
         unrelated = invoke(env, 'claim', '--job', 'unrelated', '--holder', 'bob', 'unrelated.md')
         assert unrelated.returncode == 0, unrelated
-        root_command = [env['REAL_GIT'], '--git-dir=' + env['GIT_LOCKS_STORE'], 'rev-parse', 'refs/locks/state']
-        unrelated_root = subprocess.check_output(root_command)
+        tree_command = [env['REAL_GIT'], '--git-dir=' + env['GIT_LOCKS_STORE'], 'ls-tree', '-rz', 'refs/locks/state']
+
+        def authority_entries():
+            # The directory tokens remember touched paths even after cleanup.
+            entries = {}
+            for entry in subprocess.check_output(tree_command).split(b'\0'):
+                if entry:
+                    metadata, name = entry.split(b'\t', 1)
+                    if not name.startswith(b'dirs/'):
+                        entries[name] = metadata
+            return entries
+
+        unrelated_authority = authority_entries()
     paused = dict(env, PUBLICATION_GATE=str(gate), PUBLICATION_TARGET='2' if during_cleanup else '1',
                   PUBLICATION_PHASE='before' if during_cleanup else 'after', PUBLICATION_COUNT=str(base / 'count'))
     executable = CLI
@@ -1155,7 +1166,10 @@ sys.exit(result.returncode)
             assert len(releases) == 2 and all(row['job'] == 'w' for row in releases), events
             assert {row.get('semaphore') for row in releases} == {None, 'gpu'}, events
             assert all(row['event'] in ('acquired', 'claimed', 'released') for row in events), events
-            assert subprocess.check_output(root_command) == unrelated_root, 'cleanup changed unrelated authority'
+            after_cleanup = authority_entries()
+            assert after_cleanup == unrelated_authority, (unrelated_authority, after_cleanup)
+            doctor = invoke(env, 'doctor')
+            assert doctor.returncode == 0 and rows(doctor.stdout)[-1]['healthy'], doctor
         if not cancelled:
             losses = [row for row in events if row['event'] == 'lost']
             assert len(losses) == (2 if mode == 'expired' else 1), events
