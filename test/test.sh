@@ -632,6 +632,31 @@ valid "list line" "${out}"
 out="$(git-locks release --job jj 2>&1)"
 jfields "release is one JSON line" "${out}" 'event="released"' 'job="jj"' 'paths=2'
 valid "release line" "${out}"
+
+# An older or foreign record may list a path twice while indexing it once.
+for object_format in sha1 sha256; do
+  duplicate_store="${R}/duplicate-release-${object_format}.git"
+  git init -q --bare --object-format="${object_format}" "${duplicate_store}"
+  GIT_LOCKS_STORE="${duplicate_store}" git-locks claim --job repeated --holder hh 'a b.md' c.md >/dev/null
+  GIT_LOCKS_STORE="${duplicate_store}" git-locks claim --job keep --holder hh keep.md >/dev/null
+  duplicate_record="$(fixture_git --git-dir="${duplicate_store}" show refs/locks/jobs/repeated)"
+  duplicate_oid="$(printf '%s\na b.md\n' "${duplicate_record}" | fixture_git --git-dir="${duplicate_store}" hash-object -w --stdin)"
+  {
+    printf 'update refs/locks/jobs/repeated %s\n' "${duplicate_oid}"
+    for duplicate_path in 'a b.md' c.md; do
+      duplicate_hash="$(printf '%s' "${duplicate_path}" | fixture_git --git-dir="${duplicate_store}" hash-object --stdin)"
+      printf 'update refs/locks/paths/%s %s\n' "${duplicate_hash}" "${duplicate_oid}"
+    done
+  } | fixture_git --git-dir="${duplicate_store}" update-ref --stdin
+  keep_hash="$(printf 'keep.md' | fixture_git --git-dir="${duplicate_store}" hash-object --stdin)"
+  keep_entries="$(fixture_git --git-dir="${duplicate_store}" for-each-ref refs/locks/jobs/keep "refs/locks/paths/${keep_hash}")"
+  out="$(GIT_LOCKS_STORE="${duplicate_store}" git-locks release --job repeated 2>&1)"
+  check "release with a repeated path exits 0 (${object_format})" "$?" 0
+  check "release counts each indexed path once (${object_format})" "${out}" '{"event":"released","job":"repeated","paths":2}'
+  remaining="$(fixture_git --git-dir="${duplicate_store}" for-each-ref refs/locks/jobs refs/locks/paths)"
+  check "release retains only the unrelated reservation (${object_format})" "${remaining}" "${keep_entries}"
+done
+
 out="$(git-locks release --job jj 2>&1)"
 valid "release-nothing line" "${out}"
 out="$(git-locks list 2>&1)"

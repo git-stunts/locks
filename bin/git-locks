@@ -1684,6 +1684,7 @@ descendants() {   # job... -> DESC: every job whose parent chain reaches one of 
 plan_delete_job() { # job -> plans deletes for its job ref and the path refs still pointing at it; DELETED_PATHS = how many
   ensure_snapshot   # in this shell, so the $(…) reads below inherit one fresh snapshot instead of each taking their own
   local jref oid p ref have paths count=0
+  local -A counted_path_refs=()
   DELETED_PATHS=0
   jref="$(job_ref "$1")"
   oid="$(ref_oid "${jref}")"
@@ -1696,7 +1697,10 @@ plan_delete_job() { # job -> plans deletes for its job ref and the path refs sti
     have="$(ref_oid "${ref}")"
     if [[ "${have}" == "${oid}" ]]; then
       plan_set "${ref}" "${oid}" '' || return 1
-      count=$((count + 1))
+      if [[ -z "${counted_path_refs[${ref}]+x}" ]]; then
+        counted_path_refs["${ref}"]=1
+        count=$((count + 1))
+      fi
     fi
   done <<<"${paths}"
   DELETED_PATHS="${count}"
