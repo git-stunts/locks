@@ -434,6 +434,7 @@ with_active_refusal() { # [semaphore] -> this job is already owned by a live inv
 
 with_acquire_once() { # one root publication owns every requested resource: 0 admitted, 1 refused, 3 past the wait deadline before a replan
   local attempt ref oid at name sem_lines=()
+  local GIT_ADMISSION_BUDGET=1
   for ((attempt = 0; attempt < RETRIES; attempt++)); do
     if ((attempt > 0)); then
       replan_allowed || return

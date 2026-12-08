@@ -41,8 +41,9 @@ plan_set() { # ref before after -> 0, or 1 with PLAN_CONFLICT set
 }
 
 TRANSACT_ERR=''
-GIT_BUDGET=10      # seconds one budgeted publication may run before it is terminated
-PUBLISH_SCRATCH='' # with and sem acquire name a scratch file here; then each publication runs within GIT_BUDGET
+GIT_BUDGET=10          # seconds one budgeted Git call may run before it is terminated
+GIT_ADMISSION_BUDGET=0 # scope reads, hashing and tree construction to admission
+PUBLISH_SCRATCH=''     # with and sem acquire name a scratch file here; then each publication runs within GIT_BUDGET
 
 publication_input_v() { # VAR next: the update-ref --stdin transaction that moves the root from STATE_OID to next
   if [[ -n "${STATE_OID}" ]]; then
@@ -52,23 +53,20 @@ publication_input_v() { # VAR next: the update-ref --stdin transaction that move
   fi
 }
 
-publish_within_budget() { # input -> update-ref's status and TRANSACT_ERR; past GIT_BUDGET, terminate it and exit 2
-  local pid start=0 now=0 polls=0 try rc detail
-  # Elapsed time is whole seconds of the test clock under test hooks; otherwise it is counted in
-  # 10 ms polls, a relative interval that a wall-clock step cannot shorten (each poll takes at least 10 ms).
+git_budget_start_v() { # VAR -> the starting test epoch, empty if unreadable
   # Read the start before Git launches, so a test that advances the clock once Git is running
   # cannot move the baseline past the budget's start.
   if test_clock_enabled; then
-    clock_file_v start || start=''
+    clock_file_v "$1" || printf -v "$1" '%s' ''
+  else
+    printf -v "$1" '%s' 0
   fi
-  # The subshell becomes Git, so the PID below is Git's. An asynchronous command ignores INT;
-  # restore it so a group INT ends this publication as it ends a foreground one.
-  (
-    trap - INT QUIT
-    store_git_exec -c core.hooksPath=/dev/null -c core.fsmonitor=false --git-dir="${STORE}" \
-      -c core.filesRefLockTimeout=0 -c core.packedRefsTimeout=0 update-ref --no-deref --stdin
-  ) < <(printf '%s' "$1") >"${PUBLISH_SCRATCH}" 2>&1 &
-  pid=$!
+}
+
+wait_for_budgeted_git() { # pid start -> Git's status or 2 with GIT_BUDGET_DETAIL set
+  local pid="$1" start="$2" now=0 polls=0 try
+  # Use the test clock in whole seconds, or count 10 ms polls on the host.
+  # A wall-clock step cannot shorten those relative intervals.
   while kill -0 "${pid}" 2>/dev/null; do
     if ! test_clock_enabled; then
       now=$((polls / 100))
@@ -89,13 +87,49 @@ publish_within_budget() { # input -> update-ref's status and TRANSACT_ERR; past 
     done
     kill -KILL "${pid}" 2>/dev/null
     wait "${pid}" 2>/dev/null
-    : >"${PUBLISH_SCRATCH}.uncertain" # the call may have committed: with cleans up by its acquisition identity
-    detail="the Git call exceeded its ${GIT_BUDGET}-second budget and was terminated"
-    [[ -n "${now}" ]] || detail="the Git call was terminated because the test clock could not time its ${GIT_BUDGET}-second budget: ${CLOCK_PROBLEM}"
-    store_write_error "could not publish the state root: ${detail}; whether it published is unknown"
+    GIT_BUDGET_DETAIL="the Git call exceeded its ${GIT_BUDGET}-second budget and was terminated"
+    [[ -n "${now}" ]] || GIT_BUDGET_DETAIL="the Git call was terminated because the test clock could not time its ${GIT_BUDGET}-second budget: ${CLOCK_PROBLEM}"
+    return 2
   done
   wait "${pid}"
+}
+
+admission_git_within_budget() { # store Git args -> its output and status, with a timeout diagnostic on stderr
+  local start input_fd pid rc GIT_BUDGET_DETAIL=''
+  # Preserve input from pipes and redirections: an asynchronous subshell
+  # would otherwise start with stdin redirected from /dev/null.
+  exec {input_fd}<&0 || return 2
+  git_budget_start_v start
+  (
+    exec {input_fd}<&-
+    trap - INT QUIT
+    store_git_exec "$@"
+  ) <&"${input_fd}" &
+  pid=$!
+  exec {input_fd}<&-
+  wait_for_budgeted_git "${pid}" "${start}"
   rc=$?
+  [[ -z "${GIT_BUDGET_DETAIL}" ]] || printf '%s\n' "${GIT_BUDGET_DETAIL}" >&2
+  return "${rc}"
+}
+
+publish_within_budget() { # input -> update-ref's status and TRANSACT_ERR; past GIT_BUDGET, terminate it and exit 2
+  local pid start rc GIT_BUDGET_DETAIL=''
+  git_budget_start_v start
+  # The subshell becomes Git, so the PID below is Git's. An asynchronous command ignores INT;
+  # restore it so a group INT ends this publication as it ends a foreground one.
+  (
+    trap - INT QUIT
+    store_git_exec -c core.hooksPath=/dev/null -c core.fsmonitor=false --git-dir="${STORE}" \
+      -c core.filesRefLockTimeout=0 -c core.packedRefsTimeout=0 update-ref --no-deref --stdin
+  ) < <(printf '%s' "$1") >"${PUBLISH_SCRATCH}" 2>&1 &
+  pid=$!
+  wait_for_budgeted_git "${pid}" "${start}"
+  rc=$?
+  if [[ -n "${GIT_BUDGET_DETAIL}" ]]; then
+    : >"${PUBLISH_SCRATCH}.uncertain" # with cleans up by acquisition identity
+    store_write_error "could not publish the state root: ${GIT_BUDGET_DETAIL}; whether it published is unknown"
+  fi
   TRANSACT_ERR=''
   IFS= read -r -d '' TRANSACT_ERR <"${PUBLISH_SCRATCH}"
   while [[ "${TRANSACT_ERR}" == *$'\n' ]]; do TRANSACT_ERR="${TRANSACT_ERR%$'\n'}"; done
