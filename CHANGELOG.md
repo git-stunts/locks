@@ -4,6 +4,8 @@ All notable changes to this project are recorded here. The format follows Keep a
 
 ## [Unreleased]
 
+- Defer Rust preview renewal diagnostics until supervision has stopped the command and returned the terminal after an operational failure (#299). This keeps the diagnostic from interrupting stop-on-loss when terminal job control blocks background writes.
+
 - Prepare a signed, offline-installable Rust PublicationGuard source package for cooperative Git ref publishers on Linux x86-64 with the files backend (#360). The package includes the vendored locked dependency, a source-and-target manifest, and checksums for the GitHub Actions OIDC signing rehearsal. A main-branch manual workflow stages the four signed files after an isolated offline consumer passes. Public guard publication has a separate approval gate. The Bash CLI and its release files remain available.
 - Ship a source-stamped executable, release manifest, SHA256SUMS, and a GitHub Actions OIDC signature bundle with new Git Locks releases (#86).
 
