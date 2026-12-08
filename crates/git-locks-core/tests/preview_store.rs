@@ -8,8 +8,9 @@ use std::ffi::OsString;
 use std::fs;
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, Output, Stdio};
 use std::sync::{Arc, Barrier};
 
 const PREVIEW: &str = env!("CARGO_BIN_EXE_git-locks-preview");
@@ -1028,6 +1029,148 @@ fn concurrent_initializers_publish_one_store() {
         .map(|entry| entry.expect("entry").file_name())
         .collect();
     assert_eq!(parent, ["store.git"]);
+}
+
+/// A gated initializer and any children in the process group owned by the fixture.
+struct Initializer(Option<Child>);
+
+fn signal_initializer(child: &Child, signal: &str) -> bool {
+    Command::new("kill")
+        .args(["-s", signal, "--", &format!("-{}", child.id())])
+        .status()
+        .expect("signal the initializer's group")
+        .success()
+}
+
+impl Drop for Initializer {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            let _ = signal_initializer(&child, "KILL");
+            let _ = child.wait();
+        }
+    }
+}
+
+fn cancelled_initialization(signal: &str, expected_status: i32, another_wins: bool) {
+    let fixture = root(&format!("bootstrap-{signal}-{another_wins}"));
+    let subject = repository(&fixture.0);
+    let parent = fixture.0.join("stores");
+    let target = parent.join("store.git");
+    fs::create_dir(&parent).expect("parent");
+    let other = parent.join(".git-locks.init.other");
+    fs::create_dir(&other).expect("another invocation's preparation");
+    fs::write(other.join("owner"), "another initializer").expect("other owner's marker");
+    let untouched = inventory(&other);
+
+    let gate = fixture.0.join("init");
+    let ready = gate.with_extension("ready");
+    let release = gate.with_extension("release");
+    assert!(
+        Command::new("mkfifo")
+            .args([&ready, &release])
+            .status()
+            .expect("mkfifo")
+            .success()
+    );
+    let shim = fixture.0.join("shim");
+    fs::create_dir(&shim).expect("shim directory");
+    let executable = shim.join("git");
+    fs::write(
+        &executable,
+        r#"#!/usr/bin/env bash
+if [[ " $* " == *' init -q --bare '* ]]; then
+  printf '%s\n' "${!#}" >"${BOOTSTRAP_GATE}.ready"
+  read -r _ <"${BOOTSTRAP_GATE}.release"
+fi
+PATH="${BOOTSTRAP_PATH}" exec git "$@"
+"#,
+    )
+    .expect("write Git shim");
+    fs::set_permissions(&executable, fs::Permissions::from_mode(0o755)).expect("chmod shim");
+    let path = std::env::var_os("PATH").expect("PATH");
+    let shim_path = std::env::join_paths(std::iter::once(shim).chain(std::env::split_paths(&path)))
+        .expect("shim PATH");
+    let mut environment = base_environment();
+    environment.push(("GIT_LOCKS_STORE".into(), os(&target)));
+
+    let mut initializer = Initializer(Some(
+        Command::new(PREVIEW)
+            .env_clear()
+            .envs(environment.clone())
+            .env("PATH", shim_path)
+            .env("BOOTSTRAP_PATH", path)
+            .env("BOOTSTRAP_GATE", &gate)
+            .arg("store")
+            .current_dir(&subject)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .process_group(0)
+            .spawn()
+            .expect("start private initialization"),
+    ));
+    let prepared = fs::read_to_string(&ready).expect("Git init reached its gate");
+    let prepared = PathBuf::from(prepared.trim_end());
+    assert!(
+        prepared.is_dir() && prepared.parent() == Some(parent.as_path()),
+        "{prepared:?}"
+    );
+    assert_ne!(prepared, other);
+    assert!(
+        !target.exists(),
+        "the stopped initializer already published"
+    );
+
+    let winner = another_wins.then(|| {
+        let won = store(Program::Preview, &subject, &environment);
+        assert!(won.status.success(), "{won:?}");
+        fs::write(target.join("winner"), "preserve the complete winning store")
+            .expect("winner marker");
+        inventory(&target)
+    });
+
+    assert!(signal_initializer(
+        initializer.0.as_ref().expect("running initializer"),
+        signal
+    ));
+    let result = initializer
+        .0
+        .take()
+        .expect("initializer")
+        .wait_with_output()
+        .expect("wait for cancellation");
+    assert!(!prepared.exists(), "{signal} leaked {prepared:?}");
+    assert_eq!(result.status.code(), Some(expected_status), "{result:?}");
+    assert!(result.stdout.is_empty(), "{result:?}");
+    assert_eq!(inventory(&other), untouched, "another preparation changed");
+    if let Some(winner) = winner {
+        assert_eq!(inventory(&target), winner, "the winning store changed");
+    } else {
+        assert!(!target.exists(), "cancellation published a store");
+        let retry = store(Program::Preview, &subject, &environment);
+        assert!(retry.status.success(), "{retry:?}");
+        assert_eq!(git(&target, &["rev-parse", "--is-bare-repository"]), "true");
+    }
+}
+
+#[test]
+fn cancelled_bootstrap_int_leaves_no_store_and_can_retry() {
+    cancelled_initialization("INT", 130, false);
+}
+
+#[test]
+fn cancelled_bootstrap_term_leaves_no_store_and_can_retry() {
+    cancelled_initialization("TERM", 143, false);
+}
+
+#[test]
+fn cancelled_bootstrap_int_preserves_another_initializers_store() {
+    cancelled_initialization("INT", 130, true);
+}
+
+#[test]
+fn cancelled_bootstrap_term_preserves_another_initializers_store() {
+    cancelled_initialization("TERM", 143, true);
 }
 
 /// A caller's `GIT_DIR`, `GIT_INDEX_FILE`, global hooks, `core.hooksPath` and
