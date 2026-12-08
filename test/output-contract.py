@@ -653,14 +653,20 @@ def sweep_store_write_after_swept(f):
     f.setup('claim', '--job', 'b', '--holder', 'alice', '--ttl', '10', 'y.md')
     later = dict(f.lose_every_swap(passing=1, fault='write'), GIT_LOCKS_NOW=str(NOW + 20))
     result = f.run('sweep', env=later, expect=['swept', 'error/exit-2'], status=2)
+    assert json.loads(result.stdout)['job'] == 'a', result.stdout
     assert json.loads(result.stderr)['reason'] == 'store-write', result.stderr
+    remaining = f.git('ls-tree', '-r', '--name-only', 'refs/locks/state', 'jobs').splitlines()
+    assert remaining == ['jobs/b'], remaining
 
 
 @fixture
 def sweep_skipped_contended(f):
     f.setup('claim', '--job', 'a', '--holder', 'alice', '--ttl', '10', 'x.md')
+    before = f.git('rev-parse', 'refs/locks/state')
     later = dict(f.lose_every_swap(), GIT_LOCKS_NOW=str(NOW + 20))
-    f.run('sweep', env=later, expect=['skipped'], status=0)
+    result = f.run('sweep', env=later, expect=['skipped'], status=0)
+    assert json.loads(result.stderr)['job'] == 'a', result.stderr
+    assert f.git('rev-parse', 'refs/locks/state') == before
 
 
 # store, version, help, usage, store errors, doctor, migrate
