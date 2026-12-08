@@ -291,6 +291,7 @@ impl Planner for Writer<'_> {
         }
         self.decide(state, now, hash).map_err(|error| {
             let reason = match error {
+                SemPlanError::EmptyAcquisition | SemPlanError::InvalidName(_) => Reason::Usage,
                 // A root that passed the relation checks has no overflow.
                 SemPlanError::Overflow(_) => Reason::StoreRead,
                 _ => Reason::Failed,

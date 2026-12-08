@@ -465,7 +465,7 @@ pub(crate) fn decimal(text: &str) -> Option<u64> {
 }
 
 /// `valid_job`: `^[A-Za-z0-9][A-Za-z0-9._-]*$`.
-fn valid_job(text: &str) -> bool {
+pub(crate) fn valid_job(text: &str) -> bool {
     let bytes = text.as_bytes();
     bytes.first().is_some_and(u8::is_ascii_alphanumeric)
         && bytes
