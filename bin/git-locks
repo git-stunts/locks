@@ -2915,6 +2915,26 @@ with_supervise() { # wrapper-pid work input-fd error-fd command...; fresh Bash
       printf "git-locks: %s: command not found\n" "$1" >&2
       return 127
     }
+    _git_locks_missing_interpreter_status() (
+      local probe_dir="$1" error status=0
+      if [[ -z "${probe_dir}" ]]; then
+        probe_dir="$(mktemp -d /tmp/git-locks-interpreter.XXXXXXXX 2>/dev/null)" || return 0
+        trap '\''rm -rf -- "${probe_dir}"'\'' EXIT
+      fi
+      error="$({
+        export LC_ALL=C
+        CDPATH="" builtin cd -P -- "${probe_dir}" &&
+          printf "%s\n" "#!./absent-interpreter" >interpreter-probe &&
+          chmod u+x interpreter-probe &&
+          ./interpreter-probe
+      } 2>&1)" || status=$?
+      if ((status == 126 || status == 127)); then
+        case "${error}" in
+          *": No such file or directory" | *": cannot execute: required file not found") return "${status}" ;;
+        esac
+      fi
+      return 0
+    )
     _git_locks_missing_interpreter() {
       local probe_fd probe_pid interpreter error status=0
       # Bound the header read and keep its open off the command shell. A
@@ -2923,10 +2943,18 @@ with_supervise() { # wrapper-pid work input-fd error-fd command...; fresh Bash
         export LC_ALL=C
         {
           IFS= read -r -d "" -n 256 sample || :
-          if [[ "${sample}" == "#!"* ]] &&
-            { ((${#sample} < 256)) || [[ "${sample}" == *$'\''\n'\''* ]]; }; then
-            read -r interpreter _ <<<"${sample:2}"
-            [[ -z "${interpreter}" ]] || printf "%s\n" "${interpreter}"
+          if [[ "${sample}" == "#!"* ]]; then
+            blanks=$'\'' \t'\''
+            separators=$'\'' \t\n'\''
+            header="${sample:2}"
+            header="${header#"${header%%[!${blanks}]*}"}"
+            interpreter="${header%%[${separators}]*}"
+            # A long optional argument can fill the sample. Only a possibly
+            # truncated interpreter path makes the classification uncertain.
+            if [[ -n "${interpreter}" ]] &&
+              { ((${#sample} < 256)) || [[ "${header}" != "${interpreter}" ]]; }; then
+              printf "%s\n" "${interpreter}"
+            fi
           fi
         } 2>/dev/null <"$1"
       )
@@ -2944,22 +2972,10 @@ with_supervise() { # wrapper-pid work input-fd error-fd command...; fresh Bash
       # A missing shebang interpreter can produce 126 or 127, depending on
       # the launcher Bash. Ask that same shell with a private, empty script
       # whose interpreter cannot exist. Never execute the user script twice.
-      status=0
-      error="$({
-        export LC_ALL=C
-        CDPATH="" builtin cd -P -- "${work}" &&
-          printf "%s\n" "#!./absent-interpreter" >interpreter-probe &&
-          chmod u+x interpreter-probe &&
-          ./interpreter-probe
-      } 2>&1)" || status=$?
-      # A scratch directory mounted noexec can also yield status 126. Leave
-      # launch to Bash unless the probe confirmed the missing interpreter.
-      if ((status == 126 || status == 127)); then
-        case "${error}" in
-          *": No such file or directory" | *": cannot execute: required file not found") return "${status}" ;;
-        esac
-      fi
-      return 0
+      _git_locks_missing_interpreter_status "${work}" || return "$?"
+      # A custom TMPDIR may permit temporary files but forbid executable
+      # probes. Try the wrapper default in that case.
+      [[ "${work%/*}" == /tmp ]] || _git_locks_missing_interpreter_status ""
     }
     _git_locks_path="$1" _git_locks_reason="" _git_locks_status=126
     if [[ "$1" != */* ]]; then

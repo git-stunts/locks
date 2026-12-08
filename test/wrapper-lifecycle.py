@@ -315,6 +315,8 @@ def launch_diagnostic(base, label):
     comparison_bash = os.environ.get('GIT_LOCKS_TEST_WRAPPER_BASH', 'bash')
     (base / 'interpreted').write_text('#!/nonexistent/interpreter\n')
     (base / 'interpreted').chmod(0o755)
+    (base / 'long-shebang-arg').write_text('#!/nonexistent/interpreter\t' + 'arg' * 100 + '\n')
+    (base / 'long-shebang-arg').chmod(0o755)
     (base / 'loop1').symlink_to('loop2')
     (base / 'loop2').symlink_to('loop1')
     (base / 'broken1').symlink_to('broken2')
@@ -330,6 +332,7 @@ def launch_diagnostic(base, label):
         'dangling chain': ('./broken1', 'command not found'),
         'missing interpreter': ('./interpreted', 'No such file or directory'),
         'missing interpreter on PATH': ('interpreted', 'No such file or directory'),
+        'missing interpreter with long argument': ('./long-shebang-arg', 'No such file or directory'),
         'unsearchable parent': ('./restricted/tool', 'Permission denied'),
     }
     command, reason = cases[label]
@@ -376,6 +379,8 @@ def missing_interpreter_with_noexec_scratch(base):
         result = invoke(dict(env, TMPDIR=scratch), 'with', '--job', 'w', '--holder', 'alice', 'x.md',
                         '--', str(script))
     assert result.returncode == plain.returncode, (plain.returncode, result)
+    diagnostics = [line for line in result.stderr.splitlines() if not line.startswith('{')]
+    assert diagnostics == [f'git-locks: {script}: No such file or directory'], result.stderr
     lifecycle = rows('\n'.join(line for line in result.stderr.splitlines() if line.startswith('{')))
     assert [event['event'] for event in lifecycle] == ['claimed', 'released'], lifecycle
     assert not invoke(env, 'list').stdout
@@ -1287,7 +1292,8 @@ case('command exit statuses', command_statuses)
 for kind in UNSTARTABLE:
     case(f'unstartable command {kind}', lambda base, k=kind: unstartable(base, k))
 for kind in ('long missing path', 'overlong component', 'symlink loop', 'symlink loop in parent',
-             'dangling chain', 'missing interpreter', 'missing interpreter on PATH', 'unsearchable parent'):
+             'dangling chain', 'missing interpreter', 'missing interpreter on PATH',
+             'missing interpreter with long argument', 'unsearchable parent'):
     case(f'launcher diagnostic {kind}', lambda base, k=kind: launch_diagnostic(base, k))
 if Path(CLI).samefile(REFERENCE):
     case('missing interpreter with noexec scratch', missing_interpreter_with_noexec_scratch)
