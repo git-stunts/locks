@@ -1,0 +1,27 @@
+devrun: run 88a9b0ca5b8f, container locks-dev-run-88a9b0ca5b8f
+devrun: source worktree (unpinned worktree) sha256:2a450c476c39636fc41954c58b3ecc3c3d13f1274ec1a9e133d73f5dcf69231b
+1/24 overlap 1 fresh cold 16: accepted
+2/24 family 32 fresh cold 16: accepted
+3/24 prefix 1 fresh cold 16: accepted
+4/24 family 32 fresh warm 16: accepted
+5/24 disjoint 1 fresh warm 16: accepted
+6/24 overlap 32 fresh warm 16: accepted
+7/24 scan 32 fresh warm 16: accepted
+8/24 overlap 1 fresh warm 16: accepted
+9/24 disjoint 32 fresh warm 16: accepted
+10/24 scan 32 fresh cold 16: accepted
+11/24 family 1 fresh warm 16: accepted
+12/24 semaphore 1 fresh warm 16: accepted
+13/24 prefix 32 fresh warm 16: accepted
+14/24 overlap 32 fresh cold 16: accepted
+15/24 disjoint 1 fresh cold 16: accepted
+16/24 semaphore 1 fresh cold 16: accepted
+17/24 scan 1 fresh cold 16: accepted
+18/24 prefix 32 fresh cold 16: accepted
+19/24 prefix 1 fresh warm 16: accepted
+20/24 scan 1 fresh warm 16: accepted
+21/24 semaphore 32 fresh cold 16: accepted
+22/24 disjoint 32 fresh cold 16: accepted
+23/24 family 1 fresh cold 16: accepted
+24/24 semaphore 32 fresh warm 16: accepted
+devrun: exit 0; exports in [benchmark-workspace]/matrix-small-16: small-timing/method.json, small-timing/observations.jsonl

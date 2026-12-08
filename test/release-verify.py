@@ -106,6 +106,34 @@ class ReleaseVerification(unittest.TestCase):
                 self.assertIn("checksum mismatch", self.verify().stderr)
                 candidate.write_bytes(original)
 
+    def test_one_target_inventory_verifies_for_either_supported_target(self):
+        schema = json.loads((ROOT / "schema/release-manifest.schema.json").read_text())
+        for target in RUST_TARGETS:
+            with self.subTest(target=target):
+                manifest = self.rust_inventory([target])
+                Draft202012Validator(schema).validate(manifest)
+                result = self.verify()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                (self.assets / manifest["rust_candidates"][0]["filename"]).unlink()
+
+    def test_bash_only_asset_update_keeps_both_rust_candidates_verifiable(self):
+        manifest = self.rust_inventory(RUST_TARGETS)
+        sums = self.assets / "SHA256SUMS"
+        original_sums = sums.read_text().splitlines(keepends=True)
+        bash = self.assets / "git-locks"
+        bash.write_bytes(bash.read_bytes() + b"\n# Bash-only fixture update\n")
+        stale = self.verify()
+        self.assertNotEqual(stale.returncode, 0)
+        self.assertIn("release checksum mismatch", stale.stderr)
+        sums.write_text(f"{hashlib.sha256(bash.read_bytes()).hexdigest()}  git-locks\n"
+                        + "".join(original_sums[1:]))
+        for entry in manifest["rust_candidates"]:
+            candidate = self.assets / entry["filename"]
+            digest = hashlib.sha256(candidate.read_bytes()).hexdigest()
+            self.assertIn(f"{digest}  {candidate.name}\n", original_sums)
+        result = self.verify()
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_verifier_refuses_unsupported_rust_platform(self):
         target = "x86_64-pc-windows-msvc"
         self.rust_inventory([target])

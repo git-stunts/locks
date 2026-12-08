@@ -1,0 +1,94 @@
+{
+  "source": "e0ef589f72d08cf9bcbbbab8373abdd0712a7bfc",
+  "executable_sha256": "a92e6e9fc0a7d03e1c7b598e1122a76f8c56a3aadd40b8111ee7775c78ac58c9",
+  "git": "git version 2.39.5",
+  "seed": 912026,
+  "settings": {
+    "bucket": "large",
+    "phase": "timing",
+    "repeat": 1,
+    "writers": [
+      16
+    ],
+    "start_cell": 0,
+    "cell_count": 6
+  },
+  "cells": [
+    [
+      0,
+      [
+        1024,
+        "fresh"
+      ],
+      16,
+      "cold",
+      "overlap"
+    ],
+    [
+      0,
+      [
+        1024,
+        "churned"
+      ],
+      16,
+      "cold",
+      "family"
+    ],
+    [
+      0,
+      [
+        1024,
+        "fresh"
+      ],
+      16,
+      "cold",
+      "prefix"
+    ],
+    [
+      0,
+      [
+        1024,
+        "churned"
+      ],
+      16,
+      "warm",
+      "family"
+    ],
+    [
+      0,
+      [
+        1024,
+        "fresh"
+      ],
+      16,
+      "warm",
+      "disjoint"
+    ],
+    [
+      0,
+      [
+        1024,
+        "churned"
+      ],
+      16,
+      "warm",
+      "overlap"
+    ]
+  ],
+  "first_cell_index": 0,
+  "total_schedule_cells": 24,
+  "limits": {
+    "memory.max": "2147483648",
+    "memory.swap.max": "0",
+    "pids.max": "4096",
+    "cpu.max": "200000 100000"
+  },
+  "rejection": {
+    "min_free_bytes": 53687091200,
+    "max_cgroup_processes": 229,
+    "max_cgroup_memory_fraction": 0.85,
+    "max_operation_seconds": 90
+  },
+  "scope": "loose-object data residency; directory and inode caches are not controlled",
+  "data_limit_bytes": 33554432
+}

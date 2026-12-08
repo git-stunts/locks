@@ -110,11 +110,15 @@ fn a_key_covers_itself_and_what_lies_under_a_directory_key() {
     assert!(!covers("Src/", "src/x.md"), "keys compare byte for byte");
 }
 
-fn lock(job: &str, holder: &str, expires: u64, parent: Option<&str>) -> LockRecord {
+fn lock_text(job: &str, holder: &str, expires: u64, parent: Option<&str>) -> String {
     let parent = parent.map_or_else(String::new, |parent| format!("parent: {parent}\n"));
-    let text = format!(
+    format!(
         "schema: git-locks/1\njob: {job}\nholder: {holder}\nclaimed: 1\nexpires: {expires}\nacquisition: a\n{parent}paths:\n{job}.md"
-    );
+    )
+}
+
+fn lock(job: &str, holder: &str, expires: u64, parent: Option<&str>) -> LockRecord {
+    let text = lock_text(job, holder, expires, parent);
     let decoded = decode(&snapshot(
         "sha1",
         &[(&format!("jobs/{job}"), text.as_bytes())],
@@ -127,19 +131,85 @@ fn lock(job: &str, holder: &str, expires: u64, parent: Option<&str>) -> LockReco
 }
 
 #[test]
-fn family_admissibility_needs_a_present_live_parent_with_the_same_holder() {
-    let parent = lock("p", "h", NOW + 1, None);
-    assert_eq!(family_admissible("h", Some(&parent), NOW), Ok(()));
-    assert_eq!(family_admissible("h", None, NOW), Err(FamilyFault::Missing));
-    assert_eq!(
-        family_admissible("h", Some(&lock("p", "h", NOW, None)), NOW),
-        Err(FamilyFault::Expired)
-    );
-    assert_eq!(
-        family_admissible("H", Some(&parent), NOW),
-        Err(FamilyFault::Holder),
-        "holders compare byte for byte"
-    );
+fn family_modes_preserve_their_verdicts_on_the_same_parent() {
+    let missing = Violation::ParentMissing {
+        job: "c".into(),
+        parent: "p".into(),
+    };
+    let expired = Violation::ParentExpired {
+        job: "c".into(),
+        parent: "p".into(),
+        expires: NOW,
+    };
+    let holder = Violation::ParentHolder {
+        job: "c".into(),
+        parent: "p".into(),
+    };
+    let cases = [
+        (
+            None,
+            Err(FamilyFault::Missing),
+            Some(missing.clone()),
+            vec![missing],
+        ),
+        (Some(("h", NOW + 1)), Ok(()), None, vec![]),
+        (
+            Some(("h", NOW)),
+            Err(FamilyFault::Expired),
+            None,
+            vec![expired.clone()],
+        ),
+        (
+            Some(("H", NOW + 1)),
+            Err(FamilyFault::Holder),
+            Some(holder.clone()),
+            vec![holder.clone()],
+        ),
+        (
+            Some(("H", NOW)),
+            Err(FamilyFault::Expired),
+            Some(holder.clone()),
+            vec![expired, holder],
+        ),
+    ];
+    // Use separate paths and matching index rows to isolate the family checks.
+    let child = lock_text("c", "h", NOW + 1, Some("p"));
+    for format in FORMATS {
+        for (parent, admission, mutation, diagnosis) in &cases {
+            let mut rows = vec![
+                ("jobs/c", child.as_str()),
+                ("paths/<h:c.md>", child.as_str()),
+            ];
+            let record;
+            if let Some((holder, expires)) = parent {
+                record = lock_text("p", holder, *expires, None);
+                rows.extend([
+                    ("jobs/p", record.as_str()),
+                    ("paths/<h:p.md>", record.as_str()),
+                ]);
+            }
+            let state = state(format, &rows_of(format, &rows));
+            let parent_record = state.entries.iter().find_map(|entry| match &entry.record {
+                Record::Lock(lock) if lock.job() == "p" => Some(lock),
+                _ => None,
+            });
+            let context = format!("{format}, parent {parent:?}");
+            assert_eq!(
+                family_admissible("h", parent_record, NOW),
+                *admission,
+                "{context}"
+            );
+            let (found_mutation, found_diagnosis) = both_modes(format, &state);
+            assert_eq!(found_diagnosis, *diagnosis, "{context}");
+            match (found_mutation, mutation) {
+                (Ok(()), None) => {}
+                (Err(ReadError::Relation(found)), Some(expected)) => {
+                    assert_eq!(found, *expected, "{context}");
+                }
+                (found, expected) => panic!("{context}: mutation {found:?}, expected {expected:?}"),
+            }
+        }
+    }
 }
 
 #[test]

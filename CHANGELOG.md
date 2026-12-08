@@ -4,9 +4,11 @@ All notable changes to this project are recorded here. The format follows Keep a
 
 ## [Unreleased]
 
-- Align common failed-command diagnostics in the Rust preview with the Bash reference and return 127 when a script interpreter is missing (#167).
+- Bash sweep skips duplicate reporting for descendants removed by an earlier cascade in the same run (#239).
 
-- Match the shared wrapper launch-failure event when the Rust preview cannot hand off to a command. The preview emits the structured `with-failed` line and releases its owned reservations (#167).
+- Retain the guarded single-root Bash timing evidence, including cold-cache controls, publication-attempt measurements, and pressure-rejected large-store runs (#91).
+- Share the Rust parent assessment across family admission, mutation validation, and diagnosis (#218).
+
 - Extend the signed CLI release manifest to verify Rust candidate binaries alongside the Bash fallback (#152).
 - Sweep expired jobs one guarded publication at a time in the Rust preview. A later write failure preserves earlier removals and their events. A job that loses every root comparison is reported as skipped (#366).
 
@@ -121,6 +123,8 @@ All notable changes to this project are recorded here. The format follows Keep a
 ### Fixed
 
 - On Bash 4.4, cancelling `with` during publication no longer writes a blank line when the interrupted acquisition returns an empty receipt. The wrapper releases its reservations and keeps the signal exit status (#198).
+- Align common failed-command diagnostics in the Rust preview with the Bash reference and return 127 when a script interpreter is missing (#167).
+- Match the shared wrapper launch-failure event when the Rust preview cannot hand off to a command. The preview emits the structured `with-failed` line and releases its owned reservations (#167).
 
 - `git locks with` no longer names its internal command shell and a line in it when the wrapped command cannot start (#210). Instead of `git-locks-command: line <n>: <command>: <reason>` it prints `git-locks: <command>: <reason>`, with Bash's status: `command not found` (127) for a bare name `PATH` lookup does not find, a missing path and a dangling symlink whose target is missing, the Rust preview's wording; `Is a directory`, `Permission denied` or `Not a directory` (126) for a directory, a file without execute permission, a path below a directory that cannot be searched, and a path through a file. A dangling symlink is classified by its target, so one whose target runs through a file gets `Not a directory`, and one whose target runs through a directory that cannot be searched gets `Permission denied`, both 126. The lifecycle lines are unchanged. A missing path of 256 bytes or more, a symlink loop or unresolved chain of links, and a script whose `#!` interpreter is missing keep Bash's message and status. `test/wrapper-lifecycle.py` gains ten `unstartable command` cases; one pins that the kinds left to Bash exit with the status plain Bash gives them. See [Wrapper lifetime](docs/wrapper-lifetime.md#cancellation).
 - `doctor` reads a semaphore's metadata and generation only from its exact `sem/<name>/meta` and `sem/<name>/gen` entries, as `validate_relations` does (#213). A bare `sem/meta` or `sem/gen` entry beside a directory of the same name, which no writer builds, was read as semaphore `meta`'s metadata or semaphore `gen`'s generation, so `doctor` called healthy roots that every writer refuses with `store-read`; it now reports `sem-meta` or `sem-gen` there. A bare `sem/meta` record is still decoded, as `validate_snapshot` decodes it, and is `sem-record` when it does not decode or names another semaphore. `test/doctor-findings.py` covers these roots and a nested control in SHA-1 and SHA-256 stores. In the Rust crate, the relationship table's Bash `doctor` overrides are gone (every row's `doctor` codes are the diagnosis codes, and Bash refuses a root exactly when its `doctor` reports a finding other than `parent-expired`), and `tests/preview_doctor.rs` compares both implementations' `doctor` on the same roots; the preview already read only the exact entries, so its code is unchanged.

@@ -626,11 +626,16 @@ def check_invalid_after_valid(f):
 
 @fixture
 def sweep_cascade(f):
-    f.setup('claim', '--job', 'p', '--holder', 'alice', '--ttl', '10', 'x.md')
-    f.setup('claim', '--job', 'c', '--holder', 'alice', '--ttl', '100', '--parent', 'p', 'y.md')
-    f.setup('claim', '--job', 'e', '--holder', 'bob', '--ttl', '10', 'z.md')
+    f.setup('claim', '--job', 'a-parent', '--holder', 'alice', '--ttl', '10', 'x.md')
+    f.setup('claim', '--job', 'b-child', '--holder', 'alice', '--ttl', '10', '--parent', 'a-parent', 'y.md')
+    f.setup('claim', '--job', 'c-grandchild', '--holder', 'alice', '--ttl', '10', '--parent', 'b-child', 'z.md')
+    f.setup('claim', '--job', 'd-unrelated', '--holder', 'bob', '--ttl', '10', 'unrelated.md')
     later = dict(f.env, GIT_LOCKS_NOW=str(NOW + 20))
-    f.run('sweep', env=later, expect=['swept', 'swept'], status=0)
+    result = f.run('sweep', env=later, expect=['swept', 'swept'], status=0)
+    family, unrelated = map(json.loads, result.stdout.splitlines())
+    assert family['job'] == 'a-parent' and family['cascaded'] == ['b-child', 'c-grandchild'], family
+    assert unrelated['job'] == 'd-unrelated', unrelated
+    assert not result.stderr, result.stderr
     f.run('sweep', env=later, expect=[], status=0)
 
 

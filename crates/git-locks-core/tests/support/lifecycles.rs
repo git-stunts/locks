@@ -17,7 +17,6 @@
 //! | `nothing` without a reason | "release an absent job", "release an absent job with a guard", "several jobs in one release" |
 //! | `swept` from `cmd_sweep` (`lib/150-sweep.sh`) | every sweep case with a `swept` line |
 //! | `swept` with `cascaded` | "sweep an expired family", "sweep an expired child before its expired parent" |
-//! | `skipped` from `cmd_sweep` | none for a real change: it reports a record that changed between the listing and the plan, which one snapshot cannot show. Its empty-job form is a reference bug, counted by `bash_skipped` in "sweep an expired family" and "sweep an expired child before its expired parent" ([`BASH_SKIPPED`]) |
 //!
 //! Every case is planned at 1000000, the `GIT_LOCKS_NOW` of the Bash
 //! fixtures. Each stored lock is claimed at 1 with acquisition `a-<job>` (see
@@ -83,19 +82,8 @@ pub struct LifecycleCase {
     pub locks: &'static [Lock],
     pub command: Command,
     pub exit: i32,
-    /// How many [`BASH_SKIPPED`] lines the Bash `sweep` prints on stderr
-    /// beside its outcome, a reference bug the planners do not reproduce.
-    pub bash_skipped: usize,
     pub lines: &'static [&'static str],
 }
-
-/// The line the Bash `sweep` prints on stderr for each job it lists after a
-/// job whose sweep already removed it as a descendant. `describe` reads the
-/// removed record from the refreshed snapshot, finds no fields, and the empty
-/// job is neither live nor already swept, so the loop reports it as changed
-/// underneath. The removal was this sweep's own, so the planners report
-/// nothing for it. Filed as git-stunts/locks#239.
-pub const BASH_SKIPPED: &str = r#"{"event":"skipped","job":"","reason":"changed underneath"}"#;
 
 const fn lock(job: &'static str, expires: u64, paths: &'static [&'static str]) -> Lock {
     Lock {
@@ -162,7 +150,6 @@ pub const CASES: &[LifecycleCase] = &[
         locks: &[lock("j", LIVE, &["x.md", "src/"])],
         command: extend("j", 1_000, AcquisitionGuard::Absent),
         exit: 0,
-        bash_skipped: 0,
         lines: &[r#"{"event":"extended","job":"j","expires":1001000}"#],
     },
     LifecycleCase {
@@ -170,7 +157,6 @@ pub const CASES: &[LifecycleCase] = &[
         locks: ONE,
         command: extend("j", 1_000, MATCHING),
         exit: 0,
-        bash_skipped: 0,
         lines: &[r#"{"event":"extended","job":"j","expires":1001000}"#],
     },
     LifecycleCase {
@@ -178,7 +164,6 @@ pub const CASES: &[LifecycleCase] = &[
         locks: ONE,
         command: extend("j", 20, AcquisitionGuard::Absent),
         exit: 0,
-        bash_skipped: 0,
         lines: &[r#"{"event":"extended","job":"j","expires":1000020}"#],
     },
     LifecycleCase {
@@ -196,7 +181,6 @@ pub const CASES: &[LifecycleCase] = &[
         ],
         command: extend("c", 30, AcquisitionGuard::Absent),
         exit: 0,
-        bash_skipped: 0,
         lines: &[r#"{"event":"extended","job":"c","expires":1000030}"#],
     },
     LifecycleCase {
@@ -204,7 +188,6 @@ pub const CASES: &[LifecycleCase] = &[
         locks: ONE,
         command: extend("j", 1_000, STALE),
         exit: 1,
-        bash_skipped: 0,
         lines: &[r#"{"event":"refused","reason":"superseded","job":"j"}"#],
     },
     LifecycleCase {
@@ -212,7 +195,6 @@ pub const CASES: &[LifecycleCase] = &[
         locks: ONE,
         command: extend("j", 1_000, AcquisitionGuard::Value("a-*")),
         exit: 1,
-        bash_skipped: 0,
         lines: &[r#"{"event":"refused","reason":"superseded","job":"j"}"#],
     },
     LifecycleCase {
@@ -220,7 +202,6 @@ pub const CASES: &[LifecycleCase] = &[
         locks: &[lock("j", NOW, &["x.md"])],
         command: extend("j", 1_000, AcquisitionGuard::Absent),
         exit: 1,
-        bash_skipped: 0,
         lines: &[r#"{"event":"refused","reason":"expired","job":"j"}"#],
     },
     LifecycleCase {
@@ -228,7 +209,6 @@ pub const CASES: &[LifecycleCase] = &[
         locks: &[lock("j", NOW - 1, &["x.md"])],
         command: extend("j", 1_000, MATCHING),
         exit: 1,
-        bash_skipped: 0,
         lines: &[r#"{"event":"refused","reason":"expired","job":"j"}"#],
     },
     LifecycleCase {
@@ -236,7 +216,6 @@ pub const CASES: &[LifecycleCase] = &[
         locks: &[lock("j", NOW, &["x.md"])],
         command: extend("j", 1_000, STALE),
         exit: 1,
-        bash_skipped: 0,
         lines: &[r#"{"event":"refused","reason":"superseded","job":"j"}"#],
     },
     LifecycleCase {
@@ -244,7 +223,6 @@ pub const CASES: &[LifecycleCase] = &[
         locks: &[lock("other", LIVE, &["x.md"])],
         command: extend("j", 1_000, AcquisitionGuard::Absent),
         exit: 1,
-        bash_skipped: 0,
         lines: &[r#"{"event":"missing","job":"j"}"#],
     },
     LifecycleCase {
@@ -252,7 +230,6 @@ pub const CASES: &[LifecycleCase] = &[
         locks: &[lock("other", LIVE, &["x.md"])],
         command: extend("j", 1_000, STALE),
         exit: 1,
-        bash_skipped: 0,
         lines: &[r#"{"event":"missing","job":"j"}"#],
     },
     // ------------------------------------------------------------ release
@@ -261,7 +238,6 @@ pub const CASES: &[LifecycleCase] = &[
         locks: &[lock("j", LIVE, &["x.md", "src/"])],
         command: Command::Release(&[plain("j")]),
         exit: 0,
-        bash_skipped: 0,
         lines: &[r#"{"event":"released","job":"j","paths":2}"#],
     },
     LifecycleCase {
@@ -269,7 +245,6 @@ pub const CASES: &[LifecycleCase] = &[
         locks: ONE,
         command: Command::Release(&[release("j", RecordGuard::Absent, MATCHING, false)]),
         exit: 0,
-        bash_skipped: 0,
         lines: &[r#"{"event":"released","job":"j","paths":1}"#],
     },
     LifecycleCase {
@@ -277,7 +252,6 @@ pub const CASES: &[LifecycleCase] = &[
         locks: ONE,
         command: Command::Release(&[release("j", RecordGuard::Absent, STALE, false)]),
         exit: 0,
-        bash_skipped: 0,
         lines: &[r#"{"event":"nothing","job":"j","reason":"superseded"}"#],
     },
     LifecycleCase {
@@ -290,7 +264,6 @@ pub const CASES: &[LifecycleCase] = &[
             false,
         )]),
         exit: 0,
-        bash_skipped: 0,
         lines: &[r#"{"event":"nothing","job":"j","reason":"superseded"}"#],
     },
     LifecycleCase {
@@ -303,7 +276,6 @@ pub const CASES: &[LifecycleCase] = &[
             false,
         )]),
         exit: 0,
-        bash_skipped: 0,
         lines: &[r#"{"event":"nothing","job":"j","reason":"superseded"}"#],
     },
     LifecycleCase {
@@ -311,7 +283,6 @@ pub const CASES: &[LifecycleCase] = &[
         locks: ONE,
         command: Command::Release(&[release("j", RecordGuard::Current, MATCHING, false)]),
         exit: 0,
-        bash_skipped: 0,
         lines: &[r#"{"event":"released","job":"j","paths":1}"#],
     },
     LifecycleCase {
@@ -319,7 +290,6 @@ pub const CASES: &[LifecycleCase] = &[
         locks: ONE,
         command: Command::Release(&[release("j", RecordGuard::Current, MATCHING, true)]),
         exit: 0,
-        bash_skipped: 0,
         lines: &[r#"{"event":"released","job":"j","paths":1}"#],
     },
     LifecycleCase {
@@ -327,7 +297,6 @@ pub const CASES: &[LifecycleCase] = &[
         locks: ONE,
         command: Command::Release(&[release("j", RecordGuard::Stale, MATCHING, false)]),
         exit: 0,
-        bash_skipped: 0,
         lines: &[r#"{"event":"nothing","job":"j","reason":"superseded"}"#],
     },
     LifecycleCase {
@@ -335,7 +304,6 @@ pub const CASES: &[LifecycleCase] = &[
         locks: ONE,
         command: Command::Release(&[release("j", RecordGuard::Stale, MATCHING, true)]),
         exit: 0,
-        bash_skipped: 0,
         lines: &[r#"{"event":"nothing","job":"j","reason":"superseded"}"#],
     },
     LifecycleCase {
@@ -343,7 +311,6 @@ pub const CASES: &[LifecycleCase] = &[
         locks: ONE,
         command: Command::Release(&[release("j", RecordGuard::Current, STALE, false)]),
         exit: 0,
-        bash_skipped: 0,
         lines: &[r#"{"event":"nothing","job":"j","reason":"superseded"}"#],
     },
     LifecycleCase {
@@ -351,7 +318,6 @@ pub const CASES: &[LifecycleCase] = &[
         locks: ONE,
         command: Command::Release(&[release("j", RecordGuard::Current, STALE, true)]),
         exit: 0,
-        bash_skipped: 0,
         lines: &[r#"{"event":"nothing","job":"j","reason":"superseded"}"#],
     },
     LifecycleCase {
@@ -364,7 +330,6 @@ pub const CASES: &[LifecycleCase] = &[
             false,
         )]),
         exit: 0,
-        bash_skipped: 0,
         lines: &[r#"{"event":"nothing","job":"j","reason":"superseded"}"#],
     },
     LifecycleCase {
@@ -372,7 +337,6 @@ pub const CASES: &[LifecycleCase] = &[
         locks: ONE,
         command: Command::Release(&[plain("missing")]),
         exit: 0,
-        bash_skipped: 0,
         lines: &[r#"{"event":"nothing","job":"missing"}"#],
     },
     LifecycleCase {
@@ -380,7 +344,6 @@ pub const CASES: &[LifecycleCase] = &[
         locks: ONE,
         command: Command::Release(&[release("missing", RecordGuard::Absent, STALE, false)]),
         exit: 0,
-        bash_skipped: 0,
         lines: &[r#"{"event":"nothing","job":"missing"}"#],
     },
     LifecycleCase {
@@ -388,7 +351,6 @@ pub const CASES: &[LifecycleCase] = &[
         locks: &[lock("j", NOW, &["x.md"])],
         command: Command::Release(&[plain("j")]),
         exit: 0,
-        bash_skipped: 0,
         lines: &[r#"{"event":"released","job":"j","paths":1}"#],
     },
     LifecycleCase {
@@ -402,7 +364,6 @@ pub const CASES: &[LifecycleCase] = &[
         ],
         command: Command::Release(&[plain("p")]),
         exit: 0,
-        bash_skipped: 0,
         lines: &[r#"{"event":"released","job":"p","paths":5,"cascaded":["c","d","g"]}"#],
     },
     LifecycleCase {
@@ -410,7 +371,6 @@ pub const CASES: &[LifecycleCase] = &[
         locks: &[lock("p", LIVE, &["p.md"]), child("c", "p", LIVE, &["c.md"])],
         command: Command::Release(&[plain("c"), plain("p")]),
         exit: 0,
-        bash_skipped: 0,
         lines: &[
             r#"{"event":"released","job":"c","paths":1}"#,
             r#"{"event":"released","job":"p","paths":2,"cascaded":["c"]}"#,
@@ -431,7 +391,6 @@ pub const CASES: &[LifecycleCase] = &[
             plain("c"),
         ]),
         exit: 0,
-        bash_skipped: 0,
         lines: &[
             r#"{"event":"released","job":"b","paths":1}"#,
             r#"{"event":"released","job":"c","paths":1}"#,
@@ -445,7 +404,6 @@ pub const CASES: &[LifecycleCase] = &[
         locks: &[lock("a", LIVE, &["a.md"]), lock("b", NOW + 1, &["b.md"])],
         command: Command::Sweep,
         exit: 0,
-        bash_skipped: 0,
         lines: &[],
     },
     LifecycleCase {
@@ -453,7 +411,6 @@ pub const CASES: &[LifecycleCase] = &[
         locks: &[],
         command: Command::Sweep,
         exit: 0,
-        bash_skipped: 0,
         lines: &[],
     },
     LifecycleCase {
@@ -465,7 +422,6 @@ pub const CASES: &[LifecycleCase] = &[
         ],
         command: Command::Sweep,
         exit: 0,
-        bash_skipped: 0,
         lines: &[
             r#"{"event":"swept","job":"a","holder":"h","expires":1000000}"#,
             r#"{"event":"swept","job":"c","holder":"h","expires":999999}"#,
@@ -481,7 +437,6 @@ pub const CASES: &[LifecycleCase] = &[
         ],
         command: Command::Sweep,
         exit: 0,
-        bash_skipped: 2,
         lines: &[
             r#"{"event":"swept","job":"p","holder":"h","expires":1000000,"cascaded":["q","r"]}"#,
         ],
@@ -496,7 +451,6 @@ pub const CASES: &[LifecycleCase] = &[
         ],
         command: Command::Sweep,
         exit: 0,
-        bash_skipped: 2,
         lines: &[
             r#"{"event":"swept","job":"a","holder":"h","expires":1000000,"cascaded":["d"]}"#,
             r#"{"event":"swept","job":"b","holder":"h","expires":1000000,"cascaded":["c"]}"#,
