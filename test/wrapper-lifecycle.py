@@ -985,7 +985,8 @@ sys.exit(17)
         path = Path(f'/proc/{identity["child"]}/stat')
         assert not path.exists() or path.read_text().rsplit(')', 1)[1].split()[0] == 'Z', 'descendant outlived the wrapper'
         flags = options.read_text().strip()
-        assert ('m' in flags) == (CLI != REFERENCE), ('unexpected monitor option in the command Bash', flags, CLI)
+        assert ('m' in flags) == (not Path(CLI).samefile(REFERENCE)), (
+            'unexpected monitor option in the command Bash', flags, CLI)
     finally:
         if pid is not None:
             groups = {pid}
