@@ -377,6 +377,20 @@ pub const CASES: &[LifecycleCase] = &[
         ],
     },
     LifecycleCase {
+        label: "release a parent then its cascaded child in one command",
+        locks: &[
+            lock("p", LIVE, &["p.md"]),
+            child("c", "p", LIVE, &["c.md", "d.md"]),
+        ],
+        command: Command::Release(&[plain("p"), plain("c")]),
+        exit: 0,
+        // Both lines count the child's paths from the same snapshot.
+        lines: &[
+            r#"{"event":"released","job":"p","paths":3,"cascaded":["c"]}"#,
+            r#"{"event":"released","job":"c","paths":2}"#,
+        ],
+    },
+    LifecycleCase {
         label: "several jobs in one release",
         locks: &[
             lock("a", LIVE, &["a.md"]),
