@@ -368,6 +368,11 @@ mod tests {
         Reclaim,
     }
 
+    enum PendingStop {
+        Child(Stop),
+        Wrapper,
+    }
+
     struct Script<'c> {
         clock: &'c Fake,
         steps: VecDeque<Step>,
@@ -377,8 +382,7 @@ mod tests {
         members: bool,
         sent: Vec<GroupSignal>,
         waited: bool,
-        stop: Option<Stop>,
-        stop_requested: bool,
+        stop: Option<PendingStop>,
         suspended: usize,
         /// The terminal's foreground.
         foreground: Holder,
@@ -394,11 +398,21 @@ mod tests {
 
     impl Supervised for Script<'_> {
         fn stopped(&mut self) -> io::Result<Option<Stop>> {
-            Ok(self.stop.take())
+            if let Some(PendingStop::Child(stop)) = self.stop {
+                self.stop = None;
+                Ok(Some(stop))
+            } else {
+                Ok(None)
+            }
         }
 
         fn take_stop_request(&mut self) -> bool {
-            std::mem::take(&mut self.stop_requested)
+            if let Some(PendingStop::Wrapper) = self.stop {
+                self.stop = None;
+                true
+            } else {
+                false
+            }
         }
 
         fn suspend(&mut self) -> io::Result<()> {
@@ -465,11 +479,11 @@ mod tests {
                 }
                 Some(Step::Fails) => Err(io::Error::other("poll failed")),
                 Some(Step::Stops(stop)) => {
-                    self.stop = Some(stop);
+                    self.stop = Some(PendingStop::Child(stop));
                     Ok(Vec::new())
                 }
                 Some(Step::RequestStop) => {
-                    self.stop_requested = true;
+                    self.stop = Some(PendingStop::Wrapper);
                     Ok(Vec::new())
                 }
             }
@@ -486,7 +500,6 @@ mod tests {
             sent: Vec::new(),
             waited: false,
             stop: None,
-            stop_requested: false,
             suspended: 0,
             foreground: Holder::Nobody,
             resumed_by: Holder::Wrapper,
