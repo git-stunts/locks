@@ -16,6 +16,7 @@ import re
 import shutil
 import tempfile
 import textwrap
+from unittest.mock import patch
 
 GUARD = 'node scripts/require-docker.mjs'
 FLOOR = re.search(r"^FLOOR = '([^']+)'$", (ROOT / 'scripts/git-compatibility.py').read_text(), re.MULTILINE).group(1)
@@ -505,6 +506,78 @@ with tempfile.TemporaryDirectory(prefix='git-locks-test-shards-') as tmp:
     assert check_fast.settle(True, 'a' * 40, True, 'a' * 40, False) == (False, 1), 'an edit during the run'
     assert check_fast.settle(False, 'a' * 40, True, 'b' * 40, True) == (False, 0), 'a plain run is still a pass'
     assert check_fast.settle(False, 'a' * 40, False, 'a' * 40, False) == (False, 0), 'a dirty checkout gets no receipt'
+    # Model the exact interleaving without racing two processes or contacting Docker.
+    # The fake replaces both shared files with another successful run of the same command before returning.
+    receipt_checkout = scratch / 'receipt-checkout'
+    receipt_scripts = receipt_checkout / 'scripts'
+    receipt_scripts.mkdir(parents=True)
+    (receipt_checkout / 'Makefile').write_text('FAST_TIER := test/example.py\n')
+    (receipt_scripts / 'docker-run.py').write_text(f'''import fcntl
+import json
+import os
+import runpy
+import sys
+from pathlib import Path
+
+receipts = Path('.test-results')
+receipts.mkdir(exist_ok=True)
+log = receipts / 'latest.log'
+mode = Path('mode').read_text()
+if mode == 'failed':
+    sys.exit(7)
+
+def write_shared(image, archive, result):
+    isolation = {{'command': sys.argv[1:], 'image': image, 'source_archive_sha256': archive}}
+    (receipts / 'isolation.json').write_text(json.dumps(isolation))
+    log.write_text(f'PASS test/example.py {{result}} s\\ntest-tier: 1 suites in {{result}} s, 0 failed, 0 skipped\\n')
+    return isolation
+
+with (receipts / '.run.lock').open('a') as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    original = write_shared('original-image', 'original-archive', '1.0')
+    if mode != 'missing' and 'GIT_LOCKS_FAST_EVIDENCE_FD' in os.environ:
+        runner = runpy.run_path({str(ROOT / 'scripts/docker-run.py')!r})
+        runner['capture_fast_evidence'](original, log)
+with (receipts / '.run.lock').open('a') as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    write_shared('other-image', 'other-archive', '9.0')
+''')
+    runner_mode = receipt_checkout / 'mode'
+    runner_mode.write_text('replace')
+    check_fast.ROOT = receipt_checkout
+    check_fast.RECEIPTS = receipt_checkout / '.test-results' / 'check-fast'
+    check_fast.state = lambda: ('a' * 40, True)
+    assert check_fast.main([]) == 0
+    published = check_fast.load(check_fast.RECEIPTS / ('a' * 40 + '.json'))
+    assert (published['image'], published['source_archive_sha256'], published['summary'], published['results']) == (
+        'original-image', 'original-archive',
+        'test-tier: 1 suites in 1.0 s, 0 failed, 0 skipped', ['PASS test/example.py 1.0 s'],
+    ), published
+    runner_mode.write_text('missing')
+    check_fast.state = lambda: ('b' * 40, True)
+    assert check_fast.main([]) == 1, 'same-command shared files are not an invocation-owned handoff'
+    assert not (check_fast.RECEIPTS / ('b' * 40 + '.json')).exists()
+    runner_mode.write_text('failed')
+    check_fast.state = lambda: ('c' * 40, True)
+    assert check_fast.main([]) == 7, 'the runner status survives a prior successful run'
+    assert not (check_fast.RECEIPTS / ('c' * 40 + '.json')).exists()
+
+    # Interleave two writers at rename without making the test depend on thread scheduling.
+    destination = check_fast.RECEIPTS / 'overlap.json'
+    staging = []
+    replace = Path.replace
+
+    def overlap(source, target):
+        staging.append(source)
+        if len(staging) == 1:
+            check_fast.write_receipt(target, {'run': 'second'})
+            assert check_fast.load(target) == {'run': 'second'}
+        return replace(source, target)
+
+    with patch.object(Path, 'replace', overlap):
+        check_fast.write_receipt(destination, {'run': 'first'})
+    assert len(set(staging)) == 2 and all(not path.exists() for path in staging), staging
+    assert check_fast.load(destination) == {'run': 'first'}
     # An entry point whose executable bit disagrees with its shebang is reported, both ways.
     (scratch / 'test').mkdir(exist_ok=True)
     (scratch / 'scripts').mkdir()
