@@ -224,7 +224,7 @@ impl Planner for SweepListing<'_> {
     type Error = Decision;
 
     fn now(&mut self) -> Result<u64, Decision> {
-        environment::clocks(self.0).map(|clocks| clocks.lease)
+        environment::lease_clock(self.0)
     }
 
     fn plan(
@@ -251,7 +251,7 @@ impl Planner for SweepJob<'_> {
     type Error = Decision;
 
     fn now(&mut self) -> Result<u64, Decision> {
-        environment::clocks(self.environment).map(|clocks| clocks.lease)
+        environment::lease_clock(self.environment)
     }
 
     fn plan(
