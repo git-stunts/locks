@@ -29,6 +29,7 @@
 //! stdin, stdout and stderr. The exit statuses are those of
 //! `docs/wrapper-lifetime.md`.
 
+use std::borrow::Cow;
 use std::ffi::OsStr;
 use std::io::{self, Write as _};
 use std::os::unix::ffi::OsStrExt as _;
@@ -493,23 +494,31 @@ fn launch(
             // executable) as the command's status. A failure to create the
             // process at all is a launch failure.
             let shown = program.to_string_lossy();
-            let found = resolved.is_some()
-                || (program.as_bytes().contains(&b'/') && Path::new(program).exists());
-            let status = match error.raw_os_error() {
+            let explicit_path = program.as_bytes().contains(&b'/');
+            let (status, detail): (u8, Cow<'_, str>) = match error.raw_os_error() {
                 Some(libc::EAGAIN | libc::ENOMEM) | None => {
                     say(&format!("git-locks: {shown}: {error}"));
                     say(&life.failed_line("launch"));
                     return 125;
                 }
-                Some(libc::ENOENT) if !found => {
-                    say(&format!("git-locks: {shown}: command not found"));
-                    127
+                Some(libc::ENOENT) => {
+                    let detail = if resolved.is_some() || (explicit_path && target.exists()) {
+                        "No such file or directory"
+                    } else {
+                        "command not found"
+                    };
+                    (127, detail.into())
                 }
-                Some(_) => {
-                    say(&format!("git-locks: {shown}: {error}"));
-                    126
+                Some(libc::EACCES) if explicit_path && target.is_dir() => {
+                    (126, "Is a directory".into())
                 }
+                Some(libc::EISDIR) => (126, "Is a directory".into()),
+                Some(libc::EACCES | libc::EPERM) => (126, "Permission denied".into()),
+                Some(libc::ENOTDIR) => (126, "Not a directory".into()),
+                Some(libc::ELOOP) => (126, "Too many levels of symbolic links".into()),
+                Some(_) => (126, error.to_string().into()),
             };
+            say(&format!("git-locks: {shown}: {detail}"));
             life.command_status = Some(status);
             return status;
         }
