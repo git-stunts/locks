@@ -49,3 +49,9 @@ Select individual workloads with `--workloads`. The original six-workload
 schedule remains the default. The additional `check`, `release`, and `doctor`
 workloads use the same fixture sizes, cache checks, and worker bounds. The
 `scan` workload measures `list --no-init`.
+
+For the cutover comparison in [#154](https://github.com/git-stunts/locks/issues/154),
+`--executable` uses a separately staged executable for fixture checks and timed
+operations. Supply its SHA-256 from the verified release inventory with
+`--executable-sha256`. The recipe checks the staged bytes before it constructs
+any store. Both binaries can then use the same fixture and workload settings.

@@ -40,16 +40,16 @@ def metrics(store):
     return {"objects": len(objects), "object_bytes": sum(path.stat().st_size for path in objects)}
 
 
-def run_command(env, args):
+def run_command(program, env, args):
     started = time.perf_counter_ns()
-    result = subprocess.run([PROGRAM, *args], env=env, text=True, capture_output=True, check=False, timeout=20)
+    result = subprocess.run([program, *args], env=env, text=True, capture_output=True, check=False, timeout=20)
     elapsed = time.perf_counter_ns() - started
     events = [json.loads(line) for line in (result.stdout + result.stderr).splitlines()]
     return {"args": list(args), "elapsed_ns": elapsed, "exit": result.returncode, "events": events}
 
 
-def must(env, *args):
-    row = run_command(env, args)
+def must(program, env, *args):
+    row = run_command(program, env, args)
     assert row["exit"] == 0, row
 
 
@@ -147,15 +147,15 @@ def cgroup_sample():
     }
 
 
-def outcome(workload, size, store, writers=WRITERS, cache_check=None, trace=None):
+def outcome(workload, size, store, program, writers=WRITERS, cache_check=None, trace=None):
     env = environment(store)
     if workload == "family":
-        must(env, "claim", "--job", "parent", "--holder", "pilot", "parent-control.md")
+        must(program, env, "claim", "--job", "parent", "--holder", "pilot", "parent-control.md")
     if workload == "semaphore":
-        must(env, "sem", "create", "gpu", "--capacity", "1")
+        must(program, env, "sem", "create", "gpu", "--capacity", "1")
     if workload == "release":
         for worker in range(writers):
-            must(env, "claim", "--job", f"sample-{worker}", "--holder", "pilot", f"release-{worker}.md")
+            must(program, env, "claim", "--job", f"sample-{worker}", "--holder", "pilot", f"release-{worker}.md")
     objects = metrics(store)
     barrier = threading.Barrier(writers)
     done = threading.Event()
@@ -172,7 +172,7 @@ def outcome(workload, size, store, writers=WRITERS, cache_check=None, trace=None
         trial_env = trace(env, index) if trace else env
         start = time.perf_counter_ns()
         with subprocess.Popen(
-            [PROGRAM, *args], env=trial_env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True
+            [program, *args], env=trial_env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True
         ) as proc:
             try:
                 stdout, stderr = proc.communicate(timeout=90)
@@ -205,7 +205,7 @@ def outcome(workload, size, store, writers=WRITERS, cache_check=None, trace=None
     samples.append(cgroup_sample())
     after = metrics(store)
     changes = {key: after[key] - objects[key] for key in after}
-    health = run_command(env, ("doctor",))
+    health = run_command(program, env, ("doctor",))
     good = sum(row.get("exit") == 0 for row in rows)
     expected = (
         range(1, writers + 1)
@@ -256,9 +256,13 @@ def arguments():
     parser.add_argument("--repeat", type=int, choices=(1, 2, 3), default=2)
     parser.add_argument("--writers", type=int, choices=(1, 4, 16), nargs="+", default=[1, 4, 16])
     parser.add_argument("--workloads", choices=AVAILABLE_CASES, nargs="+", default=list(CASE_TYPES))
+    parser.add_argument("--executable", help="alternate executable staged in the guarded checkout")
+    parser.add_argument("--executable-sha256", help="expected SHA-256 from the verified artifact inventory")
     parser.add_argument("--start-cell", type=int, default=0, help="first zero-based shuffled cell")
     parser.add_argument("--cell-count", type=int, help="number of consecutive shuffled cells to run")
     args = parser.parse_args()
+    if (args.executable is None) != (args.executable_sha256 is None):
+        parser.error("--executable and --executable-sha256 must be supplied together")
     if len(args.workloads) != len(set(args.workloads)):
         parser.error("--workloads must name each selected workload once")
     total = len(cells(args))
@@ -283,13 +287,13 @@ def condition(name, store):
     }
 
 
-def fixture(base, size, history):
+def fixture(base, size, history, program):
     store = base / f"template-{size}-{history}.git"
     store_git(store, "init", "--quiet", "--bare")
     with tempfile.TemporaryDirectory(prefix="seed-", dir=base) as scratch:
         for generation in range(5 if history == "churned" else 1):
             bulk_root(store, Path(scratch) / str(generation), size, generation)
-    must(environment(store), "doctor")
+    must(program, environment(store), "doctor")
     return store
 
 
@@ -325,6 +329,19 @@ def cells(args):
     return result
 
 
+def checked_program(executable, expected):
+    if executable is not None and expected is None:
+        raise ValueError("alternate executable needs its expected SHA-256")
+    path = Path(executable).resolve(strict=True) if executable is not None else PROGRAM
+    if not path.is_file() or not os.access(path, os.X_OK):
+        raise ValueError(f"benchmark executable is not a runnable file: {path}")
+    with path.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    if expected is not None and digest != expected:
+        raise ValueError("benchmark executable SHA-256 does not match the requested artifact")
+    return path, digest
+
+
 def main():
     args = arguments()
     if not Path("/.dockerenv").is_file() or ROOT != Path("/work"):
@@ -338,6 +355,10 @@ def main():
     quota, period = limits["cpu.max"].split()
     if quota == "max" or int(quota) != 2 * int(period) or limits["memory.max"] != str(2 * 1024**3) or limits["memory.swap.max"] != "0":
         raise SystemExit("The benchmark requires 2 CPUs, 2 GiB memory, and no container swap.")
+    try:
+        program, executable_digest = checked_program(args.executable, args.executable_sha256)
+    except (ValueError, OSError) as error:
+        raise SystemExit(str(error)) from error
     schedule = cells(args)
     stop = None if args.cell_count is None else args.start_cell + args.cell_count
     selected = schedule[args.start_cell : stop]
@@ -345,7 +366,7 @@ def main():
     output.mkdir()
     metadata = {
         "source": source,
-        "executable_sha256": hashlib.sha256(PROGRAM.read_bytes()).hexdigest(),
+        "executable_sha256": executable_digest,
         "git": git("--version").strip(),
         "seed": SEED,
         "settings": vars(args),
@@ -366,7 +387,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="single-root-benchmark-", dir="/work") as temporary:
         base = Path(temporary)
         shapes = sorted({shape for _, shape, _, _, _ in selected})
-        templates = {shape: fixture(base, *shape) for shape in shapes}
+        templates = {shape: fixture(base, *shape, program) for shape in shapes}
         with (output / "observations.jsonl").open("w") as evidence:
             for index, (repeat, (size, history), writers, cache, workload) in enumerate(selected, args.start_cell):
                 free = shutil.disk_usage(base).free
@@ -383,6 +404,7 @@ def main():
                             workload,
                             size,
                             store,
+                            program,
                             writers,
                             cache_check=lambda directory, treatment=cache: condition(treatment, directory),
                             trace=trace,
