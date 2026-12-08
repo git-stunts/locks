@@ -228,7 +228,7 @@ def outcome(workload, size, store, program, writers=WRITERS, cache_check=None, t
         rejected.append("check did not observe the seeded reservation")
     # Set before running. Keep cells that cross either guard, marked rejected.
     if max(row["pids"] for row in samples) >= 230:
-        rejected.append("process count reached 230 of 256")
+        rejected.append("process count reached the benchmark threshold of 230")
     if max(row["memory_bytes"] for row in samples) >= int(2 * 1024**3 * 0.85):
         rejected.append("cgroup memory reached 85% of the guard")
     pressure_keys = ("max", "oom", "oom_kill")
