@@ -620,14 +620,13 @@ sys.exit(17)
 def suspended_shell_keeps_terminal(base):
     """git-stunts/locks#139: Ctrl-Z, then `fg`, from an interactive job-control shell.
 
-    Linux evidence only (this Docker worker); the native macOS probe is docs/studies/child-setpgid. After the
-    command stops, the supervisor waits for the wrapper to be resumed. It forked that wait's `sleep` as a
-    job-control foreground job, so each one took the terminal and handed it back to the stopped wrapper's
-    group, away from the caller's shell. A gated `sleep` shim makes the first such fork observable without a
-    clock. The case also checks that no `child setpgid` text appears, that the resumed command owns the
-    terminal and reads it, and the exit status, descendant lifetime and reservation release.
+    Linux evidence only (this Docker worker); the native macOS probe is docs/studies/child-setpgid. The Bash
+    supervisor forks a sleep during the stop. A shim checks that this fork never takes the terminal. Rust
+    waits in its own event loop. For both executables, the caller gets the terminal while the command is
+    stopped and the resumed command reads from it. Also check exit status, descendant lifetime and release.
     """
     env = setup(base)
+    reference = Path(CLI).samefile(REFERENCE)
     shim = base / 'shim'
     shim.mkdir()
     report, ack = base / 'sleep-report', base / 'sleep-ack'
@@ -649,8 +648,10 @@ exec /bin/sleep "$@"
     script.write_text("""import json, os, subprocess, sys
 from pathlib import Path
 child = subprocess.Popen([sys.executable, '-c', 'import signal; signal.pause()'])
-# The parent is the command shell; its parent, the supervisor, shares the wrapper's group.
-supervisor = int(Path(f'/proc/{os.getppid()}/stat').read_text().rsplit(')', 1)[1].split()[1])
+# With Bash, the parent command shell sits between this command and the supervisor.
+supervisor = os.getppid()
+if sys.argv[2] == 'bash':
+    supervisor = int(Path(f'/proc/{supervisor}/stat').read_text().rsplit(')', 1)[1].split()[1])
 Path(sys.argv[1]).write_text(json.dumps({'pid': os.getpid(), 'child': child.pid, 'group': os.getpgrp(),
                                          'wrapper_group': os.getpgid(supervisor)}))
 print('TERMINAL READY', flush=True)
@@ -680,7 +681,9 @@ sys.exit(17)
         expect(b'@@P@@ ')
         os.write(fd, b'set -b\n')
         expect(b'@@P@@ ')
-        os.write(fd, f'{CLI} with --job w --holder alice x.md -- python3 {script} {base / "identity"}\n'.encode())
+        implementation = 'bash' if reference else 'rust'
+        os.write(fd, f'{CLI} with --job w --holder alice x.md -- python3 {script} '
+                     f'{base / "identity"} {implementation}\n'.encode())
         expect(b'TERMINAL READY')
         identity = json.loads((base / 'identity').read_text())
         assert os.tcgetpgrp(fd) == identity['group'], 'the foreground command does not own the terminal'
@@ -688,11 +691,12 @@ sys.exit(17)
         # Hold the supervisor's first wait-loop child in the shim. A job-control foreground job there leads its own
         # group, takes the terminal from the caller's shell, and on exit the supervisor hands the terminal to the
         # stopped wrapper's group.
-        with open(report) as stream:
-            sleeper, group, owner = (int(field) for field in stream.read().split())
-        with open(ack, 'w') as stream:
-            stream.write('go\n')
-        assert group != sleeper and owner != sleeper, ('the supervisor ran its wait as a terminal job', sleeper, group, owner)
+        if reference:
+            with open(report) as stream:
+                sleeper, group, owner = (int(field) for field in stream.read().split())
+            with open(ack, 'w') as stream:
+                stream.write('go\n')
+            assert group != sleeper and owner != sleeper, ('the supervisor ran its wait as a terminal job', sleeper, group, owner)
         expect(b'Stopped')
         expect(b'@@P@@ ')
         os.write(fd, b'echo ALIVE-$((2+3))\n')

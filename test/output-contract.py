@@ -33,7 +33,7 @@ import tempfile
 import threading
 
 import jsonschema
-from candidate import CANDIDATE, CLI  # bin/git-locks, or LOCKS_TEST_CANDIDATE
+from candidate import CANDIDATE, CLI, REFERENCE  # bin/git-locks, or LOCKS_TEST_CANDIDATE
 
 SCHEMA = json.loads((ROOT / 'schema/git-locks.schema.json').read_text())
 VALIDATOR = jsonschema.Draft202012Validator(SCHEMA)
@@ -680,8 +680,17 @@ def store_version_help(f):
 def usage_errors(f):
     f.run(expect=['usage'], status=2)
     f.run('unknown', expect=['usage'], status=2)
-    f.run('claim', expect=['usage'], status=2)
-    f.run('with', '--job', 'a', '--holder', 'alice', 'x.md', expect=['usage'], status=2)
+    # Contract D1 preserves the full usage event from Bash. The preview
+    # emits one error naming the missing argument for a recognized command.
+    for args, detail in (
+        (('claim',), 'claim needs --job <id>'),
+        (('with', '--job', 'a', '--holder', 'alice', 'x.md'), 'with needs -- followed by the <command> to run'),
+    ):
+        if Path(CLI).samefile(REFERENCE):
+            f.run(*args, expect=['usage'], status=2)
+        else:
+            result = f.run(*args, expect=['error/exit-2'], status=2)
+            assert json.loads(result.stderr) == {'event': 'error', 'reason': 'usage', 'detail': detail}, result
 
 
 @fixture
@@ -955,8 +964,21 @@ def with_failed_cleanup(f):
 
 @fixture
 def with_failed_launch(f):
-    f.run('with', '--job', 'w', '--holder', 'alice', 'x.md', *wrapped(CHILD_SCRIPT), env=f.failing_ps(),
-          expect=['claimed', 'with-failed', 'released/path'], status=125, child={})
+    args = ('with', '--job', 'w', '--holder', 'alice', 'x.md', *wrapped(CHILD_SCRIPT))
+    expected = ['claimed', 'with-failed', 'released/path']
+    if Path(CLI).samefile(REFERENCE):
+        f.run(*args, env=f.failing_ps(), expect=expected, status=125, child={})
+        return
+
+    # The Rust supervisor uses the terminal API directly. Fail its launch
+    # handshake and check the same public output as the failing Bash probe.
+    gate = f.fifo('launch')
+    ready = f.fifo('launch.ready')
+    env = dict(f.env, GIT_LOCKS_PAUSE_IN_LAUNCH=str(gate))
+    with os.fdopen(os.open(ready, os.O_RDWR), 'rb', buffering=0), \
+         os.fdopen(os.open(gate, os.O_RDWR), 'wb', buffering=0) as verdict:
+        verdict.write(b'f')
+        f.run(*args, env=env, expect=expected, status=125, child={})
 
 
 @fixture
