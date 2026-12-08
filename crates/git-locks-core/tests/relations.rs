@@ -751,8 +751,8 @@ fn names_expiry(operand: &[char]) -> bool {
     })
 }
 
-/// The operand that ends just before `end`: back to an unmatched opening
-/// bracket, a comma, an assignment, `&&`, `||`, `->` or `=>`.
+/// The operand that ends just before `end`, stopping at statement and
+/// expression boundaries outside balanced groups.
 fn left_operand(chars: &[char], end: usize) -> usize {
     let mut depth = 0_usize;
     let mut i = end;
@@ -760,9 +760,19 @@ fn left_operand(chars: &[char], end: usize) -> usize {
         let c = chars[i - 1];
         let before = if i >= 2 { Some(chars[i - 2]) } else { None };
         match c {
-            ')' | ']' => depth += 1,
-            '(' | '[' | ',' if depth == 0 => return i,
-            '(' | '[' => depth -= 1,
+            '}' if depth == 0 => {
+                // A closing brace directly before the operator, or before a
+                // postfix operation, belongs to this operand. Otherwise it
+                // ends an earlier block, for example `if ... {} if a < b`.
+                let after = skip_spaces(chars, i);
+                if after < end && !matches!(chars[after], '.' | '?') {
+                    return i;
+                }
+                depth += 1;
+            }
+            ')' | ']' | '}' => depth += 1,
+            '(' | '[' | '{' | ',' | ';' if depth == 0 => return i,
+            '(' | '[' | '{' => depth -= 1,
             '&' | '|' if depth == 0 && before == Some(c) => return i,
             '>' if depth == 0 && matches!(before, Some('-' | '=')) => return i,
             '=' if depth == 0
@@ -778,20 +788,34 @@ fn left_operand(chars: &[char], end: usize) -> usize {
     0
 }
 
-/// The operand that starts at `start`: up to an unmatched closing bracket, a
-/// comma, `&&`, `||`, `=>` or an assignment. Only at `start`, right after the
-/// `-` under inspection, is an `=` part of the operator (`-=`), not an assignment.
+/// The operand that starts at `start`, stopping at statement and expression
+/// boundaries outside balanced groups. A leading brace starts a block operand;
+/// a top-level brace after that operand starts a separate body.
 fn right_operand(chars: &[char], start: usize) -> usize {
     let mut depth = 0_usize;
     let mut i = start;
+    // The `=` right after the `-` under inspection belongs to `-=`.
+    let first = if chars.get(start) == Some(&'=') && chars[start - 1] == '-' {
+        start + 1
+    } else {
+        start
+    };
+    let block_start = skip_spaces(chars, first);
     while i < chars.len() {
         let c = chars[i];
         let before = if i > 0 { Some(chars[i - 1]) } else { None };
         let after = chars.get(i + 1).copied();
         match c {
-            '(' | '[' => depth += 1,
-            ')' | ']' | ',' if depth == 0 => return i,
-            ')' | ']' => depth -= 1,
+            '{' if depth == 0 && i != block_start => return i,
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' | ',' | ';' if depth == 0 => return i,
+            '}' if depth == 1
+                && chars.get(block_start) == Some(&'{')
+                && !matches!(chars.get(skip_spaces(chars, i + 1)), Some('.' | '?')) =>
+            {
+                return i + 1;
+            }
+            ')' | ']' | '}' => depth -= 1,
             '&' | '|' if depth == 0 && after == Some(c) => return i,
             '=' if depth == 0
                 && !matches!(before, Some('<' | '>' | '=' | '!'))
@@ -863,7 +887,7 @@ fn skip_spaces(chars: &[char], mut at: usize) -> usize {
     at
 }
 
-/// Remove generic arguments before splitting statements. Scan const blocks and
+/// Remove generic arguments before inspecting operands. Scan const blocks and
 /// array lengths separately so a real comparison within a type is still found.
 fn expressions_without_turbofish(code: &str) -> Vec<String> {
     let mut pending = vec![code.chars().collect::<Vec<_>>()];
@@ -889,9 +913,9 @@ fn matching_close(chars: &[char], open: usize) -> usize {
     let mut depth = 0_usize;
     for (i, c) in chars.iter().enumerate().skip(open) {
         match c {
-            '(' | '[' => depth += 1,
-            ')' | ']' if depth <= 1 => return i,
-            ')' | ']' => depth -= 1,
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' if depth <= 1 => return i,
+            ')' | ']' | '}' => depth -= 1,
             _ => {}
         }
     }
@@ -919,27 +943,60 @@ fn operator_at(chars: &[char], i: usize) -> Option<&'static str> {
     (!rejected).then_some(op)
 }
 
+/// A `>` before a brace can end a declaration's type. Match its angles and
+/// look for the declaration, so an earlier comparison in a tuple or boolean
+/// expression cannot claim the brace of a later comparison.
+fn ends_declaration_type(chars: &[char], end: usize) -> bool {
+    let mut depth = 0_usize;
+    let mut angles = 1_usize;
+    for (i, &c) in chars[..end].iter().enumerate().rev() {
+        match c {
+            '(' | '[' | '{' | '}' | ';' if depth == 0 => return false,
+            ')' | ']' | '}' => depth += 1,
+            '(' | '[' | '{' => depth -= 1,
+            '>' if depth == 0 && chars.get(i.wrapping_sub(1)) != Some(&'-') => angles += 1,
+            '<' if depth == 0 => {
+                angles -= 1;
+                if angles == 0 {
+                    let prefix: String = chars[..i]
+                        .rsplit(|c| matches!(c, '{' | '}' | ';'))
+                        .next()
+                        .unwrap_or_default()
+                        .iter()
+                        .collect();
+                    return prefix.split(|c| !is_ident(Some(&c))).any(|word| {
+                        matches!(word, "fn" | "impl" | "trait" | "struct" | "enum" | "union")
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
 /// The comparisons, ordering calls and subtractions in Rust source `text`
 /// whose operand, receiver or argument names `expires`, each as its
-/// whitespace-collapsed expression. Statements are split at `;`, `{` and `}`,
-/// so an operand that is a block is out of reach (git-stunts/locks#219).
+/// whitespace-collapsed expression.
 fn expires_comparisons(text: &str) -> Vec<String> {
     let code = code_only(text);
     let code = code.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut found = Vec::new();
-    let expressions = expressions_without_turbofish(&code);
-    for statement in expressions
-        .iter()
-        .flat_map(|code| code.split([';', '{', '}']))
-    {
-        let chars: Vec<char> = statement.chars().collect();
+    for expression in expressions_without_turbofish(&code) {
+        let chars: Vec<char> = expression.chars().collect();
         let mut i = 0;
         while i < chars.len() {
             if let Some(op) = operator_at(&chars, i) {
-                let from = left_operand(&chars, i);
-                let to = right_operand(&chars, i + op.len());
-                if names_expiry(&chars[from..i]) || names_expiry(&chars[i + op.len()..to]) {
-                    found.push(chars[from..to].iter().collect::<String>().trim().to_owned());
+                let right = i + op.len();
+                if !(op == ">"
+                    && chars.get(skip_spaces(&chars, right)) == Some(&'{')
+                    && ends_declaration_type(&chars, i))
+                {
+                    let from = left_operand(&chars, i);
+                    let to = right_operand(&chars, right);
+                    if names_expiry(&chars[from..i]) || names_expiry(&chars[right..to]) {
+                        found.push(chars[from..to].iter().collect::<String>().trim().to_owned());
+                    }
                 }
                 i += op.len();
                 continue;
@@ -973,6 +1030,68 @@ fn expires_comparisons(text: &str) -> Vec<String> {
         }
     }
     found
+}
+
+#[test]
+fn the_expiry_detector_finds_block_operands() {
+    let missed: Vec<_> = [
+        (
+            "let live = now < { audit(); lock.expires() };",
+            "now < { audit(); lock.expires() }",
+        ),
+        ("{ lock.expires() } > now;", "{ lock.expires() } > now"),
+        (
+            "if now < { audit(); { lock.expires() } } { notify() }",
+            "if now < { audit(); { lock.expires() } }",
+        ),
+        (
+            "check::<Option<Vec<u64>>>({ now < { lock.expires() } });",
+            "now < { lock.expires() }",
+        ),
+        (
+            "(attempts < limit, now > { lock.expires() })",
+            "now > { lock.expires() }",
+        ),
+        (
+            "attempts < limit && now > { lock.expires() }",
+            "now > { lock.expires() }",
+        ),
+        (
+            "if now < { get_lock() }.expires() { notify() }",
+            "if now < { get_lock() }.expires()",
+        ),
+        (
+            "remaining -= { lock.expires() };",
+            "remaining -= { lock.expires() }",
+        ),
+        (
+            "u64::max(now, { audit(); lock.expires() });",
+            "u64::max(now, { audit(); lock.expires() })",
+        ),
+        (
+            "{ get_lock().expires() }.max(now);",
+            "{ get_lock().expires() }.max(now)",
+        ),
+    ]
+    .into_iter()
+    .filter(|(text, expected)| expires_comparisons(text) != [*expected])
+    .collect();
+    assert!(missed.is_empty(), "missed block operands: {missed:?}");
+}
+
+#[test]
+fn the_expiry_detector_keeps_control_bodies_outside_operand_boundaries() {
+    for unrelated in [
+        "if now < limit { lock.expires(); }",
+        "if now < { retries } { lock.expires(); }",
+        "if enabled { lock.expires(); } if retries > 0 { audit(); }",
+        "if enabled { lock.expires(); } (retries + 1) > 0;",
+        "let n = { audit(lock.expires()); 1 }; now < limit;",
+        "fn f() -> Result<(), Error> { audit(lock.expires()); Ok(()) }",
+    ] {
+        let found = expires_comparisons(unrelated);
+        assert!(found.is_empty(), "{unrelated}: {found:?}");
+    }
 }
 
 #[test]
