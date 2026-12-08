@@ -567,3 +567,218 @@ fn a_path_batch_git_cannot_hash_is_store_read_before_the_read_gate() {
     assert!(writer.events.is_empty(), "{:?}", writer.events);
     assert!(backend.writes.borrow().is_empty());
 }
+
+/// An in-memory authority, with immutable snapshots and blobs that outlive
+/// publication attempts. The comparison can be disabled only by a calibration.
+struct MemoryAuthority {
+    roots: RefCell<Vec<Snapshot>>,
+    blobs: RefCell<BTreeMap<String, Vec<u8>>>,
+    comparisons: RefCell<Vec<Option<String>>>,
+    compare_expected: bool,
+}
+
+impl MemoryAuthority {
+    fn new(compare_expected: bool) -> Self {
+        Self {
+            roots: RefCell::new(vec![Snapshot::default()]),
+            blobs: RefCell::new(BTreeMap::new()),
+            comparisons: RefCell::new(Vec::new()),
+            compare_expected,
+        }
+    }
+
+    fn current(&self) -> Snapshot {
+        self.roots
+            .borrow()
+            .last()
+            .expect("initial snapshot")
+            .clone()
+    }
+}
+
+impl Source for MemoryAuthority {
+    fn read_state(&self) -> Result<Snapshot, ReadError> {
+        Ok(self.current())
+    }
+
+    fn hash(&self, bytes: &[u8]) -> Result<String, ReadError> {
+        Ok(blob_oid("sha1", bytes))
+    }
+
+    fn hash_paths(&self, paths: &[&str]) -> Result<Vec<String>, ReadError> {
+        paths
+            .iter()
+            .map(|path| self.hash(path.as_bytes()))
+            .collect()
+    }
+}
+
+impl Backend for MemoryAuthority {
+    fn write_blob(&self, bytes: &[u8], _deadline: Option<Instant>) -> Result<String, WriteError> {
+        let oid = blob_oid("sha1", bytes);
+        self.blobs.borrow_mut().insert(oid.clone(), bytes.to_vec());
+        Ok(oid)
+    }
+
+    fn publish(
+        &self,
+        expected: Option<&str>,
+        edits: &[Edit],
+        _deadline: Option<Instant>,
+    ) -> Publication {
+        self.comparisons
+            .borrow_mut()
+            .push(expected.map(str::to_owned));
+        let mut roots = self.roots.borrow_mut();
+        let current = roots.last().expect("initial snapshot");
+        if self.compare_expected && current.root.as_deref() != expected {
+            return Publication::RootMismatch("the competing writer moved the root".into());
+        }
+        // Like Git's adapter, construct the tree as a successor to the observed
+        // root. A blind write publishes that stale successor rather than a
+        // merge of the competing writer's tree and this writer's edits.
+        let observed = roots
+            .iter()
+            .find(|root| root.root.as_deref() == expected)
+            .expect("the writer observed an existing snapshot");
+        let mut entries: BTreeMap<_, _> = observed
+            .entries
+            .iter()
+            .map(|entry| (entry.name.clone(), entry.clone()))
+            .collect();
+        for edit in edits {
+            match edit {
+                Edit::Put { path, blob } => {
+                    let name = path.as_bytes().to_vec();
+                    entries.insert(
+                        name.clone(),
+                        git_locks_core::Entry {
+                            mode: "100644".into(),
+                            kind: "blob".into(),
+                            oid: blob.clone(),
+                            name,
+                        },
+                    );
+                }
+                Edit::Delete { path } => {
+                    entries.remove(path.as_bytes());
+                }
+            }
+        }
+        let root = format!("{:040x}", roots.len());
+        let entries: Vec<_> = entries.into_values().collect();
+        let blobs = self.blobs.borrow();
+        let used = entries
+            .iter()
+            .map(|entry| (entry.oid.clone(), blobs[&entry.oid].clone()))
+            .collect();
+        roots.push(Snapshot {
+            root: Some(root.clone()),
+            entries,
+            blobs: used,
+        });
+        Publication::Published(root)
+    }
+}
+
+struct ClaimAtGate<F> {
+    request: git_locks_core::ClaimRequest,
+    competitor: Option<F>,
+}
+
+impl<F: FnOnce()> Planner for ClaimAtGate<F> {
+    type Value = git_locks_core::Decision;
+    type Error = git_locks_core::PlanError;
+
+    fn now(&mut self) -> Result<u64, Self::Error> {
+        Ok(100)
+    }
+
+    fn paths(&self) -> Vec<String> {
+        self.request.paths.clone()
+    }
+
+    fn plan(
+        &mut self,
+        state: &State,
+        now: u64,
+        hash: &dyn Fn(&[u8]) -> String,
+    ) -> Result<Pass<Self::Value>, Self::Error> {
+        let mut planned = git_locks_core::plan_claim(state, &self.request, now, hash)?;
+        let value = planned.decisions.pop().expect("one claim");
+        Ok(match value {
+            git_locks_core::Decision::Refused(_) => Pass::Refused(value),
+            git_locks_core::Decision::Granted(_) => Pass::Publish {
+                plan: planned.plan,
+                blobs: planned.blobs,
+                value,
+            },
+        })
+    }
+
+    fn gate(&mut self, gate: Gate) {
+        if gate == Gate::BeforeCommit
+            && let Some(compete) = self.competitor.take()
+        {
+            compete();
+        }
+    }
+}
+
+fn claim_request(job: &str, holder: &str, path: &str) -> git_locks_core::ClaimRequest {
+    git_locks_core::ClaimRequest {
+        job: job.into(),
+        holder: holder.into(),
+        expires: 105,
+        parent: None,
+        note: None,
+        acquisition: format!("{job}-{holder}"),
+        paths: vec![path.into()],
+    }
+}
+
+fn claim_through_commit(
+    authority: &MemoryAuthority,
+    clock: &FakeClock,
+    request: git_locks_core::ClaimRequest,
+    competitor: impl FnOnce(),
+) -> Committed<git_locks_core::Decision> {
+    commit(
+        authority,
+        authority,
+        clock,
+        RetryPolicy::REPLAN,
+        SplitMix64::new(1),
+        &mut ClaimAtGate {
+            request,
+            competitor: Some(competitor),
+        },
+    )
+    .expect("the claim reaches a decision")
+}
+
+fn root_conflict_witness(compare_expected: bool) {
+    let authority = MemoryAuthority::new(compare_expected);
+    let clock = FakeClock::new();
+    let winning = RefCell::new(None);
+    let stale = claim_through_commit(&authority, &clock, claim_request("a", "alice", "x"), || {
+        let competitor =
+            claim_through_commit(&authority, &clock, claim_request("b", "bob", "x"), || {});
+        assert!(matches!(competitor, Committed::Published { .. }));
+        *winning.borrow_mut() = Some(authority.current());
+    });
+    assert_eq!(
+        authority.current(),
+        winning.into_inner().expect("winning root"),
+        "the stale writer must leave the competing root unchanged"
+    );
+    assert!(matches!(
+        stale,
+        Committed::Refused(git_locks_core::Decision::Refused(_))
+    ));
+}
+
+#[test]
+fn parity_conflicting_stale_writer_preserves_the_competing_root() {
+    root_conflict_witness(false);
+}
