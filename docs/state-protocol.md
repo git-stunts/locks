@@ -49,6 +49,8 @@ Numeric fields (`claimed`, `expires`, `family`, `capacity`, `created`, `count`) 
 
 Every reader refuses the whole store with `store-read`, exit 2 (`doctor` reports a finding instead), when an entry's record is not valid UTF-8, has a duplicate key or a line that is not `key: value`, names another schema, lacks a required field, or has a field outside its rule, including a `git-locks-slot/1` record with a `count` and a `git-locks-slot/2` record without one or with a count outside its range. The Bash reference ignores a header key it does not use, so a new field or a new meaning for an existing one needs a new schema label: an older client then refuses the record instead of misreading it. `test/output-contract.py` checks the weighted-slot rows and the leading-zero rule against `bin/git-locks`; `test/test.sh` and `test/acquisition-identity.py` cover the other malformed records.
 
+Writers store each path once. Readers accept a repeated path line in an otherwise valid lock record. When a release counts a job's matching path index entries in `released.paths`, each entry contributes once even if the job record lists its path several times ([#242](https://github.com/git-stunts/locks/issues/242)).
+
 ## Read, plan, publish
 
 1. Read the root OID. Reject legacy refs, a non-tree root, unreadable objects,
