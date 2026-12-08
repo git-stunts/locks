@@ -35,8 +35,8 @@
 //! A semaphore's metadata, generation and slots are read only from the exact
 //! entries `sem/<name>/meta`, `sem/<name>/gen` and `sem/<name>/slots/<job>`,
 //! as `validate_relations` reads them; a bare `sem/<name>` entry names the
-//! semaphore and supplies nothing, as the Bash `doctor` also reads them
-//! (git-stunts/locks#213).
+//! semaphore and supplies no metadata or generation, as the Bash `doctor`
+//! also reads them (git-stunts/locks#213).
 
 #![forbid(
     clippy::arithmetic_side_effects,
@@ -460,7 +460,7 @@ impl<'a> Index<'a> {
         for entry in &state.entries {
             let name = String::from_utf8_lossy(&entry.name);
             if let Some(rest) = name.strip_prefix("sem/") {
-                // A bare `sem/<name>` names the semaphore and supplies nothing.
+                // A bare `sem/<name>` names the semaphore and supplies no metadata or generation.
                 let (semaphore, role) = rest.split_once('/').unwrap_or((rest, ""));
                 let semaphore = index.semaphores.entry(semaphore.to_owned()).or_default();
                 match &entry.record {
