@@ -447,8 +447,9 @@ fn existing(
     }))
 }
 
-/// Run one step of `create_store` with the caller's environment; on failure,
-/// a `store-write` error whose detail is `what` and the step's output.
+/// Complete a short filesystem step outside the caller's process group. On
+/// cancellation, allocation still reports the private path and publication
+/// and its cleanup finish before the caller returns the signal status.
 fn step(
     program: &str,
     args: &[&OsStr],
@@ -456,7 +457,9 @@ fn step(
     environment: &[(OsString, OsString)],
     cwd: &Path,
 ) -> Result<Vec<u8>, SelectError> {
-    let output = caller(program, args, environment, cwd)
+    let output = caller_command(program, args, environment, cwd)
+        .process_group(0)
+        .output()
         .map_err(|error| write(format!("{what}: {error}")))?;
     let said = substituted(&combined(&output)).to_vec();
     if output.status.success() {
@@ -507,20 +510,14 @@ fn create(
     let mut template = parent.to_os_string();
     template.push("/.git-locks.init.XXXXXXXX");
     checkpoint()?;
-    // Let this short helper finish and return the directory identity even if
-    // the caller's process group receives a signal during allocation.
-    let allocation = caller_command("mktemp", &[OsStr::new("-d"), &template], environment, cwd)
-        .process_group(0)
-        .output()
-        .map_err(|error| write(format!("cannot prepare the lock store: {error}")))?;
-    let said = combined(&allocation);
-    if !allocation.status.success() {
-        return Err(write(joined(
-            "cannot prepare the lock store: ",
-            substituted(&said),
-        )));
-    }
-    let prepared = Prepared(path_of(substituted(&said).to_vec()));
+    let prepared = step(
+        "mktemp",
+        &[OsStr::new("-d"), &template],
+        "cannot prepare the lock store",
+        environment,
+        cwd,
+    )?;
+    let prepared = Prepared(path_of(prepared));
     checkpoint()?;
     let init = bootstrap
         .run_init(&mut Runner::without_repository(environment).command(&[
