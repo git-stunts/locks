@@ -829,6 +829,12 @@ create_store() ( # private initialization; publish a complete directory on this 
 g() {
   local runner=store_git
   ((GIT_ADMISSION_BUDGET == 0)) || runner=admission_git_within_budget
+  store_git_with_options "${runner}" "$@"
+}
+
+store_git_with_options() {
+  local runner="$1"
+  shift
   "${runner}" -c core.hooksPath=/dev/null -c core.fsmonitor=false --git-dir="${STORE}" "$@"
 }
 # ------------------------------------------------------- immutable state trees
@@ -1489,8 +1495,8 @@ git_budget_start_v() { # VAR -> the starting test epoch, empty if unreadable
   fi
 }
 
-wait_for_budgeted_git() { # pid start -> Git's status or 2 with GIT_BUDGET_DETAIL set
-  local pid="$1" start="$2" now=0 polls=0 try
+wait_for_budgeted_git() { # pid start [completion_fd] -> Git's status or 2 with GIT_BUDGET_DETAIL set
+  local pid="$1" start="$2" completion_fd="${3:-}" now=0 polls=0 try
   # Use the test clock in whole seconds, or count 10 ms polls on the host.
   # A wall-clock step cannot shorten those relative intervals.
   while kill -0 "${pid}" 2>/dev/null; do
@@ -1501,7 +1507,16 @@ wait_for_budgeted_git() { # pid start -> Git's status or 2 with GIT_BUDGET_DETAI
       [[ -z "${start}" ]] || clock_file_v now || now=''
     fi
     if [[ -n "${now}" ]] && ((now - start < GIT_BUDGET)); then
-      sleep 0.01
+      if [[ -z "${completion_fd}" ]]; then
+        sleep 0.01
+      elif IFS= read -r -t 0.01 -u "${completion_fd}" _; then
+        : # the completion pipe carries no data
+      elif (($? == 1)); then
+        # EOF wakes us immediately. Check the PID again: even a Git shim
+        # that closes its inherited descriptor early must keep its budget.
+        completion_fd=''
+        continue
+      fi
       polls=$((polls + 1))
       continue
     fi
@@ -1540,18 +1555,22 @@ admission_git_within_budget() { # store Git args -> its output and status, with 
 }
 
 publish_within_budget() { # input [acquisition] -> update-ref status or an uncertain publication error
-  local pid start rc detail GIT_BUDGET_DETAIL=''
+  local pid start rc detail completion_fd GIT_BUDGET_DETAIL=''
   git_budget_start_v start
   # The subshell becomes Git, so the PID below is Git's. An asynchronous command ignores INT;
   # restore it so a group INT ends this publication as it ends a foreground one.
-  (
+  # Git inherits the completion pipe on fd 3, with its output still captured separately.
+  # wait_for_budgeted_git collects the process substitution's exit status below.
+  # shellcheck disable=SC2312
+  exec {completion_fd}< <(
     trap - INT QUIT
-    store_git_exec -c core.hooksPath=/dev/null -c core.fsmonitor=false --git-dir="${STORE}" \
-      -c core.filesRefLockTimeout=0 -c core.packedRefsTimeout=0 update-ref --no-deref --stdin
-  ) < <(printf '%s' "$1") >"${PUBLISH_SCRATCH}" 2>&1 &
+    store_git_with_options store_git_exec -c core.filesRefLockTimeout=0 -c core.packedRefsTimeout=0 \
+      update-ref --no-deref --stdin 3>&1 < <(printf '%s' "$1") >"${PUBLISH_SCRATCH}" 2>&1
+  )
   pid=$!
-  wait_for_budgeted_git "${pid}" "${start}"
+  wait_for_budgeted_git "${pid}" "${start}" "${completion_fd}"
   rc=$?
+  exec {completion_fd}<&-
   if [[ -n "${GIT_BUDGET_DETAIL}" ]]; then
     : >"${PUBLISH_SCRATCH}.uncertain" # with cleans up by acquisition identity
     detail="could not publish the state root: ${GIT_BUDGET_DETAIL}; whether it published is unknown"
