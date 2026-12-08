@@ -434,7 +434,16 @@ case('GIT_LOCKS_CLOCK and GIT_LOCKS_NOW together exit 2', exclusive)
 # so the test can move the root or the clock in between. before, after and competitor: the first
 # publication stalls (after running the real one, for after and after-competitor) until a signal ends it.
 STUB_GIT = """#!/usr/bin/env bash
-if [[ " $* " == *' update-ref --no-deref --stdin'* ]]; then
+if [[ "${STUB_MODE}" == admission ]]; then
+  if [[ " $* " == *" ${STUB_ADMISSION_CALL} "* ]]; then
+    if [[ "${STUB_SKIP_FIRST}" == 1 && ! -e "${STUB_DIR}/first-read" ]]; then
+      : >"${STUB_DIR}/first-read"
+    else
+      printf '%s\\n' "$$" >"${STUB_DIR}/stall.ready"
+      : <"${STUB_DIR}/never"
+    fi
+  fi
+elif [[ " $* " == *' update-ref --no-deref --stdin'* ]]; then
   case "${STUB_MODE}" in
     handshake)
       printf 'publishing\\n' >"${STUB_DIR}/publish.ready"
@@ -611,6 +620,48 @@ for command, mode in (('with', 'before'), ('with', 'after'), ('with', 'competito
 # the decision's bound of the first pass or D + 1, plus one attempt (#14).
 case('a sem acquire --wait 2 whose every publication stalls ends at the 10-second budget with exit 2',
      lambda base: stalled_publication(base, 'sem', 'before', ('--wait', '2')))
+
+
+def stalled_admission_git(base, command, git_call, reason, skip_first):
+    env, clock = fixture(base)
+    hold(env, 'other', 'other.md')
+    if command == 'with':
+        args = ('with', '--job', 'w', '--holder', 'bob', 'x.md', '--', 'touch', str(base / 'ran'))
+    else:
+        assert run(env, 'sem', 'create', 's', '--capacity', '1').returncode == 0
+        args = ('sem', 'acquire', 's', '--job', 'w', '--holder', 'bob')
+    before = state(env)
+    shim = dict(stub_git(base, env, 'admission'), STUB_ADMISSION_CALL=git_call, STUB_SKIP_FIRST=str(int(skip_first)))
+    waiter = Run(shim, *args)
+    pid = waiter.ready(base / 'stall.ready').strip()
+    assert pid.isdecimal(), pid
+    set_clock(clock, T + 10)
+    result = waiter.finish()
+    assert result.returncode == 2 and not result.stdout, result
+    rows = lines(result.stderr)
+    assert len(rows) == 1 and rows[0]['event'] == 'error' and rows[0]['reason'] == reason, rows
+    assert 'exceeded its 10-second budget and was terminated' in rows[0]['detail'], rows
+    assert 'whether it published is unknown' not in rows[0]['detail'], rows
+    assert not Path(f'/proc/{pid}').exists(), 'the stalled Git process was not reaped'
+    assert state(env) == before, 'the stalled call changed the state root'
+    assert not (base / 'ran').exists(), 'the command ran without admission'
+
+
+for command, git_call, reason, skip_first in (
+    ('with', 'ls-tree', 'store-read', False),
+    ('with', 'cat-file --batch', 'store-read', False),
+    ('with', 'hash-object --no-filters --stdin-paths', 'store-read', False),
+    ('with', 'hash-object -w', 'store-write', False),
+    ('with', 'read-tree', 'store-write', False),
+    ('with', 'update-index', 'store-write', False),
+    ('with', 'write-tree', 'store-write', False),
+    ('sem', 'ls-tree', 'store-read', False),
+    ('sem', 'ls-tree', 'store-read', True),
+    ('sem', 'hash-object -w', 'store-write', False),
+):
+    phase = 'after preflight' if skip_first else 'on the first call'
+    case(f'{command} bounds stalled {git_call} {phase}',
+         lambda base, c=command, g=git_call, r=reason, s=skip_first: stalled_admission_git(base, c, g, r, s))
 
 
 def uncertain_cleanup_blocked(base):
