@@ -35,7 +35,23 @@ GATE_ENV = (
     '          SUITE_RESULT: ${{ needs.suite.result }}\n'
     '          PARITY_RESULT: ${{ needs.linux-parity.result }}\n'
 )
+GATE_HEADER = '  lint-and-test:'
 GATE_NEEDS = '    needs: [suite, linux-parity]'
+GATE_ALWAYS = '    if: always()'
+GATE_STEP = '      - name: Require the Docker suites and Linux parity to have succeeded'
+# Pin the entire job. A valid shell gate does nothing if Actions skips the step
+# or treats its failure as success, so checking just the shell is insufficient.
+GATE_JOB = (
+    f'{GATE_NEEDS}\n'
+    f'{GATE_ALWAYS}\n'
+    '    runs-on: ubuntu-latest\n'
+    '    steps:\n'
+    f'{GATE_STEP}\n'
+    f'{GATE_ENV}'
+    '        run: |\n'
+    f'{textwrap.indent(GATE_SCRIPT, " " * 10)}'
+)
+GATE_ERROR = 'lint-and-test differs from the required job and step'
 PARITY_CALL = '    uses: ./.github/workflows/linux-parity.yml'
 PARITY_CONDITION = "    if: github.event_name != 'workflow_dispatch'"
 # The Python lint, exactly, after its Docker guard: ruff must be on PATH (the toolchain image pins it), or the
@@ -95,12 +111,6 @@ def suite_file(line):
     """The file one recipe line runs (python3 <file> ... or bash <file> ...), or None for any other line."""
     words = line.split()
     return words[1] if len(words) > 1 and words[0] in ('python3', 'bash') else None
-
-
-def run_script(job_text):
-    """The run: | block of a job's single step, dedented, or None when the job has no such block."""
-    match = re.search(r'^        run: \|\n((?:          .*\n|\n)*)', job_text, re.MULTILINE)
-    return textwrap.dedent(match.group(1)).strip('\n') if match else None
 
 
 def floor_targets(job_text):
@@ -275,13 +285,9 @@ def check(makefile, workflow, tests, hooks=None):
     parity = job(text, 'linux-parity')
     if PARITY_CALL not in parity.splitlines() or PARITY_CONDITION not in parity.splitlines():
         errors.append('complete CI does not call Linux parity except on staging dispatches')
-    gate = job(text, 'lint-and-test')
-    if GATE_NEEDS not in gate.splitlines():
-        errors.append('lint-and-test does not need both suite and Linux parity jobs')
-    if not re.search(r'^    if: always\(\)$', gate, re.MULTILINE):
-        errors.append('lint-and-test does not run with if: always(), so a failed or cancelled shard could skip it')
-    if GATE_ENV not in gate or run_script(gate) != GATE_SCRIPT:
-        errors.append('lint-and-test does not require successful suite and parity results with the staging exception')
+    gate = job(text, 'lint-and-test').rstrip('\n')
+    if text.splitlines().count(GATE_HEADER) != 1 or gate != GATE_JOB:
+        errors.append(GATE_ERROR)
     bash = job(text, 'bash-compatibility')
     if matrix(bash, 'shard') != shards:
         errors.append(f'the bash-compatibility matrix is not TEST_SHARDS: {matrix(bash, "shard")}')
@@ -356,14 +362,13 @@ with tempfile.TemporaryDirectory(prefix='git-locks-test-shards-') as tmp:
     expect(unrun_errors, 'the suite job matrix is not lint-container plus TEST_SHARDS')
     expect(unrun_errors, 'the bash-compatibility matrix is not TEST_SHARDS')
     # A gate that could miss a failed or cancelled dependency is reported.
-    skippable = mutated(scratch, 'skippable.yml', WORKFLOW, GATE_NEEDS + '\n    if: always()\n', GATE_NEEDS + '\n')
-    expect(check(MAKEFILE, skippable, TESTS), 'lint-and-test does not run with if: always()')
+    skippable = mutated(scratch, 'skippable.yml', WORKFLOW, f'{GATE_NEEDS}\n{GATE_ALWAYS}\n', GATE_NEEDS + '\n')
+    expect(check(MAKEFILE, skippable, TESTS), GATE_ERROR)
     missing_parity = mutated(scratch, 'missing-parity.yml', WORKFLOW, GATE_NEEDS, '    needs: suite')
-    expect(check(MAKEFILE, missing_parity, TESTS), 'lint-and-test does not need both suite and Linux parity jobs')
+    expect(check(MAKEFILE, missing_parity, TESTS), GATE_ERROR)
     # These are inert workflow fixtures. Do not execute the modified jobs.
-    gate_step = '      - name: Require the Docker suites and Linux parity to have succeeded\n'
-    job_always = GATE_NEEDS + '\n    if: always()\n'
-    missed = []
+    gate_step = GATE_STEP + '\n'
+    job_always = f'{GATE_NEEDS}\n{GATE_ALWAYS}\n'
     for name, old, new in (
         ('job-continue-on-error', job_always, job_always + '    continue-on-error: true\n'),
         ('job-skips', job_always, GATE_NEEDS + '\n    if: false\n'),
@@ -372,9 +377,10 @@ with tempfile.TemporaryDirectory(prefix='git-locks-test-shards-') as tmp:
         ('step-skips', gate_step, gate_step + '        if: false\n'),
     ):
         changed_gate = mutated(scratch, f'{name}.yml', WORKFLOW, old, new)
-        if not any(error.startswith('lint-and-test ') for error in check(MAKEFILE, changed_gate, TESTS)):
-            missed.append(name)
-    assert not missed, f'unreported required gate changes: {missed}'
+        expect(check(MAKEFILE, changed_gate, TESTS), GATE_ERROR)
+    duplicate_gate = mutated(scratch, 'duplicate-gate.yml', WORKFLOW, f'{GATE_HEADER}\n',
+                             f'{GATE_HEADER}\n{GATE_JOB}\n\n{GATE_HEADER}\n')
+    expect(check(MAKEFILE, duplicate_gate, TESTS), GATE_ERROR)
     wrong_trigger = mutated(scratch, 'wrong-parity-trigger.yml', WORKFLOW, PARITY_CONDITION,
                             "    if: github.event_name == 'push'")
     expect(check(MAKEFILE, wrong_trigger, TESTS), 'complete CI does not call Linux parity except on staging dispatches')
@@ -386,7 +392,7 @@ with tempfile.TemporaryDirectory(prefix='git-locks-test-shards-') as tmp:
         ('wide-exception', '[ "$EVENT" = workflow_dispatch ]', '[ "$EVENT" != push ]'),
     ):
         changed_gate = mutated(scratch, f'{name}.yml', WORKFLOW, old, new)
-        expect(check(MAKEFILE, changed_gate, TESTS), 'lint-and-test does not require successful suite and parity results')
+        expect(check(MAKEFILE, changed_gate, TESTS), GATE_ERROR)
     for event in ('pull_request', 'push', 'workflow_dispatch'):
         for suite in ('success', 'failure', 'cancelled', 'skipped'):
             for parity in ('success', 'failure', 'cancelled', 'skipped'):
