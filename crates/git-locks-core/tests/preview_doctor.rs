@@ -739,9 +739,10 @@ fn read_only_directories_are_inferred_access_observations() {
     let uid = Command::new("id").arg("-u").output().expect("run id -u");
     assert!(uid.status.success(), "{uid:?}");
     let root = uid.stdout.trim_ascii() == b"0";
-    for subject in ["objects", "refs", "refs/locks", "."] {
+    for subject in ["objects", "objects/ab", "refs", "refs/locks", "."] {
         let fixture = operational_store();
         let directory = fixture.store().join(subject);
+        fs::create_dir_all(&directory).expect("create directory fixture");
         fs::set_permissions(&directory, fs::Permissions::from_mode(0o555)).expect("chmod");
         let report = fixture.agree(subject, OPERATIONAL_NOW);
         fs::set_permissions(&directory, fs::Permissions::from_mode(0o755)).expect("chmod");

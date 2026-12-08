@@ -163,6 +163,27 @@ for subject in ('objects', 'refs', 'refs/locks', '.'):
         assert 'not a guarantee' in summary['operational'][0]['detail'], summary
 
 
+@case('read-only object fan-out directories are inferred access observations')
+def _(s):
+    subjects = ('objects/ab', 'objects/9f', 'objects/zz')
+    for subject in subjects:
+        (s.store / subject).mkdir(exist_ok=True)
+    modes = [(s.store / subject, (s.store / subject).stat().st_mode) for subject in subjects]
+    try:
+        for directory, _ in modes:
+            directory.chmod(0o555)
+        findings, summary = s.doctor()
+    finally:
+        for directory, mode in modes:
+            directory.chmod(mode)
+    assert not findings, findings
+    # Root can write these directories despite the mode bits.
+    if os.geteuid() != 0:
+        assert [(o['check'], o['subject'], o['basis']) for o in summary['operational']] == [
+            ('access', 'objects/9f', 'inferred'), ('access', 'objects/ab', 'inferred'),
+        ], summary
+
+
 @case('an executable reference-transaction hook is an operational observation and is not run')
 def _(s):
     marker = s.base / 'hook-ran'
