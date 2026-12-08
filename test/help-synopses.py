@@ -22,7 +22,7 @@ def check(label, condition):
 
 
 def help_text(*args):
-    result = subprocess.run([CLI, *args], text=True, capture_output=True, timeout=10, check=False)
+    result = subprocess.run([CLI, *args], text=True, capture_output=True, check=False)
     assert result.returncode == 0 and not result.stderr, result
     return json.loads(result.stdout)['usage']
 

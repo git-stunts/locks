@@ -28,7 +28,7 @@ for seed in (34, 1701, 20260922):
         acquisitions = {}
 
         def call(*args, tmp=tmp, env=env):
-            return subprocess.run([binary, *args], cwd=tmp, env=env, text=True, capture_output=True, timeout=15, check=False)
+            return subprocess.run([binary, *args], cwd=tmp, env=env, text=True, capture_output=True, check=False)
 
         def refs():
             store = Path(tmp, "store.git")

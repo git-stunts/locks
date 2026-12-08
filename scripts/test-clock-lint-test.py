@@ -67,8 +67,10 @@ WallDate.now()
 /bin/sleep "$PAUSE"
 printf '%s\\n' 'stand-in'
 # Old command: date -u '+%s'
+'/bin/sleep' +1
+"date" +%s
 ''',
-            {(2, 'sleep'), (4, 'date +%s')},
+            {(2, 'sleep'), (4, 'date +%s'), (5, 'sleep'), (6, 'date +%s')},
         ),
         'test/new/direct.py': (
             '''from time import time, sleep, perf_counter

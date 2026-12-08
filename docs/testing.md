@@ -122,7 +122,9 @@ preservation, explicit clock and gate operation, and normal wrapper cleanup.
 
 ### Tests do not use wall clocks
 
-The rule for tests is: never sleep, poll against a deadline, or assert on elapsed real time; move time with `GIT_LOCKS_CLOCK` and wait for events (a readiness line, a clock announcement, or process exit). `test/test-clock.py`, `test/test.sh`, `test/store-failures.py`, `test/time-arithmetic.py` and `test/test-hooks.py` follow it. `test/test.sh` runs each background command that pauses at a gate or waits on its clock through `open_events`, `spawn` and `finish_bg` (the concurrent-racer cases only wait for exit): one FIFO per case, held open by the test, carries the command's gate and clock announcements and its exit, so an early exit fails the case and no announcement blocks. Other test files still use wall-clock waits; git-stunts/locks#180 and git-stunts/locks#181 convert them, and git-stunts/locks#182 adds the guard that keeps wall clocks out of `test/`.
+Tests use `GIT_LOCKS_NOW` or `GIT_LOCKS_CLOCK` for time and wait for readiness, a clock announcement, or process exit. The static check in `make lint` and the host pre-commit hook covers test sources, including comments and embedded scripts. Observation studies under `test/observation/` are outside the policy because they measure real time. In `test/test.sh`, each background command that pauses at a gate or waits on its clock uses `open_events`, `spawn` and `finish_bg`. One FIFO per case carries the command's announcements and exit, so an early exit fails the case.
+
+The Docker runner has one 1800-second workload watchdog. CI's outer suite job has a 35-minute limit, which covers setup and evidence collection too. Both limits catch hangs. Test cases assert on events and state.
 
 The store-failure suite checks the same publication attempts, candidate
 identity, and store state for Bash and Rust. For Bash it observes the

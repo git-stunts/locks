@@ -17,9 +17,9 @@ MODULE_ALIAS = re.compile(
 DATETIME_CLASS_ALIAS = re.compile(r'\bfrom\s+datetime\s+import\s*\(?\s*datetime\s+as\s+(?P<alias>\w+)')
 OPERATIONS = (
     (re.compile(r'\btimeout[ \t]*=(?!=)'), 'timeout='),
-    (re.compile(r'''(?<![\w./-])(?:[\w./-]*/)?sleep[ \t]+(?=[0-9.$"'\-]|infinity\b)'''), 'sleep'),
+    (re.compile(r'''(?<![\w./-])(?:[\w./-]*/)?sleep["']?[ \t]+(?=[+0-9.$"'\-]|infinity\b)'''), 'sleep'),
     (re.compile(r'''[\[,(][ \t]*["'](?:[\w./-]*/)?sleep["'][ \t]*,'''), 'sleep'),
-    (re.compile(r'''(?<![\w./-])(?:[\w./-]*/)?date(?:[ \t]+-[\w-]+)*[ \t]+["']?\+%s\b'''), 'date +%s'),
+    (re.compile(r'''(?<![\w./-])(?:[\w./-]*/)?date["']?(?:[ \t]+-[\w-]+)*[ \t]+["']?\+%s\b'''), 'date +%s'),
     (re.compile(r'''[\[,(][ \t]*["'](?:[\w./-]*/)?date["'][ \t]*,[ \t]*["']\+%s\b'''), 'date +%s'),
 )
 

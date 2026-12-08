@@ -1033,7 +1033,8 @@ def with_failed_renewal(f):
         return
     env, clock = f.clock(NOW)
     started = f.fifo('started')
-    script = f'printf "started\\n" >"{started}"; while :; do sleep 300 & wait; done'
+    block = f.fifo('block')  # Nothing writes it; the supervisor terminates the blocked command.
+    script = f'printf "started\\n" >"{started}"; read -r line <"{block}"'
     proc = f.start(*args, *wrapped(script), env=env)
     proc.ready(started)
     f.stray_ref()
