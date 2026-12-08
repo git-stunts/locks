@@ -23,7 +23,7 @@ James Ross decides this record. The merge that adds this file is the acceptance,
 5. **Ambiguous ownership is refused.** If two candidate owners exist for one path, prefix or slot, or a reservation's holder cannot be determined, the procedure refuses and names the class. No winner is inferred.
 6. **Restore is manual and checked.** Restoring a backup replaces the whole store with all clients stopped. It must be version-compatible, and it is not finished until `git locks doctor` reports the store healthy and a guarded claim, extend and release succeed. Rollback can erase or resurrect reservations; see [restore and rollback](#restore-and-rollback).
 
-git-stunts/locks#142 implements the procedure and tests it against the [fixture table](#fixtures). Until it ships, no repair command exists, and every ordinary command keeps failing closed exactly as it does at the baseline.
+The Bash reference implements this procedure on `main` ([#142](https://github.com/git-stunts/locks/issues/142)), and the Rust preview implements it as well ([#297](https://github.com/git-stunts/locks/issues/297)). The [operator instructions](../state-integrity.md#offline-recovery) explain how to run it. Ordinary commands continue to fail closed on malformed authority.
 
 ## Why
 
@@ -51,7 +51,7 @@ The classes below use the findings `git locks doctor` reports. A finding that ma
 | Native lock residue: Git `*.lock` files left in the store | Not reported by `doctor` (git-stunts/locks#75). For `refs/locks/state.lock`, reads still work and writes exit 2 after six attempts ([store failures](../store-errors.md)). | `repair` for `*.lock` files under `refs/locks/`, and `packed-refs.lock` in a dedicated store; `refuse` for any other lock file | A lock file is not authority, and the root is intact. Removing it needs proof that its writer has stopped, and the offline assertion is that proof. In `self` mode, `packed-refs.lock` and other lock files outside `refs/locks/` may belong to the project's own Git, which the assertion does not cover. |
 | Everything else: `unknown-ref` or an unknown state entry, `job-ref-name`, `path-overlap`, `parent-missing` (a child whose parent entry is gone may be live, and nothing says whether the parent was released), `parent-holder`, `family-cycle`, `sem-meta`, `sem-gen`, `sem-capacity`, a malformed semaphore `meta` record, a root that is not a tree or is a symbolic ref, and any finding no class covers | Those findings, or `store-read` | `refuse` | Each needs a value that cannot be derived (a capacity, a generation, a holder, an owner) or a choice between candidates. `parent-expired` is not damage: ordinary `sweep` removes the family. See [expired families](#expired-families). |
 
-A legacy per-ref store with no root is not damage. The procedure refuses it with the existing message, and the [upgrade](../state-protocol.md#upgrade) applies.
+A legacy per-ref store with no root gets the existing `migrate --offline` diagnostic, including when its legacy entries cannot be read. The [upgrade](../state-protocol.md#upgrade) applies. A NUL byte in semaphore metadata or an opaque token is class `other`. The `malformed-record` class applies to unreadable reservation records.
 
 ### Removing an expired malformed record
 
@@ -220,7 +220,7 @@ GIT_LOCKS_NOW=200 "${OLD}" sweep; echo "rc=$?"
 
 The 0.7.0 `path-ref-stray` findings name index refs whose hash matches the stored path under both clients' hashing. They appear to be a false positive of the 0.7.0 doctor on 0.3.0 records; they disappear once the records are removed. This record does not depend on them, and no current behavior is involved.
 
-**Limits.** The repair outcomes describe a procedure that does not exist yet; git-stunts/locks#142 owns showing each fixture. The probe covered one old-client version (0.7.0) for the per-ref route and a sequential store with no semaphores. It did not exercise 0.3.1 through 0.6.x, legacy slot records, or a `self`-mode store. No test here exercises power loss or a backup on a full disk. Statements about lock files assume Git's files ref backend, as the [storage lifecycle](storage-lifecycle.md#evidence-and-limits) does.
+**Limits.** The baseline probe predates the implementation. The guarded recovery suite now exercises the fixture table in both object formats. The probe covered one old-client version (0.7.0) for the per-ref route and a sequential store with no semaphores. It did not exercise 0.3.1 through 0.6.x, legacy slot records, or a `self`-mode store. No test here exercises power loss or a backup on a full disk. Statements about lock files assume Git's files ref backend, as the [storage lifecycle](storage-lifecycle.md#evidence-and-limits) does.
 
 ## Implementation boundary
 

@@ -140,8 +140,11 @@ class Fixture:
             oid = blob(self.store, LEGACY_030.format(job='old', path='src/a.md'))
             self.values['jobs/old'] = oid
             self.values[pa] = oid
-        elif mode == 'nul-record':
-            self.values['jobs/old'] = blob(self.store, LEGACY_030.format(job='old', path='legacy/a.md') + '\0\n')
+        elif mode in ('nul-record', 'nul-shared-with-token'):
+            oid = blob(self.store, LEGACY_030.format(job='old', path='legacy/a.md') + '\0\n')
+            self.values['jobs/old'] = oid
+            if mode == 'nul-shared-with-token':
+                self.values['sem/gpu/gen'] = oid
         elif mode in ('nul-meta', 'nul-generation'):
             entry = 'sem/gpu/meta' if mode == 'nul-meta' else 'sem/gpu/gen'
             self.values[entry] = blob(self.store, git(self.store, 'cat-file', 'blob', self.values[entry]) + '\0\n')
@@ -378,6 +381,7 @@ REFUSALS = [
     ('nul-record', 'nul-record', 100, ['malformed-record']),
     ('nul-meta', 'nul-meta', 100, ['other']),
     ('nul-generation', 'nul-generation', 100, ['other']),
+    ('nul-shared-with-token', 'nul-shared-with-token', 100, ['other']),
     ('legacy-parent', 'legacy-parent', 100, ['malformed-record']),
     ('bad-meta', 'bad-meta', 100, ['other']),
     ('missing-object', 'missing-object', 100, ['missing-object']),
@@ -541,6 +545,21 @@ def _():
         assert authority(fixture.store) == before
         assert not fixture.backup.exists() and not Path(str(fixture.backup) + '.receipt.json').exists()
         keep_evidence('legacy-unreadable', result)
+
+
+@case('a dangling symbolic root is refused even beside a legacy ref')
+def _():
+    with tempfile.TemporaryDirectory(prefix='locks-recovery-') as tmp:
+        fixture = Fixture(Path(tmp), 'sha1')
+        git(fixture.store, 'update-ref', '-d', 'refs/locks/state')
+        git(fixture.store, 'symbolic-ref', 'refs/locks/state', 'refs/locks/absent')
+        git(fixture.store, 'update-ref', 'refs/locks/jobs/legacy', fixture.values['jobs/a'])
+        before = tree_state(fixture.store)
+        result = fixture.recover()
+        assert result.returncode == 1 and not result.stdout, result
+        assert [line['class'] for line in rows(result.stderr)] == ['other'], result
+        assert tree_state(fixture.store) == before and not fixture.backup.exists()
+        keep_evidence('legacy-beside-dangling-root', result)
 
 
 @case('a store whose only finding is parent-expired needs no repair')
