@@ -38,7 +38,7 @@ def metrics(store):
     return {"objects": len(objects), "object_bytes": sum(path.stat().st_size for path in objects)}
 
 
-def run(env, args):
+def run_command(env, args):
     started = time.perf_counter_ns()
     result = subprocess.run([PROGRAM, *args], env=env, text=True, capture_output=True, check=False, timeout=20)
     elapsed = time.perf_counter_ns() - started
@@ -47,7 +47,7 @@ def run(env, args):
 
 
 def must(env, *args):
-    row = run(env, args)
+    row = run_command(env, args)
     assert row["exit"] == 0, row
 
 
@@ -155,7 +155,7 @@ def outcome(workload, size, store, writers=WRITERS, cache_check=None, trace=None
         while not done.wait(0.125):
             samples.append(cgroup_sample())
 
-    def run(index):
+    def run_operation(index):
         args = command(workload, index)
         barrier.wait(timeout=10)
         trial_env = trace(env, index) if trace else env
@@ -187,14 +187,14 @@ def outcome(workload, size, store, writers=WRITERS, cache_check=None, trace=None
     watcher.start()
     try:
         with concurrent.futures.ThreadPoolExecutor(max_workers=writers) as pool:
-            rows = list(pool.map(run, range(writers)))
+            rows = list(pool.map(run_operation, range(writers)))
     finally:
         done.set()
         watcher.join()
     samples.append(cgroup_sample())
     after = metrics(store)
     changes = {key: after[key] - objects[key] for key in after}
-    health = run(env, ("doctor",))
+    health = run_command(env, ("doctor",))
     good = sum(row.get("exit") == 0 for row in rows)
     expected = (
         range(1, writers + 1)
