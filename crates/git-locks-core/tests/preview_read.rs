@@ -86,6 +86,7 @@ fn git(args: &[&str], cwd: &Path, index: Option<&Path>, input: Option<&[u8]>) ->
 /// when dropped.
 struct Fixture {
     root: PathBuf,
+    use_default_store: bool,
 }
 
 impl Drop for Fixture {
@@ -132,7 +133,10 @@ impl Fixture {
         ));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("subject")).expect("create the subject");
-        let fixture = Self { root };
+        let fixture = Self {
+            root,
+            use_default_store: false,
+        };
         let init = git(
             &["init", "-q", "-b", "main"],
             &fixture.subject(),
@@ -172,8 +176,13 @@ impl Fixture {
             .env_clear()
             .envs(base_environment())
             .env("GIT_LOCKS_TEST_HOOKS", "1")
-            .env("GIT_LOCKS_NOW", now.to_string())
-            .env("GIT_LOCKS_STORE", self.store())
+            .env("GIT_LOCKS_NOW", now.to_string());
+        if self.use_default_store {
+            command.env("HOME", self.root.join("home"));
+        } else {
+            command.env("GIT_LOCKS_STORE", self.store());
+        }
+        command
             .envs(extra.iter().map(|(name, value)| (*name, *value)))
             .args(args)
             .current_dir(self.subject())
@@ -322,6 +331,11 @@ const NFD: &str = "docs/cafe\u{301}.md";
 
 fn fixture_store() -> Fixture {
     let fixture = Fixture::new();
+    seed_store(&fixture);
+    fixture
+}
+
+fn seed_store(fixture: &Fixture) {
     // An expired prefix, claimed earlier.
     fixture.reference(
         &[
@@ -383,7 +397,6 @@ fn fixture_store() -> Fixture {
     ] {
         fixture.reference(args, CLAIMED);
     }
-    fixture
 }
 
 /// Every path the fixture asks `check` about, with what it is at `NOW`.
@@ -633,7 +646,32 @@ fn the_git_process_budget_rejects_a_zero_reference() {
 #[test]
 fn read_commands_fit_the_git_process_budget() {
     const BUDGET: usize = 9;
-    let fixture = fixture_store();
+    // An explicit store skips the Git configuration lookup that test.sh counts.
+    let mut fixture = Fixture::new();
+    fixture.use_default_store = true;
+    seed_store(&fixture);
+    let subject = fixture.subject();
+    let relative_subject = subject.strip_prefix("/").expect("an absolute subject path");
+    let default_store = fixture
+        .root
+        .join("home/.git-stunts/locks")
+        .join(relative_subject);
+    let authority = git(
+        &[
+            "--git-dir",
+            default_store.to_str().expect("UTF-8 store"),
+            "rev-parse",
+            "--verify",
+            "refs/locks/state",
+        ],
+        &subject,
+        None,
+        None,
+    );
+    assert!(
+        authority.status.success(),
+        "the default store must have a seeded state root: {authority:?}"
+    );
     for args in [
         &["list"][..],
         &["check", "src/a.md", "fam/p.md", "dist/"],
