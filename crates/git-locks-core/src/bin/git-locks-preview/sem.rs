@@ -17,7 +17,6 @@
 //! The snapshot read and the planner's hashing of new record bytes are not
 //! yet bounded, as in the reference.
 
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use git_locks_core::{
