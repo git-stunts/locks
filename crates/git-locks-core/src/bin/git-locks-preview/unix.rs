@@ -545,7 +545,7 @@ pub(crate) enum SpawnError {
     Cancelled,
     /// The launch gate failed (the terminal handoff, or the test gate); the
     /// command never ran.
-    Gate,
+    Gate(io::Error),
 }
 
 /// The test hooks' launch gate, opened by the parent before the fork: the
@@ -818,7 +818,7 @@ impl Group {
                 report.restore(terminal);
                 return Err(match report.outcome {
                     Some(CANCELLED) => SpawnError::Cancelled,
-                    Some(FAILED) => SpawnError::Gate,
+                    Some(FAILED) => SpawnError::Gate(error),
                     _ => SpawnError::Exec(error),
                 });
             }

@@ -483,7 +483,7 @@ fn launch(
         Ok(spawned) => spawned,
         // The caller applies the signal's status; nothing ran.
         Err(SpawnError::Cancelled) => return 0,
-        Err(SpawnError::Gate) => {
+        Err(SpawnError::Gate(_)) => {
             say(&life.failed_line("launch"));
             return 125;
         }
