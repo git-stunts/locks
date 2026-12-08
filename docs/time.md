@@ -71,19 +71,11 @@ trusted callers; a holder name is descriptive, not authentication. Missing jobs
 still produce `missing`, exit 1. An explicitly empty or multiline guard is a
 usage error. The cooperating-worker example uses the guarded form.
 
-A renewal sets expiry to `now + ttl`, which may shorten the previous deadline.
-Manual renewal with `extend` stays the default and keeps this rule. The opt-in
-supervised renewal of `with --renew`, defined by the
-[reservation lifecycle decision](decisions/reservation-lifecycle.md#opt-in-renewal-with---renew)
-for the Rust preview and implemented there
-([#78](https://github.com/git-stunts/locks/issues/78), [wrapper lifetime](wrapper-lifetime.md#renewal-with---renew)),
-never shortens a lease: each cycle sets every member's expiry to
-`max(current, now + ttl)` on the lease clock, and schedules the cycles on
-monotonic elapsed time, so a wall-clock step moves no deadline. Renewal and
-stopping the command cannot fence a paused writer or retract effects outside
-the store. The Bash reference has no renewal mode and refuses `--renew`. The snapshot's liveness check is not atomic with wall time and publication; a
-process can pause after planning. Git's root comparison detects competing data
-changes, not the passage of time. It does not fence a command's filesystem writes.
+Manual renewal with `extend` sets expiry to `now + ttl`, which may shorten the previous deadline. The Rust preview's opt-in `with --renew` extends every member to `max(current, now + ttl)` on the lease clock. It schedules cycles on monotonic elapsed time, so a wall-clock step leaves the schedule unchanged. The Bash reference refuses `--renew`. [Reservation lifecycle decision](decisions/reservation-lifecycle.md#opt-in-renewal-with---renew) · [Renewal implementation #78](https://github.com/git-stunts/locks/issues/78)
+
+While the command keeps running, the supervisor checks for lost reservations on each renewal cycle. It schedules the next check `floor(TTL / 3)` seconds after the last successful cycle's lease-clock sample, counting admission as the first cycle. At the default four-hour TTL, a loss just after a store read can go undetected for about 80 minutes before the next scheduled check. A stopped or blocked wrapper can check later. Once the supervisor detects the loss, it begins stopping the command's group. The wrapper reports the loss after supervision and cleanup, so the diagnostic can arrive after detection. [Wrapper lifetime](wrapper-lifetime.md#renewal-with---renew)
+
+The snapshot's liveness check is separate from wall time and publication. A process can pause after planning. Git's root comparison detects competing store changes and cannot detect that time has passed. Renewal and stopping the command cannot fence a paused writer or retract changes outside the store.
 
 ## Waiting
 
