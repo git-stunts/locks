@@ -1370,7 +1370,10 @@ fn store_disappearing_after_selection_is_a_state_authority_error() {
                 .starts_with("state authority: cannot enumerate state refs:"),
             "{format}: {error}"
         );
-        assert!(!fixture.store.exists(), "{format}: read recreated the store");
+        assert!(
+            !fixture.store.exists(),
+            "{format}: read recreated the store"
+        );
 
         fs::rename(&moved, &fixture.store).expect("restore the selected store");
         assert_eq!(store.read_state().expect("read restored store"), before);
