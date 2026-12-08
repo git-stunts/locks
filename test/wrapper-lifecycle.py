@@ -1078,8 +1078,14 @@ sys.exit(result.returncode)
     ready = base / 'publication.ready'
     os.mkfifo(gate)
     os.mkfifo(ready)
-    during_cleanup = mode in ('cleanup', 'slot-cleanup')
-    cancelled = mode in ('cancel', 'group-cancel', 'empty-receipt-cancel')
+    cleanup_cancel = mode == 'cleanup-cancel'
+    during_cleanup = mode in ('cleanup', 'slot-cleanup', 'cleanup-cancel')
+    cancelled = mode in ('cancel', 'group-cancel', 'empty-receipt-cancel', 'cleanup-cancel')
+    if cleanup_cancel:
+        unrelated = invoke(env, 'claim', '--job', 'unrelated', '--holder', 'bob', 'unrelated.md')
+        assert unrelated.returncode == 0, unrelated
+        root_command = [env['REAL_GIT'], '--git-dir=' + env['GIT_LOCKS_STORE'], 'rev-parse', 'refs/locks/state']
+        unrelated_root = subprocess.check_output(root_command)
     paused = dict(env, PUBLICATION_GATE=str(gate), PUBLICATION_TARGET='2' if during_cleanup else '1',
                   PUBLICATION_PHASE='before' if during_cleanup else 'after', PUBLICATION_COUNT=str(base / 'count'))
     executable = CLI
@@ -1111,8 +1117,8 @@ sys.exit(result.returncode)
     try:
         with open_ready(ready) as events:
             await_ready(events, process.pid)
-        # The first publication already owns BOTH resources even while the
-        # parent has not yet received its acquisition receipt.
+        # Admission has published both resources. In the cleanup cases, its
+        # second publication is held before Git can remove them.
         tree = subprocess.check_output([env['REAL_GIT'], '--git-dir=' + env['GIT_LOCKS_STORE'],
                                         'ls-tree', '-r', '--name-only', 'refs/locks/state'], text=True).splitlines()
         assert 'jobs/w' in tree and 'sem/gpu/slots/w' in tree, tree
@@ -1133,6 +1139,9 @@ sys.exit(result.returncode)
         elif mode == 'group-cancel':
             os.killpg(process.pid, signal.SIGTERM)
         assert ran.exists() == during_cleanup
+        if cleanup_cancel:
+            assert process.poll() is None, 'wrapper exited before cleanup was released'
+            process.send_signal(signal.SIGTERM)
         os.write(release.fileno(), b'go\n')
         out, err = process.communicate()
         assert process.returncode == (143 if cancelled else 125) and not out, (process.returncode, out, err)
@@ -1141,6 +1150,12 @@ sys.exit(result.returncode)
         events = rows(err)
         if mode == 'empty-receipt-cancel':
             assert [row['event'] for row in events] == ['released', 'released'], events
+        if cleanup_cancel:
+            releases = [row for row in events if row['event'] == 'released']
+            assert len(releases) == 2 and all(row['job'] == 'w' for row in releases), events
+            assert {row.get('semaphore') for row in releases} == {None, 'gpu'}, events
+            assert all(row['event'] in ('acquired', 'claimed', 'released') for row in events), events
+            assert subprocess.check_output(root_command) == unrelated_root, 'cleanup changed unrelated authority'
         if not cancelled:
             losses = [row for row in events if row['event'] == 'lost']
             assert len(losses) == (2 if mode == 'expired' else 1), events
@@ -1156,7 +1171,7 @@ sys.exit(result.returncode)
             assert json.loads(invoke(env, 'sem', 'show', 'auxiliary').stdout)['live'] == 0
         if mode in ('superseded', 'cleanup'):
             assert json.loads(invoke(env, 'show', '--job', 'w').stdout)['holder'] == 'bob'
-        else:
+        elif not cleanup_cancel:
             assert not invoke(env, 'list').stdout
     finally:
         stop(process, base)
@@ -1303,7 +1318,7 @@ case('interactive ctrl-z then fg', lambda base: interactive_job(base, 'suspend')
 case('interactive background then fg', lambda base: interactive_job(base, 'background'))
 case('child setpgid warning: ctrl-z and fg keep the shell terminal', suspended_shell_keeps_terminal)
 case('exported SHELLOPTS monitor keeps the command in the foreground', exported_monitor)
-for mode in ('expired', 'superseded', 'cancel', 'group-cancel', 'cleanup'):
+for mode in ('expired', 'superseded', 'cancel', 'group-cancel', 'cleanup', 'cleanup-cancel'):
     case(f'publication boundary {mode}', lambda base, m=mode: publication_boundary(base, m))
 case('publication boundary cancelled with an empty receipt', lambda base: publication_boundary(base, 'empty-receipt-cancel'))
 for mode in ('slot-superseded', 'cancel', 'slot-cleanup'):
