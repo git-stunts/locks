@@ -96,8 +96,8 @@ def floor_targets(job_text):
     return [target for release, target in entries if release == FLOOR]
 
 
-# Each line is an approved host statement, including any fixed shell substitution.
-# An added shell construct needs review even if it does not mention Docker or Make.
+# Require the host steps and their control flow in order. Comments and blank
+# lines stay outside the policy, as does the wording of the literal advice.
 HOOK_SETUP = (
     'set -euo pipefail',
     'hooks="$(cd "${BASH_SOURCE[0]%/*}" && pwd)"',
@@ -107,9 +107,9 @@ HOOK_SETUP = (
 )
 HOST_LINT = 'bash "${hooks}/lint-host.sh"'
 HOOK_STATEMENTS = {
-    'pre-commit': {*HOOK_SETUP, HOST_LINT, 'python3 scripts/lint-test-clocks.py'},
-    'pre-push': {*HOOK_SETUP, HOST_LINT, 'python3 scripts/roadmap.py --check'},
-    'lint-host.sh': {
+    'pre-commit': (*HOOK_SETUP, HOST_LINT, 'python3 scripts/lint-test-clocks.py'),
+    'pre-push': (*HOOK_SETUP, HOST_LINT, 'python3 scripts/roadmap.py --check'),
+    'lint-host.sh': (
         'set -euo pipefail',
         'list=$(sed -n \'s/^SCRIPTS := //p\' Makefile)',
         'read -r -a scripts <<<"${list}"',
@@ -119,7 +119,7 @@ HOOK_STATEMENTS = {
         '}',
         'shellcheck -S style -o all "${scripts[@]}"',
         'shfmt -d -i 2 -ci -bn "${scripts[@]}"',
-    },
+    ),
 }
 NEXT_STEP = re.compile(r"echo '[^']*make check-fast[^']*'")
 
@@ -130,7 +130,7 @@ def hook_errors(hooks):
     for hook in sorted(hooks.iterdir()):
         if hook.name not in HOOK_STATEMENTS or hook.is_symlink() or not hook.is_file():
             errors.append(f'scripts/hooks/{hook.name} is not a supported host hook file')
-    for name, allowed in HOOK_STATEMENTS.items():
+    for name, required in HOOK_STATEMENTS.items():
         hook = hooks / name
         if not hook.exists():
             if not hook.is_symlink():
@@ -138,21 +138,28 @@ def hook_errors(hooks):
             continue
         if hook.is_symlink() or not hook.is_file():
             continue
-        lines = hook.read_text().split('\n')
+        with hook.open(encoding='utf-8', newline='') as stream:
+            source = stream.read()
+        if '\r' in source:
+            errors.append(f'scripts/hooks/{name} must use LF newlines')
+            continue
+        lines = source.split('\n')
         if lines[0] != '#!/usr/bin/env bash':
             errors.append(f'scripts/hooks/{name} does not start with the supported Bash shebang')
         statements = [line for raw in lines[1:] if (line := raw.strip(' \t')) and not line.startswith('#')]
+        approved = []
+        notices = 0
         for statement in statements:
-            if statement in allowed or (name == 'pre-push' and NEXT_STEP.fullmatch(statement)):
-                continue
-            errors.append(f'scripts/hooks/{name} has an unsupported host hook statement: {statement!r}')
-        # Establish the checkout before running any relative helper path.
-        if name in ('pre-commit', 'pre-push'):
-            approved = tuple(statement for statement in statements if statement in allowed)
-            if approved[:len(HOOK_SETUP)] != HOOK_SETUP:
-                errors.append(f'scripts/hooks/{name} does not establish the checkout before running host checks')
-        if name == 'pre-push' and (not statements or not NEXT_STEP.fullmatch(statements[-1])):
-            errors.append('the pre-push hook does not end by naming make check-fast as the next step')
+            if statement in required:
+                approved.append(statement)
+            elif name == 'pre-push' and NEXT_STEP.fullmatch(statement):
+                notices += 1
+            else:
+                errors.append(f'scripts/hooks/{name} has an unsupported host hook statement: {statement!r}')
+        if tuple(approved) != required:
+            errors.append(f'scripts/hooks/{name} does not run the supported host statements in order exactly once')
+        if name == 'pre-push' and (notices != 1 or not NEXT_STEP.fullmatch(statements[-1])):
+            errors.append('the pre-push hook must contain exactly one final echo naming make check-fast')
     return errors
 
 
@@ -394,7 +401,7 @@ with tempfile.TemporaryDirectory(prefix='git-locks-test-shards-') as tmp:
     unfixed = scratch / 'hooks-unfixed-checkout'
     shutil.copytree(HOOKS, unfixed)
     mutated(unfixed, 'pre-push', HOOKS / 'pre-push', 'cd "${top}"\n', '')
-    assert hook_errors(unfixed) == ['scripts/hooks/pre-push does not establish the checkout before running host checks']
+    assert hook_errors(unfixed) == ['scripts/hooks/pre-push does not run the supported host statements in order exactly once']
     extra_hook = scratch / 'hooks-extra'
     shutil.copytree(HOOKS, extra_hook)
     (extra_hook / 'post-commit').write_text('#!/usr/bin/env bash\nmake lint\n')
@@ -403,20 +410,47 @@ with tempfile.TemporaryDirectory(prefix='git-locks-test-shards-') as tmp:
     shutil.copytree(HOOKS, interpreter)
     mutated(interpreter, 'pre-commit', HOOKS / 'pre-commit', '#!/usr/bin/env bash', '#!/bin/sh')
     assert hook_errors(interpreter) == ['scripts/hooks/pre-commit does not start with the supported Bash shebang']
+    structure = {}
+    for label, name, old, new in (
+        ('omitted', 'pre-push', roadmap, ''),
+        ('duplicated', 'pre-push', roadmap, roadmap * 2),
+        ('unmatched', 'lint-host.sh', '\n}\n', '\n}\n}\n'),
+    ):
+        hooks = scratch / f'hooks-{label}'
+        shutil.copytree(HOOKS, hooks)
+        mutated(hooks, name, HOOKS / name, old, new)
+        structure[label] = hook_errors(hooks)
+    for name, newline in (('crlf', b'\r\n'), ('cr', b'\r')):
+        hooks = scratch / f'hooks-{name}'
+        shutil.copytree(HOOKS, hooks)
+        hook = hooks / 'pre-commit'
+        hook.write_bytes(hook.read_bytes().replace(b'\n', newline))
+        structure[name] = hook_errors(hooks)
+    assert structure == {
+        'omitted': ['scripts/hooks/pre-push does not run the supported host statements in order exactly once'],
+        'duplicated': ['scripts/hooks/pre-push does not run the supported host statements in order exactly once'],
+        'unmatched': ['scripts/hooks/lint-host.sh does not run the supported host statements in order exactly once'],
+        'crlf': ['scripts/hooks/pre-commit must use LF newlines'],
+        'cr': ['scripts/hooks/pre-commit must use LF newlines'],
+    }, structure
     silent = scratch / 'hooks-silent'
     shutil.copytree(HOOKS, silent)
     mutated(silent, 'pre-push', HOOKS / 'pre-push', "\necho 'pre-push: host checks passed;", "\n: 'pre-push: host checks passed;")
     notice = ": 'pre-push: host checks passed; next, run make check-fast before marking a pull request ready'"
     assert hook_errors(silent) == [
         f'scripts/hooks/pre-push has an unsupported host hook statement: {notice!r}',
-        'the pre-push hook does not end by naming make check-fast as the next step',
+        'the pre-push hook must contain exactly one final echo naming make check-fast',
     ]
     # The next-step line must be the last one, not merely present.
     early = scratch / 'hooks-early'
     shutil.copytree(HOOKS, early)
     mutated(early, 'pre-push', HOOKS / 'pre-push', roadmap, '')
     (early / 'pre-push').write_text((early / 'pre-push').read_text() + roadmap)
-    assert hook_errors(early) == ['the pre-push hook does not end by naming make check-fast as the next step']
+    assert hook_errors(early) == ['the pre-push hook must contain exactly one final echo naming make check-fast']
+    repeated = scratch / 'hooks-repeat-notice'
+    shutil.copytree(HOOKS, repeated)
+    mutated(repeated, 'pre-push', HOOKS / 'pre-push', roadmap, roadmap + "echo 'run make check-fast next'\n")
+    assert hook_errors(repeated) == ['the pre-push hook must contain exactly one final echo naming make check-fast']
     # A fast-tier receipt proves only the clean commit it names, with the same suites, after a pass.
     spec = importlib.util.spec_from_file_location('check_fast', CHECK_FAST)
     check_fast = importlib.util.module_from_spec(spec)
