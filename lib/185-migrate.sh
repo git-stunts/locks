@@ -18,7 +18,7 @@ cmd_migrate() {
   if [[ -z "${STATE_OID}" ]]; then
     for ref in "${!REF_OID[@]}"; do
       entry="${ref#"${NS}"/}"
-      valid_state_entry_name "${entry}" || store_error "invalid legacy state entry name ${entry}"
+      valid_state_entry_name "${entry}" || store_error "unsupported format: invalid legacy state entry name ${entry}"
     done
   fi
   now_v at # one clock for doctor and the validator: the doctor subshell inherits the cached value
