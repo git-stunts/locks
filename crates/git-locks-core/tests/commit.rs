@@ -11,9 +11,9 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use git_locks_core::{
-    Admitted, AdmissionRequest, After, Backend, Clock, ClockFault, CommitError, Committed, Edit, Gate,
-    Lease, Pass, Plan, Planner, Publication, ReadError, RetryPolicy, Snapshot, Source, SplitMix64,
-    State, WaitClock, WriteError, admit, commit,
+    AdmissionRequest, Admitted, After, Backend, Clock, ClockFault, CommitError, Committed, Edit,
+    Gate, Lease, Pass, Plan, Planner, Publication, ReadError, RetryPolicy, Snapshot, Source,
+    SplitMix64, State, WaitClock, WriteError, admit, commit,
 };
 
 mod support {
@@ -590,7 +590,10 @@ fn admission_batches_requested_paths_and_prefixes_with_stored_paths() {
         &request,
         0,
     );
-    assert!(matches!(result, Ok(Admitted::Published { .. })), "{result:?}");
+    assert!(
+        matches!(result, Ok(Admitted::Published { .. })),
+        "{result:?}"
+    );
     assert_eq!(
         *source.batches.borrow(),
         [vec!["x", "y/", "new/", "new/a.md", "new/b.md"]]
