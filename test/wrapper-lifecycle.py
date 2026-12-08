@@ -512,7 +512,9 @@ with open(sys.argv[1]) as gate:
             chunk = os.read(fd, 65536)
             assert chunk, output
             output += chunk
-        expected = pid if Path(CLI).samefile(REFERENCE) else int(identity.read_text())
+        command_group = int(identity.read_text())
+        assert command_group != pid, 'command must run in a group distinct from the wrapper'
+        expected = pid if Path(CLI).samefile(REFERENCE) else command_group
         assert os.tcgetpgrp(fd) == expected, 'terminal ownership disagrees with the wrapper contract'
         with open(release, 'w') as gate:
             gate.write('go')
