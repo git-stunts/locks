@@ -785,9 +785,11 @@ got="$(refs "${R}")"
 check "releasing the parent removed every descendant, atomically" "${got}" ""
 
 GIT_LOCKS_NOW=1000 git-locks claim --job oldp --holder hp --ttl 10 op.md >/dev/null 2>&1
-GIT_LOCKS_NOW=1000 git-locks claim --job livekid --parent oldp --holder hp --ttl 100000 lk.md >/dev/null 2>&1
+GIT_LOCKS_NOW=1000 git-locks claim --job z-livekid --parent oldp --holder hp --ttl 100000 lk.md >/dev/null 2>&1
 out="$(GIT_LOCKS_NOW=2000 git-locks sweep 2>&1)"
-jfields "sweep of an expired parent names the child it took with it" "${out}" 'event="swept"' 'job="oldp"' 'holder="hp"' 'expires=1010' 'cascaded=["livekid"]'
+jfields "sweep of an expired parent names the child it took with it" "${out}" 'event="swept"' 'job="oldp"' 'holder="hp"' 'expires=1010' 'cascaded=["z-livekid"]'
+lines n "${out}"
+check "sweep reports a removed descendant only in its parent cascade" "${n}" "1"
 valid "cascading sweep line" "${out}"
 got="$(refs "${R}" jobs/)"
 check "a live child does not outlive its swept parent" "${got}" ""
