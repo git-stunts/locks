@@ -4,6 +4,8 @@ This document states which invocations git-locks accepts: the command synopses, 
 
 The output side of the contract, every line's fields, stream and exit status, is [`schema/git-locks.schema.json`](../schema/git-locks.schema.json) and is frozen by [#74](https://github.com/git-stunts/locks/issues/74). The [version and upgrade policy](#version-and-upgrade-policy) below covers both halves. Acquisition identifier text is decided in [acquisition identifiers](decisions/acquisition-identifiers.md) and weighted semaphore admission in [weighted multi-semaphore admission](decisions/weighted-semaphore-admission.md); this document refers to those decisions and does not restate them.
 
+A command may report several `duplicate` refusal lines. Their order is unspecified and can differ between implementations.
+
 ## Fixture catalogue
 
 Every rule below cites fixtures by ID, such as `F-claim-no-paths`. The fixtures are in [`test/input-contract.json`](../test/input-contract.json); [`test/input-contract.py`](../test/input-contract.py) runs each one against `bin/git-locks` in a fresh scratch store with the lease clock fixed by `GIT_LOCKS_NOW`, and `make test` runs it. No fixture waits: every `--wait` in the catalogue is 0 or is refused before admission. `--wait` limits use the wait clock, which `GIT_LOCKS_NOW` does not set, so `F-with-wait-past-range` uses a value past the range at any clock later than the epoch. A fixture states the contract's outcome: success, one usage error line, the whole usage object, or help, plus whether the store may be created. Where the Bash reference departs, the fixture names the register rows that permit each departing value, and the test checks the Bash outcome those rows describe.
