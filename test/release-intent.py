@@ -160,16 +160,23 @@ def main():
         assert ((result.returncode == 0), output) == (successful, expected), (status, result, output)
         assert not any(call.startswith("gh ") for call in calls), calls
     late = next(step for step in release if step.get("name") == "Tag and publish the signed release")
-    for label, status, success in [("concurrent tag", "0", True), ("late lookup failure", "128", False)]:
-        result, output, calls = execute(late["run"], TAG_STATUS=status)
+    remote = f"git ls-remote --exit-code --refs origin refs/tags/{TAG}"
+    api = "gh api --paginate repos/example/locks/releases?per_page=100 --jq .[].tag_name"
+    for label, env, success, expected_calls in [
+        ("concurrent tag", {"TAG_STATUS": "0"}, True, [remote]),
+        ("late Git lookup failure", {"TAG_STATUS": "128"}, False, [remote]),
+        ("draft release visible at publication", {"RELEASES": f"{TAG}\n"}, True, [remote, api]),
+        ("late release list failure", {"API_STATUS": "1"}, False, [remote, api]),
+    ]:
+        result, output, calls = execute(late["run"], **env)
         assert (result.returncode == 0) == success and not output, (label, result)
-        assert calls == [f"git ls-remote --exit-code --refs origin refs/tags/{TAG}"], (label, calls)
+        assert calls == expected_calls, (label, calls)
         print(f"PASS {label}")
     result, _, calls = execute(late["run"], ALLOW_PUBLISH="1")
     assert result.returncode == 0, result
-    assert calls[0] == f"git ls-remote --exit-code --refs origin refs/tags/{TAG}", calls
-    assert calls[3:5] == [f"git tag -a {TAG} -m git-locks 1.2.3 {SHA}", f"git push origin {TAG}"], calls
-    assert len(calls) == 6 and calls[5].startswith(f"gh release create {TAG} --verify-tag "), calls
+    assert calls[:2] == [remote, api], calls
+    assert calls[4:6] == [f"git tag -a {TAG} -m git-locks 1.2.3 {SHA}", f"git push origin {TAG}"], calls
+    assert len(calls) == 7 and calls[6].startswith(f"gh release create {TAG} --verify-tag "), calls
     print("PASS eligible source reaches the mocked publish operation")
     print("release intent: preflight, exact handoff, publication guard and dispatch routing passed")
 

@@ -408,7 +408,7 @@ jobs:
           RELEASE_TAG: ${{ steps.release_version.outputs.tag }}
         run: |
           set -euo pipefail
-          bash scripts/release-intent.sh tag-is-absent "$RELEASE_TAG" || {
+          bash scripts/release-intent.sh release-is-absent "$RELEASE_TAG" || {
             result=$?
             if [ "$result" -eq 1 ]; then exit 0; fi
             exit "$result"

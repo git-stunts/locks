@@ -233,9 +233,9 @@ For a release:
 3. Add that version's section to `CHANGELOG.md`.
 4. Pass the required checks and merge the change.
 
-On a push to `main`, the [CI changes job](../.github/workflows/ci.yml) checks the exact push commit's built `VERSION` against remote tags and GitHub releases. It sets `release-needed` to `true` with `release-version`, `release-source` and `release-tag` for an eligible source. An existing tag or release sets `release-needed` to `false`. A failed check leaves the result unset and reports the failure in the step log. Pull requests and manual staging dispatches skip this step.
+On a push to `main`, the [CI changes job](../.github/workflows/ci.yml) checks the exact push commit's built `VERSION` against remote tags and published GitHub releases. It sets `release-needed` to `true` with `release-version`, `release-source` and `release-tag` for an eligible source. An existing tag or published release sets `release-needed` to `false`. A failed check leaves the result unset and reports the failure in the step log. Pull requests and manual staging dispatches skip this step.
 
-The release job uses the result after the existing qualification checks pass. An unset result stops automatic publication. The job checks for the tag again before pushing it so a concurrent run can publish first.
+The release job uses the result after the existing qualification checks pass. An unset result stops automatic publication. Before tagging, the job checks the remote tag and release list again with the existing publication credentials. Those credentials also see draft releases.
 For a new version, the job builds the script, records the exact source revision in the release copy and manifest, and hashes the script, schema, and manifest. It signs `SHA256SUMS` using the release job’s GitHub Actions OIDC identity and verifies the signature before creating the annotated `v<version>` tag. The GitHub release includes those assets and the Sigstore bundle. See [Verify a download](../README.md#verify-a-download) for the pinned consumer identity.
 
 ### Stage Rust candidate artifacts
