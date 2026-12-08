@@ -429,7 +429,7 @@ def exclusive(base):
 case('GIT_LOCKS_CLOCK and GIT_LOCKS_NOW together exit 2', exclusive)
 
 
-# Stands in for git on the CLI's PATH; every call except a state-root publication is the real git.
+# Stands in for git on the CLI's PATH; all calls except the selected stall run real Git.
 # handshake: each publication announces itself on publish.ready and waits for a line on publish.go,
 # so the test can move the root or the clock in between. before, after and competitor: the first
 # publication stalls (after running the real one, for after and after-competitor) until a signal ends it.
@@ -650,7 +650,7 @@ def stalled_admission_git(base, command, git_call, reason, skip_first):
 for command, git_call, reason, skip_first in (
     ('with', 'ls-tree', 'store-read', False),
     ('with', 'cat-file --batch', 'store-read', False),
-    ('with', 'hash-object --no-filters --stdin-paths', 'store-read', False),
+    ('with', 'hash-object --stdin', 'store-read', False),
     ('with', 'hash-object -w', 'store-write', False),
     ('with', 'read-tree', 'store-write', False),
     ('with', 'update-index', 'store-write', False),

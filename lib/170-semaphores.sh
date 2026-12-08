@@ -131,6 +131,7 @@ sem_show_line() { # name, after sem_read -> one JSON line or the text block
 
 sem_acquire_once() { # name job holder ttl -> 0 acquired (line printed), 1 refused, 2 usage/missing, 3 past the wait deadline before a replan
   local attempt rc
+  local GIT_ADMISSION_BUDGET=1
   for ((attempt = 0; attempt < RETRIES; attempt++)); do
     if ((attempt > 0)); then
       replan_allowed || return
