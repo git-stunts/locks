@@ -1097,6 +1097,8 @@ sys.exit(result.returncode)
             return entries
 
         unrelated_authority = authority_entries()
+        generation = b'sem/gpu/gen'
+        unrelated_authority.pop(generation)
     paused = dict(env, PUBLICATION_GATE=str(gate), PUBLICATION_TARGET='2' if during_cleanup else '1',
                   PUBLICATION_PHASE='before' if during_cleanup else 'after', PUBLICATION_COUNT=str(base / 'count'))
     executable = CLI
@@ -1152,6 +1154,7 @@ sys.exit(result.returncode)
         assert ran.exists() == during_cleanup
         if cleanup_cancel:
             assert process.poll() is None, 'wrapper exited before cleanup was released'
+            admitted_generation = authority_entries()[generation]
             process.send_signal(signal.SIGTERM)
         os.write(release.fileno(), b'go\n')
         out, err = process.communicate()
@@ -1167,6 +1170,7 @@ sys.exit(result.returncode)
             assert {row.get('semaphore') for row in releases} == {None, 'gpu'}, events
             assert all(row['event'] in ('acquired', 'claimed', 'released') for row in events), events
             after_cleanup = authority_entries()
+            assert after_cleanup.pop(generation) != admitted_generation, 'cleanup did not advance the semaphore generation'
             assert after_cleanup == unrelated_authority, (unrelated_authority, after_cleanup)
             doctor = invoke(env, 'doctor')
             assert doctor.returncode == 0 and rows(doctor.stdout)[-1]['healthy'], doctor
