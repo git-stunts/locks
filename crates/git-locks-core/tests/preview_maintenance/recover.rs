@@ -2,8 +2,9 @@
 
 use std::fmt::Write as _;
 use std::fs;
+use std::os::unix::fs::symlink;
 
-use super::{BOTH, Fixture, NOW, Program, populated, same};
+use super::{BOTH, Fixture, NOW, Program, populated, real_git, same};
 
 /// The preview must refuse before store selection when the operator does not
 /// assert quiescence, leaving any store and the backup path untouched.
@@ -96,6 +97,71 @@ fn recover_reports_a_missing_store_without_initializing() {
     );
     same(&runs, "recovery of a missing store");
     assert!(!fixture.store().exists() && !backup.exists());
+}
+
+#[test]
+fn recover_revalidates_a_physical_store_that_differs_from_selection() {
+    let original = Fixture::new(false);
+    populated(&original);
+    let replacement = Fixture::new(true);
+    populated(&replacement);
+    let replacement_store = replacement.store();
+    let lock = replacement_store.join("refs/locks/state.lock");
+    fs::write(&lock, b"interrupted write\n").expect("leave a stale lock in the replacement");
+    let before = (original.stored(), replacement.stored());
+    let alias = original.root.join("selected.git");
+    symlink(original.store(), &alias).expect("alias the bare store");
+    let backup = original.root.join("backup");
+    let path = original.shim(
+        "git",
+        r#"#!/bin/sh
+alias_selected=0
+validating=0
+for arg do
+    case "$arg" in
+        "--git-dir=$TEST_ALIAS") alias_selected=1 ;;
+        --is-bare-repository) validating=1 ;;
+    esac
+done
+if [ "$alias_selected" = 1 ] && [ "$validating" = 1 ]; then
+    "$TEST_REAL_GIT" "$@" || exit
+    rm "$TEST_ALIAS" && ln -s "$TEST_REPLACEMENT" "$TEST_ALIAS"
+else
+    exec "$TEST_REAL_GIT" "$@"
+fi
+"#,
+    );
+    let real = real_git();
+    let run = original.run(
+        Program::Preview,
+        &[
+            "recover",
+            "--offline",
+            "--backup",
+            backup.to_str().expect("UTF-8 backup path"),
+        ],
+        &[
+            ("PATH", &path),
+            ("GIT_LOCKS_STORE", alias.as_os_str()),
+            ("TEST_ALIAS", alias.as_os_str()),
+            ("TEST_REPLACEMENT", replacement_store.as_os_str()),
+            ("TEST_REAL_GIT", real.as_os_str()),
+        ],
+    );
+    assert_eq!(fs::read_link(alias).expect("selection alias moved"), replacement_store);
+    assert_eq!((run.exit, run.reason().as_str()), (Some(2), "store-read"), "{run:?}");
+    assert!(run.stdout.is_empty(), "{run:?}");
+    assert!(
+        run.stderr.contains("the lock store must be bare"),
+        "{run:?}"
+    );
+    assert!(!backup.exists(), "recovery created a backup");
+    assert!(
+        !original.root.join("backup.receipt.json").exists(),
+        "recovery created a receipt"
+    );
+    assert_eq!(fs::read(lock).expect("the stale lock remains"), b"interrupted write\n");
+    assert_eq!((original.stored(), replacement.stored()), before);
 }
 
 /// Stale lock removal retains the original byte sequence in the backup and

@@ -205,6 +205,14 @@ impl fmt::Display for ReadError {
 impl std::error::Error for ReadError {}
 
 /// A lock store: a Git directory read through isolated plumbing.
+///
+/// A caller cannot skip repository discovery on an arbitrary path.
+///
+/// ```compile_fail,E0599
+/// use git_locks_core::Store;
+///
+/// let _ = Store::open("unchecked.git").selected();
+/// ```
 #[derive(Clone, Debug)]
 pub struct Store {
     git_dir: PathBuf,
