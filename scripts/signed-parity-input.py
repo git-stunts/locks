@@ -1,0 +1,162 @@
+"""Verify the signed Linux parity input with the README's consumer verifier."""
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+LINUX_TARGET = 'x86_64-unknown-linux-gnu'
+WORKFLOW = 'https://github.com/git-stunts/locks/.github/workflows/ci.yml@refs/heads/main'
+ISSUER = 'https://token.actions.githubusercontent.com'
+INVENTORY = ('release-manifest.json', 'SHA256SUMS', 'SHA256SUMS.sigstore.json')
+ASSETS = (*INVENTORY, 'git-locks', 'git-locks.schema.json', f'git-locks-preview-{LINUX_TARGET}',
+          'git-locks-preview-aarch64-apple-darwin')
+HOST_LOG = 'verification.txt'
+
+
+def digest(path):
+    with path.open('rb') as stream:
+        return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+
+def verification_block():
+    block = re.search(r'<!-- begin release verification -->\n\x60\x60\x60sh\n(.*?)\x60\x60\x60\n<!-- end release verification -->',
+                      (ROOT / 'README.md').read_text(), re.DOTALL)
+    if block is None:
+        raise ValueError('README release verification block is missing')
+    return block[1]
+
+
+def verify_signed_linux(bundle, revision, cosign, trusted_root, log):
+    bundle, cosign, trusted_root = (path.resolve() for path in (bundle, cosign, trusted_root))
+    if any(path.is_relative_to(bundle) for path in (cosign, trusted_root)):
+        raise ValueError('Cosign and the trusted Sigstore root must come from outside the release bundle')
+    if not bundle.is_dir() or not cosign.is_file() or not os.access(cosign, os.X_OK) or not trusted_root.is_file():
+        raise ValueError('the bundle, executable Cosign and trusted Sigstore root are required')
+    # Use the independent trust root with the documented Cosign invocation.
+    offline = '''cosign() {
+        verb=$1
+        shift
+        "$PARITY_COSIGN" "$verb" --trusted-root "$PARITY_SIGSTORE_ROOT" "$@"
+    }
+    '''
+    environment = dict(os.environ, PARITY_COSIGN=str(cosign), PARITY_SIGSTORE_ROOT=str(trusted_root))
+    with log.open('w') as stream:
+        result = subprocess.run(['sh', '-c', offline + verification_block(), 'verify-git-locks.sh', WORKFLOW], cwd=bundle,
+                                env=environment, stdout=stream, stderr=subprocess.STDOUT, check=False)
+    if result.returncode:
+        raise ValueError(f'release verification failed (exit {result.returncode}); see {log}')
+    candidate, identity = identify_linux(bundle, revision)
+    identity['signature'] = {
+        'method': 'host README verifier', 'workflow': WORKFLOW, 'issuer': ISSUER, 'cosign_sha256': digest(cosign),
+        'trusted_root_sha256': digest(trusted_root), 'verification_log_sha256': digest(log),
+        'inventory_sha256': {name: digest(bundle / name) for name in INVENTORY},
+    }
+    return candidate, identity
+
+
+def identify_linux(bundle, revision):
+    manifest = json.loads((bundle / 'release-manifest.json').read_text())
+    if manifest['source_commit'] != revision:
+        raise ValueError('signed release source commit mismatch')
+    entry = next((entry for entry in manifest.get('rust_candidates', []) if entry['target'] == LINUX_TARGET), None)
+    if entry is None:
+        raise ValueError(f'signed Linux target is missing: {LINUX_TARGET}')
+    stamped = f'# git-locks-release-source: {revision}\n'.encode()
+    if ((bundle / 'git-locks').read_bytes() != (ROOT / 'bin/git-locks').read_bytes() + stamped
+            or (bundle / 'git-locks.schema.json').read_bytes() != (ROOT / 'schema/git-locks.schema.json').read_bytes()
+            or entry['cargo_lock_sha256'] != digest(ROOT / 'Cargo.lock')):
+        raise ValueError('signed release inputs do not match the parity checkout')
+    candidate = bundle / entry['filename']
+    if not candidate.is_file() or not os.access(candidate, os.X_OK):
+        raise ValueError('the signed Linux candidate must be an executable regular file')
+    with candidate.open('rb') as stream:
+        header = stream.read(20)
+    if not header.startswith(b'\x7fELF\x02\x01') or header[18:20] != b'\x3e\x00':
+        raise ValueError(f'the signed Linux candidate is not a native {LINUX_TARGET} executable')
+    sha = digest(candidate)
+    if (bundle / 'SHA256SUMS').read_bytes().splitlines().count(f'{sha}  {candidate.name}'.encode()) != 1:
+        raise ValueError('signed Linux candidate checksum mismatch')
+
+    return candidate, {'source_commit': revision, 'target': LINUX_TARGET, 'filename': candidate.name,
+                       'sha256': sha, 'rustc': entry['rustc_version']}
+
+
+def verify_guarded_linux(bundle, revision, expected, evidence):
+    record = bundle / 'verification.json'
+    if digest(record) != expected:
+        raise ValueError('host verification record differs from the guarded invocation')
+    verified = json.loads(record.read_text())
+    signature = verified['signature']
+    if (signature['workflow'], signature['issuer']) != (WORKFLOW, ISSUER):
+        raise ValueError('host verification used the wrong workflow or issuer')
+    copied = (HOST_LOG, 'trusted_root.json', *INVENTORY)
+    hashes = {HOST_LOG: signature['verification_log_sha256'], 'trusted_root.json': signature['trusted_root_sha256'],
+              **signature['inventory_sha256']}
+    if set(hashes) != set(copied) or any(digest(bundle / name) != hashes[name] for name in copied):
+        raise ValueError('signed inventory or verifier evidence changed after host verification')
+    _, separator, python = verification_block().partition("python3 - <<'PYVERIFY'\n")
+    if not separator or not python.endswith('PYVERIFY\n'):
+        raise ValueError('README inventory verifier is missing')
+    with (evidence / 'inventory.log').open('w') as log:
+        result = subprocess.run([sys.executable, '-c', python.removesuffix('PYVERIFY\n')], cwd=bundle,
+                                stdout=log, stderr=subprocess.STDOUT, check=False)
+    if result.returncode:
+        raise ValueError('guarded release checksum verification failed; see signed/inventory.log')
+    candidate, identity = identify_linux(bundle, revision)
+    if identity != {key: value for key, value in verified.items() if key != 'signature'}:
+        raise ValueError('guarded candidate identity differs from the host verification')
+    for name in ('verification.json', *copied):
+        shutil.copyfile(bundle / name, evidence / name)
+    return candidate, verified
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--bundle', type=Path, required=True)
+    parser.add_argument('--cosign', type=Path, required=True)
+    parser.add_argument('--sigstore-root', type=Path, required=True)
+    parser.add_argument('--output', required=True, help='new evidence directory inside /work/artifacts')
+    parser.add_argument('--implementation', choices=('rust', 'both'), default='both')
+    args = parser.parse_args()
+    bundle, cosign, trust = (path.resolve() for path in (args.bundle, args.cosign, args.sigstore_root))
+    if any(path.is_relative_to(bundle) for path in (cosign, trust)):
+        parser.error('Cosign and the trusted Sigstore root must come from outside the release bundle')
+    git_environment = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
+    if subprocess.run(['git', 'diff', '--quiet', 'HEAD', '--'], cwd=ROOT, env=git_environment, check=False).returncode:
+        parser.error('signed parity requires a clean checkout of the bundle source')
+    revision = subprocess.check_output(['git', 'rev-parse', '--verify', 'HEAD^{commit}'], cwd=ROOT,
+                                       env=git_environment, text=True).strip()
+    try:
+        with tempfile.TemporaryDirectory(prefix='parity-signed.', dir=ROOT) as scratch:
+            stage = Path(scratch)
+            for name in ASSETS:
+                if (bundle / name).is_file():
+                    shutil.copy(bundle / name, stage / name)
+            shutil.copyfile(trust, stage / 'trusted_root.json')
+            log = stage / HOST_LOG
+            try:
+                _, identity = verify_signed_linux(stage, revision, cosign, trust, log)
+            finally:
+                if log.is_file():
+                    print(log.read_text(), end='', flush=True)
+            record = stage / 'verification.json'
+            record.write_text(json.dumps(identity, indent=2) + '\n')
+            return subprocess.run([
+                sys.executable, 'scripts/docker-run.py', 'python3', 'scripts/linux-parity.py', '--revision', revision,
+                '--git-profile', 'worker', '--output', args.output, '--implementation', args.implementation,
+                '--signed-bundle', str(stage.relative_to(ROOT)), '--signed-verification-sha256', digest(record),
+            ], cwd=ROOT, check=False).returncode
+    except (OSError, ValueError) as error:
+        parser.exit(1, f'signed parity: {error}\n')
+
+
+if __name__ == '__main__':
+    sys.exit(main())

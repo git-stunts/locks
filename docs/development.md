@@ -162,6 +162,31 @@ Then run a suite with `LOCKS_TEST_CANDIDATE="/work/source/${candidate_dir##*/}/r
 
 CI runs the same `make rust-container` in the `rust-core` job, in the `rust` base image digest that `flyingrobots/rust-dev:1.96.0` is built from, with `CARGO_TARGET_DIR` set to a temporary directory. Change the toolchain pin, the image tag in the commands above and that digest together.
 
+### Run parity with a signed Linux candidate
+
+From a clean checkout of the signed bundle's source commit, run the signed parity
+launcher. Obtain Cosign and its trusted Sigstore root independently of the
+release bundle. Keep the downloaded bundle outside the checkout.
+
+```sh
+python3 scripts/signed-parity-input.py \
+  --bundle /path/to/downloaded-bundle \
+  --cosign "$(command -v cosign)" \
+  --sigstore-root /path/to/trusted_root.json \
+  --output /work/artifacts/parity-signed
+```
+
+The launcher runs the [README verifier](../README.md#verify-a-download) on the
+host and passes the hash of its resulting verification record to the offline
+worker. The worker rechecks the signed inventory, checkout, target, and
+executable bytes before running fixtures. Running the signed binary requires
+a Linux x86-64 worker. A different worker retains the verified identity under
+`signed/` and refuses before startup. On an admitted run, `matrix.json` names
+the signed executable and its provenance. The `rust_only` source-level renewal
+result is `unrun` for this path. Its `cli_fixtures` entries identify the signed
+binary exercised by those fixtures. Run the separate source Rust checks for
+source-level renewal evidence.
+
 ## State and concurrency checks
 
 The [state protocol](state-protocol.md#bounds-and-evidence) lists the current publication checks and their limits.

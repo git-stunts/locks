@@ -118,7 +118,9 @@ class ReleaseVerification(unittest.TestCase):
                 (self.assets / manifest["rust_candidates"][0]["filename"]).unlink()
 
     def test_linux_parity_selects_only_the_verified_executable(self):
-        verify = runpy.run_path(str(ROOT / "scripts/signed-parity-input.py"))["verify_signed_linux"]
+        parity = runpy.run_path(str(ROOT / "scripts/signed-parity-input.py"))
+        verify = parity['verify_signed_linux']
+        guarded = parity['verify_guarded_linux']
         target = RUST_TARGETS[0]
         self.rust_inventory([target])
         binary = self.assets / f"git-locks-preview-{target}"
@@ -147,6 +149,18 @@ class ReleaseVerification(unittest.TestCase):
         self.assertEqual((metadata['source_commit'], metadata['target'], metadata['sha256']), (SOURCE, target, sha))
         self.assertEqual(metadata['signature']['workflow'], IDENTITY)
         self.assertTrue(log.is_file())
+        evidence = self.home / 'guarded'
+        evidence.mkdir()
+        shutil.copyfile(log, self.assets / 'verification.txt')
+        shutil.copyfile(trust, self.assets / 'trusted_root.json')
+        record = self.assets / 'verification.json'
+        record.write_text(json.dumps(metadata))
+        pinned = hashlib.sha256(record.read_bytes()).hexdigest()
+        self.assertEqual(guarded(self.assets, SOURCE, pinned, evidence), (binary, metadata))
+        record.write_text(record.read_text() + '\n')
+        with self.assertRaisesRegex(ValueError, 'differs from the guarded invocation'):
+            guarded(self.assets, SOURCE, pinned, evidence)
+        record.write_text(json.dumps(metadata))
 
         with self.assertRaisesRegex(ValueError, 'source commit mismatch'):
             verify(self.assets, '0' * 40, cosign, trust, log)
@@ -157,6 +171,8 @@ class ReleaseVerification(unittest.TestCase):
         binary.write_bytes(linux + b'changed')
         with self.assertRaisesRegex(ValueError, 'release verification failed'):
             verify(self.assets, SOURCE, cosign, trust, log)
+        with self.assertRaisesRegex(ValueError, 'guarded release checksum verification failed'):
+            guarded(self.assets, SOURCE, pinned, evidence)
         binary.write_bytes(linux)
         self.bundle.write_text(json.dumps({'identity': 'wrong', 'issuer': ISSUER}))
         with self.assertRaisesRegex(ValueError, 'release verification failed'):
