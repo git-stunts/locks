@@ -1172,7 +1172,7 @@ fn no_module_but_predicates_compares_an_expiry() {
                 [
                     "expires > now",
                     "Some(expires) if expires <= INTEGER_MAX",
-                    "expires > current",
+                    "if expires > current",
                     "expires.saturating_sub(now)"
                 ],
                 "the definitions of liveness, new expiry, renewed expiry, and time left"
