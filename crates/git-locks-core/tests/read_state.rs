@@ -16,8 +16,9 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use git_locks_core::{
-    After, ClaimRequest, Clock, Decision, Entry, GIT_BUDGET, ReadError, Record, STATE_REF,
-    Snapshot, Store, Violation, decode, diagnose_relations, plan_claim, validate_relations,
+    After, ClaimRequest, Clock, Decision, Entry, ExtendDecision, ExtendRequest, GIT_BUDGET,
+    ReadError, Record, STATE_REF, Snapshot, Store, Violation, decode, diagnose_relations,
+    plan_claim, plan_extend, validate_relations,
 };
 
 mod support {
@@ -1091,6 +1092,52 @@ fn bash_prints_every_lifecycle_fixture_line() {
                 "{label}"
             );
         }
+    }
+}
+
+#[test]
+fn a_planned_renewal_names_the_record_that_bash_writes() {
+    for format in FORMATS {
+        let fixture = Fixture::new(format);
+        store_locks(
+            &fixture,
+            &[Lock {
+                job: "j",
+                holder: "h",
+                expires: NOW + 60,
+                parent: None,
+                note: Some("keep this note"),
+                paths: &["x.md", "src/"],
+            }],
+        );
+        let state = decode(&fixture.read().expect("read")).expect("decode");
+        let request = ExtendRequest {
+            job: "j".into(),
+            ttl: 120,
+            acquisition: Some("a-j".into()),
+        };
+        let planned = plan_extend(&state, &request, NOW, |bytes| {
+            fixture.git_input(&["hash-object", "--stdin"], bytes)
+        })
+        .expect("plan renewal");
+        let ExtendDecision::Extended { record, .. } = planned.decision else {
+            panic!("{format}: expected a renewal: {:?}", planned.decision);
+        };
+
+        fixture.locks(&[
+            "extend",
+            "--job",
+            "j",
+            "--ttl",
+            "120",
+            "--acquisition",
+            "a-j",
+        ]);
+        assert_eq!(
+            fixture.git_text(&["rev-parse", "refs/locks/state:jobs/j"]),
+            record,
+            "{format}: Bash must publish the planner's record OID"
+        );
     }
 }
 
