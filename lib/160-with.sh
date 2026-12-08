@@ -163,6 +163,7 @@ cmd_with() {
   resolve_store
 
   local work result rc verify_rc status=0 input_fd error_fd supervisor_body report_lost=1 uncertain=0
+  local pass_pid='' pass_interrupted=0
   work="$(mktemp -d "${TMPDIR:-/tmp}/git-locks-with.XXXXXXXX" 2>&1)" || store_write_error "cannot prepare wrapper scratch space: ${work}"
   W_ACQUISITION=''
   W_CHILD=''
@@ -484,7 +485,6 @@ with_acquire_once() { # one root publication owns every requested resource: 0 ad
 
 with_wait() { # errfile -> complete admission or refusal, never a partial slot; waits from WAIT_START until WAIT_DEADLINE (wait_deadline)
   local errfile="$1" clock deadline="${WAIT_DEADLINE}" previous="${WAIT_START}" out rc last=''
-  local pass_pid='' pass_interrupted
   PASS_DEADLINE='' # the first pass has no wait deadline
   while ((W_SIGNAL == 0)); do
     PASS_PREVIOUS="${previous}"
@@ -662,7 +662,7 @@ with_cleanup() { # report-lost (0/1) -> one guarded release of all still-owned r
 }
 
 with_suspend() { # keep ownership while the foreground command is stopped
-  if [[ -n "${pass_pid:-}" ]]; then
+  if [[ -n "${pass_pid}" ]]; then
     pass_interrupted=1
   fi
   if ((W_SIGNAL == 0)); then
@@ -675,7 +675,7 @@ with_suspend() { # keep ownership while the foreground command is stopped
 
 with_signal() { # signal exit-status: defer cleanup until any active Git publication finishes
   W_SIGNAL="$2"
-  if [[ -n "${pass_pid:-}" ]]; then
+  if [[ -n "${pass_pid}" ]]; then
     pass_interrupted=1
     kill -TERM "${pass_pid}" 2>/dev/null || true
   fi

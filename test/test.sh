@@ -794,9 +794,19 @@ fi
 exec "${TERM_REAL_GIT}" "$@"
 TERM_GIT
 chmod +x "${EV}/git-shim/git"
+cat >"${EV}/observe-term" <<'TERM_TRAP'
+# Acknowledge the pass's TERM trap after it has run, while Git is still gated.
+trap() {
+  if [[ "${BASHPID}" != "$$" && "${2:-}" == TERM && "${1:-}" != - ]]; then
+    builtin trap "$1"'; printf "pass received TERM\n" >&9' TERM
+  else
+    builtin trap "$@"
+  fi
+}
+TERM_TRAP
 term_real_git="$(command -v git)" || exit 1
 spawn "${EV}/out" "${EV}/err" env PATH="${EV}/git-shim:${PATH}" \
-  TERM_REAL_GIT="${term_real_git}" TERM_EVENTS="${EV}" \
+  TERM_REAL_GIT="${term_real_git}" TERM_EVENTS="${EV}" BASH_ENV="${EV}/observe-term" \
   "${term_cli}" with --job cancelled --holder alice cancelled.md -- touch "${EV}/ran"
 announced "the contended wrapper prepared its first comparison" compare
 "${term_cli}" claim --job competitor --holder bob competitor.md >/dev/null 2>&1 || exit 1
@@ -808,6 +818,7 @@ printf 'go\n' >&"${term_compare_fd}"
 announced "the wrapper's real comparison lost before it received TERM" 'compare status 128'
 contains "Git reports the competing root on the failed comparison" "$(<"${EV}/compare.err")" "is at ${term_winner} but expected ${term_original}"
 signal_bg TERM
+announced "the admission pass received TERM before Git returned" 'pass received TERM'
 printf 'go\n' >&"${term_receipt_fd}"
 exec {term_compare_fd}>&- {term_receipt_fd}>&-
 term_result=''
