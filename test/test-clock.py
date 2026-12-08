@@ -87,8 +87,9 @@ class Run:
             try:
                 with open(fifo, encoding='utf-8') as stream:
                     self.events.put(('ready', stream.read()))
-            except FileNotFoundError:  # the CLI exited first and the case removed its directory
+            except FileNotFoundError:  # the fixture removed the FIFO before this reader could open it
                 pass
+        # If the CLI exits first, a reader already in open() can stay blocked.
         threading.Thread(target=read, daemon=True).start()
         kind, line = self.events.get()
         return (kind, line) if kind == 'ready' else (kind, self.result)
@@ -163,10 +164,11 @@ STORE="${GIT_LOCKS_STORE}"
 PUBLISH_SCRATCH="$1"
 test_clock_enabled() { return 0; }
 clock_file_v() { printf -v "$1" '%s' 1000; }
-# Simulate the child being live at the first liveness check, regardless of
-# whether the OS schedules the successful Git child before or after that check.
+# Simulate observing the child alive once and exited on the next check.
+# The helper still waits for the actual Git process and captures its output.
 kill() {
-  if [[ "$1" == -0 && -z "${checked:-}" ]]; then
+  if [[ "$1" == -0 ]]; then
+    [[ -z "${checked:-}" ]] || return 1
     checked=1
     return 0
   fi
@@ -467,10 +469,11 @@ def exclusive(base):
 case('GIT_LOCKS_CLOCK and GIT_LOCKS_NOW together exit 2', exclusive)
 
 
-# Stands in for git on the CLI's PATH; all calls except the selected stall run real Git.
-# handshake: each publication announces itself on publish.ready and waits for a line on publish.go,
-# so the test can move the root or the clock in between. before, after and competitor: the first
-# publication stalls (after running the real one, for after and after-competitor) until a signal ends it.
+# Stands in for Git on the CLI's PATH. Handshake mode gates each publication
+# before real Git runs. Admission mode stalls a selected read, hash or tree
+# operation. The remaining modes stall the first publication before Git,
+# after real Git commits, or after closing the completion descriptor.
+# Tests can also install a competitor's lock while a publication is stalled.
 STUB_GIT = """#!/usr/bin/env bash
 stall_git() {
   if [[ -n "${STUB_LAUNCH_EPOCH:-}" ]]; then
@@ -501,6 +504,9 @@ elif [[ " $* " == *' update-ref --no-deref --stdin'* ]]; then
         : >"${STUB_DIR}/stalled"
         if [[ "${STUB_MODE}" == after* ]]; then
           "${STUB_REAL_GIT}" "$@" || exit
+        fi
+        if [[ "${STUB_MODE}" == close-completion ]]; then
+          exec 3>&-
         fi
         stall_git stalled
       fi
@@ -698,6 +704,9 @@ case('a sem acquire --wait 2 whose every publication stalls ends at the 10-secon
 # kill it before it can announce readiness, so the clock update is the witness.
 case('a stalled publication times out when Git advances the clock at launch',
      lambda base: stalled_publication(base, 'with', 'before', advance_on_launch=True))
+
+case('a stalled publication keeps its budget after closing the completion descriptor',
+     lambda base: stalled_publication(base, 'with', 'close-completion'))
 
 
 def stalled_admission_git(base, command, git_call, reason, skip_first, advance_on_launch=False):
