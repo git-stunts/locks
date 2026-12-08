@@ -5,6 +5,7 @@ All notable changes to this project are recorded here. The format follows Keep a
 ## [Unreleased]
 
 - Extend the signed CLI release manifest to verify Rust candidate binaries alongside the Bash fallback (#152).
+- Sweep expired jobs one guarded publication at a time in the Rust preview. A later write failure preserves earlier removals and their events. A job that loses every root comparison is reported as skipped (#366).
 
 - Prepare a signed, offline-installable Rust PublicationGuard source package for cooperative Git ref publishers on Linux x86-64 with the files backend (#360). The package includes the vendored locked dependency, a source-and-target manifest, and checksums for the GitHub Actions OIDC signing rehearsal. A main-branch manual workflow stages the four signed files after an isolated offline consumer passes. Public guard publication has a separate approval gate. The Bash CLI and its release files remain available.
 - Ship a source-stamped executable, release manifest, SHA256SUMS, and a GitHub Actions OIDC signature bundle with new Git Locks releases (#86).

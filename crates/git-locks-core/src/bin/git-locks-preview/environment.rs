@@ -139,13 +139,32 @@ pub(crate) fn clocks(environment: &Environment) -> Result<Clocks, Decision> {
         }
         None => system_clock()?,
     };
-    let lease = match now {
-        Some(now) => decimal(now.as_bytes()).ok_or_else(|| {
-            usage("GIT_LOCKS_NOW must be a decimal epoch from 0 through 9223372036854775807")
-        })?,
-        None => wait,
-    };
+    let lease = now
+        .as_deref()
+        .map(fixed_lease_clock)
+        .transpose()?
+        .unwrap_or(wait);
     Ok(Clocks { lease, wait })
+}
+
+fn fixed_lease_clock(now: &OsStr) -> Result<u64, Decision> {
+    decimal(now.as_bytes()).ok_or_else(|| {
+        usage("GIT_LOCKS_NOW must be a decimal epoch from 0 through 9223372036854775807")
+    })
+}
+
+/// Read the lease clock after argument and clock configuration validation.
+/// A clock file that becomes unreadable during the command is a clock error.
+pub(crate) fn lease_clock(environment: &Environment) -> Result<u64, Decision> {
+    if let Some(now) = environment.get("GIT_LOCKS_NOW") {
+        return fixed_lease_clock(&now);
+    }
+    match test_clock(environment) {
+        Some(file) => {
+            clock_file(file.as_os_str()).map_err(|detail| Decision::error(Reason::Clock, &detail))
+        }
+        None => system_clock(),
+    }
 }
 
 /// The test clock file: `GIT_LOCKS_CLOCK` under `GIT_LOCKS_TEST_HOOKS=1`.
