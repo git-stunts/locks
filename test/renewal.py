@@ -104,18 +104,29 @@ def race(base, mode):
             readable, _, _ = select.select([events, child.stdout, child.stderr], [], [])
             assert events in readable, 'renewal exited or wrote output before reaching publication'
             assert events.read(len(b'ready\n')) == b'ready\n', 'renewal did not announce publication'
-            if mode == 'expired':
+            if mode != 'superseded':
                 next_clock = base / 'clock.next'
                 next_clock.write_text('106')
                 next_clock.replace(clock)
+            if mode == 'expired':
                 winner = run(env, 'claim', '--job', 'other', '--holder', 'bob', 'other.md')
-            else:
+                assert winner.returncode == 0, winner
+            if mode == 'superseded':
                 winner = run(env, 'claim', '--job', 'j', '--holder', 'bob', 'x.md')
-            assert winner.returncode == 0, winner
+                assert winner.returncode == 0, winner
             before = state(env)
             gate.touch()
             out, err = child.communicate(timeout=10)
             result = subprocess.CompletedProcess([], child.returncode, out, err)
+            if mode == 'no-competitor':
+                # Manual extend checks liveness at its snapshot. With no
+                # competing writer the old root still matches at publication.
+                assert result.returncode == 0 and not err, result
+                VALIDATOR.validate(json.loads(out))
+                current = record(env)
+                assert current['acquisition'] == acquisition and current['expires'] == 120, current
+                assert state(env) != before, 'manual extend did not publish'
+                return
             VALIDATOR.validate(json.loads(err))
             refusal(result, mode)
             assert state(env) == before, 'a stale renewal modified the winner'
@@ -204,6 +215,7 @@ for value in ('', 'bad\nacquisition', 'bad\racquisition'):
     case(f'invalid guard {value!r}', lambda base, v=value: invalid_guard(base, v))
 for mode in ('expired', 'superseded'):
     case(f'retry rechecks {mode}', lambda base, m=mode: race(base, m))
+case('manual extend after expiry with no competing write', lambda base: race(base, 'no-competitor'))
 case('late renewal after expiry leaves a competing acquisition', late_competitor)
 print(f'renewal: {checks} cases passed; {len(failures)} failed')
 assert not failures, failures

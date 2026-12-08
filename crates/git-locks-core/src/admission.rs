@@ -430,6 +430,8 @@ pub struct RenewalPlanned {
     pub decision: RenewalDecision,
     /// The bytes of every blob a planned write names, by object ID.
     pub blobs: BTreeMap<String, Vec<u8>>,
+    /// Earliest expiry among the existing members of a plan to publish.
+    pub earliest_expiry: Option<u64>,
 }
 
 /// Plan one supervised renewal of every member of `claimant` against `state`
@@ -458,6 +460,7 @@ pub fn plan_renewal(
         plan: Plan::new(state.root.clone()),
         decision,
         blobs: BTreeMap::new(),
+        earliest_expiry: None,
     };
     let losses = admission_losses(state, claimant, now);
     if !losses.is_empty() {
@@ -466,10 +469,12 @@ pub fn plan_renewal(
     let fresh = lease_expiry(now, ttl).ok_or(AdmissionError::Expiry { now, ttl })?;
     let mut plan = Plan::new(state.root.clone());
     let mut blobs = BTreeMap::new();
+    let mut earliest_expiry = u64::MAX;
     if claimant.paths {
         let Some(Record::Lock(lock)) = record_at(state, &job_entry(&claimant.job)) else {
             return Err(AdmissionError::Undecided);
         };
+        earliest_expiry = earliest_expiry.min(lock.expires());
         if let Some(expires) = renewed_expiry(lock.expires(), fresh) {
             let view = View::new(state);
             let (record, bytes) = rewrite_expiry(&view, &mut plan, lock, expires, hash)
@@ -482,6 +487,7 @@ pub fn plan_renewal(
         else {
             return Err(AdmissionError::Undecided);
         };
+        earliest_expiry = earliest_expiry.min(slot.expires());
         if let Some(expires) = renewed_expiry(slot.expires(), fresh) {
             let (record, bytes) = rewrite_slot_expiry(&mut plan, slot, expires, hash)
                 .map_err(AdmissionError::Semaphore)?;
@@ -495,6 +501,7 @@ pub fn plan_renewal(
         plan,
         decision: RenewalDecision::Renewed,
         blobs,
+        earliest_expiry: Some(earliest_expiry),
     })
 }
 

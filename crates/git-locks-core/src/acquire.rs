@@ -25,7 +25,7 @@
 //! running anything.
 
 use std::cell::Cell;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::admission::{
     AdmissionDecision, AdmissionError, AdmissionRefusal, AdmissionRequest, Claimant, Loss,
@@ -410,7 +410,9 @@ struct Renewal<'c, 'l> {
     ttl: u64,
     lease: &'l mut dyn Lease,
     monotonic: &'c dyn Clock,
-    deadline: Instant,
+    cycle_deadline: Instant,
+    sampled: Instant,
+    publication_deadline: Instant,
 }
 
 impl Planner for Renewal<'_, '_> {
@@ -418,6 +420,7 @@ impl Planner for Renewal<'_, '_> {
     type Error = Fault;
 
     fn now(&mut self) -> Result<u64, Fault> {
+        self.sampled = self.monotonic.now();
         self.lease.now().map_err(Fault::Lease)
     }
 
@@ -436,7 +439,16 @@ impl Planner for Renewal<'_, '_> {
             RenewalDecision::Renewed => true,
             RenewalDecision::Unchanged => false,
         };
-        if self.monotonic.now() >= self.deadline {
+        self.publication_deadline = self.cycle_deadline;
+        if let Some(expiry) = planned.earliest_expiry {
+            // The lease sample has whole-second precision. Reserve up to
+            // one second for the fraction of that second already elapsed.
+            let remaining = Duration::from_secs(expiry.saturating_sub(now).saturating_sub(1));
+            if let Some(bound) = self.sampled.checked_add(remaining) {
+                self.publication_deadline = self.cycle_deadline.min(bound);
+            }
+        }
+        if self.monotonic.now() >= self.publication_deadline {
             return Ok(Pass::Refused(Renewed::Late));
         }
         Ok(if publish {
@@ -454,11 +466,9 @@ impl Planner for Renewal<'_, '_> {
         self.lease.gate(gate);
     }
 
-    /// The cycle deadline, no later than the members' expiry: a plan made
-    /// while they were live is never published after they may have expired
-    /// (git-stunts/locks#305).
+    /// The earlier of the cycle deadline and the bound from the last plan.
     fn deadline(&self) -> Option<Instant> {
-        Some(self.deadline)
+        Some(self.publication_deadline)
     }
 }
 
@@ -466,14 +476,13 @@ impl Planner for Renewal<'_, '_> {
 /// seconds, as `with --renew` runs it: read one root, plan
 /// [`plan_renewal`], and publish it with the root comparison every writer
 /// uses, replanning a lost comparison up to 200 attempts in all. The cycle
-/// must publish before `deadline` on `monotonic`, which is no later than the
-/// members' expiry: no publication starts once it has passed, and a Git call
-/// of the publication still running then is killed, so a plan made while the
-/// members were live is never published after they may have expired
-/// (git-stunts/locks#305). A cycle that reaches the deadline before planning
-/// or at its publication publishes nothing and is [`Renewed::Lost`] when the
-/// root it read last shows a loss, otherwise [`Renewed::Late`]. A
-/// publication that ends after the deadline is [`Renewed::Late`] too.
+/// uses the earlier of `deadline` on `monotonic` and a conservative bound
+/// from the earliest expiry in the observed records. A cycle that reaches
+/// that bound before it starts publication writes no root and is
+/// [`Renewed::Lost`] if its last read shows a loss, otherwise
+/// [`Renewed::Late`]. An in-flight Git call is subject to the deadline, but
+/// its ref update and the caller's deadline check are separate operations.
+/// If success is observed at or after the bound, the cycle is also late.
 /// Nothing runs after this returns, so no
 /// renewal can publish once the caller has stopped calling it.
 ///
@@ -501,7 +510,9 @@ pub fn renew(
         ttl,
         lease,
         monotonic,
-        deadline,
+        cycle_deadline: deadline,
+        sampled: monotonic.now(),
+        publication_deadline: deadline,
     };
     let outcome = commit(
         source,
@@ -512,8 +523,9 @@ pub fn renew(
         &mut renewal,
     );
     match outcome {
-        // A publication that ends after the deadline did not renew in time.
-        Ok(Committed::Published { .. }) if monotonic.now() > deadline => Ok(Renewed::Late),
+        Ok(Committed::Published { .. }) if monotonic.now() >= renewal.publication_deadline => {
+            Ok(Renewed::Late)
+        }
         Ok(Committed::Published { root, .. }) => Ok(Renewed::Renewed { root: Some(root) }),
         Ok(Committed::Refused(value)) => Ok(value),
         Err(error) => Err(commit_error(error, watched.uncertain.get(), fault)),

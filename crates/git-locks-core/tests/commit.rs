@@ -13,8 +13,9 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use git_locks_core::{
-    After, Backend, Clock, CommitError, Committed, Edit, Gate, Pass, Plan, Planner, Publication,
-    ReadError, RetryPolicy, Snapshot, Source, SplitMix64, State, WriteError, commit,
+    After, Backend, Claimant, Clock, CommitError, Committed, Edit, Gate, Lease, Pass, Plan,
+    Planner, Publication, ReadError, Renewed, RetryPolicy, Snapshot, Source, SplitMix64, State,
+    WriteError, commit, renew,
 };
 
 mod support {
@@ -660,6 +661,58 @@ fn a_publication_gate_reached_after_the_deadline_publishes_nothing_and_rereads()
             "late at 1000002",
         ]
     );
+}
+
+#[test]
+fn renewal_cannot_publish_after_a_shortened_lease_expires() {
+    struct LeaseAtGate<'a>(&'a FakeClock);
+
+    impl Lease for LeaseAtGate<'_> {
+        fn now(&mut self) -> Result<u64, String> {
+            Ok(1_999_998 + self.0.pauses().iter().sum::<Duration>().as_secs())
+        }
+
+        fn generation(&mut self, _now: u64) -> String {
+            unreachable!("renewal preserves the acquisition and generation")
+        }
+
+        fn gate(&mut self, gate: Gate) {
+            if gate == Gate::BeforeCommit {
+                self.0.sleep(Duration::from_secs(2));
+            }
+        }
+    }
+
+    // The wrapper's original deadline is five seconds away, but a manual
+    // extend has set this acquisition's stored expiry to two seconds away.
+    let source = FakeSource {
+        snapshot: Ok(one_lock()),
+        ..FakeSource::empty()
+    };
+    let backend = FakeBackend::answering(&[Publication::Published("r".into())]);
+    let clock = FakeClock::new();
+    let claimant = Claimant {
+        job: "a".into(),
+        acquisition: "a-a".into(),
+        paths: true,
+        semaphores: Vec::new(),
+    };
+    let result = renew(
+        &source,
+        &backend,
+        &clock,
+        &mut LeaseAtGate(&clock),
+        &claimant,
+        9,
+        clock.now() + Duration::from_secs(5),
+    );
+
+    assert!(
+        backend.publications.borrow().is_empty(),
+        "published after the stored expiry: {result:?}"
+    );
+    assert!(matches!(result, Ok(Renewed::Lost(losses)) if losses.len() == 1));
+    assert_eq!(*source.reads.borrow(), 2);
 }
 
 #[test]
