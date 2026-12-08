@@ -326,10 +326,6 @@ struct Case {
     exit: i32,
     /// Whether the step publishes a new root.
     publishes: bool,
-    /// Whether the reference also prints an empty-job `skipped` line on
-    /// stderr for each cascaded job listed after its expired ancestor, a
-    /// reference bug the preview does not copy (git-stunts/locks#239).
-    sweep_skips: bool,
 }
 
 /// `a` holds two paths for 100 s; `b` is its child and `c` its grandchild,
@@ -355,7 +351,6 @@ const CASES: &[Case] = &[
         step: later(&["extend", "--job", "a", "--ttl", "500"], 10),
         exit: 0,
         publishes: true,
-        sweep_skips: false,
     },
     Case {
         name: "extend with a shorter TTL shortens the lease",
@@ -363,7 +358,6 @@ const CASES: &[Case] = &[
         step: at(&["extend", "--job", "a", "--ttl", "5"]),
         exit: 0,
         publishes: true,
-        sweep_skips: false,
     },
     Case {
         name: "extend one second before expiry",
@@ -371,7 +365,6 @@ const CASES: &[Case] = &[
         step: later(&["extend", "--job", "a", "--ttl", "60"], 99),
         exit: 0,
         publishes: true,
-        sweep_skips: false,
     },
     Case {
         name: "extend at exact expiry equality",
@@ -379,7 +372,6 @@ const CASES: &[Case] = &[
         step: later(&["extend", "--job", "a", "--ttl", "60"], 100),
         exit: 1,
         publishes: false,
-        sweep_skips: false,
     },
     Case {
         name: "extend a missing job",
@@ -387,7 +379,6 @@ const CASES: &[Case] = &[
         step: at(&["extend", "--job", "zzz", "--ttl", "60"]),
         exit: 1,
         publishes: false,
-        sweep_skips: false,
     },
     Case {
         name: "extend under another acquisition",
@@ -403,7 +394,6 @@ const CASES: &[Case] = &[
         ]),
         exit: 1,
         publishes: false,
-        sweep_skips: false,
     },
     Case {
         name: "the acquisition guard is checked before liveness",
@@ -422,7 +412,6 @@ const CASES: &[Case] = &[
         ),
         exit: 1,
         publishes: false,
-        sweep_skips: false,
     },
     Case {
         name: "extend a child leaves its family",
@@ -430,7 +419,6 @@ const CASES: &[Case] = &[
         step: at(&["extend", "--job", "b", "--ttl", "30"]),
         exit: 0,
         publishes: true,
-        sweep_skips: false,
     },
     Case {
         name: "release one job",
@@ -438,7 +426,6 @@ const CASES: &[Case] = &[
         step: at(&["release", "--job", "a"]),
         exit: 0,
         publishes: true,
-        sweep_skips: false,
     },
     Case {
         name: "release a missing job",
@@ -446,7 +433,6 @@ const CASES: &[Case] = &[
         step: at(&["release", "--job", "zzz"]),
         exit: 0,
         publishes: false,
-        sweep_skips: false,
     },
     Case {
         name: "release the same job twice",
@@ -454,7 +440,6 @@ const CASES: &[Case] = &[
         step: at(&["release", "--job", "a", "--job", "a"]),
         exit: 0,
         publishes: true,
-        sweep_skips: false,
     },
     Case {
         name: "release a parent with its children and grandchildren",
@@ -462,7 +447,6 @@ const CASES: &[Case] = &[
         step: at(&["release", "--job", "a"]),
         exit: 0,
         publishes: true,
-        sweep_skips: false,
     },
     Case {
         name: "release a child, then its parent",
@@ -470,7 +454,6 @@ const CASES: &[Case] = &[
         step: at(&["release", "--job", "b", "--job", "a"]),
         exit: 0,
         publishes: true,
-        sweep_skips: false,
     },
     Case {
         name: "release an expired job",
@@ -478,7 +461,6 @@ const CASES: &[Case] = &[
         step: later(&["release", "--job", "a"], 500),
         exit: 0,
         publishes: true,
-        sweep_skips: false,
     },
     Case {
         name: "release under another record",
@@ -492,7 +474,6 @@ const CASES: &[Case] = &[
         ]),
         exit: 0,
         publishes: false,
-        sweep_skips: false,
     },
     Case {
         name: "a guard applies only to the job before it",
@@ -510,7 +491,6 @@ const CASES: &[Case] = &[
         ]),
         exit: 0,
         publishes: true,
-        sweep_skips: false,
     },
     Case {
         name: "sweep with nothing expired",
@@ -518,7 +498,6 @@ const CASES: &[Case] = &[
         step: at(&["sweep"]),
         exit: 0,
         publishes: false,
-        sweep_skips: false,
     },
     Case {
         name: "sweep an empty store",
@@ -526,7 +505,6 @@ const CASES: &[Case] = &[
         step: at(&["sweep"]),
         exit: 0,
         publishes: false,
-        sweep_skips: false,
     },
     Case {
         name: "sweep at exact expiry equality",
@@ -534,7 +512,6 @@ const CASES: &[Case] = &[
         step: later(&["sweep"], 50),
         exit: 0,
         publishes: true,
-        sweep_skips: false,
     },
     Case {
         name: "sweep an expired parent with its live children",
@@ -542,7 +519,6 @@ const CASES: &[Case] = &[
         step: later(&["sweep"], 100),
         exit: 0,
         publishes: true,
-        sweep_skips: true,
     },
 ];
 
@@ -574,22 +550,11 @@ fn lifecycle_commands_match_the_reference() {
             masked(&expected.stdout),
             "{name}: stdout"
         );
-        if case.sweep_skips {
-            let skipped = "{\"event\":\"skipped\",\"job\":\"\",\"reason\":\"changed underneath\"}";
-            let reference_stderr = String::from_utf8_lossy(&expected.stderr);
-            assert!(
-                reference_stderr.lines().count() > 0
-                    && reference_stderr.lines().all(|line| line == skipped),
-                "{name}: reference stderr: {reference_stderr}"
-            );
-            assert!(got.stderr.is_empty(), "{name}: preview stderr: {got:?}");
-        } else {
-            assert_eq!(
-                masked(&got.stderr),
-                masked(&expected.stderr),
-                "{name}: stderr"
-            );
-        }
+        assert_eq!(
+            masked(&got.stderr),
+            masked(&expected.stderr),
+            "{name}: stderr"
+        );
         if case.publishes {
             assert_ne!(preview.root_oid(), before, "{name}: published");
         } else {

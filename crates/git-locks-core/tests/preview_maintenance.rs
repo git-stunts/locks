@@ -10,7 +10,7 @@
 //! depends on Git's delta search, not on either implementation. A
 //! `store-read` refusal compares its reason and exit status, because the
 //! contract leaves the detail of an unreadable store to the implementation.
-//! Every clock is `GIT_LOCKS_NOW`; races and interruptions synchronize on the
+//! Tests use injected clocks; races and interruptions synchronize on the
 //! commit gate's readiness FIFO, a Git shim's FIFO and process exit. No test
 //! sleeps or measures time.
 
@@ -599,6 +599,57 @@ fn migrate_refuses_a_root_beside_legacy_refs() {
     same_unreadable(&runs, Some(&before), "root beside legacy refs");
 }
 
+#[test]
+fn migrate_reports_coexisting_authorities_before_malformed_legacy_names() {
+    let fixture = Fixture::new(false);
+    populated(&fixture);
+    let job = &fixture.entries()["jobs/live"];
+    fixture.git(&["update-ref", "refs/locks/jobs/live@x", job]);
+    let before = fixture.stored();
+    let runs = fixture.both(&["migrate", "--offline"], &[]);
+    same_unreadable(&runs, Some(&before), "root beside a malformed legacy ref");
+    for (run, _) in runs {
+        assert!(
+            run.stderr.contains("state root and legacy refs coexist"),
+            "{run:?}"
+        );
+    }
+}
+
+#[test]
+fn migrate_keeps_the_doctor_lease_clock_for_validation() {
+    let fixture = Fixture::new(false);
+    populated(&fixture);
+    fixture.to_legacy();
+    let clock = fixture.root.join("lease-clock");
+    fs::write(&clock, format!("{NOW}\n")).expect("initialize test clock");
+    let path = fixture.shim(
+        "git",
+        &format!(
+            "#!/bin/sh\ncase \" $* \" in *\" --stdin-paths \"*) printf 'invalid clock\\n' > '{}';; esac\nexec '{}' \"$@\"\n",
+            clock.display(),
+            real_git().display()
+        ),
+    );
+    let run: Run = fixture
+        .command(
+            Program::Preview,
+            &["migrate", "--offline"],
+            &[("PATH", &path)],
+        )
+        .env_remove("GIT_LOCKS_NOW")
+        .env("GIT_LOCKS_CLOCK", &clock)
+        .output()
+        .expect("run migrate")
+        .into();
+    assert_eq!(run.exit, Some(0), "{run:?}");
+    assert!(run.stdout.contains("\"event\":\"migrated\""), "{run:?}");
+    assert_eq!(
+        fs::read_to_string(clock).expect("test clock"),
+        "invalid clock\n"
+    );
+}
+
 /// A legacy ref whose entry name breaks the state name rule (Git accepts
 /// `+`, `@` and non-ASCII bytes in ref names) must never reach a published
 /// root that every later read refuses: the preview's migration refuses it as
@@ -648,6 +699,56 @@ fn store_objects_counts_as_the_reference_does() {
         assert!(run.stdout.contains(",\"objects\":{\"loose\":"), "{run:?}");
         assert!(!run.stdout.contains("\"unreachable\":0,"), "{run:?}");
     }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn store_objects_streams_listings_under_a_memory_limit() {
+    let fixture = Fixture::new(false);
+    populated(&fixture);
+    let total = 1_000_000;
+    let reach = fixture
+        .git(&[
+            "rev-list",
+            "--objects",
+            "--all",
+            "--reflog",
+            "--indexed-objects",
+        ])
+        .lines()
+        .count();
+    let path = fixture.shim(
+        "git",
+        &format!(
+            "#!/bin/sh\ncase \" $* \" in *\" --batch-all-objects \"*) exec awk 'BEGIN {{ for (i=0;i<{total};i++) printf \"%040d\\n\", i }}';; esac\nexec '{}' \"$@\"\n",
+            real_git().display()
+        ),
+    );
+    let preview = fixture.command(
+        Program::Preview,
+        &["store", "--objects"],
+        &[("PATH", &path)],
+    );
+    // The 41 MB listing exceeds the preview process's 32 MiB address space.
+    let run: Run = Command::new("sh")
+        .args(["-c", "ulimit -v 32768 && exec \"$@\"", "sh", PREVIEW])
+        .args(preview.get_args())
+        .env_clear()
+        .envs(
+            preview
+                .get_envs()
+                .filter_map(|(key, value)| value.map(|value| (key, value))),
+        )
+        .current_dir(fixture.subject())
+        .output()
+        .expect("run store --objects")
+        .into();
+    assert_eq!(run.exit, Some(0), "{run:?}");
+    assert!(
+        run.stdout
+            .contains(&format!("\"unreachable\":{},", total - reach)),
+        "{run:?}"
+    );
 }
 
 #[test]
@@ -732,6 +833,66 @@ fn churned(fixture: &Fixture) {
         &["claim", "--job", "keep", "--holder", "kim", "lib/k.md"],
         NOW,
     );
+}
+
+#[test]
+fn offline_transactions_report_git_stdout_and_stderr_in_order() {
+    for operation in ["migrate", "gc"] {
+        let fixture = Fixture::new(false);
+        churned(&fixture);
+        if operation == "migrate" {
+            fixture.to_legacy();
+        }
+        let before = fixture.stored().refs;
+        let path = fixture.shim(
+            "git",
+            &format!(
+                "#!/bin/sh\ncase \" $* \" in *\" update-ref \"*\" --stdin \"*) printf 'start: ok\\n'; printf 'fatal: injected failure\\n' >&2; printf 'after: ok\\n'; exit 128;; esac\nexec '{}' \"$@\"\n",
+                real_git().display()
+            ),
+        );
+        let runs = fixture.both(&[operation, "--offline"], &[("PATH", &path)]);
+        assert_eq!(runs[0].0, runs[1].0, "{operation}");
+        let run = &runs[1].0;
+        assert_eq!(run.reason(), "store-write", "{operation}: {run:?}");
+        assert!(
+            run.stderr
+                .contains(r"start: ok\nfatal: injected failure\nafter: ok"),
+            "{run:?}"
+        );
+        assert_eq!(fixture.stored().refs, before, "the authority changed");
+    }
+}
+
+#[test]
+fn gc_fails_on_the_first_held_state_lock() {
+    let fixture = Fixture::new(false);
+    churned(&fixture);
+    let lock = fixture.store().join("refs/locks/state.lock");
+    let attempts = fixture.root.join("attempts");
+    let path = fixture.shim(
+        "git",
+        &format!(
+            "#!/bin/sh\ncase \" $* \" in *\" update-ref \"*\" --stdin \"*) printf 'attempt\\n' >> '{}'; printf 'writer\\n' > '{}';; esac\nexec '{}' \"$@\"\n",
+            attempts.display(),
+            lock.display(),
+            real_git().display()
+        ),
+    );
+    for program in BOTH {
+        let before = fixture.entries();
+        let run = fixture.run(program, &["gc", "--offline"], &[("PATH", &path)]);
+        assert_eq!(run.reason(), "store-write", "{program:?}: {run:?}");
+        assert_eq!(
+            fs::read_to_string(&attempts).expect("recorded update-ref calls"),
+            "attempt\n",
+            "{program:?}: {run:?}"
+        );
+        assert_eq!(fs::read_to_string(&lock).expect("held lock"), "writer\n");
+        assert_eq!(fixture.entries(), before, "the root changed");
+        fs::remove_file(&attempts).expect("reset attempts log");
+        fs::remove_file(&lock).expect("remove synthetic writer lock");
+    }
 }
 
 #[test]
@@ -893,6 +1054,55 @@ fn gc_of_a_missing_store_creates_nothing() {
 }
 
 #[test]
+fn gc_accepts_a_store_named_lock_and_refuses_a_lock_inside_it() {
+    let fixture = Fixture::new(false);
+    churned(&fixture);
+    let store = fixture.root.join("dedicated.lock");
+    fs::rename(fixture.store(), &store).expect("rename the dedicated store");
+    let extra = [("GIT_LOCKS_STORE", store.as_os_str())];
+    let lock = store.join("refs/locks/state.lock");
+    fs::write(&lock, "held\n").expect("create a Git lock in the store");
+
+    let refused = fixture.run(Program::Preview, &["gc", "--offline"], &extra);
+    assert_eq!(refused.reason(), "store-write", "{refused:?}");
+    assert!(
+        refused.stderr.contains("refs/locks/state.lock"),
+        "{refused:?}"
+    );
+    assert_eq!(fs::read_to_string(&lock).expect("lock retained"), "held\n");
+    fs::remove_file(lock).expect("release the fixture's lock");
+
+    let maintained = fixture.run(Program::Preview, &["gc", "--offline"], &extra);
+    assert_eq!(maintained.exit, Some(0), "{maintained:?}");
+    assert!(
+        maintained.stdout.starts_with("{\"event\":\"maintained\""),
+        "{maintained:?}"
+    );
+    let doctor = fixture.run(Program::Preview, &["doctor"], &extra);
+    assert_eq!(doctor.exit, Some(0), "{doctor:?}");
+}
+
+#[test]
+fn missing_store_reports_the_deepest_overlong_component_first() {
+    let fixture = Fixture::new(false);
+    let missing = fixture.root.join("missing");
+    let outer = "a".repeat(256);
+    let inner = "b".repeat(256);
+    let store = missing.join(&outer).join(&inner);
+    for program in BOTH {
+        let run = fixture.run(
+            program,
+            &["gc", "--offline"],
+            &[("GIT_LOCKS_STORE", store.as_os_str())],
+        );
+        assert_eq!(run.reason(), "store-read", "{program:?}: {run:?}");
+        assert!(run.stderr.contains(&inner), "{program:?}: {run:?}");
+        assert!(!run.stderr.contains(&outer), "{program:?}: {run:?}");
+    }
+    assert!(!missing.exists());
+}
+
+#[test]
 fn a_failing_git_gc_is_store_write_and_keeps_a_healthy_store() {
     let fixture = Fixture::new(false);
     churned(&fixture);
@@ -1002,6 +1212,40 @@ fn sigterm_during_git_gc_is_store_write_and_keeps_a_healthy_store() {
         runs.push(run);
     }
     assert_eq!(runs[0], runs[1]);
+}
+
+#[test]
+fn sigint_during_the_post_gc_read_reports_cancellation() {
+    let fixture = Fixture::new(false);
+    churned(&fixture);
+    let pruned = fixture.root.join("gc.finished");
+    let ready = fixture.fifo("post-gc.ready");
+    let release = fixture.fifo("post-gc.release");
+    let git = real_git();
+    let git = git.display();
+    let path = fixture.shim(
+        "git",
+        &format!(
+            "#!/bin/sh\ncase \" $* \" in *\" gc \"*) '{git}' \"$@\" && touch '{}'; exit $?;; esac\nif [ -f '{}' ]; then echo reading > '{}'; read x < '{}'; exit 128; fi\nexec '{git}' \"$@\"\n",
+            pruned.display(),
+            pruned.display(),
+            ready.display(),
+            release.display()
+        ),
+    );
+    let (pid, events) = until_ready(
+        &fixture,
+        Program::Preview,
+        &["gc", "--offline"],
+        &[("PATH", &path)],
+        &ready,
+    );
+    signal("INT", pid);
+    fs::write(release, "go\n").expect("finish the post-gc Git command");
+    let run = exited(&events);
+    assert_eq!(run.reason(), "store-write", "{run:?}");
+    assert!(run.stderr.contains("cancelled"), "{run:?}");
+    healthy(&fixture);
 }
 
 #[test]

@@ -30,7 +30,7 @@ mod support {
 }
 use support::claims::{CASES, Claim, NOW, TTL};
 use support::lifecycles::{
-    AcquisitionGuard, BASH_SKIPPED, CASES as LIFECYCLE_CASES, Command as LifecycleCommand,
+    AcquisitionGuard, CASES as LIFECYCLE_CASES, Command as LifecycleCommand,
     RecordGuard as LifecycleRecordGuard,
 };
 use support::locks::{Lock, rows};
@@ -1080,18 +1080,11 @@ fn bash_prints_every_lifecycle_fixture_line() {
             let fixture = Fixture::new(format);
             store_locks(&fixture, case.locks);
             let (exit, stdout, stderr) = bash_lifecycle(&fixture, &case.command);
-            let (printed, mut silent) = if case.exit == 0 {
+            let (printed, silent) = if case.exit == 0 {
                 (stdout, stderr)
             } else {
                 (stderr, stdout)
             };
-            // The empty-job `skipped` lines are a reference bug the planners
-            // do not reproduce; the table counts them exactly.
-            let skipped = format!("{BASH_SKIPPED}\n").repeat(case.bash_skipped);
-            if case.bash_skipped > 0 {
-                assert_eq!(silent, skipped, "{label}: the counted reference bug");
-                silent.clear();
-            }
             assert_eq!(
                 (exit, printed.lines().collect::<Vec<_>>(), silent),
                 (Some(case.exit), case.lines.to_vec(), String::new()),

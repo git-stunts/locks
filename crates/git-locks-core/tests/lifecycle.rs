@@ -35,9 +35,7 @@ mod support {
     pub mod objects;
     pub mod random;
 }
-use support::lifecycles::{
-    AcquisitionGuard, BASH_SKIPPED, CASES, Command, NOW, RecordGuard, Released,
-};
+use support::lifecycles::{AcquisitionGuard, CASES, Command, NOW, RecordGuard, Released};
 use support::locks::{Lock, rows};
 use support::objects::{FORMATS, blob_oid, snapshot};
 use support::random::Bytes;
@@ -242,13 +240,6 @@ fn each_bash_line_has_a_fixture_with_the_matching_decision() {
                 assert_eq!(blobs, 0, "{label}");
             }
             assert_eq!(plan.observed_root(), state.root.as_deref(), "{label}");
-            // The Bash reference's empty-job `skipped` lines come only from a
-            // sweep, and the planners never report one.
-            assert!(
-                case.bash_skipped == 0 || matches!(case.command, Command::Sweep),
-                "{label}"
-            );
-            assert!(!lines.contains(&BASH_SKIPPED.to_owned()), "{label}");
         }
     }
 }
