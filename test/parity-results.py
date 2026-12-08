@@ -40,8 +40,14 @@ assert configuration_outcome(root_case, 'FAIL damaged root: cycle broken\n', 'fa
 assert configuration_outcome(root_case, 'PASS damaged root: cycle-extra\n', 'passed')[0] == 'failed'
 assert configuration_outcome(root_case, '', 'failed')[0] == 'unrun'
 
-wrapper_case = {'witness': 'distinct launch behavior', 'configuration': {'case': 'wrapper=failing-ps'}}
-assert configuration_outcome(wrapper_case, 'PASS distinct launch behavior\n', 'passed')[0] == 'failed'
+for configuration in ('wrapper=failing-ps', 'wrapper=denied-ps'):
+    wrapper_case = {'witness': 'distinct launch behavior', 'configuration': {'case': configuration}}
+    kind, reason = configuration_outcome(wrapper_case, 'PASS distinct launch behavior\n', 'passed')
+    assert kind == 'deliberate-difference'
+    assert 'X46' in reason and '#terminal-ownership-when-ps-is-unavailable' in reason
+    assert configuration_outcome(wrapper_case, 'FAIL distinct launch behavior\n', 'passed')[0] == 'failed'
+    assert configuration_outcome(wrapper_case, 'PASS distinct launch behavior\n', 'failed')[0] == 'failed'
+    assert configuration_outcome(wrapper_case, '', 'passed')[0] == 'failed'
 d1_case = {'witness': 'usage-errors', 'configuration': {'case': 'difference=D1'}}
 assert configuration_outcome(d1_case, 'PASS usage-errors\n', 'passed')[0] == 'deliberate-difference'
 

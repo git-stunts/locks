@@ -156,6 +156,24 @@ Each row is a place where the Bash reference intentionally does not meet the con
 | D8 | `claim --parent ''` and `with --parent ''` read the empty value as no parent: they exit 0 and claim without a `parent`, as if `--parent` were left out ([#211](https://github.com/git-stunts/locks/issues/211)). | An explicitly supplied empty identifier is an invalid name, not an absent one: a usage error, exit 2, before the store is discovered, created or changed. | The owner ruled that the contract and the Rust preview keep refusing the empty name, and that the Bash reference keeps its historical behavior for the rest of its supported lifecycle, because refusing it there narrows accepted input, which is breaking under the [version policy](#version-and-upgrade-policy). The fixtures witness the Bash behavior without making it part of the contract. | Transitional: accepted for the Bash-to-Rust transition only. The installed CLI starts refusing `--parent ''` at the Rust cutover ([#155](https://github.com/git-stunts/locks/issues/155)), a breaking change stated in the [Rust cutover migration guide](rust-cutover-migration.md#an-empty---parent-is-a-usage-error). |
 | D9 | `list --no-init --no-init` exits 2 with the whole usage object. `migrate --offline --offline` exits 2 with a usage error naming `--offline`. Both leave the store unchanged. | Each repetition has the effect of a single flag. | The contract follows the preview's argument parsing and preserves the Bash reference's released behavior ([#212](https://github.com/git-stunts/locks/issues/212)). | Permanent in the Bash reference. |
 
+### Terminal ownership when ps is unavailable
+
+[X46](https://github.com/git-stunts/locks/issues/285) records two permanent
+differences for the Bash fallback. Rust checks process groups and the
+controlling terminal directly. It does not invoke `ps` to decide whether to
+launch or transfer foreground ownership.
+
+| Process status utility | Bash fallback | Rust contract |
+| --- | --- | --- |
+| `ps` runs and returns an unexpected error | Reports `with-failed` with reason `launch`, exits 125, and releases the reservation without starting the command. | Launches when the operating system's own process-group and terminal checks allow it. The command's status and the usual reservation lifecycle apply. |
+| `ps` cannot execute or cannot be found | Uses the background launch path and leaves the foreground terminal group in place. | An eligible foreground invocation hands the terminal to the wrapped command even when `ps` is unavailable. |
+
+The Linux parity runner checks the launch outcome and foreground process group
+using separate cases in [the wrapper lifecycle suite](../test/wrapper-lifecycle.py).
+Both cases check that the reservation is released. The runner records these
+as deliberate differences only after the applicable implementation's
+assertions and its wrapper suite pass.
+
 ### Missing temporary directory during semaphore reads
 
 The [difference register](https://github.com/git-stunts/locks/issues/169) permits one operational diagnostic detail to differ for `sem` on a store with records when `TMPDIR` names a missing directory ([#238](https://github.com/git-stunts/locks/issues/238)). Both implementations write one `error` line with reason `store-read` to stderr, exit 2, and leave the store unchanged. Bash reports its `mktemp` capture failure after `cat-file --batch exited 2: cannot prepare text capture:`. Rust reports its filesystem error after `operational failure: cannot prepare record capture in TMPDIR:`. The detail identifies the failed operation in each implementation and can include platform-specific text. `semaphore_commands_on_an_existing_store_with_a_missing_tmpdir` in `crates/git-locks-core/tests/preview_sem.rs` checks both complete lines for all six verbs.

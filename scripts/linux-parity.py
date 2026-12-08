@@ -145,7 +145,10 @@ def configuration_outcome(case, text, suite_outcome):
         if configuration == 'difference=D1':
             return 'deliberate-difference', f'D1 ({CONTRACT})'
         if configuration in ('wrapper=failing-ps', 'wrapper=denied-ps'):
-            return 'failed', 'observed wrapper difference awaits disposition in #285'
+            if suite_outcome != 'passed':
+                return 'failed', f'wrapper suite outcome was {suite_outcome}'
+            contract = CONTRACT.split('#', 1)[0] + '#terminal-ownership-when-ps-is-unavailable'
+            return 'deliberate-difference', f'X46 ({contract})'
         return 'passed', None
     if suite_outcome == 'passed':
         return 'failed', f'fixture omitted its expected case result: {label}'
