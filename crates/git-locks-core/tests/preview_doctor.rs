@@ -322,17 +322,19 @@ impl Fixture {
     }
 }
 
+/// The fixture value of an unescaped string field on a finding line.
+fn finding_field<'a>(line: &'a str, field: &str) -> &'a str {
+    line.split_once(&format!("\"{field}\":\""))
+        .and_then(|(_, rest)| rest.split('"').next())
+        .expect("a finding field")
+}
+
 /// The checks of the finding lines in `doctor`, sorted.
 fn checks(doctor: &Doctor) -> Vec<&str> {
     let mut checks: Vec<&str> = doctor
         .findings
         .iter()
-        .map(|line| {
-            line.split("\"check\":\"")
-                .nth(1)
-                .and_then(|rest| rest.split('"').next())
-                .expect("a check")
-        })
+        .map(|line| finding_field(line, "check"))
         .collect();
     checks.sort_unstable();
     checks
@@ -577,41 +579,37 @@ fn mktree(fixture: &Fixture, rows: &[(&str, String)]) -> String {
 }
 
 /// A bare `sem/` case's name, its `(entry, record)` rows, the expected doctor
-/// checks and the reference detail for a semaphore relation refusal from `list`.
+/// (check, subject) pairs and the reference detail for a semaphore relation refusal from `list`.
 type BareCase = (
     &'static str,
     Vec<(&'static str, String)>,
-    &'static [&'static str],
+    &'static [(&'static str, &'static str)],
     Option<&'static str>,
 );
 
-/// The bare `sem/` roots of `bare_sem` in `test/doctor-findings.py` (#213), in
-/// both hash formats: metadata and generation come only from
-/// `sem/<name>/meta` and `sem/<name>/gen`, and a bare `sem/meta` is still
-/// decoded as a meta record.
-#[test]
-fn bare_semaphore_entries_report_the_same_findings() {
+/// Mirrors `BARE_SEM_CASES` in `test/doctor-findings.py`.
+fn bare_cases() -> [BareCase; 6] {
     let meta = |name: &str| {
         format!("schema: git-locks-sem/1\nsemaphore: {name}\ncapacity: 1\ncreated: 1\n")
     };
     let generation = || "generation 1 1 1\n".to_owned();
-    let cases: [BareCase; 5] = [
+    [
         (
             "bare-meta-beside-gen",
             vec![("sem/meta", meta("meta")), ("sem/meta/gen", generation())],
-            &["sem-meta"],
+            &[("sem-meta", "meta")],
             Some("semaphore meta: missing capacity metadata"),
         ),
         (
             "bare-gen-beside-meta",
             vec![("sem/gen", generation()), ("sem/gen/meta", meta("gen"))],
-            &["sem-gen"],
+            &[("sem-gen", "gen")],
             Some("semaphore gen: missing generation"),
         ),
         (
             "bare-meta-alone",
             vec![("sem/meta", meta("meta"))],
-            &["sem-gen", "sem-meta"],
+            &[("sem-gen", "meta"), ("sem-meta", "meta")],
             Some("semaphore meta: missing capacity metadata"),
         ),
         (
@@ -621,7 +619,17 @@ fn bare_semaphore_entries_report_the_same_findings() {
                 ("sem/meta/meta", meta("meta")),
                 ("sem/meta/gen", generation()),
             ],
-            &["sem-record"],
+            &[("sem-record", "meta")],
+            None,
+        ),
+        (
+            "bare-meta-misnamed",
+            vec![
+                ("sem/meta", meta("other")),
+                ("sem/meta/meta", meta("meta")),
+                ("sem/meta/gen", generation()),
+            ],
+            &[("sem-record", "meta")],
             None,
         ),
         (
@@ -633,10 +641,17 @@ fn bare_semaphore_entries_report_the_same_findings() {
             &[],
             None,
         ),
-    ];
+    ]
+}
+
+/// Metadata and generation come only from `sem/<name>/meta` and
+/// `sem/<name>/gen`. Doctor still decodes a bare `sem/meta` as a meta record.
+#[test]
+fn bare_semaphore_entries_report_the_same_findings() {
+    let cases = bare_cases();
     for format in ["sha1", "sha256"] {
-        for (case, rows, expected, list_detail) in &cases {
-            let case = format!("{format} {case}");
+        for (name, rows, expected, list_detail) in &cases {
+            let case = format!("{format} {name}");
             let fixture = Fixture::new();
             let store = fixture.store();
             let init = git(
@@ -659,20 +674,43 @@ fn bare_semaphore_entries_report_the_same_findings() {
             let tree = mktree(&fixture, &rows);
             fixture.store_git(&["update-ref", "refs/locks/state", &tree], None, None);
             let report = fixture.agree(&case, 1_000_000);
-            assert_eq!(checks(&report), *expected, "{case}: {report:?}");
+            let mut findings: Vec<_> = report
+                .findings
+                .iter()
+                .map(|line| (finding_field(line, "check"), finding_field(line, "subject")))
+                .collect();
+            findings.sort_unstable();
+            assert_eq!(findings, *expected, "{case}: {report:?}");
+            if *name == "bare-meta-misnamed" {
+                assert!(report.findings[0].contains("'other'"), "{case}: {report:?}");
+            }
             assert_eq!(report.exit, Some(i32::from(!expected.is_empty())), "{case}");
-            if let Some(detail) = list_detail {
-                let authority = fixture.authority();
-                let line = format!(
-                    "{{\"event\":\"error\",\"reason\":\"store-read\",\"detail\":\"{detail}\"}}\n"
+            let authority = fixture.authority();
+            let refused = !expected.is_empty();
+            for program in [Program::Reference, Program::Preview] {
+                let result = fixture.run(program, &["list"], 1_000_000);
+                assert_eq!(
+                    result.status.code(),
+                    Some(if refused { 2 } else { 0 }),
+                    "{case} {program:?}"
                 );
-                for program in [Program::Reference, Program::Preview] {
-                    let result = fixture.run(program, &["list"], 1_000_000);
-                    assert_eq!(result.status.code(), Some(2), "{case} {program:?}");
-                    assert!(result.stdout.is_empty(), "{case} {program:?}");
+                assert!(result.stdout.is_empty(), "{case} {program:?}");
+                if let Some(detail) = list_detail {
+                    let line = format!(
+                        "{{\"event\":\"error\",\"reason\":\"store-read\",\"detail\":\"{detail}\"}}\n"
+                    );
                     assert_eq!(result.stderr, line.as_bytes(), "{case} {program:?}");
-                    assert_eq!(fixture.authority(), authority, "{case} {program:?}");
+                } else if refused {
+                    let stderr = String::from_utf8(result.stderr).expect("UTF-8 stderr");
+                    assert_eq!(stderr.lines().count(), 1, "{case} {program:?}: {stderr}");
+                    assert!(
+                        stderr.starts_with("{\"event\":\"error\",\"reason\":\"store-read\","),
+                        "{case} {program:?}: {stderr}"
+                    );
+                } else {
+                    assert!(result.stderr.is_empty(), "{case} {program:?}");
                 }
+                assert_eq!(fixture.authority(), authority, "{case} {program:?}");
             }
         }
     }
