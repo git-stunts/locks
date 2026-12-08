@@ -160,10 +160,13 @@ Each row is a place where the Bash reference intentionally does not meet the con
 
 The [difference register](https://github.com/git-stunts/locks/issues/169) permits these two read-only diagnostic differences during the cutover ([#268](https://github.com/git-stunts/locks/issues/268)). The paired fixtures in [`preview_doctor.rs`](../crates/git-locks-core/tests/preview_doctor.rs) check each implementation's report and confirm that `doctor` leaves the store root and objects untouched.
 
-| Case | Bash reference | Rust contract |
-| --- | --- | --- |
-| `git config --path --get core.hooksPath` succeeds and writes to both streams. | `hooks.configured_path` includes the stderr diagnostic because Bash captures the streams together. | `hooks.configured_path` contains the configured value from stdout. A Git diagnostic does not become part of the path. |
-| A parent chain can return to a decodable job only by traversing an undecodable record. | Bash can emit a secondary `family-cycle` finding from that chain. | Rust follows decoded records when checking for cycles and suppresses the secondary `family-cycle`. Both report `record-decodes` for the invalid record, report `healthy: false`, and exit 1. Both report cycles that are fully decodable. |
+#### Successful Git hook configuration
+
+When `git config --path --get core.hooksPath` succeeds and writes to both streams, Bash includes the stderr diagnostic in `hooks.configured_path` because it captures the streams together. Rust reads the configured value from stdout and keeps diagnostics out of the path.
+
+#### Cycles through undecodable records
+
+If a parent chain can return to a decodable job only through an undecodable record, Bash can emit a secondary `family-cycle` finding. Rust follows decoded records when checking for cycles and suppresses that secondary finding. Both report `record-decodes` for the invalid record, report `healthy: false`, and exit 1. Both report fully decodable cycles.
 
 ### Missing temporary directory during semaphore reads
 
