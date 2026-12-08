@@ -948,6 +948,145 @@ fn gc_fails_on_the_first_held_state_lock() {
     }
 }
 
+struct PrunedGc {
+    release: Option<fs::File>,
+    events: mpsc::Receiver<Event>,
+}
+
+impl PrunedGc {
+    fn finish(mut self) -> Run {
+        use std::io::Write as _;
+
+        self.release
+            .as_mut()
+            .expect("the fixture still owns the gate")
+            .write_all(b"go\n")
+            .expect("complete the Git GC call");
+        drop(self.release.take());
+        exited(&self.events)
+    }
+}
+
+impl Drop for PrunedGc {
+    fn drop(&mut self) {
+        if let Some(release) = self.release.take() {
+            // EOF lets the shim and CLI exit before the fixture removes the store.
+            drop(release);
+            while let Ok(Event::Ready) = self.events.recv() {}
+        }
+    }
+}
+
+fn gc_paused_after_pruning(fixture: &Fixture, program: Program) -> PrunedGc {
+    let ready = fixture.fifo("gc-pruned.ready");
+    let release = fixture.fifo("gc-pruned.release");
+    let gate = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&release)
+        .expect("hold the release FIFO open before starting GC");
+    let git = real_git();
+    let path = fixture.shim(
+        "git",
+        &format!(
+            r"#!/usr/bin/env python3
+import os, subprocess, sys
+from pathlib import Path
+if 'gc' not in sys.argv[1:]:
+    os.execv('{git}', ['{git}', *sys.argv[1:]])
+code = subprocess.call(['{git}', *sys.argv[1:]])
+if code:
+    sys.exit(code)
+release_fd = os.open('{release}', os.O_RDONLY | os.O_NONBLOCK)
+os.set_blocking(release_fd, True)
+with os.fdopen(release_fd) as gate:
+    Path('{ready}').write_text('pruned\n')
+    if not gate.readline():
+        Path('{abandoned}').write_text('released by fixture cleanup\n')
+        sys.exit(1)
+",
+            git = git.display(),
+            release = release.display(),
+            ready = ready.display(),
+            abandoned = fixture.root.join("gc-pruned.abandoned").display(),
+        ),
+    );
+    let (_, events) = until_ready(
+        fixture,
+        program,
+        &["gc", "--offline"],
+        &[("PATH", &path)],
+        &ready,
+    );
+    PrunedGc {
+        release: Some(gate),
+        events,
+    }
+}
+
+#[test]
+fn a_root_moved_after_pruning_is_refused_and_preserved() {
+    let mut runs = Vec::new();
+    for program in BOTH {
+        let fixture = Fixture::new(false);
+        churned(&fixture);
+        let garbage = fixture.git_input(&["hash-object", "-w", "--stdin"], "post-prune sentinel\n");
+        let gc = gc_paused_after_pruning(&fixture, program);
+        let pruned = !fixture.stored().objects.lines().any(|oid| oid == garbage);
+        let maintained = fixture.git(&["rev-parse", "refs/locks/state"]);
+        // Publish only after real Git finished pruning and before the final read.
+        fixture.ok(
+            &["claim", "--job", "late", "--holder", "lee", "late.md"],
+            NOW,
+        );
+        let moved = fixture.git(&["rev-parse", "refs/locks/state"]);
+        let published = fixture.stored();
+        let run = gc.finish();
+
+        assert!(pruned, "{program:?}: real Git did not prune the sentinel");
+        assert_ne!(
+            moved, maintained,
+            "{program:?}: the competing claim did not move the root"
+        );
+        assert_eq!(run.exit, Some(2), "{program:?}: {run:?}");
+        assert!(run.stdout.is_empty(), "{program:?}: {run:?}");
+        assert_eq!(run.reason(), "store-write", "{program:?}: {run:?}");
+        assert!(
+            run.stderr.contains("root moved during maintenance"),
+            "{program:?}: {run:?}"
+        );
+        assert_eq!(fixture.git(&["rev-parse", "refs/locks/state"]), moved);
+        assert_eq!(
+            fixture.stored(),
+            published,
+            "{program:?}: the verification modified the store"
+        );
+        healthy(&fixture);
+        runs.push(run);
+    }
+    assert_eq!(runs[0], runs[1]);
+}
+
+#[test]
+fn abandoning_the_post_prune_fixture_releases_gc() {
+    for program in BOTH {
+        let fixture = Fixture::new(false);
+        churned(&fixture);
+        let gc = gc_paused_after_pruning(&fixture, program);
+        let abandoned = std::panic::catch_unwind(|| {
+            let _gc = gc;
+            panic!("abandon the post-prune fixture after readiness");
+        });
+        assert!(abandoned.is_err());
+        assert_eq!(
+            fs::read_to_string(fixture.root.join("gc-pruned.abandoned")).expect("cleanup receipt"),
+            "released by fixture cleanup\n",
+            "{program:?}"
+        );
+        healthy(&fixture);
+    }
+}
+
 #[test]
 fn gc_maintains_a_churned_store_as_the_reference_does() {
     for format in ["sha1", "sha256"] {
