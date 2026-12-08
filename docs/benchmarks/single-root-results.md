@@ -1,6 +1,6 @@
 # Single-root Bash baseline, 2026-12-07
 
-**Status: measured pilot and completed timing slices.** The baseline is still in progress. The data describe the Bash reference selected for Git Locks #91.
+**Status: measured single-root baseline with censored largest-store cells.** The data describe the Bash reference selected for Git Locks #91.
 
 | Measurement | Retained evidence |
 | --- | --- |
@@ -11,7 +11,7 @@
 | Single-writer check, release, and doctor | 24 accepted cells across all fixture shapes and cache treatments. |
 | Publication attempts | An instrumented small-store run recorded 54 retries across 68 successful publishes, with at most three per publish. |
 
-All 147 accepted timing cells have one repetition. The interactive report gives the latency percentiles and object growth for each cell. With at most 16 samples per cell, the percentiles describe the measured operations. Cross-repeat variability and large-store publication attempts remain open. [Interactive timings and evidence](results/2026-12-07-single-root/index.html)
+All 147 accepted timing cells have one repetition. The interactive report gives the latency percentiles and object growth for each cell. With at most 16 samples per cell, the percentiles describe the measured operations. Each slice measures whole-operation latency. The separate publication counts do not time validation, object construction, or Git subprocess phases. [Interactive timings and evidence](results/2026-12-07-single-root/index.html)
 
 ## Method and environment
 
@@ -26,6 +26,11 @@ bytes and Git version from benchmark checkout `98a261b64e86a23bd170549d93087e79f
 Both slices finished inside the host pressure thresholds. Each cell has one
 operation, so its displayed percentiles are the same observation.
 [Small-store host result](results/2026-12-07-single-root/comparison-operations/small/host-result.json) · [Large-store host result](results/2026-12-07-single-root/comparison-operations/large/host-result.json)
+
+## Large-store publication attempts
+
+The traced large-store run retained 40 of 40 planned cells. 40 met the host and operation limits. With 1 simultaneous operations, 20 successful publishes used 0 retries in total (0.00 per successful publish), with at most 0 for one publish. With 4 simultaneous operations, 52 successful publishes used 64 retries in total (1.23 per successful publish), with at most 4 for one publish.
+[Raw attempts](results/2026-12-07-single-root/matrix-large-attempts/observations.jsonl) · [Host result](results/2026-12-07-single-root/matrix-large-attempts/host-result.json)
 
 ## Reproduce a bounded slice
 

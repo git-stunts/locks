@@ -1,6 +1,6 @@
 # Directory-token churn results, 2026-09-22
 
-**Historical per-ref layout.** The workstation owner reported that this timing run coincided with extreme RAM and disk exhaustion on the host. No concurrent memory-pressure or swap telemetry was recorded, so that contribution cannot be quantified after the fact. The raw observations record the old per-ref directory-token layout. Measurements for the current protocol are tracked in [the single-root Bash baseline](single-root-results.md).
+**Historical per-ref layout.** The workstation owner reported that this timing run coincided with extreme RAM and disk exhaustion on the host. No concurrent memory-pressure or swap telemetry was recorded, so that contribution cannot be quantified after the fact. The raw observations record the old per-ref directory-token layout. [The single-root Bash baseline](single-root-results.md) supersedes these historical timings for the current protocol.
 
 **Historical, as recorded:** every number on this page and every file under [results/2026-09-22](results/2026-09-22/) describes that one run; none is re-measured. **Current validation:** `test/observation/verify-evidence.py`, run by `make test`, checks only that those six files still match [sha256.json](results/2026-09-22/sha256.json) and that the directory holds nothing else. It says nothing about performance today; the rerun is git-stunts/locks#91.
 
