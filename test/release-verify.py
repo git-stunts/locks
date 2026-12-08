@@ -18,6 +18,7 @@ SOURCE = "1234567890abcdef1234567890abcdef12345678"
 IDENTITY = "https://github.com/git-stunts/locks/.github/workflows/ci.yml@refs/heads/main"
 ISSUER = "https://token.actions.githubusercontent.com"
 ASSETS = ("git-locks", "git-locks.schema.json", "release-manifest.json")
+RUST_TARGETS = ("x86_64-unknown-linux-gnu", "aarch64-apple-darwin")
 
 
 def run(*command, cwd=None, env=None):
@@ -67,6 +68,58 @@ class ReleaseVerification(unittest.TestCase):
 
     def verify(self):
         return run("sh", "-c", verify_block(), "verify-git-locks.sh", IDENTITY, cwd=self.assets, env=self.env)
+
+    def rust_inventory(self, targets):
+        path = self.assets / "release-manifest.json"
+        manifest = json.loads(path.read_text())
+        entries = []
+        for target in targets:
+            name = f"git-locks-preview-{target}"
+            (self.assets / name).write_bytes(f"test candidate for {target}\n".encode())
+            entries.append({
+                "filename": name,
+                "target": target,
+                "rustc_version": "rustc 1.96.0 (4c9b5df 2026-05-25)",
+                "cargo_lock_sha256": hashlib.sha256((ROOT / "Cargo.lock").read_bytes()).hexdigest(),
+                "source_commit": SOURCE,
+                "build_command": f"cargo build --release --locked --bin git-locks-preview --target {target}",
+            })
+        manifest["rust_candidates"] = entries
+        path.write_text(json.dumps(manifest) + "\n")
+        (self.assets / "SHA256SUMS").write_text("".join(
+            f"{hashlib.sha256((self.assets / name).read_bytes()).hexdigest()}  {name}\n"
+            for name in (*ASSETS, *(entry["filename"] for entry in entries))
+        ))
+        return manifest
+
+    def test_one_signed_inventory_verifies_bash_and_each_rust_candidate(self):
+        manifest = self.rust_inventory(RUST_TARGETS)
+        schema = json.loads((ROOT / "schema/release-manifest.schema.json").read_text())
+        Draft202012Validator(schema).validate(manifest)
+        verified = self.verify()
+        self.assertEqual(verified.returncode, 0, verified.stderr)
+        for entry in manifest["rust_candidates"]:
+            with self.subTest(target=entry["target"]):
+                candidate = self.assets / entry["filename"]
+                original = candidate.read_bytes()
+                candidate.write_bytes(bytes([original[0] ^ 1]) + original[1:])
+                self.assertIn("checksum mismatch", self.verify().stderr)
+                candidate.write_bytes(original)
+
+    def test_verifier_refuses_unsupported_rust_platform(self):
+        target = "x86_64-pc-windows-msvc"
+        self.rust_inventory([target])
+        rejected = self.verify()
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertIn(f"unsupported Rust candidate platform: {target}", rejected.stderr)
+
+    def test_manifest_is_checked_before_using_its_rust_inventory(self):
+        manifest = self.rust_inventory(RUST_TARGETS)
+        manifest["rust_candidates"][0]["target"] = "x86_64-pc-windows-msvc"
+        (self.assets / "release-manifest.json").write_text(json.dumps(manifest) + "\n")
+        rejected = self.verify()
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertIn("release manifest checksum mismatch", rejected.stderr)
 
     def test_consumer_uses_the_readme_and_manifest_matches_its_schema(self):
         manifest = json.loads((self.assets / "release-manifest.json").read_text())
