@@ -192,12 +192,16 @@ read_event() { # VAR: exactly one line from fd 9; records BG_PID and BG_EXIT (lo
   printf -v "$1" '%s' "${_re_line}"
 }
 
-next_event() { # VAR: the command's next announcement, or "exit N" once it has ended; the pid line, whenever it comes, is skipped
+next_event() { # VAR: the next announcement, or the recorded "exit N" once the command has ended
   local _ne_line
-  read_event _ne_line
-  while [[ "${_ne_line}" == 'pid '* ]]; do
+  if [[ -n "${BG_EXIT}" ]]; then
+    _ne_line="exit ${BG_EXIT}"
+  else
     read_event _ne_line
-  done
+    while [[ "${_ne_line}" == 'pid '* ]]; do
+      read_event _ne_line
+    done
+  fi
   printf -v "$1" '%s' "${_ne_line}"
 }
 
@@ -262,6 +266,31 @@ case "${HOME}/" in
     ;;
   *) ;;
 esac
+
+# A read can fail before a command reaches either of its two announcements (#221).
+open_events 1000000
+mkdir "${EV}/git-shim"
+cat >"${EV}/git-shim/git" <<'SH'
+#!/usr/bin/env bash
+if [[ " $* " == *" symbolic-ref "* && " $* " == *" --no-recurse "* ]]; then
+  printf '%s\n' "error: unknown option \`no-recurse'" >&2
+  exit 129
+fi
+exec "${EARLY_EXIT_GIT}" "$@"
+SH
+chmod +x "${EV}/git-shim/git"
+early_exit_git="$(command -v git)" || exit 1
+spawn "${EV}/out" "${EV}/err" env PATH="${EV}/git-shim:${PATH}" EARLY_EXIT_GIT="${early_exit_git}" \
+  GIT_LOCKS_STORE="${EV}/store.git" GIT_LOCKS_PAUSE_AFTER_READ="${GATE}" \
+  git-locks with --job waiter --holder h --wait 20 x.md -- true
+announced "a failed store read reports exit before the snapshot gate" 'exit 2'
+announced "a second announcement check still reports the failed read's exit" 'exit 2'
+early_exit_rc=''
+finish_bg early_exit_rc
+check "the background command ended with a failed store read" "${early_exit_rc}" 2
+early_exit_err="$(<"${EV}/err")"
+jfields "the failed read still reports its structured error" "${early_exit_err}" 'event="error"' 'reason="store-read"'
+contains "the failed read names the unsupported Git option" "${early_exit_err}" 'unknown option `no-recurse'
 
 # ---------------------------------------------------------------- claim / check / list
 
