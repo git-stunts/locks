@@ -798,8 +798,14 @@ def sem_transactions(f):
 
 @fixture
 def sem_acquire_without_scratch_space(f):
-    env = dict(f.env, TMPDIR=str(f.dir / 'absent'))
-    f.run('sem', 'acquire', 'pool', '--job', 'a', '--holder', 'alice', env=env, expect=['error/failed'], status=1)
+    not_directory = f.dir / 'file'
+    not_directory.touch()
+    for temporary in (f.dir / 'absent', not_directory):
+        env = dict(f.env, TMPDIR=str(temporary))
+        result = f.run('sem', 'acquire', 'pool', '--job', 'a', '--holder', 'alice', env=env,
+                       expect=['error/failed'], status=1)
+        assert json.loads(result.stderr)['detail'].startswith('cannot create a temporary directory:')
+    f.run('sem', 'acquire', 'pool', '--job', 'a', '--holder', 'alice', expect=['missing/semaphore'], status=1)
 
 
 @fixture

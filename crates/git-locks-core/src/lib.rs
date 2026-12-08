@@ -348,6 +348,16 @@ impl Store {
         Ok(said)
     }
 
+    /// Check that a private scratch directory can be created in the store
+    /// environment's temporary directory. Remove it before returning.
+    ///
+    /// # Errors
+    ///
+    /// Returns the underlying I/O error if the directory cannot be created.
+    pub fn check_scratch_space(&self) -> std::io::Result<()> {
+        publish::PrivateIndex::named(&publish::temp_dir(self), "git-locks-scratch").map(drop)
+    }
+
     /// The object IDs of blobs holding exactly each of `paths`, in order, from
     /// one Git process, as `hash_paths` (`lib/035-path-hashes.sh`) computes
     /// them: each path becomes a file with a numeric name in a private
