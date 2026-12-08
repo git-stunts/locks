@@ -152,7 +152,7 @@ with tempfile.TemporaryDirectory(prefix='locks-state-') as tmp:
                 root_schedule(name, ROOT_SCHEDULES.index(name))
             else:
                 family_schedule(name)
-        except Exception as error:  # noqa: BLE001 - emit the failed schedule before propagating the original error
+        except Exception as error:
             print('FAIL', name, error, flush=True)
             raise
         print('PASS', name, flush=True)
