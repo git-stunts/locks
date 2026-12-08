@@ -40,6 +40,7 @@ mod decode;
 mod doctor;
 mod git;
 mod lifecycle;
+mod offline;
 mod plan;
 mod predicates;
 mod publication_guard;
@@ -50,6 +51,8 @@ mod retry;
 mod selection;
 mod semaphore;
 mod wait;
+
+pub use offline::ObjectInventory;
 
 pub use selection::{
     SelectError, SelectedStore, Selection, StoreSource, select_existing_store, select_store,
@@ -303,16 +306,6 @@ impl Store {
         let runner = git::Runner::new(&self.git_dir, &self.environment)
             .with_budget(self.read_budget.clone());
         read::read_recovery_state(&runner, self.selected)
-    }
-
-    /// A `git` command against the store under its isolation policy, with
-    /// hooks and fsmonitor off, `ARGS` after `--git-dir`, stdin closed and
-    /// stdout and stderr piped, for the offline commands that run Git
-    /// plumbing the read and publication paths do not (`count-objects`,
-    /// `rev-list`, `gc`).
-    #[must_use]
-    pub fn git_command<S: AsRef<std::ffi::OsStr>>(&self, args: &[S]) -> std::process::Command {
-        git::Runner::new(&self.git_dir, &self.environment).command(args)
     }
 
     /// The object ID of a blob holding exactly `bytes` in the store's object

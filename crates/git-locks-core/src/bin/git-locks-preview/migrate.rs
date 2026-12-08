@@ -20,7 +20,7 @@ use git_locks_core::{Edit, GitCli, Migration, STATE_REF, Store};
 use crate::claim::{Traced, test_gate};
 use crate::decision::{Decision, Reason, Stream};
 use crate::doctor;
-use crate::environment::{self, Environment};
+use crate::environment::Environment;
 use crate::maintenance::validated;
 use crate::text::display;
 
@@ -35,7 +35,7 @@ fn migrate(environment: &Environment, path: &Path) -> Result<Decision, Decision>
         .read_legacy_state()
         .map_err(|error| Decision::error(Reason::StoreRead, &error.to_string()))?;
     test_gate(environment, "GIT_LOCKS_PAUSE_AFTER_READ");
-    let report = doctor::report(environment, path, &store, &snapshot)?;
+    let (report, now) = doctor::report(environment, path, &store, &snapshot)?;
     if report.exit != 0 {
         let diagnostic: Vec<&str> = report
             .lines
@@ -57,7 +57,6 @@ fn migrate(environment: &Environment, path: &Path) -> Result<Decision, Decision>
         };
         return Err(Decision::error(Reason::StoreRead, &detail));
     }
-    let now = environment::clocks(environment)?.lease;
     validated(&store, &snapshot, now)
         .map_err(|error| Decision::error(Reason::StoreRead, &error.to_string()))?;
     let root = if let Some(root) = &snapshot.root {
