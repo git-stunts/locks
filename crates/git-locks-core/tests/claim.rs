@@ -884,6 +884,21 @@ fn the_isolation_guard_rejects_ways_to_hide_impure_code() {
             "use std::{fmt, process::id as process_id};",
             "uses std::process::id, outside the pure modules",
         ),
+        (
+            "newline after use",
+            "use\n    std :: process :: id as process_id;",
+            "uses std::process::id, outside the pure modules",
+        ),
+        (
+            "tab after use",
+            "    use\tstd :: {fmt, process :: id as process_id};",
+            "uses std::process::id, outside the pure modules",
+        ),
+        (
+            "use followed immediately by a group",
+            "use{std :: process :: id as process_id};",
+            "uses std::process::id, outside the pure modules",
+        ),
     ];
     let failures: Vec<_> = cases
         .into_iter()
@@ -903,12 +918,14 @@ fn the_isolation_guard_rejects_ways_to_hide_impure_code() {
 fn the_isolation_guard_accepts_pure_imports_comments_and_literals() {
     let planner = include_str!("../src/claim.rs");
     let extra = r##"
-use crate::{Plan as ClaimPlan};
+use
+    crate :: {Plan as ClaimPlan};
 // mod helper;
 /* include!("helper.rs"); */
 const EXAMPLE: &str = r#"// mod helper; include!("helper.rs");"#;
+fn raw_identifier() { let r#use = EXAMPLE; assert!(!r#use.is_empty()); }
 "##;
-    let source = format!("{planner}\n{extra}");
+    let source = format!("{planner}\n{extra}\nuse\tstd :: fmt as formatting;\n");
     assert_eq!(pure_item_violation("claim.rs", &source, &[]), None);
 }
 
@@ -943,19 +960,15 @@ fn pure_item_violation(module: &str, source: &str, checked: &[&str]) -> Option<S
     let mut body = String::new();
     let mut uses = 0;
     for statement in code.split_inclusive(';') {
-        // A statement runs from the previous `;`, so attributes and items
-        // without one may come before a `use` that starts its own line.
-        let start = if statement.starts_with("use ") {
-            Some(0)
-        } else {
-            statement.find("\nuse ").map(|at| at + 1)
-        };
-        let Some(start) = start else {
+        // Attributes and items without semicolons may precede an import.
+        // Find the keyword independently of indentation or spacing in its tree.
+        let Some((before, tree)) = identifier_contexts(statement, "use")
+            .find(|(before, _)| !before.ends_with("r#") && !before.ends_with('\''))
+        else {
             body.push_str(statement);
             continue;
         };
-        body.push_str(&statement[..start]);
-        let tree = &statement[start + "use ".len()..];
+        body.push_str(before);
         uses += 1;
         for leaf in use_leaves(tree.trim_end_matches(';')) {
             let pure = allowed.contains(&leaf)
