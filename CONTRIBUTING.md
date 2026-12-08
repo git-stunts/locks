@@ -8,8 +8,8 @@
 - Keep `README.md` and `CHANGELOG.md` current in the same commit as the change they describe.
 - `.gitattributes` merges `CHANGELOG.md` with Git's `union` driver, so merging `main` into a branch keeps both sides' entries instead of stopping on a conflict. GitHub's own conflict check does not apply merge drivers: a pull request can still show a `CHANGELOG.md` conflict until `main` is merged into it locally. After a union merge, check the section for a duplicated or misplaced line.
 - Commits use conventional-commit subjects (`feat:`, `fix:`, `test:`, `docs:`, `chore:`). No history rewriting on `main`.
-- Configure the hooks once: `git config --local core.hooksPath scripts/hooks`. Both hooks run on the host without Docker: pre-commit lints with shellcheck and shfmt, and pre-push adds the roadmap check, then prints one line naming `make check-fast` as the next step. The fast tier, `make check-fast`, runs the `Makefile`'s `FAST_TIER` suites in the guarded Docker worker within 120 seconds on the reference runner; it prints one `PASS` or `FAIL` line with a duration for each suite it runs and one `SKIP <suite> (complete tier only)` line for each suite it omits, and for a clean checkout it writes a receipt naming the tested commit (`.test-results/check-fast/<commit>.json`). `make push-verified` runs it for the committed head, then pushes. The complete tier (`make test`, every suite) runs in CI as parallel shards that the required `lint-and-test` check gates, and only that check gates a merge; no CI job and no hook runs the fast tier. A new suite goes into one of the `Makefile`'s `test-shard-N` targets, and into `FAST_TIER` too only if it is quick; [test tiers](docs/testing.md#test-tiers) and [CI shards](docs/testing.md#ci-shards) give the rules. Cargo checks and cross-implementation parity join the complete tier as required CI jobs, never the fast tier.
-- Before you mark a pull request that changes code ready for review, run `make check-fast` on its head commit and cite the passing receipt (the commit SHA and its `test-tier` total line) in the pull request. Work-in-progress pushes need no receipt. A receipt for another commit, or for a dirty checkout, does not count. If Docker or the reference runner is unavailable, say the fast-tier verification is pending; never report it as passing. Full CI remains the merge gate.
+- Configure the hooks once: `git config --local core.hooksPath scripts/hooks`. Both hooks run on the host without Docker: pre-commit lints with shellcheck and shfmt, and pre-push adds the roadmap check, then prints one line naming `make check-fast` as the next step. The fast tier, `make check-fast`, runs the `Makefile`'s `FAST_TIER` suites in the guarded Docker worker within 120 seconds on the reference runner; it prints one `PASS` or `FAIL` line with a duration for each suite it runs and one `SKIP <suite> (complete tier only)` line for each suite it omits, and for a clean checkout it writes a receipt naming the tested commit (`.test-results/check-fast/<commit>.json`). `make push-verified` runs it for the committed head, then pushes. The complete tier (`make test`, every suite) runs in CI as parallel shards that the required `lint-and-test` check gates, and only that check gates a merge; the ordinary CI workflow and git hooks do not run the fast tier. The [on-request hosted workflow](#request-a-hosted-fast-tier-receipt) can produce the same receipt. A new suite goes into one of the `Makefile`'s `test-shard-N` targets, and into `FAST_TIER` too only if it is quick; [test tiers](docs/testing.md#test-tiers) and [CI shards](docs/testing.md#ci-shards) give the rules. Cargo checks and cross-implementation parity join the complete tier as required CI jobs, never the fast tier.
+- Before you mark a pull request that changes code ready for review, obtain a passing fast-tier receipt for its head commit and cite the receipt (the commit SHA and its `test-tier` total line) in the pull request. Work-in-progress pushes need no receipt. A receipt for another commit, or for a dirty checkout, does not count. If runner availability prevents you from obtaining a passing receipt, report fast-tier verification as pending. Report a pass only with a passing receipt for that head. Full CI remains the merge gate.
 - Test and script entry points under `test/` and `scripts/` are executable exactly when they start with `#!`; `test/test-shards.py` checks it.
 - Bash rules learned the hard way, each with a commit behind it:
   - `$(…)` and the tail of a pipeline run in subshells. Nothing set there survives: a memoised cache, an invalidation flag, an array. Helpers that must remember something write into a named variable with `printf -v VAR` and are never called inside `$(…)`; `path_ref VAR path` and `json_str VAR value` are the pattern.
@@ -19,3 +19,21 @@
   - Every git spawn is a test: `test/test.sh` counts them with a shim. Keep one process per protocol per command.
   - A fork per record is a fork per record. `$(field …)` inside a render loop costs a process each time and forgets the parse; the `_v` helpers (`field_v`, `record_paths_v`, `now_v`, `json_paths_v`) exist so hot paths never fork. `list` on 500 locks went from 6.75 s to 0.58 s by using them.
   - `${text:pos:len}` on a large string copies from `pos` every call; a loop over it is quadratic. Read structured output with `read -N` instead (the snapshot's `cat-file --batch` parse).
+
+
+## Request a hosted fast-tier receipt
+
+Run `make check-fast` locally, or request the same receipt on a GitHub-hosted
+runner. The hosted workflow accepts the exact current head of an open pull
+request from this repository to `main`. Replace 123 with the pull request number.
+
+```sh
+pr=123
+head=$(gh api "repos/git-stunts/locks/pulls/$pr" --jq .head.sha)
+gh workflow run hosted-fast.yml --repo git-stunts/locks --ref main \
+  -f pull-request="$pr" -f head="$head"
+```
+
+Download the `fast-receipt-<head>` artifact from that run. It contains
+`<head>.json`. Compare its `commit` with the current pull request head before
+citing it. The required complete-tier check remains `lint-and-test`.

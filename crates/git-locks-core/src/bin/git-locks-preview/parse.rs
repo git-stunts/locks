@@ -138,35 +138,6 @@ pub(crate) enum Request {
     Sem(Semaphore),
 }
 
-impl Request {
-    /// The command as the contract names it, with a `sem` verb when there is one.
-    pub(crate) fn command(&self) -> &'static str {
-        match self {
-            Self::Claim(_) => "claim",
-            Self::Batch => "batch",
-            Self::Release(_) => "release",
-            Self::Check(_) => "check",
-            Self::List { .. } => "list",
-            Self::Sweep => "sweep",
-            Self::Store { .. } => "store",
-            Self::Show { .. } => "show",
-            Self::Ttl { .. } => "ttl",
-            Self::Extend { .. } => "extend",
-            Self::With(_) => "with",
-            Self::Doctor => "doctor",
-            Self::Migrate => "migrate",
-            Self::Recover { .. } => "recover",
-            Self::Gc => "gc",
-            Self::Sem(Semaphore::Create { .. }) => "sem create",
-            Self::Sem(Semaphore::Acquire { .. }) => "sem acquire",
-            Self::Sem(Semaphore::Release { .. }) => "sem release",
-            Self::Sem(Semaphore::Show { .. }) => "sem show",
-            Self::Sem(Semaphore::List) => "sem list",
-            Self::Sem(Semaphore::Delete { .. }) => "sem delete",
-        }
-    }
-}
-
 /// Every command of the synopses, in their order.
 pub(crate) const COMMANDS: [&str; 19] = [
     "claim", "batch", "release", "check", "list", "sweep", "store", "show", "ttl", "extend",
@@ -436,10 +407,7 @@ impl<'a> Options<'a> {
 
 /// A `--job` value: nonempty and in the name grammar.
 fn job(text: &[u8]) -> Result<String, Usage> {
-    if text.is_empty() {
-        return Err(Usage("--job must not be empty".to_owned()));
-    }
-    Ok(name("job id", text)?)
+    name("job id", text).map_err(Usage)
 }
 
 fn holder(text: &[u8]) -> Result<String, Usage> {
@@ -1115,7 +1083,7 @@ mod tests {
         ),
         (&["claim", "--job", "j", "--holder", "a\nb", "p"], "holder"),
         (&["claim", "--job", "j", "--holder", "", "p"], "--holder"),
-        (&["claim", "--job", "", "--holder", "h", "p"], "--job"),
+        (&["claim", "--job", "", "--holder", "h", "p"], "job id ''"),
         (&["claim", "--job", ".a", "--holder", "h", "p"], ".a"),
         (
             &["claim", "--job", "c", "--holder", "h", "--parent", "", "q"],

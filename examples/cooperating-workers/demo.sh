@@ -82,6 +82,11 @@ gates+=("${gate}")
 worker=$!
 children+=("${worker}")
 await_ready "${gate}" "${worker}"
+# The stop test can hold the launcher here after the first worker is admitted.
+if [[ -n "${DEMO_BUILD_READY_FD:-}" && -n "${DEMO_BUILD_RELEASE_FD:-}" ]]; then
+  printf 'ready\n' >&"${DEMO_BUILD_READY_FD}"
+  read -r -u "${DEMO_BUILD_RELEASE_FD}" _
+fi
 expect_status 1 "${DEMO_BIN}" with --job competing --holder bob --note 'updating API' generated/api.txt \
   -- bash -c 'printf "blocked mutation ran\n" >blocked-ran' \
   >"${DEMO_RECEIPTS}/worker-b.stdout.txt" 2>"${DEMO_RECEIPTS}/worker-b-refusal.jsonl"

@@ -119,6 +119,24 @@ def matches(want, row):
                                    for key, value in want.items())
 
 
+def escaped_argument(argument):
+    """The reference's JSON spelling of an argument inside its diagnostic."""
+    escapes = {'"': r'\"', '\\': r'\\', '\n': r'\n', '\r': r'\r', '\t': r'\t'}
+    return ''.join(escapes[char] if char in escapes else
+                   f'\\u{ord(char):04x}' if char < ' ' or char == '\x7f' else char
+                   for char in argument)
+
+
+def diagnostic_fits(line, args):
+    # Count the value inside either literal apostrophes or JSON-escaped double quotes.
+    match = re.search(r'"detail"\s*:\s*"((?:[^"\\]|\\.)*)"', line)
+    detail = match[1] if match else ''
+    encoded_args = map(escaped_argument, args)
+    quoted = max((len(value.encode()) for value in encoded_args
+                  if f"'{value}'" in detail or rf'\"{value}\"' in detail), default=0)
+    return len(line.encode()) < DIAGNOSTIC_LIMIT + quoted
+
+
 def problems(expected, observed, args):
     """Every way the observed run departs from the expected outcome; empty when it matches."""
     if 'setup_failed' in observed:
@@ -160,8 +178,7 @@ def problems(expected, observed, args):
             else:
                 if expected.get('names', '') not in row.get('detail', ''):
                     found.append(f"detail does not name {expected.get('names')!r}")
-                quoted = max((len(arg.encode()) for arg in args), default=0)
-                if len(err[0].encode()) >= DIAGNOSTIC_LIMIT + quoted:
+                if not diagnostic_fits(err[0], args):
                     found.append(f'diagnostic is {len(err[0].encode())} bytes')
     elif kind == 'help':
         if rc != 0:
@@ -367,6 +384,20 @@ for fixture in fixtures:
         check(f"{fixture['id']} leaves an absent GIT_LOCKS_HOME absent", not home['home_created'])
 if CANDIDATE:
     print(f'{len(unavailable)} success fixtures are not available in this candidate yet: {" ".join(unavailable)}')
+
+# Keep the oversized argument in the invocation but omit it from the observed line.
+escaped_case = by_id['F-job-escaped-diagnostic']
+unquoted = dict(observed[escaped_case['id']], stderr=[
+    json.dumps({'event': 'error', 'reason': 'usage', 'detail': 'job id ' + 'x' * 1400}),
+])
+check('an oversized unquoted diagnostic is rejected',
+      any('diagnostic is ' in problem for problem in verdict(escaped_case, unquoted)))
+double_quoted = dict(observed[escaped_case['id']], stderr=[
+    json.dumps({'event': 'error', 'reason': 'usage',
+                'detail': f'job id "{escaped_case["args"][2]}" must match the name grammar'}),
+])
+check('a double-quoted escaped argument contributes its byte length',
+      not verdict(escaped_case, double_quoted))
 
 # A scratch copy with one expected outcome edited must fail, naming the fixture: once for a parity fixture
 # (no registered difference), once for a fixture whose registered difference is dropped (for a candidate,

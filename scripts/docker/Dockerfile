@@ -7,8 +7,9 @@ ARG RUFF_SHA256_AMD64=94b33791f48cd54ab35ad673a443a5c001d3e6d87effeaba9899070b70
 ARG RUFF_SHA256_ARM64=d4eea36ee6228f6c6bbcf0aea4ebf66fe0e595eedc6cffe628d7b8ba3623390f
 
 # Toolchain only: no source, test output, host Git metadata, or package caches.
+# PyYAML parses GitHub workflow job and step fields with source locations for test/workflow-pins.py.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends bash git make python3-jsonschema shellcheck shfmt time \
+    && apt-get install -y --no-install-recommends bash git make python3-jsonschema python3-yaml shellcheck shfmt time \
     && rm -rf /var/lib/apt/lists/* \
     && printf 'git-locks isolated test runtime v1\n' > /opt/git-locks-test-runtime
 RUN set -eu; \

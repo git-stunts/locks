@@ -9,71 +9,20 @@
 //! whose objects cannot be written complete it. Every clock is
 //! `GIT_LOCKS_NOW`; no test sleeps or measures time.
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
 use std::fs;
 use std::io::Write as _;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier};
 
-const PREVIEW: &str = env!("CARGO_BIN_EXE_git-locks-preview");
+#[path = "support/preview_fixture.rs"]
+mod preview_fixture;
+use preview_fixture::{Fixture, Program, base_environment, walk};
 
 /// The lease clock of every step unless a case sets another.
 const NOW: u64 = 1_000_000;
-
-/// Which executable runs.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Program {
-    Preview,
-    Reference,
-}
-
-/// A subject repository and its store under a private directory, removed
-/// when dropped.
-struct Fixture {
-    root: PathBuf,
-}
-
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        // A read-only case may leave directories without write permission.
-        for path in walk(&self.root) {
-            if path.is_dir() {
-                let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o755));
-            }
-        }
-        let _ = fs::remove_dir_all(&self.root);
-    }
-}
-
-/// Every path below `path`, without following symbolic links.
-fn walk(path: &Path) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    let mut pending = vec![path.to_path_buf()];
-    while let Some(next) = pending.pop() {
-        if fs::symlink_metadata(&next).is_ok_and(|metadata| metadata.is_dir())
-            && let Ok(entries) = fs::read_dir(&next)
-        {
-            pending.extend(entries.filter_map(Result::ok).map(|entry| entry.path()));
-        }
-        out.push(next);
-    }
-    out.sort();
-    out
-}
-
-/// The parent's environment minus every `GIT_*` variable and `HOME`.
-fn base_environment() -> Vec<(OsString, OsString)> {
-    let mut environment: Vec<(OsString, OsString)> = std::env::vars_os()
-        .filter(|(name, _)| !name.as_encoded_bytes().starts_with(b"GIT_") && name != "HOME")
-        .collect();
-    environment.push(("GIT_CONFIG_NOSYSTEM".into(), "1".into()));
-    environment.push(("GIT_CONFIG_GLOBAL".into(), "/dev/null".into()));
-    environment.push(("LC_ALL".into(), "C".into()));
-    environment
-}
 
 fn git(args: &[&str], cwd: &Path) -> Output {
     Command::new("git")
@@ -87,30 +36,6 @@ fn git(args: &[&str], cwd: &Path) -> Output {
 }
 
 impl Fixture {
-    fn new() -> Self {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let base = fs::canonicalize(std::env::temp_dir()).expect("resolve the temporary directory");
-        let root = base.join(format!(
-            "git-locks-claim-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(root.join("subject")).expect("create the subject");
-        let fixture = Self { root };
-        let init = git(&["init", "-q", "-b", "main"], &fixture.subject());
-        assert!(init.status.success(), "{init:?}");
-        fixture
-    }
-
-    fn subject(&self) -> PathBuf {
-        self.root.join("subject")
-    }
-
-    fn store(&self) -> PathBuf {
-        self.root.join("store")
-    }
-
     /// `program ARGS` in the subject with `input` on stdin at lease clock `now`.
     fn run(&self, program: Program, args: &[&str], input: &str, now: u64) -> Output {
         self.run_with(program, args, input, now, &[])
@@ -125,23 +50,11 @@ impl Fixture {
         now: u64,
         env: &[(&str, &OsStr)],
     ) -> Output {
-        let mut command = match program {
-            Program::Preview => Command::new(PREVIEW),
-            Program::Reference => {
-                let mut bash = Command::new("bash");
-                bash.arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../bin/git-locks"));
-                bash
-            }
-        };
-        let mut child = command
-            .env_clear()
-            .envs(base_environment())
-            .env("GIT_LOCKS_TEST_HOOKS", "1")
+        let mut child = self
+            .command(program)
             .env("GIT_LOCKS_NOW", now.to_string())
-            .env("GIT_LOCKS_STORE", self.store())
             .envs(env.iter().copied())
             .args(args)
-            .current_dir(self.subject())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -748,6 +661,43 @@ fn a_store_whose_objects_cannot_be_written_is_store_write() {
     );
     assert_eq!(stderr.lines().count(), 1, "{stderr}");
     assert_eq!(fixture.root_oid(), root);
+}
+
+#[test]
+fn claim_gate_runs_the_sleep_shim() {
+    for program in [Program::Reference, Program::Preview] {
+        let fixture = Fixture::new();
+        let shim = fixture.root.join("shim");
+        fs::create_dir(&shim).expect("create the shim directory");
+        let sleep = shim.join("sleep");
+        fs::write(
+            &sleep,
+            b"#!/bin/sh\nprintf '%s\\n' \"$1\" >\"$GIT_LOCKS_PAUSE_BEFORE_COMMIT\"\n",
+        )
+        .expect("write the sleep shim");
+        fs::set_permissions(&sleep, fs::Permissions::from_mode(0o755))
+            .expect("chmod the sleep shim");
+        let gate = fixture.root.join("commit-gate");
+        let mut path = shim.into_os_string();
+        path.push(":");
+        path.push(std::env::var_os("PATH").expect("PATH"));
+        let output = fixture.run_with(
+            program,
+            &["claim", "--job", "job", "--holder", "holder", "path.md"],
+            "",
+            NOW,
+            &[
+                ("PATH", &path),
+                ("GIT_LOCKS_PAUSE_BEFORE_COMMIT", gate.as_os_str()),
+            ],
+        );
+        assert!(output.status.success(), "{program:?}: {output:?}");
+        assert_eq!(
+            fs::read_to_string(&gate).unwrap_or_default(),
+            "0.05\n",
+            "{program:?} did not pause through the sleep shim"
+        );
+    }
 }
 
 /// The Git processes `program ARGS` starts in `fixture`, counted by a `git`

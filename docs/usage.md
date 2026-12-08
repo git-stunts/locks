@@ -226,9 +226,10 @@ A consumer can pin the schema at a tagged commit.
 | 1 | Refusal, a held path, a missing requested item, or doctor findings, depending on the command. |
 | 2 | Invalid input or a store/clock operation failure. |
 | 125 | Wrapper ownership loss or a failed lifecycle check. |
-| 130 / 143 | Wrapper cancellation through INT / TERM. |
+| 130 | Wrapper cancellation through INT. |
+| 143 | Wrapper cancellation through TERM. |
 
-After healthy cleanup, `with` returns its command's status, which can have any of these values.
+After healthy cleanup, `with` returns its command's status. That status can also be one of the values above.
 Inspect JSON diagnostics to distinguish wrapper failures from command failures.
 A guarded release of a superseded acquisition reports `event: nothing`, `reason: superseded`, and exits 0.
 
@@ -241,6 +242,41 @@ Holder names and notes contain one line; JSON output escapes control characters.
 TTL is a positive decimal integer; wait duration can be zero. Leading zeros do not mean octal.
 Expiry, wait deadlines, capacity, and clock values must fit `0..9223372036854775807`; capacity must be positive.
 See [numeric boundaries](time.md) for overflow checks and test-only clock controls.
+
+### Output by event
+
+The table lists each event once. Output with no `event` field uses its schema shape title, such as `check` or `lock`. When an event has several shapes, the row names each shape.
+`*` is the fallback route for commands without their own annotation. `command` is the exit status of the command run by `with` after healthy cleanup.
+
+| Event or shape | Command, stream and exit status |
+| --- | --- |
+| `acquired` | `sem acquire`: stdout (0); `with`: stderr (command, 125, 130, 143) |
+| `check` | `check`: stdout (0, 1) |
+| `claimed` | `claim`, `batch`: stdout (0); `with`: stderr (command, 125, 130, 143) |
+| `created` | `sem create`: stdout (0) |
+| `deleted` | `sem delete`: stdout (0) |
+| `doctor` | `doctor`: stdout (0, 1) |
+| `error` | `error/exit-2` — `*`: stderr (2); `with`: stderr (2, 125, 130, 143)<br>`error/failed` — `*`: stderr (1); `with`: stderr (1, 125, 130, 143) |
+| `extended` | `extend`: stdout (0) |
+| `finding` | `doctor`: stdout (1) |
+| `lock` | `list`, `show`: stdout (0) |
+| `lost` | `with`: stderr (125, 130, 143) |
+| `maintained` | `gc`: stdout (0) |
+| `migrated` | `migrate`: stdout (0) |
+| `missing` | `missing/job` — `show`, `ttl`, `extend`: stderr (1)<br>`missing/semaphore` — `sem acquire`, `sem release`, `sem show`, `sem delete`: stderr (1); `with`: stderr (1, 125, 130, 143) |
+| `nothing` | `nothing/path` — `release`: stdout (0)<br>`nothing/semaphore` — `sem release`: stdout (0) |
+| `recovery` | `recovery/clean` — `recover`: stdout (0)<br>`recovery/receipt` — `recover`: stdout (0, 1, 2) |
+| `refused` | `refused/path` — `claim`, `batch`, `with`: stderr (1)<br>`refused/transaction` — `claim`, `batch`, `release`, `extend`, `sem create`, `sem acquire`, `sem release`, `sem delete`: stderr (1); `with`: stderr (1, 125, 130, 143)<br>`refused/parent` — `claim`, `batch`, `with`: stderr (1)<br>`refused/duplicate` — `batch`: stderr (1)<br>`refused/capacity` — `sem acquire`, `with`: stderr (1)<br>`refused/exists` — `sem create`: stderr (1)<br>`refused/live` — `sem delete`: stderr (1)<br>`refused/renewal` — `extend`: stderr (1)<br>`refused/active` — `with`: stderr (1)<br>`refused/recovery` — `recover`: stderr (1) |
+| `released` | `released/path` — `release`: stdout (0); `with`: stderr (command, 125, 130, 143)<br>`released/semaphore` — `sem release`: stdout (0); `with`: stderr (command, 125, 130, 143) |
+| `sem` | `sem show`, `sem list`: stdout (0) |
+| `skipped` | `sweep`: stderr (0, 1, 2) |
+| `store-missing` | `list`, `recover`, `gc`: stderr (1) |
+| `store` | `store`: stdout (0) |
+| `swept` | `sweep`: stdout (0, 1, 2) |
+| `ttl` | `ttl`: stdout (0) |
+| `usage` | `help`: stdout (0); `*`: stderr (2) |
+| `version` | `version`: stdout (0) |
+| `with-failed` | `with`: stderr (125, 130, 143) |
 
 ## More examples and design
 

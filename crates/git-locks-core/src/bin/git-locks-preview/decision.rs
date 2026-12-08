@@ -5,6 +5,8 @@
 use std::io::Write as _;
 use std::process::ExitCode;
 
+use git_locks_core::{ReadError, RecordClass};
+
 use crate::text::json_string;
 
 /// Where a line goes.
@@ -88,13 +90,16 @@ impl Decision {
         }
     }
 
-    /// A command whose port has not merged yet: a stable usage error that
-    /// touches no store.
-    pub(crate) fn not_available(command: &str) -> Self {
-        Self::error(
-            Reason::Usage,
-            &format!("{command} is not available in this preview; use bin/git-locks"),
-        )
+    /// A store-read decision with the reference CLI's record and relation details.
+    pub(crate) fn reference_store_read(error: &ReadError) -> Self {
+        let detail = match error {
+            ReadError::Record(record) if record.problem.class() == RecordClass::Malformed => {
+                record.to_string()
+            }
+            ReadError::Relation(violation) => violation.to_string(),
+            _ => error.to_string(),
+        };
+        Self::error(Reason::StoreRead, &detail)
     }
 
     /// The reason and detail of a decision that is exactly one error line.
@@ -156,11 +161,6 @@ mod tests {
         assert_eq!(Decision::error(Reason::StoreRead, "x").exit, 2);
         assert_eq!(Decision::error(Reason::Clock, "x").exit, 2);
         assert_eq!(Decision::error(Reason::Failed, "x").exit, 1);
-        let unavailable = Decision::not_available("sem create");
-        assert_eq!(
-            unavailable.only_error().map(|(reason, _)| reason),
-            Some(Reason::Usage)
-        );
     }
 
     #[test]

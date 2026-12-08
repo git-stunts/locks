@@ -170,7 +170,7 @@ fn count_lines(store: &Store, args: &[&str]) -> Result<u64, Decision> {
 /// `store_missing`: a selected store that does not exist, reported with
 /// exit 1 once its nearest existing ancestor is a searchable directory and
 /// no missing component's name is too long. Nothing is created.
-fn missing(path: &Path) -> Decision {
+pub(crate) fn missing(path: &Path) -> Decision {
     let read = |detail: String| Decision::error(Reason::StoreRead, &detail);
     let present = |path: &Path| fs::symlink_metadata(path).is_ok();
     match fs::metadata(path) {
@@ -234,7 +234,7 @@ fn missing(path: &Path) -> Decision {
 /// `printf %q` of `text` in the C locale: `$'…'` quoting when a byte is a
 /// control character or not ASCII, otherwise a backslash before each byte
 /// the shell would read specially.
-fn shell_quoted(text: &[u8]) -> String {
+pub(crate) fn shell_quoted(text: &[u8]) -> String {
     if text.is_empty() {
         return "''".to_owned();
     }
@@ -298,7 +298,7 @@ fn first_lock(store: &Path, directory: &Path) -> Result<Option<String>, ()> {
 
 /// `space_kib_v`: the KiB `du -sk` reports for `measured` and the KiB `df
 /// -Pk` reports free where `target` lives; on failure, what each printed.
-fn space(
+pub(crate) fn space(
     environment: &Environment,
     measured: &Path,
     target: &Path,
@@ -343,7 +343,7 @@ fn space(
 
 /// The subject's common Git directory, resolved physically, as
 /// `recover_self` reads it; `None` outside a repository.
-fn subject(environment: &Environment) -> Option<PathBuf> {
+pub(crate) fn subject(environment: &Environment) -> Option<PathBuf> {
     let output = Command::new("git")
         .env_clear()
         .envs(environment.variables().iter().cloned())
@@ -434,6 +434,7 @@ fn maintain(environment: &Environment) -> Result<Decision, Decision> {
     let now = environment::clocks(environment)?.lease;
     validated(&store, &snapshot, now)
         .map_err(|error| Decision::error(Reason::StoreRead, &error.to_string()))?;
+    source.note_validated_snapshot(&snapshot);
     if snapshot.root != next {
         return Err(Decision::error(
             Reason::StoreWrite,

@@ -9,13 +9,14 @@
 //! semaphore loop of `with_acquire_once` (`lib/160-with.sh`), which admits
 //! several semaphores in one plan or none. A live slot of the job is
 //! refreshed, as `sem acquire` does; the `active` refusal `with_acquire_once`
-//! checks first belongs to the wrapper's caller (git-stunts/locks#14). Liveness and room are decided by the
-//! predicates module, and the records a plan writes are checked by the
-//! decoder. The caller supplies the clock, the expiry, a fresh acquisition
-//! identifier, a fresh generation token and the store's blob hash, so planning
-//! is deterministic. The planner names only items of the decode, plan and
-//! predicates modules, `std::collections`, `std::fmt` and `std::error::Error`;
-//! the allow-list test in `tests/claim.rs` enforces it.
+//! checks first belongs to the wrapper's caller (git-stunts/locks#14). Liveness
+//! and room are decided by the predicates module, and the records a plan
+//! writes are checked by the decoder. The caller supplies the clock, the
+//! expiry, a fresh acquisition identifier, a fresh generation token and the
+//! store's blob hash, so planning is deterministic. The planner names only
+//! items of the decode, plan and predicates modules, `std::collections`,
+//! `std::fmt` and `std::error::Error`; the allow-list test in `tests/claim.rs`
+//! enforces it.
 //!
 //! A semaphore's metadata, generation and slots are read only from the exact
 //! entries `sem/<name>/meta`, `sem/<name>/gen` and `sem/<name>/slots/<job>`.
@@ -340,8 +341,8 @@ impl<'s> Semaphore<'s> {
         let slots = format!("sem/{name}/slots/").into_bytes();
         for entry in &state.entries {
             match &entry.record {
-                Record::SemaphoreMeta(meta_record) if entry.name == meta => {
-                    semaphore.meta = Some(meta_record);
+                Record::SemaphoreMeta(metadata) if entry.name == meta => {
+                    semaphore.meta = Some(metadata);
                 }
                 Record::Opaque(raw) if entry.name == generation => {
                     semaphore.generation = Some(raw.oid());
@@ -689,6 +690,32 @@ pub fn plan_sem_release(
     now: u64,
     hash: impl Fn(&[u8]) -> String,
 ) -> Result<SemPlanned, SemPlanError> {
+    plan_sem_release_with(state, request, now, hash, ExpiredSlots::Evict)
+}
+
+/// Plan the wrapper's guarded release of its own slot, as Bash `with_cleanup` does.
+pub(crate) fn plan_sem_cleanup(
+    state: &State,
+    request: &SemRelease,
+    now: u64,
+    hash: impl Fn(&[u8]) -> String,
+) -> Result<SemPlanned, SemPlanError> {
+    plan_sem_release_with(state, request, now, hash, ExpiredSlots::Retain)
+}
+
+#[derive(Clone, Copy)]
+enum ExpiredSlots {
+    Evict,
+    Retain,
+}
+
+fn plan_sem_release_with(
+    state: &State,
+    request: &SemRelease,
+    now: u64,
+    hash: impl Fn(&[u8]) -> String,
+    expired: ExpiredSlots,
+) -> Result<SemPlanned, SemPlanError> {
     let name = request.semaphore.as_str();
     let job = request.job.as_str();
     let semaphore = Semaphore::read(state, name);
@@ -725,7 +752,9 @@ pub fn plan_sem_release(
         .checked_sub(own_live)
         .ok_or_else(|| SemPlanError::Overflow(name.to_owned()))?;
     let generation = planning.generation(&request.generation);
-    semaphore.evict_expired(&mut planning.plan, job, now)?;
+    if matches!(expired, ExpiredSlots::Evict) {
+        semaphore.evict_expired(&mut planning.plan, job, now)?;
+    }
     planning
         .plan
         .set(&slot_entry(name, job), Some(own.raw().oid()), After::Delete)?;

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Assemble bin/git-locks from lib/*.sh in lexical order, generating the schema module from
-# schema/git-locks.schema.json (minified to one line) between the modules numbered below 95
-# and 99-main.sh. `make build` writes bin/git-locks; `scripts/build.sh <path>` writes elsewhere,
+# schema/git-locks.schema.json (minified to one line) after the three-digit modules numbered
+# 000 through 989 and before 990-main.sh. `make build` writes bin/git-locks; `scripts/build.sh <path>` writes elsewhere,
 # which is how the test suite checks that the committed script is exactly what lib/ builds.
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

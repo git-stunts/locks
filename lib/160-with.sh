@@ -484,7 +484,8 @@ with_wait() { # errfile -> complete admission or refusal, never a partial slot; 
     PASS_PREVIOUS="${previous}"
     out="$(with_acquire_once 2>"${errfile}")"
     rc=$?
-    if ((rc == 0)); then
+    # Bash 4.4 can report success after TERM interrupts an empty capture.
+    if ((rc == 0)) && [[ "${W_SIGNAL}" == 0 || -n "${out}" ]]; then
       ACQUIRED_LINE="${out}"
       return 0
     fi

@@ -448,7 +448,7 @@ pub(crate) fn role(name: &[u8]) -> Result<Role<'_>, RecordProblem> {
 }
 
 /// `decimal_uint`: ASCII digits, leading zeros allowed, value in `0..=i64::MAX`.
-fn decimal(text: &str) -> Option<u64> {
+pub(crate) fn decimal(text: &str) -> Option<u64> {
     if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
     }
@@ -715,17 +715,28 @@ fn slot(raw: RawRecord) -> Result<SlotRecord, RecordProblem> {
 
 /// Decode and validate the record one entry names, then check the names the
 /// entry and the record share.
-fn entry(name: &[u8], raw: RawRecord) -> Result<Record, RecordProblem> {
+fn entry(
+    name: &[u8],
+    raw: RawRecord,
+    prior: Option<&Record>,
+    note_parse: &impl Fn(&str),
+) -> Result<Record, RecordProblem> {
     Ok(match role(name)? {
         Role::Opaque => Record::Opaque(raw),
         Role::Lock { job } => {
-            let record = lock(raw)?;
+            let record = if let Some(Record::Lock(record)) = prior {
+                record.clone()
+            } else {
+                note_parse(raw.oid());
+                lock(raw)?
+            };
             if job.is_some_and(|job| job != record.job.as_bytes()) {
                 return Err(RecordProblem::DifferentJob);
             }
             Record::Lock(record)
         }
         Role::Meta { semaphore } => {
+            note_parse(raw.oid());
             let record = meta(raw)?;
             if semaphore != record.semaphore.as_bytes() {
                 return Err(RecordProblem::DifferentSemaphore);
@@ -733,6 +744,7 @@ fn entry(name: &[u8], raw: RawRecord) -> Result<Record, RecordProblem> {
             Record::SemaphoreMeta(record)
         }
         Role::Slot { semaphore, job } => {
+            note_parse(raw.oid());
             let record = slot(raw)?;
             if semaphore != record.semaphore.as_bytes() {
                 return Err(RecordProblem::DifferentSemaphore);
@@ -756,7 +768,17 @@ fn entry(name: &[u8], raw: RawRecord) -> Result<Record, RecordProblem> {
 /// that contains a NUL byte, and [`ReadError::Corrupt`] when an entry's blob is
 /// missing from the snapshot.
 pub fn decode(snapshot: &Snapshot) -> Result<State, ReadError> {
-    let mut entries = Vec::with_capacity(snapshot.entries.len());
+    decode_observed(snapshot, |_| {})
+}
+
+pub(crate) fn decode_observed(
+    snapshot: &Snapshot,
+    note_parse: impl Fn(&str),
+) -> Result<State, ReadError> {
+    let mut entries: Vec<StateEntry> = Vec::with_capacity(snapshot.entries.len());
+    // Job and path entries can name one lock blob. Reuse its decoded value,
+    // but still validate each entry's role and independently check its name.
+    let mut locks: BTreeMap<&str, usize> = BTreeMap::new();
     for raw_entry in &snapshot.entries {
         let Some(bytes) = snapshot.blobs.get(&raw_entry.oid) else {
             return Err(ReadError::Corrupt(format!(
@@ -775,13 +797,20 @@ pub fn decode(snapshot: &Snapshot) -> Result<State, ReadError> {
             oid: raw_entry.oid.clone(),
             bytes: bytes.clone(),
         };
-        let record = entry(&raw_entry.name, raw).map_err(|problem| {
+        let prior = locks
+            .get(raw_entry.oid.as_str())
+            .and_then(|index| entries.get(*index))
+            .map(|entry| &entry.record);
+        let record = entry(&raw_entry.name, raw, prior, &note_parse).map_err(|problem| {
             ReadError::Record(RecordError {
                 entry: raw_entry.name.clone(),
                 oid: raw_entry.oid.clone(),
                 problem,
             })
         })?;
+        if matches!(record, Record::Lock(_)) {
+            locks.entry(raw_entry.oid.as_str()).or_insert(entries.len());
+        }
         entries.push(StateEntry {
             name: raw_entry.name.clone(),
             record,

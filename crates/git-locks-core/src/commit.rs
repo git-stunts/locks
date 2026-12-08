@@ -26,10 +26,11 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
+use crate::decode::decode_observed;
 use crate::predicates::ancestors;
 use crate::retry::{Backoff, Clock, Random, RetryPolicy};
 use crate::{
-    After, Backend, Edit, Plan, Publication, ReadError, Record, Snapshot, State, Store, decode,
+    After, Backend, Edit, Plan, Publication, ReadError, Record, Snapshot, State, Store,
     validate_relations,
 };
 
@@ -99,6 +100,12 @@ pub trait Source {
     ///
     /// Returns a [`ReadError`] when the root cannot be read whole.
     fn read_state(&self) -> Result<Snapshot, ReadError>;
+
+    /// Observe the object ID when the snapshot decoder starts parsing a record.
+    fn note_record_parse(&self, _oid: &str) {}
+
+    /// Observe a snapshot after its records and relations pass the commit reader's checks.
+    fn note_validated_snapshot(&self, _snapshot: &Snapshot) {}
 
     /// The object ID of a blob holding exactly `bytes`, without writing it
     /// (`git hash-object --stdin`).
@@ -324,13 +331,15 @@ pub fn commit<P: Planner>(
     loop {
         let snapshot = source.read_state().map_err(CommitError::Read)?;
         let now = planner.now().map_err(CommitError::Plan)?;
-        let state = decode(&snapshot).map_err(CommitError::Read)?;
+        let state = decode_observed(&snapshot, |oid| source.note_record_parse(oid))
+            .map_err(CommitError::Read)?;
         hasher
             .stored_paths(&state, &requested)
             .map_err(CommitError::Read)?;
         let checked = validate_relations(&state, now, |path| hash(path.as_bytes()));
         hasher.check().map_err(CommitError::Read)?;
         checked.map_err(CommitError::Read)?;
+        source.note_validated_snapshot(&snapshot);
         planner.gate(Gate::AfterRead);
         let pass = planner.plan(&state, now, &hash);
         hasher.check().map_err(CommitError::Read)?;

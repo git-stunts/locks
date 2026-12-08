@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/git-stunts/locks/main/schema/release-manifest.schema.json",
+  "title": "Git Locks release manifest",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["format", "source_commit", "version", "bash_floor", "build_command"],
+  "properties": {
+    "format": {"const": "git-locks-release/1"},
+    "source_commit": {"type": "string", "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$"},
+    "version": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"},
+    "bash_floor": {"const": "4.4"},
+    "build_command": {"const": "make build"}
+  }
+}

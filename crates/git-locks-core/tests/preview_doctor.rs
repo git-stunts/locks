@@ -566,12 +566,13 @@ fn mktree(fixture: &Fixture, rows: &[(&str, String)]) -> String {
     fixture.store_git(&["mktree"], None, Some(input.as_bytes()))
 }
 
-/// A bare `sem/` case's name, its `(entry, record)` rows and the expected
-/// checks.
+/// A bare `sem/` case's name, its `(entry, record)` rows, the expected doctor
+/// checks and the reference detail for a semaphore relation refusal from `list`.
 type BareCase = (
     &'static str,
     Vec<(&'static str, String)>,
     &'static [&'static str],
+    Option<&'static str>,
 );
 
 /// The bare `sem/` roots of `bare_sem` in `test/doctor-findings.py` (#213), in
@@ -589,16 +590,19 @@ fn bare_semaphore_entries_report_the_same_findings() {
             "bare-meta-beside-gen",
             vec![("sem/meta", meta("meta")), ("sem/meta/gen", generation())],
             &["sem-meta"],
+            Some("semaphore meta: missing capacity metadata"),
         ),
         (
             "bare-gen-beside-meta",
             vec![("sem/gen", generation()), ("sem/gen/meta", meta("gen"))],
             &["sem-gen"],
+            Some("semaphore gen: missing generation"),
         ),
         (
             "bare-meta-alone",
             vec![("sem/meta", meta("meta"))],
             &["sem-gen", "sem-meta"],
+            Some("semaphore meta: missing capacity metadata"),
         ),
         (
             "bare-meta-undecodable",
@@ -608,6 +612,7 @@ fn bare_semaphore_entries_report_the_same_findings() {
                 ("sem/meta/gen", generation()),
             ],
             &["sem-record"],
+            None,
         ),
         (
             "nested-meta-and-gen",
@@ -616,10 +621,11 @@ fn bare_semaphore_entries_report_the_same_findings() {
                 ("sem/meta/gen", generation()),
             ],
             &[],
+            None,
         ),
     ];
     for format in ["sha1", "sha256"] {
-        for (case, rows, expected) in &cases {
+        for (case, rows, expected, list_detail) in &cases {
             let case = format!("{format} {case}");
             let fixture = Fixture::new();
             let store = fixture.store();
@@ -645,6 +651,19 @@ fn bare_semaphore_entries_report_the_same_findings() {
             let report = fixture.agree(&case, 1_000_000);
             assert_eq!(checks(&report), *expected, "{case}: {report:?}");
             assert_eq!(report.exit, Some(i32::from(!expected.is_empty())), "{case}");
+            if let Some(detail) = list_detail {
+                let authority = fixture.authority();
+                let line = format!(
+                    "{{\"event\":\"error\",\"reason\":\"store-read\",\"detail\":\"{detail}\"}}\n"
+                );
+                for program in [Program::Reference, Program::Preview] {
+                    let result = fixture.run(program, &["list"], 1_000_000);
+                    assert_eq!(result.status.code(), Some(2), "{case} {program:?}");
+                    assert!(result.stdout.is_empty(), "{case} {program:?}");
+                    assert_eq!(result.stderr, line.as_bytes(), "{case} {program:?}");
+                    assert_eq!(fixture.authority(), authority, "{case} {program:?}");
+                }
+            }
         }
     }
 }

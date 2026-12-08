@@ -1,12 +1,13 @@
 //! Drives the `git-locks-preview` binary as a caller does, beside the Bash
 //! reference `bin/git-locks`: help, version and schema match the reference;
 //! every argument error is one short `usage` line with nothing on stdout and no
-//! filesystem effect; unported commands are refused as not available; and the
-//! environment refusals give the reference's reason and exit status
+//! filesystem effect, and environment refusals give the reference's reason
+//! and exit status
 //! (git-stunts/locks#68). `test/input-contract.py` runs the whole fixture
 //! catalogue against the preview through `LOCKS_TEST_CANDIDATE`.
 
 use std::ffi::OsString;
+use std::fmt::Write as _;
 use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -18,8 +19,65 @@ type Variables<'a> = Vec<(&'a str, &'a Path)>;
 
 const PREVIEW: &str = env!("CARGO_BIN_EXE_git-locks-preview");
 
-/// The contract's bound on a diagnostic, besides any argument value it quotes.
+/// The contract's bound on a diagnostic, besides the escaped value it quotes.
 const DIAGNOSTIC_LIMIT: usize = 512;
+
+fn escaped_argument(argument: &str) -> String {
+    let mut encoded = String::new();
+    for character in argument.chars() {
+        match character {
+            '"' => encoded.push_str(r#"\""#),
+            '\\' => encoded.push_str(r"\\"),
+            '\n' => encoded.push_str(r"\n"),
+            '\r' => encoded.push_str(r"\r"),
+            '\t' => encoded.push_str(r"\t"),
+            '\0'..='\x1f' | '\x7f' => {
+                write!(encoded, r"\u{:04x}", u32::from(character)).expect("write to String");
+            }
+            _ => encoded.push(character),
+        }
+    }
+    encoded
+}
+
+fn diagnostic_fits(line: &str, args: &[&str]) -> bool {
+    let detail = line
+        .strip_prefix(r#"{"event":"error","reason":"usage","detail":""#)
+        .and_then(|value| value.strip_suffix("\"}"))
+        .unwrap_or_default();
+    // Quotes around the value can be literal apostrophes or JSON-escaped double quotes.
+    let quoted = args
+        .iter()
+        .map(|argument| escaped_argument(argument))
+        .filter(|encoded| {
+            detail.contains(&format!("'{encoded}'"))
+                || detail.contains(&format!(r#"\"{encoded}\""#))
+        })
+        .map(|encoded| encoded.len())
+        .max()
+        .unwrap_or(0);
+    line.len() < DIAGNOSTIC_LIMIT + quoted
+}
+
+#[test]
+fn rejects_an_oversized_diagnostic_that_quotes_no_argument() {
+    let argument = "\u{1}".repeat(200);
+    let line = format!(
+        "{{\"event\":\"error\",\"reason\":\"usage\",\"detail\":\"job id {}\"}}",
+        "x".repeat(1400),
+    );
+    assert!(!diagnostic_fits(&line, &["claim", "--job", &argument]));
+}
+
+#[test]
+fn counts_the_bytes_of_a_double_quoted_escaped_argument() {
+    let argument = "\u{1}".repeat(200);
+    let line = format!(
+        r#"{{"event":"error","reason":"usage","detail":"job id \"{}\" must match the name grammar"}}"#,
+        r"\u0001".repeat(200),
+    );
+    assert!(diagnostic_fits(&line, &["claim", "--job", &argument]));
+}
 
 /// A private directory, removed when dropped, holding an empty `subject`
 /// directory that commands run in. Nothing else may appear in it.
@@ -264,19 +322,6 @@ const ARGUMENT_ERRORS: &[(&[&str], &str)] = &[
     (&["schema", "--bogus"], "--bogus"),
 ];
 
-/// Valid invocations of every command whose port has not merged. `claim`
-/// and `batch` are ported; `tests/preview_claim.rs` runs them,
-/// `tests/preview_lifecycle.rs` runs `extend`, `release` and `sweep`,
-/// `tests/preview_doctor.rs` runs `doctor`, `tests/preview_with.rs` runs
-/// `with` (git-stunts/locks#265), `tests/preview_read.rs` runs `check`,
-/// `list`, `show` and `ttl`, and `tests/preview_maintenance.rs` runs
-/// `migrate`, `store --objects` and `gc` (git-stunts/locks#148);
-/// `list --no-init` and `recover` are not ported.
-const UNPORTED: &[&[&str]] = &[
-    &["list", "--no-init"],
-    &["recover", "--offline", "--backup", "backup"],
-];
-
 #[test]
 fn help_version_and_schema_match_the_reference() {
     let scratch = Scratch::new();
@@ -357,10 +402,13 @@ fn schema_is_the_repository_schema_on_one_line() {
 
 #[test]
 fn argument_errors_are_one_short_line_with_no_filesystem_effect() {
+    let escaped_job = "\u{1}".repeat(200);
+    let escaped_job_args = ["claim", "--job", &escaped_job, "--holder", "h", "p"];
     let mut cases: Vec<(&[&str], &str, &[u8])> = ARGUMENT_ERRORS
         .iter()
         .map(|(args, names)| (*args, *names, &b""[..]))
         .collect();
+    cases.push((&escaped_job_args, "job id", b""));
     cases.push((&["batch"], "records", b""));
     cases.push((&["batch", "extra"], "extra", b""));
     cases.push((
@@ -382,14 +430,13 @@ fn argument_errors_are_one_short_line_with_no_filesystem_effect() {
         assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
         assert!(output.stdout.is_empty(), "{args:?}: {output:?}");
         assert_eq!(reason(&output), "usage", "{args:?}");
-        let quoted = args.iter().map(|arg| arg.len()).max().unwrap_or(0);
         assert!(
             stderr[0].contains(names),
             "{args:?} does not name {names:?}: {}",
             stderr[0]
         );
         assert!(
-            stderr[0].len() < DIAGNOSTIC_LIMIT + quoted,
+            diagnostic_fits(&stderr[0], args),
             "{args:?}: {} bytes",
             stderr[0].len()
         );
@@ -398,29 +445,100 @@ fn argument_errors_are_one_short_line_with_no_filesystem_effect() {
 }
 
 #[test]
-fn unported_commands_are_not_available_and_touch_nothing() {
-    for args in UNPORTED {
-        let scratch = Scratch::new();
-        let home = scratch.home();
+fn empty_identifiers_name_the_role_and_with_runs_nothing() {
+    let scratch = Scratch::new();
+    let home = scratch.home();
+    let subject = scratch.0.join("subject");
+    let marker = subject.join("command-ran");
+    let init = Command::new("git")
+        .env_clear()
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .args(["init", "-q", "-b", "main"])
+        .current_dir(subject)
+        .output()
+        .expect("initialize the subject repository");
+    assert!(init.status.success(), "{init:?}");
+    let cases: &[(&[&str], &str)] = &[
+        (&["claim", "--job", "", "--holder", "h", "p"], "job id ''"),
+        (
+            &["claim", "--job", "j", "--holder", "h", "--parent", "", "p"],
+            "parent id ''",
+        ),
+        (
+            &[
+                "with",
+                "--job",
+                "j",
+                "--holder",
+                "h",
+                "--parent",
+                "",
+                "p",
+                "--",
+                "sh",
+                "-c",
+                "touch command-ran",
+            ],
+            "parent id ''",
+        ),
+        (&["sem", "show", ""], "semaphore name ''"),
+    ];
+    for (args, name) in cases {
         let output = run(
             Program::Preview,
             &scratch,
             args,
-            &[("GIT_LOCKS_HOME", &home), ("HOME", &scratch.0)],
+            &[("GIT_LOCKS_HOME", &home)],
             b"",
         );
+        let detail = format!("{name} must match [A-Za-z0-9][A-Za-z0-9._-]*");
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
+        assert!(output.stdout.is_empty(), "{args:?}: {output:?}");
         assert_eq!(
-            (output.status.code(), reason(&output)),
-            (Some(2), "usage".to_owned()),
-            "{args:?}: {output:?}"
+            lines(&output.stderr),
+            [format!(
+                r#"{{"event":"error","reason":"usage","detail":"{detail}"}}"#
+            )],
+            "{args:?}"
         );
-        assert!(output.stdout.is_empty(), "{args:?}");
-        assert!(
-            lines(&output.stderr)[0].contains("is not available in this preview"),
-            "{args:?}: {output:?}"
-        );
-        assert_eq!(scratch.contents(), ["subject"], "{args:?}");
     }
+    let output = run(
+        Program::Preview,
+        &scratch,
+        &["with", "--job", "j", "--holder", "h", "p", "--parent"],
+        &[("GIT_LOCKS_HOME", &home)],
+        b"",
+    );
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    assert_eq!(
+        lines(&output.stderr),
+        [r#"{"event":"error","reason":"usage","detail":"--parent needs a value"}"#]
+    );
+    assert!(!marker.exists(), "with launched the wrapped command");
+    assert_eq!(scratch.contents(), ["subject"]);
+}
+
+#[test]
+fn list_no_init_leaves_a_default_store_absent() {
+    let scratch = Scratch::new();
+    let home = scratch.home();
+    let variables = [
+        ("GIT_LOCKS_HOME", home.as_path()),
+        ("HOME", scratch.0.as_path()),
+    ];
+    let args = &["list", "--no-init"];
+    let reference = run(Program::Reference, &scratch, args, &variables, b"");
+    assert_eq!(reference.status.code(), Some(1));
+    assert!(reference.stdout.is_empty());
+    assert_eq!(scratch.contents(), ["subject"]);
+
+    let preview = run(Program::Preview, &scratch, args, &variables, b"");
+    assert_eq!(preview.status.code(), reference.status.code());
+    assert_eq!(preview.stdout, reference.stdout);
+    assert_eq!(preview.stderr, reference.stderr);
+    assert_eq!(scratch.contents(), ["subject"]);
 }
 
 #[test]

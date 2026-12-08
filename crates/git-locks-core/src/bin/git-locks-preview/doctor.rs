@@ -18,9 +18,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use git_locks_core::{
-    DOCTOR_CHECKS, Finding, HookPolicy, ReadError, Snapshot, Source as _, Store, diagnose,
-};
+use git_locks_core::{DOCTOR_CHECKS, Finding, HookPolicy, ReadError, Snapshot, Store, diagnose};
 
 use crate::claim::Traced;
 use crate::decision::{Decision, Reason, Stream};
@@ -55,7 +53,9 @@ pub(crate) fn healthy(environment: &Environment, path: &Path) -> bool {
 fn diagnosis(environment: &Environment, path: &Path) -> Result<Decision, Decision> {
     let store = Store::with_environment(path, environment.variables().iter().cloned());
     let source = Traced::new(&store, environment);
-    let snapshot = source.read_state().map_err(|error| read_error(&error))?;
+    let snapshot = source
+        .read_diagnostic_state()
+        .map_err(|error| read_error(&error))?;
     report(environment, path, &store, &snapshot)
 }
 
