@@ -135,11 +135,7 @@ fn store_command(
             environment,
             selected(environment)?.path,
         )),
-        Request::Sweep => Ok(lifecycle::run(
-            lifecycle::Lifecycle::Sweep,
-            environment,
-            selected(environment)?.path,
-        )),
+        Request::Sweep => Ok(lifecycle::sweep(environment, selected(environment)?.path)),
         Request::Doctor => Ok(doctor::run(environment, &selected(environment)?.path)),
         Request::Check(paths) => Ok(inspect::run(
             inspect::Inspect::Check(paths),

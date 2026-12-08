@@ -15,18 +15,20 @@
 //! | `test/renewal.py` `invalid guard` | none: a usage error of the command parser (git-stunts/locks#68), before planning |
 //! | `docs/time.md` (Renewal): `now + ttl` may shorten | table case "renewal shortens a lease"; `a_renewal_sets_now_plus_ttl_even_when_that_shortens_the_lease` |
 //! | `test/release-guards.py` `matching`, `omitted` | table cases "release with a matching acquisition guard", "release with no guard" |
-//! | `test/release-guards.py` stale values (`stale-acquisition`, `*`, `[0-9]*`, `?*`) | table cases "release with a stale acquisition guard", "release with a stale glob-shaped acquisition guard" |
+//! | `test/release-guards.py` stale values (`stale-acquisition`, `*`, `[0-9]*`, `?*`) | stale guard table cases and `lifecycle_guards_compare_stored_acquisitions_byte_for_byte` |
+//! | `test/acquisition-identity.py` stored path identities | `lifecycle_guards_compare_stored_acquisitions_byte_for_byte` |
 //! | `test/release-guards.py` `guard_pair` (`matching`, `stale-record`, `stale-acquisition`, `record-as-acquisition`, both orders) | the table cases "release with both guards matching", "... a stale record and a matching acquisition", "... a matching record and a stale acquisition" (each in both orders) and "release with the record ID as acquisition" |
 //! | `test/release-guards.py` `absent_guard` | table cases "release an absent job", "release an absent job with a guard" |
 //! | `test/release-guards.py` `multi-job` | table case "several jobs in one release" |
 //! | `test/release-guards.py` invalid values (empty, CR, LF, invalid UTF-8) | none: usage errors of the command parser (git-stunts/locks#68) |
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use git_locks_core::{
-    After, ExtendDecision, ExtendPlanned, ExtendRequest, LifecycleError, Plan, ReleaseDecision,
-    ReleasePlanned, ReleaseRequest, RenewalRefusal, State, SweepPlanned, Swept, Transition, decode,
-    lease_expiry, plan_extend, plan_release, plan_sweep, validate_relations,
+    After, ExtendDecision, ExtendPlanned, ExtendRequest, LifecycleError, LockRecord, Plan, Record,
+    ReleaseDecision, ReleasePlanned, ReleaseRequest, RenewalRefusal, State, SweepPlanned, Swept,
+    Transition, decode, is_live, lease_expiry, plan_extend, plan_release, plan_sweep,
+    validate_relations,
 };
 
 mod support {
@@ -35,9 +37,7 @@ mod support {
     pub mod objects;
     pub mod random;
 }
-use support::lifecycles::{
-    AcquisitionGuard, BASH_SKIPPED, CASES, Command, NOW, RecordGuard, Released,
-};
+use support::lifecycles::{AcquisitionGuard, CASES, Command, NOW, RecordGuard, Released};
 use support::locks::{Lock, rows};
 use support::objects::{FORMATS, blob_oid, snapshot};
 use support::random::Bytes;
@@ -242,13 +242,6 @@ fn each_bash_line_has_a_fixture_with_the_matching_decision() {
                 assert_eq!(blobs, 0, "{label}");
             }
             assert_eq!(plan.observed_root(), state.root.as_deref(), "{label}");
-            // The Bash reference's empty-job `skipped` lines come only from a
-            // sweep, and the planners never report one.
-            assert!(
-                case.bash_skipped == 0 || matches!(case.command, Command::Sweep),
-                "{label}"
-            );
-            assert!(!lines.contains(&BASH_SKIPPED.to_owned()), "{label}");
         }
     }
 }
@@ -342,6 +335,101 @@ fn a_renewal_keeps_the_acquisition_and_rewrites_every_entry_of_the_record() {
             BTreeMap::from([(new.clone(), text.into_bytes())]),
             "{format}"
         );
+    }
+}
+
+#[test]
+fn lifecycle_guards_compare_stored_acquisitions_byte_for_byte() {
+    let cases: &[(&str, &[&str])] = &[
+        ("1000000-10-20", &["[0-9]*", "?*"]),
+        ("*", &["*-other"]),
+        ("?*", &["?*-other"]),
+        ("opaque-legacy-owner", &["opaque-legacy-owner-other"]),
+        (
+            "owner-e\u{301}-雪",
+            &["owner-e\u{301}-雪-other", "owner-é-雪"],
+        ),
+    ];
+    for format in FORMATS {
+        for &(identity, mismatches) in cases {
+            let label = format!("{format} {identity:?}");
+            let raw = TWO_PATHS[0]
+                .text()
+                .replace("acquisition: a-j\n", &format!("acquisition: {identity}\n"));
+            let bytes = raw.as_bytes();
+            let paths = [path_entry(format, "x.md"), path_entry(format, "src/")];
+            let before = decode(&snapshot(
+                format,
+                &[("jobs/j", bytes), (&paths[0], bytes), (&paths[1], bytes)],
+            ))
+            .expect("decode stored identity");
+
+            for guard in mismatches {
+                let refused = extend(format, &before, 1_000, Some(guard));
+                assert_eq!(
+                    refused.decision,
+                    ExtendDecision::Refused {
+                        job: "j".into(),
+                        reason: RenewalRefusal::Superseded,
+                    },
+                    "{label}: {guard:?}"
+                );
+                assert_eq!(refused.plan.transitions().count(), 0, "{label}");
+                assert!(refused.blobs.is_empty(), "{label}");
+            }
+            let renewed = extend(format, &before, 1_000, Some(identity));
+            assert!(
+                matches!(&renewed.decision, ExtendDecision::Extended { acquisition, .. }
+                    if acquisition == identity),
+                "{label}: {renewed:?}"
+            );
+            let after = successor(
+                format,
+                &apply(&before, &renewed.plan, &renewed.blobs),
+                &label,
+            );
+
+            let release = |record, guard: &str| {
+                plan_release(
+                    &after,
+                    &[ReleaseRequest {
+                        job: "j".into(),
+                        record,
+                        acquisition: Some(guard.into()),
+                    }],
+                    hash(format),
+                )
+                .expect("plan guarded release")
+            };
+            let old_record = oid_of(&before, "jobs/j").expect("original record");
+            for refused in std::iter::once(release(Some(old_record), identity))
+                .chain(mismatches.iter().map(|guard| release(None, guard)))
+            {
+                assert_eq!(
+                    refused.decisions,
+                    [ReleaseDecision::Nothing {
+                        job: "j".into(),
+                        superseded: true,
+                    }],
+                    "{label}"
+                );
+                assert_eq!(refused.plan.transitions().count(), 0, "{label}");
+            }
+            let released = release(None, identity);
+            assert_eq!(
+                released.decisions,
+                [ReleaseDecision::Released {
+                    job: "j".into(),
+                    paths: 2,
+                    cascaded: Vec::new(),
+                }],
+                "{label}"
+            );
+            assert!(
+                apply(&after, &released.plan, &BTreeMap::new()).is_empty(),
+                "{label}"
+            );
+        }
     }
 }
 
@@ -705,23 +793,94 @@ fn successor(format: &str, rows: &BTreeMap<String, Vec<u8>>, label: &str) -> Sta
     state
 }
 
-fn jobs_of(state: &State) -> Vec<(String, u64)> {
+fn job_records(state: &State) -> impl Iterator<Item = &LockRecord> {
     state
         .entries
         .iter()
         .filter_map(|entry| match &entry.record {
-            git_locks_core::Record::Lock(lock) if entry.name.starts_with(b"jobs/") => {
-                Some((lock.job().to_owned(), lock.expires()))
-            }
+            Record::Lock(lock) if entry.name.starts_with(b"jobs/") => Some(lock),
             _ => None,
         })
+}
+
+fn jobs_of(state: &State) -> Vec<(String, u64)> {
+    job_records(state)
+        .map(|lock| (lock.job().to_owned(), lock.expires()))
         .collect()
+}
+
+/// Reconstruct family membership from the original parent links, independently
+/// of the planner's cascaded lists. An unrelated live job keeps its record.
+fn assert_live_jobs_outside_families_remain(
+    before: &State,
+    after: &State,
+    removed_roots: &BTreeSet<&str>,
+    label: &str,
+) {
+    let locks: BTreeMap<_, _> = job_records(before).map(|lock| (lock.job(), lock)).collect();
+    for lock in locks.values().filter(|lock| is_live(lock.expires(), NOW)) {
+        let mut family = std::iter::successors(Some(lock.job()), |job| {
+            locks.get(job).and_then(|record| record.parent())
+        });
+        if !family.any(|job| removed_roots.contains(job)) {
+            assert_eq!(
+                oid_of(after, &format!("jobs/{}", lock.job())).as_deref(),
+                Some(lock.raw().oid()),
+                "{label}: unrelated live job {} changed",
+                lock.job()
+            );
+        }
+    }
+}
+
+fn assert_release_successor(
+    before: &State,
+    after: &State,
+    requests: &[ReleaseRequest],
+    decisions: &[ReleaseDecision],
+    label: &str,
+) -> usize {
+    // Eligibility comes from the original records and guards, even when an
+    // earlier request in the same batch has already cascaded over a child.
+    let requested_roots: BTreeSet<_> = job_records(before)
+        .filter(|lock| {
+            requests.iter().any(|request| {
+                request.job == lock.job()
+                    && request
+                        .record
+                        .as_deref()
+                        .is_none_or(|id| id == lock.raw().oid())
+                    && request
+                        .acquisition
+                        .as_deref()
+                        .is_none_or(|id| id == lock.acquisition().as_str())
+            })
+        })
+        .map(LockRecord::job)
+        .collect();
+    let remaining: Vec<String> = jobs_of(after).into_iter().map(|(job, _)| job).collect();
+    let mut released_roots = BTreeSet::new();
+    for decision in decisions {
+        if let ReleaseDecision::Released { job, cascaded, .. } = decision {
+            released_roots.insert(job.as_str());
+            assert!(!remaining.contains(job), "{label}: {job} remains");
+            for descendant in cascaded {
+                assert!(!remaining.contains(descendant), "{label}: {descendant}");
+            }
+        }
+    }
+    assert_eq!(
+        released_roots, requested_roots,
+        "{label}: released roots must match original guarded requests"
+    );
+    assert_live_jobs_outside_families_remain(before, after, &requested_roots, label);
+    released_roots.len()
 }
 
 /// Every plan of every planner, applied to its random root, leaves a root the
 /// mutation mode accepts. A renewal keeps the job's acquisition; a release
 /// removes the released jobs and their descendants; a sweep leaves no expired
-/// job.
+/// job. Release and sweep preserve live jobs outside the affected families.
 #[test]
 fn every_plan_preserves_the_invariants_of_its_random_root() {
     const JOBS: [&str; 6] = ["a", "b", "c", "d", "A", "n"];
@@ -791,16 +950,7 @@ fn every_plan_preserves_the_invariants_of_its_random_root() {
             &apply(&state, &planned.plan, &BTreeMap::new()),
             &label,
         );
-        let remaining: Vec<String> = jobs_of(&after).into_iter().map(|(job, _)| job).collect();
-        for decision in &planned.decisions {
-            if let ReleaseDecision::Released { job, cascaded, .. } = decision {
-                released += 1;
-                assert!(!remaining.contains(job), "{label}: {job} remains");
-                for descendant in cascaded {
-                    assert!(!remaining.contains(descendant), "{label}: {descendant}");
-                }
-            }
-        }
+        released += assert_release_successor(&state, &after, &requests, &planned.decisions, &label);
 
         let planned = plan_sweep(&state, NOW, hash(format))
             .unwrap_or_else(|error| panic!("{label}: {error}"));
@@ -814,7 +964,13 @@ fn every_plan_preserves_the_invariants_of_its_random_root() {
             assert!(expires > NOW, "{label}: {job} expired and remains");
         }
         let before = jobs_of(&state);
-        if before.iter().all(|(_, expires)| *expires > NOW) {
+        let expired_roots: BTreeSet<_> = before
+            .iter()
+            .filter(|(_, expires)| !is_live(*expires, NOW))
+            .map(|(job, _)| job.as_str())
+            .collect();
+        assert_live_jobs_outside_families_remain(&state, &after, &expired_roots, &label);
+        if expired_roots.is_empty() {
             assert_eq!(planned.plan.transitions().count(), 0, "{label}");
             assert!(planned.swept.is_empty(), "{label}");
         }

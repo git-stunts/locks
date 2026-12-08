@@ -155,9 +155,13 @@ impl Fixture {
 
     /// The preview's `with ARGS`, unstarted, every stream piped.
     fn with(&self, args: &[&str]) -> Command {
+        self.preview("with", args)
+    }
+
+    fn preview(&self, verb: &str, args: &[&str]) -> Command {
         let mut command = Command::new(PREVIEW);
         command
-            .arg("with")
+            .arg(verb)
             .args(args)
             .env_clear()
             .envs(self.environment())
@@ -1280,6 +1284,113 @@ fn real_git() -> PathBuf {
         .map(|directory| directory.join("git"))
         .find(|candidate| candidate.is_file())
         .expect("git on PATH")
+}
+
+/// Stall one Git invocation on a FIFO. Advance the fake clock only after
+/// the shim announces that Git has started, with no wall-clock assertion.
+fn admission_git_budget(verb: &str, git_args: &str, reason: &str) {
+    let fixture = Fixture::new().with_clock_file();
+    fixture.ok(&["claim", "--job", "seed", "--holder", "seed", "seed.md"]);
+    fixture.ok(&["sem", "create", "gpu", "--capacity", "1"]);
+    let root = fixture.root();
+    let mut stalled = fixture.fifo("stalled");
+    let blocked = fixture.fifo("blocked");
+    let once = fixture.path("once");
+    fs::write(&once, "").expect("arm the shim");
+    let shim = fixture.path("shim");
+    fs::create_dir(&shim).expect("create the shim directory");
+    let git = shim.join("git");
+    fs::write(
+        &git,
+        format!(
+            "#!/bin/sh\ncase \" $* \" in *' {git_args} '*)\n\
+             if rm '{once}' 2>/dev/null; then printf '%s\\n' \"$$\" > '{stalled}'; \
+             exec cat '{blocked}'; fi;;\nesac\nexec '{real_git}' \"$@\"\n",
+            once = once.display(),
+            stalled = stalled.path.display(),
+            blocked = blocked.path.display(),
+            real_git = real_git().display(),
+        ),
+    )
+    .expect("write the Git shim");
+    fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).expect("chmod");
+    let inherited = std::env::var_os("PATH").unwrap_or_default();
+    let path = std::env::join_paths(std::iter::once(shim).chain(std::env::split_paths(&inherited)))
+        .expect("join PATH");
+    let args = if verb == "with" {
+        [
+            "--job", "w", "--holder", "h", "x.md", "--", "echo", "launched",
+        ]
+    } else {
+        [
+            "acquire", "gpu", "--job", "w", "--holder", "h", "--wait", "0",
+        ]
+    };
+    let mut command = fixture.preview(verb, &args);
+    command.env("PATH", path);
+    let running = Fixture::watch(&mut command, &[&stalled]);
+    let pid = stalled.line();
+    assert!(pid.parse::<u32>().is_ok(), "{verb} {git_args}: {pid:?}");
+    fixture.set_clock(START + 10);
+    eprintln!("{verb}: advanced the clock to the budget while {git_args} stalled");
+    let output = running.output();
+    let lines = stderr_lines(&output);
+    assert_eq!(
+        output.status.code(),
+        Some(2),
+        "{verb} {git_args}: {output:?}"
+    );
+    assert!(output.stdout.is_empty(), "{verb} {git_args}: {output:?}");
+    assert_eq!(lines.len(), 1, "{verb} {git_args}: {lines:?}");
+    assert!(
+        lines[0].starts_with(&format!(r#"{{"event":"error","reason":"{reason}""#))
+            && lines[0].contains("exceeded its 10-second budget"),
+        "{verb} {git_args}: {lines:?}"
+    );
+    assert!(!alive(&pid), "{verb} {git_args}: the Git shim survived");
+    assert_eq!(fixture.root(), root, "{verb} {git_args}: the root changed");
+}
+
+#[test]
+fn with_admission_snapshot_is_bounded() {
+    admission_git_budget("with", "ls-tree", "store-read");
+}
+
+#[test]
+fn with_admission_path_hashes_are_bounded() {
+    admission_git_budget(
+        "with",
+        "hash-object --no-filters --stdin-paths",
+        "store-read",
+    );
+}
+
+#[test]
+fn with_admission_planner_hash_is_bounded() {
+    admission_git_budget("with", "hash-object --stdin", "store-read");
+}
+
+#[test]
+fn sem_admission_snapshot_is_bounded() {
+    admission_git_budget("sem", "ls-tree", "store-read");
+}
+
+#[test]
+fn sem_admission_planner_hash_is_bounded() {
+    admission_git_budget("sem", "hash-object --stdin", "store-read");
+}
+
+#[test]
+fn with_admission_tree_and_publication_calls_are_bounded() {
+    for args in [
+        "hash-object -w",
+        "read-tree",
+        "update-index",
+        "write-tree",
+        "update-ref",
+    ] {
+        admission_git_budget("with", args, "store-write");
+    }
 }
 
 #[test]

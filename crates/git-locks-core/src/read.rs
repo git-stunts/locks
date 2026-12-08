@@ -116,14 +116,7 @@ fn root(
                     "legacy per-entry ref {name}; migrate the store before use"
                 )));
             }
-            // A name the root's entry rule refuses would publish a root that
-            // every later read refuses; the reference accepts it here.
             let entry = name.strip_prefix(NAMESPACE).unwrap_or(name);
-            if !valid_name(entry.as_bytes()) {
-                return Err(ReadError::UnsupportedFormat(format!(
-                    "invalid legacy state entry name {entry}"
-                )));
-            }
             entries.push(Entry {
                 mode: "100644".into(),
                 kind: "blob".into(),
@@ -140,6 +133,13 @@ fn root(
         return Err(ReadError::Authority(
             "state root and legacy refs coexist; restore the store before use".into(),
         ));
+    }
+    // Importing an invalid name would publish a root that every later read refuses.
+    if let Some(entry) = entries.iter().find(|entry| !valid_name(&entry.name)) {
+        return Err(ReadError::UnsupportedFormat(format!(
+            "invalid legacy state entry name {}",
+            String::from_utf8_lossy(&entry.name)
+        )));
     }
     Ok((found, entries))
 }

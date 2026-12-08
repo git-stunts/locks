@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
-use crate::git::{Bounded, Runner};
+use crate::git::{Bounded, Capture, Runner, UPDATE_REF};
 use crate::read::valid_name;
 use crate::retry::{Backoff, Clock, Random, RetryPolicy, SplitMix64, SystemClock};
 use crate::{STATE_REF, Store};
@@ -145,6 +145,7 @@ pub struct GitCli {
     temp: PathBuf,
     clock: Arc<dyn Clock>,
     lock_retry: RetryPolicy,
+    offline_publication: bool,
     budget: Option<Duration>,
     seeds: Mutex<SplitMix64>,
     /// The object ID length of the store's object format, once Git has
@@ -173,6 +174,7 @@ impl fmt::Debug for GitCli {
         f.debug_struct("GitCli")
             .field("temp", &self.temp)
             .field("lock_retry", &self.lock_retry)
+            .field("offline_publication", &self.offline_publication)
             .field("budget", &self.budget)
             .finish_non_exhaustive()
     }
@@ -190,10 +192,25 @@ impl GitCli {
             temp: temp_dir(store),
             clock: Arc::new(SystemClock),
             lock_retry: RetryPolicy::LOCK_BUSY,
+            offline_publication: false,
             budget: None,
             seeds: Mutex::new(SplitMix64::from_entropy()),
             width: OnceLock::new(),
             written: Mutex::new(BTreeSet::new()),
+        }
+    }
+
+    /// Publish during offline maintenance. A held lock stops the command
+    /// immediately and errors contain Git's combined transaction output.
+    #[must_use]
+    pub fn for_offline_maintenance(store: &Store) -> Self {
+        Self {
+            offline_publication: true,
+            lock_retry: RetryPolicy {
+                attempts: 1,
+                ..RetryPolicy::LOCK_BUSY
+            },
+            ..Self::new(store)
         }
     }
 
@@ -239,6 +256,17 @@ impl GitCli {
         input: &[u8],
         deadline: Option<Instant>,
     ) -> Result<Output, (Bounded, Killed)> {
+        self.run_capture(args, env, input, deadline, Capture::Separate)
+    }
+
+    fn run_capture(
+        &self,
+        args: &[&str],
+        env: &[(&str, &OsStr)],
+        input: &[u8],
+        deadline: Option<Instant>,
+        capture: Capture,
+    ) -> Result<Output, (Bounded, Killed)> {
         let budget = self
             .budget
             .and_then(|budget| self.clock.now().checked_add(budget));
@@ -249,8 +277,17 @@ impl GitCli {
         };
         let bound = bound.map(|bound| (bound, &*self.clock));
         self.git
-            .run_bounded(args, env, input, bound)
+            .run_bounded(args, env, input, bound, capture)
             .map_err(|error| (error, killed))
+    }
+
+    fn run_transaction(
+        &self,
+        input: &[u8],
+        deadline: Option<Instant>,
+        capture: Capture,
+    ) -> Result<Output, (Bounded, Killed)> {
+        self.run_capture(UPDATE_REF, &[], input, deadline, capture)
     }
 
     /// What a budget kill reports.
@@ -423,20 +460,7 @@ impl GitCli {
         }
         script.push_str("prepare\ncommit\n");
         let output = self
-            .run(
-                &[
-                    "-c",
-                    "core.filesRefLockTimeout=0",
-                    "-c",
-                    "core.packedRefsTimeout=0",
-                    "update-ref",
-                    "--no-deref",
-                    "--stdin",
-                ],
-                &[],
-                script.as_bytes(),
-                None,
-            )
+            .run_transaction(script.as_bytes(), None, Capture::Combined)
             .map_err(|(error, _)| match error {
                 Bounded::Spawn(error) => {
                     Migration::Transaction(format!("cannot run git update-ref: {error}"))
@@ -451,7 +475,7 @@ impl GitCli {
                 )),
             })?;
         if !output.status.success() {
-            return Err(Migration::Transaction(text(&output.stderr)));
+            return Err(Migration::Transaction(transaction_text(&output.stdout)));
         }
         Ok(next)
     }
@@ -525,6 +549,11 @@ impl Backend for GitCli {
             Some(old) => format!("start\nupdate {STATE_REF} {next} {old}\nprepare\ncommit\n"),
             None => format!("start\ncreate {STATE_REF} {next}\nprepare\ncommit\n"),
         };
+        let capture = if self.offline_publication {
+            Capture::Combined
+        } else {
+            Capture::Separate
+        };
         // Git does not identify a .lock file's owner. Retry the SAME candidate
         // to let an active publisher finish; never delete its lock.
         let mut backoff = Backoff::new(
@@ -538,20 +567,7 @@ impl Backend for GitCli {
                     "the deadline passed before the state root could be published".into(),
                 );
             }
-            let output = match self.run(
-                &[
-                    "-c",
-                    "core.filesRefLockTimeout=0",
-                    "-c",
-                    "core.packedRefsTimeout=0",
-                    "update-ref",
-                    "--no-deref",
-                    "--stdin",
-                ],
-                &[],
-                script.as_bytes(),
-                deadline,
-            ) {
+            let output = match self.run_transaction(script.as_bytes(), deadline, capture) {
                 Ok(output) => output,
                 Err((Bounded::Spawn(error), _)) => {
                     return Publication::Failed(format!("cannot run git update-ref: {error}"));
@@ -578,20 +594,26 @@ impl Backend for GitCli {
             if output.status.success() {
                 return Publication::Published(next);
             }
-            let error = text(&output.stderr);
+            let error = if self.offline_publication {
+                transaction_text(&output.stdout)
+            } else {
+                text(&output.stderr)
+            };
             if conflict(&error, expected) {
                 return Publication::RootMismatch(error);
             }
-            if !lock_busy(&error) {
-                return Publication::Failed(format!("could not publish the state root: {error}"));
+            let busy = lock_busy(&error);
+            let detail = if self.offline_publication {
+                error
+            } else {
+                format!("could not publish the state root: {error}")
+            };
+            if !busy {
+                return Publication::Failed(detail);
             }
             match backoff.next_delay(self.clock.now(), deadline) {
                 Some(delay) => self.clock.sleep(delay),
-                None => {
-                    return Publication::LockBusy(format!(
-                        "could not publish the state root: {error}"
-                    ));
-                }
+                None => return Publication::LockBusy(detail),
             }
         }
     }
@@ -627,6 +649,12 @@ fn oid_of_width(oid: &str, width: usize) -> bool {
 
 fn text(output: &[u8]) -> String {
     String::from_utf8_lossy(output).trim_end().to_owned()
+}
+
+fn transaction_text(output: &[u8]) -> String {
+    String::from_utf8_lossy(output)
+        .trim_end_matches('\n')
+        .to_owned()
 }
 
 /// Where a store's private scratch directories go: the store environment's

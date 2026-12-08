@@ -56,18 +56,19 @@ fn diagnosis(environment: &Environment, path: &Path) -> Result<Decision, Decisio
     let snapshot = source
         .read_diagnostic_state()
         .map_err(|error| read_error(&error))?;
-    report(environment, path, &store, &snapshot)
+    report(environment, path, &store, &snapshot).map(|(decision, _)| decision)
 }
 
 /// `doctor`'s lines and exit status for `snapshot`, a read of `store` at
 /// `path`: what `cmd_doctor` prints for the snapshot its caller loaded, as
-/// `migrate` runs it on a legacy store.
+/// `migrate` runs it on a legacy store. Return the lease clock with the
+/// report so the caller can validate the same snapshot at the same epoch.
 pub(crate) fn report(
     environment: &Environment,
     path: &Path,
     store: &Store,
     snapshot: &Snapshot,
-) -> Result<Decision, Decision> {
+) -> Result<(Decision, u64), Decision> {
     let hooks = store.hook_policy().map_err(|error| read_error(&error))?;
     let directory = PathBuf::from(OsStr::from_bytes(&hooks.directory));
     let files: Vec<(&str, PathBuf)> = HOOKS
@@ -102,10 +103,13 @@ pub(crate) fn report(
             &operational,
         ),
     ));
-    Ok(Decision {
-        lines,
-        exit: u8::from(!findings.is_empty()),
-    })
+    Ok((
+        Decision {
+            lines,
+            exit: u8::from(!findings.is_empty()),
+        },
+        now,
+    ))
 }
 
 fn finding_line(finding: &Finding) -> String {

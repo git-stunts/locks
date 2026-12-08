@@ -175,9 +175,25 @@ pub enum FamilyFault {
     Holder,
 }
 
+/// Facts about a present parent. Expiry and holder agreement are independent:
+/// one parent can be expired and have a different holder.
+struct ParentAssessment {
+    expired_at: Option<u64>,
+    same_holder: bool,
+}
+
+fn assess_parent(holder: &str, parent: Option<&LockRecord>, now: u64) -> Option<ParentAssessment> {
+    let parent = parent?;
+    let expires = parent.expires();
+    Some(ParentAssessment {
+        expired_at: (!is_live(expires, now)).then_some(expires),
+        same_holder: holders_agree(holder, parent),
+    })
+}
+
 /// Whether `holder` may hold a child of `parent` at `now`: the parent is
 /// present, live and held by the same holder. Relationship validation applies
-/// the same predicates but accepts an existing child of an expired parent,
+/// the same assessment but accepts an existing child of an expired parent,
 /// because time passes without publication and sweep removes that family.
 /// A planner also needs [`on_parent_cycle`] for the chain the child would
 /// join and [`has_children`] before replacing a lock that is a parent.
@@ -190,11 +206,11 @@ pub fn family_admissible(
     parent: Option<&LockRecord>,
     now: u64,
 ) -> Result<(), FamilyFault> {
-    let parent = parent.ok_or(FamilyFault::Missing)?;
-    if !is_live(parent.expires(), now) {
+    let parent = assess_parent(holder, parent, now).ok_or(FamilyFault::Missing)?;
+    if parent.expired_at.is_some() {
         return Err(FamilyFault::Expired);
     }
-    if !holders_agree(holder, parent) {
+    if !parent.same_holder {
         return Err(FamilyFault::Holder);
     }
     Ok(())
@@ -497,21 +513,23 @@ impl Index<'_> {
             let Some(parent) = lock.parent() else {
                 continue;
             };
-            let Some(parent_lock) = self.locks.get(parent) else {
+            let Some(assessment) =
+                assess_parent(lock.holder(), self.locks.get(parent).copied(), now)
+            else {
                 report(Violation::ParentMissing {
                     job: (*job).to_owned(),
                     parent: parent.to_owned(),
                 })?;
                 continue;
             };
-            if !is_live(parent_lock.expires(), now) {
+            if let Some(expires) = assessment.expired_at {
                 report(Violation::ParentExpired {
                     job: (*job).to_owned(),
                     parent: parent.to_owned(),
-                    expires: parent_lock.expires(),
+                    expires,
                 })?;
             }
-            if !holders_agree(lock.holder(), parent_lock) {
+            if !assessment.same_holder {
                 report(Violation::ParentHolder {
                     job: (*job).to_owned(),
                     parent: parent.to_owned(),

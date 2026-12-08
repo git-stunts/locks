@@ -16,10 +16,12 @@ mod support {
     pub mod objects;
     pub mod random;
     pub mod relations;
+    pub mod rust_source;
 }
 use support::objects::{FORMATS, blob_oid, snapshot};
 use support::random::Bytes;
 use support::relations::{RELATIONS, expand};
+use support::rust_source::{code_only, is_ident};
 
 /// The clock of every fixture: the Bash fixtures' `GIT_LOCKS_NOW`.
 const NOW: u64 = 1_000_000;
@@ -110,11 +112,15 @@ fn a_key_covers_itself_and_what_lies_under_a_directory_key() {
     assert!(!covers("Src/", "src/x.md"), "keys compare byte for byte");
 }
 
-fn lock(job: &str, holder: &str, expires: u64, parent: Option<&str>) -> LockRecord {
+fn lock_text(job: &str, holder: &str, expires: u64, parent: Option<&str>) -> String {
     let parent = parent.map_or_else(String::new, |parent| format!("parent: {parent}\n"));
-    let text = format!(
+    format!(
         "schema: git-locks/1\njob: {job}\nholder: {holder}\nclaimed: 1\nexpires: {expires}\nacquisition: a\n{parent}paths:\n{job}.md"
-    );
+    )
+}
+
+fn lock(job: &str, holder: &str, expires: u64, parent: Option<&str>) -> LockRecord {
+    let text = lock_text(job, holder, expires, parent);
     let decoded = decode(&snapshot(
         "sha1",
         &[(&format!("jobs/{job}"), text.as_bytes())],
@@ -127,19 +133,85 @@ fn lock(job: &str, holder: &str, expires: u64, parent: Option<&str>) -> LockReco
 }
 
 #[test]
-fn family_admissibility_needs_a_present_live_parent_with_the_same_holder() {
-    let parent = lock("p", "h", NOW + 1, None);
-    assert_eq!(family_admissible("h", Some(&parent), NOW), Ok(()));
-    assert_eq!(family_admissible("h", None, NOW), Err(FamilyFault::Missing));
-    assert_eq!(
-        family_admissible("h", Some(&lock("p", "h", NOW, None)), NOW),
-        Err(FamilyFault::Expired)
-    );
-    assert_eq!(
-        family_admissible("H", Some(&parent), NOW),
-        Err(FamilyFault::Holder),
-        "holders compare byte for byte"
-    );
+fn family_modes_preserve_their_verdicts_on_the_same_parent() {
+    let missing = Violation::ParentMissing {
+        job: "c".into(),
+        parent: "p".into(),
+    };
+    let expired = Violation::ParentExpired {
+        job: "c".into(),
+        parent: "p".into(),
+        expires: NOW,
+    };
+    let holder = Violation::ParentHolder {
+        job: "c".into(),
+        parent: "p".into(),
+    };
+    let cases = [
+        (
+            None,
+            Err(FamilyFault::Missing),
+            Some(missing.clone()),
+            vec![missing],
+        ),
+        (Some(("h", NOW + 1)), Ok(()), None, vec![]),
+        (
+            Some(("h", NOW)),
+            Err(FamilyFault::Expired),
+            None,
+            vec![expired.clone()],
+        ),
+        (
+            Some(("H", NOW + 1)),
+            Err(FamilyFault::Holder),
+            Some(holder.clone()),
+            vec![holder.clone()],
+        ),
+        (
+            Some(("H", NOW)),
+            Err(FamilyFault::Expired),
+            Some(holder.clone()),
+            vec![expired, holder],
+        ),
+    ];
+    // Use separate paths and matching index rows to isolate the family checks.
+    let child = lock_text("c", "h", NOW + 1, Some("p"));
+    for format in FORMATS {
+        for (parent, admission, mutation, diagnosis) in &cases {
+            let mut rows = vec![
+                ("jobs/c", child.as_str()),
+                ("paths/<h:c.md>", child.as_str()),
+            ];
+            let record;
+            if let Some((holder, expires)) = parent {
+                record = lock_text("p", holder, *expires, None);
+                rows.extend([
+                    ("jobs/p", record.as_str()),
+                    ("paths/<h:p.md>", record.as_str()),
+                ]);
+            }
+            let state = state(format, &rows_of(format, &rows));
+            let parent_record = state.entries.iter().find_map(|entry| match &entry.record {
+                Record::Lock(lock) if lock.job() == "p" => Some(lock),
+                _ => None,
+            });
+            let context = format!("{format}, parent {parent:?}");
+            assert_eq!(
+                family_admissible("h", parent_record, NOW),
+                *admission,
+                "{context}"
+            );
+            let (found_mutation, found_diagnosis) = both_modes(format, &state);
+            assert_eq!(found_diagnosis, *diagnosis, "{context}");
+            match (found_mutation, mutation) {
+                (Ok(()), None) => {}
+                (Err(ReadError::Relation(found)), Some(expected)) => {
+                    assert_eq!(found, *expected, "{context}");
+                }
+                (found, expected) => panic!("{context}: mutation {found:?}, expected {expected:?}"),
+            }
+        }
+    }
 }
 
 #[test]
@@ -586,91 +658,6 @@ const METHODS: [&str; 18] = [
     "sub_assign",
 ];
 
-/// Rust source with comments removed and every string and character literal
-/// emptied, so that neither can hide or fake an operator or a name.
-fn code_only(text: &str) -> String {
-    let chars: Vec<char> = text.chars().collect();
-    let mut out = String::new();
-    let mut i = 0;
-    while i < chars.len() {
-        let c = chars[i];
-        let next = chars.get(i + 1).copied();
-        if c == '/' && next == Some('/') {
-            while i < chars.len() && chars[i] != '\n' {
-                i += 1;
-            }
-        } else if c == '/' && next == Some('*') {
-            // Block comments nest.
-            let mut depth = 0_usize;
-            while i < chars.len() {
-                if chars[i] == '/' && chars.get(i + 1) == Some(&'*') {
-                    depth += 1;
-                    i += 2;
-                } else if chars[i] == '*' && chars.get(i + 1) == Some(&'/') {
-                    depth -= 1;
-                    i += 2;
-                    if depth == 0 {
-                        break;
-                    }
-                } else {
-                    i += 1;
-                }
-            }
-            out.push(' ');
-        } else if c == 'r'
-            && matches!(next, Some('"' | '#'))
-            && (!is_ident(chars.get(i.wrapping_sub(1)))
-                || (matches!(chars.get(i.wrapping_sub(1)), Some('b' | 'c'))
-                    && !is_ident(chars.get(i.wrapping_sub(2)))))
-        {
-            // A raw string: r"...", r#"..."#, br"...", cr"..." and so on.
-            let mut hashes = 0;
-            let mut j = i + 1;
-            while chars.get(j) == Some(&'#') {
-                hashes += 1;
-                j += 1;
-            }
-            if chars.get(j) == Some(&'"') {
-                j += 1;
-                let closing: Vec<char> = std::iter::once('"')
-                    .chain(std::iter::repeat_n('#', hashes))
-                    .collect();
-                while j < chars.len() && !chars[j..].starts_with(&closing) {
-                    j += 1;
-                }
-                i = j + closing.len();
-                out.push_str("\"\"");
-            } else {
-                out.push(c);
-                i += 1;
-            }
-        } else if c == '"' {
-            i += 1;
-            while i < chars.len() && chars[i] != '"' {
-                i += if chars[i] == '\\' { 2 } else { 1 };
-            }
-            i += 1;
-            out.push_str("\"\"");
-        } else if c == '\'' && (chars.get(i + 2) == Some(&'\'') || next == Some('\\')) {
-            // A character literal; a lifetime such as 'a has no closing quote.
-            i += 1;
-            while i < chars.len() && chars[i] != '\'' {
-                i += if chars[i] == '\\' { 2 } else { 1 };
-            }
-            i += 1;
-            out.push_str("' '");
-        } else {
-            out.push(c);
-            i += 1;
-        }
-    }
-    out
-}
-
-fn is_ident(c: Option<&char>) -> bool {
-    c.is_some_and(|c| c.is_alphanumeric() || *c == '_')
-}
-
 /// Whether `operand` names `expires` as a whole identifier.
 fn names_expiry(operand: &[char]) -> bool {
     let word: Vec<char> = "expires".chars().collect();
@@ -681,8 +668,8 @@ fn names_expiry(operand: &[char]) -> bool {
     })
 }
 
-/// The operand that ends just before `end`: back to an unmatched opening
-/// bracket, a comma, an assignment, `&&`, `||`, `->` or `=>`.
+/// The operand that ends just before `end`, stopping at statement and
+/// expression boundaries outside balanced groups.
 fn left_operand(chars: &[char], end: usize) -> usize {
     let mut depth = 0_usize;
     let mut i = end;
@@ -690,9 +677,19 @@ fn left_operand(chars: &[char], end: usize) -> usize {
         let c = chars[i - 1];
         let before = if i >= 2 { Some(chars[i - 2]) } else { None };
         match c {
-            ')' | ']' => depth += 1,
-            '(' | '[' | ',' if depth == 0 => return i,
-            '(' | '[' => depth -= 1,
+            '}' if depth == 0 => {
+                // A closing brace directly before the operator, or before a
+                // postfix operation, belongs to this operand. Otherwise it
+                // ends an earlier block, for example `if ... {} if a < b`.
+                let after = skip_spaces(chars, i);
+                if after < end && !matches!(chars[after], '.' | '?') {
+                    return i;
+                }
+                depth += 1;
+            }
+            ')' | ']' | '}' => depth += 1,
+            '(' | '[' | '{' | ',' | ';' if depth == 0 => return i,
+            '(' | '[' | '{' => depth -= 1,
             '&' | '|' if depth == 0 && before == Some(c) => return i,
             '>' if depth == 0 && matches!(before, Some('-' | '=')) => return i,
             '=' if depth == 0
@@ -708,20 +705,34 @@ fn left_operand(chars: &[char], end: usize) -> usize {
     0
 }
 
-/// The operand that starts at `start`: up to an unmatched closing bracket, a
-/// comma, `&&`, `||`, `=>` or an assignment. Only at `start`, right after the
-/// `-` under inspection, is an `=` part of the operator (`-=`), not an assignment.
+/// The operand that starts at `start`, stopping at statement and expression
+/// boundaries outside balanced groups. A leading brace starts a block operand;
+/// a top-level brace after that operand starts a separate body.
 fn right_operand(chars: &[char], start: usize) -> usize {
     let mut depth = 0_usize;
     let mut i = start;
+    // The `=` right after the `-` under inspection belongs to `-=`.
+    let first = if chars.get(start) == Some(&'=') && chars[start - 1] == '-' {
+        start + 1
+    } else {
+        start
+    };
+    let block_start = skip_spaces(chars, first);
     while i < chars.len() {
         let c = chars[i];
         let before = if i > 0 { Some(chars[i - 1]) } else { None };
         let after = chars.get(i + 1).copied();
         match c {
-            '(' | '[' => depth += 1,
-            ')' | ']' | ',' if depth == 0 => return i,
-            ')' | ']' => depth -= 1,
+            '{' if depth == 0 && i != block_start => return i,
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' | ',' | ';' if depth == 0 => return i,
+            '}' if depth == 1
+                && chars.get(block_start) == Some(&'{')
+                && !matches!(chars.get(skip_spaces(chars, i + 1)), Some('.' | '?')) =>
+            {
+                return i + 1;
+            }
+            ')' | ']' | '}' => depth -= 1,
             '&' | '|' if depth == 0 && after == Some(c) => return i,
             '=' if depth == 0
                 && !matches!(before, Some('<' | '>' | '=' | '!'))
@@ -737,28 +748,81 @@ fn right_operand(chars: &[char], start: usize) -> usize {
     chars.len()
 }
 
-/// The index of the `(` that opens a call whose name ends just before `at`:
-/// directly, or after a turbofish such as `::<u64>`. `None` when no call
-/// follows, as when the name is an identifier's prefix or a path segment. The
-/// `>` of a `->` inside the generics, as in `::<fn() -> u64>`, closes nothing.
-fn call_open(chars: &[char], at: usize) -> Option<usize> {
-    match chars.get(at) {
-        Some('(') => Some(at),
-        Some(':') if chars.get(at + 1) == Some(&':') && chars.get(at + 2) == Some(&'<') => {
-            let mut depth = 0_usize;
-            for (i, c) in chars.iter().enumerate().skip(at + 2) {
-                match c {
-                    '<' => depth += 1,
-                    '>' if chars[i - 1] == '-' => {}
-                    '>' if depth == 1 => return (chars.get(i + 1) == Some(&'(')).then_some(i + 1),
-                    '>' => depth -= 1,
-                    _ => {}
+/// Find the end of a turbofish and the constant expressions inside it.
+/// Grouped parentheses, brackets and braces can contain non-generic `>` tokens.
+fn turbofish(chars: &[char], at: usize) -> Option<(usize, Vec<std::ops::Range<usize>>)> {
+    if !chars.get(at..)?.starts_with(&[':', ':']) {
+        return None;
+    }
+    let open = skip_spaces(chars, at + 2);
+    if chars.get(open) != Some(&'<') {
+        return None;
+    }
+    let mut depth = 1_usize;
+    let mut groups = Vec::new();
+    let mut expressions = Vec::new();
+    let mut expression = None;
+    for (i, &c) in chars.iter().enumerate().skip(open + 1) {
+        match c {
+            '(' => groups.push(')'),
+            '[' => groups.push(']'),
+            '{' => {
+                groups.push('}');
+                if expression.is_none() {
+                    expression = Some((groups.len(), i + 1));
                 }
             }
-            None
+            ';' if groups.last() == Some(&']') && expression.is_none() => {
+                expression = Some((groups.len(), i + 1));
+            }
+            ')' | ']' | '}' if groups.last() == Some(&c) => {
+                if let Some((level, start)) = expression
+                    && level == groups.len()
+                {
+                    expressions.push(start..i);
+                    expression = None;
+                }
+                groups.pop();
+            }
+            '<' if groups.is_empty() => depth += 1,
+            '>' if groups.is_empty() && chars[i - 1] != '-' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some((i + 1, expressions));
+                }
+            }
+            _ => {}
         }
-        _ => None,
     }
+    None
+}
+
+fn skip_spaces(chars: &[char], mut at: usize) -> usize {
+    while chars.get(at) == Some(&' ') {
+        at += 1;
+    }
+    at
+}
+
+/// Remove generic arguments before inspecting operands. Scan const blocks and
+/// array lengths separately so a real comparison within a type is still found.
+fn expressions_without_turbofish(code: &str) -> Vec<String> {
+    let mut pending = vec![code.chars().collect::<Vec<_>>()];
+    let mut expressions = Vec::new();
+    while let Some(mut chars) = pending.pop() {
+        let mut i = 0;
+        while i < chars.len() {
+            if let Some((end, constants)) = turbofish(&chars, i) {
+                pending.extend(constants.into_iter().map(|range| chars[range].to_vec()));
+                chars[i..end].fill(' ');
+                i = end;
+            } else {
+                i += 1;
+            }
+        }
+        expressions.push(chars.into_iter().collect());
+    }
+    expressions
 }
 
 /// The index of the `)` that closes the `(` at `open`, or the end of `chars`.
@@ -766,9 +830,9 @@ fn matching_close(chars: &[char], open: usize) -> usize {
     let mut depth = 0_usize;
     for (i, c) in chars.iter().enumerate().skip(open) {
         match c {
-            '(' | '[' => depth += 1,
-            ')' | ']' if depth <= 1 => return i,
-            ')' | ']' => depth -= 1,
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' if depth <= 1 => return i,
+            ')' | ']' | '}' => depth -= 1,
             _ => {}
         }
     }
@@ -796,23 +860,60 @@ fn operator_at(chars: &[char], i: usize) -> Option<&'static str> {
     (!rejected).then_some(op)
 }
 
+/// A `>` before a brace can end a declaration's type. Match its angles and
+/// look for the declaration, so an earlier comparison in a tuple or boolean
+/// expression cannot claim the brace of a later comparison.
+fn ends_declaration_type(chars: &[char], end: usize) -> bool {
+    let mut depth = 0_usize;
+    let mut angles = 1_usize;
+    for (i, &c) in chars[..end].iter().enumerate().rev() {
+        match c {
+            '(' | '[' | '{' | '}' | ';' if depth == 0 => return false,
+            ')' | ']' | '}' => depth += 1,
+            '(' | '[' | '{' => depth -= 1,
+            '>' if depth == 0 && chars.get(i.wrapping_sub(1)) != Some(&'-') => angles += 1,
+            '<' if depth == 0 => {
+                angles -= 1;
+                if angles == 0 {
+                    let prefix: String = chars[..i]
+                        .rsplit(|c| matches!(c, '{' | '}' | ';'))
+                        .next()
+                        .unwrap_or_default()
+                        .iter()
+                        .collect();
+                    return prefix.split(|c| !is_ident(Some(&c))).any(|word| {
+                        matches!(word, "fn" | "impl" | "trait" | "struct" | "enum" | "union")
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
 /// The comparisons, ordering calls and subtractions in Rust source `text`
 /// whose operand, receiver or argument names `expires`, each as its
-/// whitespace-collapsed expression. Statements are split at `;`, `{` and `}`,
-/// so an operand that is a block is out of reach (git-stunts/locks#219).
+/// whitespace-collapsed expression.
 fn expires_comparisons(text: &str) -> Vec<String> {
     let code = code_only(text);
     let code = code.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut found = Vec::new();
-    for statement in code.split([';', '{', '}']) {
-        let chars: Vec<char> = statement.chars().collect();
+    for expression in expressions_without_turbofish(&code) {
+        let chars: Vec<char> = expression.chars().collect();
         let mut i = 0;
         while i < chars.len() {
             if let Some(op) = operator_at(&chars, i) {
-                let from = left_operand(&chars, i);
-                let to = right_operand(&chars, i + op.len());
-                if names_expiry(&chars[from..i]) || names_expiry(&chars[i + op.len()..to]) {
-                    found.push(chars[from..to].iter().collect::<String>().trim().to_owned());
+                let right = i + op.len();
+                if !(op == ">"
+                    && chars.get(skip_spaces(&chars, right)) == Some(&'{')
+                    && ends_declaration_type(&chars, i))
+                {
+                    let from = left_operand(&chars, i);
+                    let to = right_operand(&chars, right);
+                    if names_expiry(&chars[from..i]) || names_expiry(&chars[right..to]) {
+                        found.push(chars[from..to].iter().collect::<String>().trim().to_owned());
+                    }
                 }
                 i += op.len();
                 continue;
@@ -823,11 +924,8 @@ fn expires_comparisons(text: &str) -> Vec<String> {
                         .chars()
                         .enumerate()
                         .all(|(k, c)| chars.get(i + k) == Some(&c));
-                if matched {
-                    call_open(&chars, i + name.len())
-                } else {
-                    None
-                }
+                let open = skip_spaces(&chars, i + name.len());
+                (matched && chars.get(open) == Some(&'(')).then_some(open)
             });
             if let Some(open) = method {
                 let from = left_operand(&chars, i);
@@ -849,6 +947,97 @@ fn expires_comparisons(text: &str) -> Vec<String> {
         }
     }
     found
+}
+
+#[test]
+fn the_expiry_detector_finds_block_operands() {
+    let missed: Vec<_> = [
+        (
+            "let live = now < { audit(); lock.expires() };",
+            "now < { audit(); lock.expires() }",
+        ),
+        ("{ lock.expires() } > now;", "{ lock.expires() } > now"),
+        (
+            "if now < { audit(); { lock.expires() } } { notify() }",
+            "if now < { audit(); { lock.expires() } }",
+        ),
+        (
+            "check::<Option<Vec<u64>>>({ now < { lock.expires() } });",
+            "now < { lock.expires() }",
+        ),
+        (
+            "(attempts < limit, now > { lock.expires() })",
+            "now > { lock.expires() }",
+        ),
+        (
+            "attempts < limit && now > { lock.expires() }",
+            "now > { lock.expires() }",
+        ),
+        (
+            "if now < { get_lock() }.expires() { notify() }",
+            "if now < { get_lock() }.expires()",
+        ),
+        (
+            "remaining -= { lock.expires() };",
+            "remaining -= { lock.expires() }",
+        ),
+        (
+            "u64::max(now, { audit(); lock.expires() });",
+            "u64::max(now, { audit(); lock.expires() })",
+        ),
+        (
+            "{ get_lock().expires() }.max(now);",
+            "{ get_lock().expires() }.max(now)",
+        ),
+    ]
+    .into_iter()
+    .filter(|(text, expected)| expires_comparisons(text) != [*expected])
+    .collect();
+    assert!(missed.is_empty(), "missed block operands: {missed:?}");
+}
+
+#[test]
+fn the_expiry_detector_keeps_control_bodies_outside_operand_boundaries() {
+    for unrelated in [
+        "if now < limit { lock.expires(); }",
+        "if now < { retries } { lock.expires(); }",
+        "if enabled { lock.expires(); } if retries > 0 { audit(); }",
+        "if enabled { lock.expires(); } (retries + 1) > 0;",
+        "let n = { audit(lock.expires()); 1 }; now < limit;",
+        "fn f() -> Result<(), Error> { audit(lock.expires()); Ok(()) }",
+    ] {
+        let found = expires_comparisons(unrelated);
+        assert!(found.is_empty(), "{unrelated}: {found:?}");
+    }
+}
+
+#[test]
+fn the_expiry_detector_distinguishes_turbofish_from_comparisons() {
+    let false_positives: Vec<_> = [
+        "Some::<u64>(expires)",
+        "parse::<u64>(expires)",
+        "module::parse::<Option<Vec<u64>>>(expires)",
+        "parse::<fn() -> u64>(expires)",
+        "parse :: <u64>(expires)",
+        "parse::<[u64; 4]>(expires)",
+        "parse::<{ 4 }>(expires)",
+    ]
+    .into_iter()
+    .filter(|spelling| !expires_comparisons(spelling).is_empty())
+    .collect();
+    assert!(false_positives.is_empty(), "{false_positives:?}");
+
+    for spelling in [
+        "expires.max::<u64>(now)",
+        "expires.max :: <u64> (now)",
+        "parse::<u64>(expires) > now",
+        "parse::<u64>(expires > now)",
+        "expires.max::<[u64; 4]>(now)",
+        "parse::<{ expires > now }>(other)",
+        "parse::<[u64; (expires > now) as usize]>(other)",
+    ] {
+        assert_eq!(expires_comparisons(spelling).len(), 1, "{spelling}");
+    }
 }
 
 #[test]

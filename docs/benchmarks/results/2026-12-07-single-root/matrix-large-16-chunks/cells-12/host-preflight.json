@@ -1,0 +1,20 @@
+{
+  "preflight": {
+    "timestamp_ns": 1796695416749640000,
+    "free_bytes": 251821768704,
+    "swap_used_mib": 4912.06,
+    "free_inactive_speculative_bytes": 3687333888,
+    "load": [
+      46.63,
+      48.4,
+      35.05
+    ]
+  },
+  "limits": {
+    "free_bytes": 53687091200,
+    "reclaimable_bytes": 1073741824,
+    "swap_growth_mib": 128
+  },
+  "host": "Apple silicon macOS workstation",
+  "version": "macOS-26.7.3-arm64-arm-64bit-Mach-O"
+}

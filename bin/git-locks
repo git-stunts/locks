@@ -945,6 +945,10 @@ parse_record() { # oid -> R_FIELD["oid key"] and R_PATHS[oid] from BLOB[oid], on
   return 0
 }
 
+valid_state_entry_name() {
+  [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ && "/$1/" != *'/../'* && "/$1/" != *'/./'* && "$1" != *'//'* ]]
+}
+
 snapshot() {
   NOW_CACHED='' # a lost publication or a new wait attempt needs a fresh lease clock
   local -A refs=() blobs=()
@@ -992,7 +996,7 @@ snapshot() {
       oid="${meta#* }"
       [[ "${mode}" == 100644 && "${kind}" == blob ]] || store_error 'state entries must be ordinary record blobs'
       valid_oid "${oid}" || store_error 'invalid state entry object id'
-      [[ "${path}" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ && "/${path}/" != *'/../'* && "/${path}/" != *'/./'* && "${path}" != *'//'* ]] || store_error 'invalid state entry name'
+      valid_state_entry_name "${path}" || store_error 'invalid state entry name'
       ref="${NS}/${path}"
       [[ -z "${refs[${ref}]+x}" ]] || store_error 'duplicate state entry'
       refs["${ref}"]="${oid}"
@@ -2573,10 +2577,11 @@ cmd_sweep() {
   rows="$(job_refs)"
   while IFS=' ' read -r ref oid; do
     [[ -z "${ref}" ]] && continue
+    # The latest snapshot may no longer contain records swept in an earlier cascade.
+    in_list "${ref#"${NS}/jobs/"}" "${done_jobs[@]}" && continue
     describe "${oid}"
     [[ "${D_EXPIRES}" -gt "${at}" ]] && continue
     rjob="${D_JOB}"
-    in_list "${rjob}" "${done_jobs[@]}" && continue # already swept as someone's descendant
     rholder="${D_HOLDER}"
     rexpires="${D_EXPIRES}"
     local swept=0
@@ -4066,7 +4071,13 @@ cmd_migrate() {
   DIAGNOSTIC_READ=1
   snapshot
   DIAGNOSTIC_READ=0
-  local diagnostic ref next rc result at
+  local diagnostic ref entry next rc result at
+  if [[ -z "${STATE_OID}" ]]; then
+    for ref in "${!REF_OID[@]}"; do
+      entry="${ref#"${NS}"/}"
+      valid_state_entry_name "${entry}" || store_error "unsupported format: invalid legacy state entry name ${entry}"
+    done
+  fi
   now_v at # one clock for doctor and the validator: the doctor subshell inherits the cached value
   if ! diagnostic="$(cmd_doctor)"; then
     # Clients 0.3.0 to 0.7.x reject a root, so the old-client route applies only to a legacy per-ref store.

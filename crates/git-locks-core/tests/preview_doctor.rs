@@ -732,9 +732,13 @@ fn packed_refs_and_healthy_stores_have_no_observation() {
     assert_eq!(operational(&report), ",\"operational\":[]}");
 }
 
-/// Run as root, both implementations find every directory writable.
+/// Both implementations agree under root. An unprivileged caller must also
+/// see the read-only directory named in an inferred access observation.
 #[test]
 fn read_only_directories_are_inferred_access_observations() {
+    let uid = Command::new("id").arg("-u").output().expect("run id -u");
+    assert!(uid.status.success(), "{uid:?}");
+    let root = uid.stdout.trim_ascii() == b"0";
     for subject in ["objects", "refs", "refs/locks", "."] {
         let fixture = operational_store();
         let directory = fixture.store().join(subject);
@@ -742,6 +746,15 @@ fn read_only_directories_are_inferred_access_observations() {
         let report = fixture.agree(subject, OPERATIONAL_NOW);
         fs::set_permissions(&directory, fs::Permissions::from_mode(0o755)).expect("chmod");
         assert_eq!(report.exit, Some(0), "{subject}: {report:?}");
+        if !root {
+            let access = format!("\"check\":\"access\",\"subject\":\"{subject}\",");
+            assert!(
+                operational(&report).split("},{").any(|observation| {
+                    observation.contains(&access) && observation.contains("\"basis\":\"inferred\"")
+                }),
+                "{subject}: {report:?}"
+            );
+        }
     }
 }
 
