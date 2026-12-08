@@ -604,7 +604,13 @@ def stalled_publication(base, command, mode, wait=(), advance_on_launch=False):
     rows = lines(result.stderr)
     errors = [row for row in rows if row['event'] == 'error']
     assert len(errors) == 1 and errors[0]['reason'] == 'store-write', rows
-    assert errors[0]['detail'] == BUDGET_DETAIL, errors[0]
+    if command == 'sem':
+        prefix = f'{BUDGET_DETAIL}; attempted acquisition ID: '
+        assert errors[0]['detail'].startswith(prefix), errors[0]
+        acquisition = errors[0]['detail'][len(prefix):]
+        assert acquisition, errors[0]
+    else:
+        assert errors[0]['detail'] == BUDGET_DETAIL, errors[0]
     assert not any(row['event'] in ('claimed', 'acquired') for row in rows), rows
     assert not (base / 'ran').exists(), 'the command ran after an uncertain publication'
     if mode == 'after' and command == 'with':
@@ -615,7 +621,12 @@ def stalled_publication(base, command, mode, wait=(), advance_on_launch=False):
         assert run(env, 'show', '--job', 'w').returncode == 1, 'the uncertain admission was not released'
         assert run(env, 'show', '--job', 'other').returncode == 0, 'cleanup released another job'
     elif mode == 'after':
-        assert state(env) != before  # sem acquire has no cleanup: its committed slot expires at its TTL
+        assert state(env) != before
+        slot = json.loads(run(env, 'sem', 'show', 's').stdout)['slots'][0]
+        assert slot['job'] == 'w' and slot['acquisition'] == acquisition, slot
+        release = run(env, 'sem', 'release', 's', '--job', 'w', '--acquisition', acquisition)
+        assert release.returncode == 0 and lines(release.stdout)[0]['event'] == 'released', release
+        assert json.loads(run(env, 'sem', 'show', 's').stdout)['slots'] == []
     else:
         assert [row['event'] for row in rows] == ['error'], rows
         assert state(env) == before, 'a publication that never ran changed the root'
