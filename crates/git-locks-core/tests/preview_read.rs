@@ -20,6 +20,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::fs;
+use std::io;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -569,7 +570,61 @@ fn git_processes(fixture: &Fixture, program: Program, args: &[&str]) -> usize {
         output.status.code().is_some_and(|code| code < 2),
         "{program:?} {args:?}: {output:?}"
     );
-    fs::read(&count).map_or(0, |bytes| bytes.len())
+    read_git_process_count(&count).unwrap_or_else(|error| {
+        panic!(
+            "cannot read Git process count at {}: {error}",
+            count.display()
+        )
+    })
+}
+
+fn read_git_process_count(count: &Path) -> io::Result<usize> {
+    match fs::read(count) {
+        Ok(bytes) if bytes.is_empty() => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Git process count file is empty",
+        )),
+        Ok(bytes) => Ok(bytes.len()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(0),
+        Err(error) => Err(error),
+    }
+}
+
+fn assert_git_process_budget(args: &[&str], preview: usize, reference: usize, budget: usize) {
+    assert!(
+        reference > 0 && preview <= reference && preview <= budget,
+        "{args:?}: the preview starts {preview} Git processes, the reference starts {reference} Git processes, the budget is {budget}"
+    );
+}
+
+#[test]
+fn a_missing_git_process_count_means_zero() {
+    let fixture = Fixture::new();
+    let count = fixture.root.join("missing-count");
+    assert_eq!(
+        read_git_process_count(&count).expect("the count is absent"),
+        0
+    );
+}
+
+#[test]
+fn a_present_empty_git_process_count_is_an_error() {
+    let fixture = Fixture::new();
+    let count = fixture.root.join("empty-count");
+    fs::write(&count, "").expect("create an empty count file");
+    read_git_process_count(&count).expect_err("a present empty file is invalid evidence");
+}
+
+#[test]
+fn an_unreadable_git_process_count_is_an_error() {
+    let fixture = Fixture::new();
+    read_git_process_count(&fixture.root).expect_err("reading a directory is not a missing count");
+}
+
+#[test]
+#[should_panic(expected = "the reference starts 0 Git processes")]
+fn the_git_process_budget_rejects_a_zero_reference() {
+    assert_git_process_budget(&["list"], 0, 0, 9);
 }
 
 /// `list`, `check` of three known paths, `show` and `sem show` start no more
@@ -587,10 +642,7 @@ fn read_commands_fit_the_git_process_budget() {
     ] {
         let preview = git_processes(&fixture, Program::Preview, args);
         let reference = git_processes(&fixture, Program::Reference, args);
-        assert!(
-            preview <= reference && preview <= BUDGET,
-            "{args:?}: the preview starts {preview} Git processes, the reference {reference}, the budget is {BUDGET}"
-        );
+        assert_git_process_budget(args, preview, reference, BUDGET);
     }
 }
 
