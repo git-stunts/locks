@@ -1225,6 +1225,53 @@ check "sem acquire --wait sees a release made during the wait (the cached read i
 out="$(cat "${EV}/out")"
 jfields "and its line is the waiter's acquisition" "${out}" 'event="acquired"' 'job="waiter"'
 
+# A timeout can hide a committed slot. Its diagnostic must name the old
+# acquisition so a retry can leave a later replacement of the same job alone.
+# This witness drives the Bash publication budget with the file-backed clock.
+sem_timeout_cli="${HERE}/../bin/git-locks"
+"${sem_timeout_cli}" sem create uncertain-reacquire --capacity 1 >/dev/null 2>&1
+open_events 1000000
+mkdir -p "${EV}/git-shim"
+mkfifo "${EV}/block-publication"
+cat >"${EV}/git-shim/git" <<'SH'
+#!/usr/bin/env bash
+for arg; do
+  if [[ "${arg}" == update-ref ]]; then
+    "${SEM_TIMEOUT_GIT}" "$@" || exit "$?"
+    printf 'ready\n' >"${SEM_TIMEOUT_EVENTS}/events"
+    IFS= read -r _ <"${SEM_TIMEOUT_EVENTS}/block-publication"
+    exit 0
+  fi
+done
+exec "${SEM_TIMEOUT_GIT}" "$@"
+SH
+chmod +x "${EV}/git-shim/git"
+sem_timeout_git="$(command -v git)" || exit 1
+spawn "${EV}/out" "${EV}/err" env PATH="${EV}/git-shim:${PATH}" \
+  SEM_TIMEOUT_GIT="${sem_timeout_git}" SEM_TIMEOUT_EVENTS="${EV}" \
+  "${sem_timeout_cli}" sem acquire uncertain-reacquire --job wearer --holder original --ttl 30
+announced "the semaphore publication committed before its receipt was withheld" ready
+set_clock 1000010
+finish_bg rc
+check "an uncertain semaphore acquisition exits 2" "${rc}" 2
+sem_timeout_detail=''
+jstr sem_timeout_detail "$(<"${EV}/err")" detail
+contains "the uncertain acquisition reports its attempted ID" "${sem_timeout_detail}" 'attempted acquisition ID: '
+if [[ "${sem_timeout_detail}" == *'; attempted acquisition ID: '* ]]; then
+  sem_timeout_acquisition="${sem_timeout_detail##*; attempted acquisition ID: }"
+  out="$(GIT_LOCKS_NOW=1000031 "${sem_timeout_cli}" sem acquire uncertain-reacquire --job wearer --holder replacement)"
+  jstr sem_replacement_acquisition "${out}" acquisition
+  sem_replacement_changed=no
+  if [[ -n "${sem_replacement_acquisition}" && "${sem_timeout_acquisition}" != "${sem_replacement_acquisition}" ]]; then
+    sem_replacement_changed=yes
+  fi
+  check "the replacement has a different acquisition ID" "${sem_replacement_changed}" yes
+  out="$(GIT_LOCKS_NOW=1000031 "${sem_timeout_cli}" sem release uncertain-reacquire --job wearer --acquisition "${sem_timeout_acquisition}")"
+  jfields "the uncertain ID cannot release the replacement slot" "${out}" 'event="nothing"' 'reason="superseded"'
+  out="$(GIT_LOCKS_NOW=1000031 "${sem_timeout_cli}" sem show uncertain-reacquire)"
+  contains "the replacement slot remains present" "${out}" "${sem_replacement_acquisition}"
+fi
+
 # ---------------------------------------------------------------- MUST 3: membership is part of the conflict boundary
 
 R="$(mkrepo)"

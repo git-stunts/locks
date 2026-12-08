@@ -73,7 +73,7 @@ fn say_all(decision: &Decision) {
 
 /// Run `with` against `store`.
 pub(crate) fn run(with: &parse::With, environment: &Environment, store: PathBuf) -> Decision {
-    let channel = match SignalChannel::install() {
+    let channel = match SignalChannel::install_with_stops() {
         Ok(channel) => channel,
         Err(error) => {
             return Decision::error(
@@ -458,7 +458,7 @@ fn launch(
     let gate = launch_gate(environment);
     // A bare name is resolved through PATH here, as a shell resolves it, so
     // the `sh` fallback and the 127/126 decision see the file PATH named.
-    let resolved = on_path(program);
+    let resolved = on_path(program, std::env::var_os("PATH").as_deref());
     let target = resolved.as_deref().unwrap_or_else(|| Path::new(program));
     let spawned = Group::spawn(
         Command::new(target).arg0(program).args(arguments),
@@ -584,26 +584,36 @@ fn launch_gate(environment: &Environment) -> Option<LaunchGate> {
 }
 
 /// The first executable file named `program` in a `PATH` directory, as a
-/// shell's command search finds it (an empty entry is the working
-/// directory); `None` for a name with a `/`, which is used as given, or for
-/// a name no directory holds.
-fn on_path(program: &OsStr) -> Option<PathBuf> {
-    use std::os::unix::fs::PermissionsExt as _;
+/// shell's command search finds it. An empty entry is the working directory
+/// and an unset PATH uses the system utility path. A name with `/` is used
+/// as given, so it returns `None` here.
+fn on_path(program: &OsStr, path: Option<&OsStr>) -> Option<PathBuf> {
     if program.is_empty() || program.as_bytes().contains(&b'/') {
         return None;
     }
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path).find_map(|directory| {
+    let default_path;
+    let path = if let Some(path) = path {
+        path
+    } else {
+        default_path = unix::default_search_path()?;
+        &default_path
+    };
+    std::env::split_paths(path).find_map(|directory| {
         let directory = if directory.as_os_str().is_empty() {
             PathBuf::from(".")
         } else {
             directory
         };
         let candidate = directory.join(program);
-        std::fs::metadata(&candidate)
-            .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
-            .then_some(candidate)
+        (candidate.is_file() && unix::can_execute(&candidate)).then_some(candidate)
     })
+}
+
+#[test]
+fn unset_path_resolves_a_bare_command_through_the_default_search_path() {
+    let shell = on_path(OsStr::new("sh"), None).expect("find sh on the system search path");
+    assert!(shell.is_absolute(), "{shell:?}");
+    assert_eq!(shell.file_name(), Some(OsStr::new("sh")));
 }
 
 /// A shell's status for an exit status: the code, or 128 plus the signal.
@@ -634,6 +644,10 @@ impl Supervised for Launched<'_> {
 
     fn stopped(&mut self) -> io::Result<Option<Stop>> {
         self.group.stopped()
+    }
+
+    fn take_stop_request(&mut self) -> bool {
+        self.channel.take_stop_request()
     }
 
     fn suspend(&mut self) -> io::Result<()> {

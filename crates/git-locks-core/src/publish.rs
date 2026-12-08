@@ -10,6 +10,7 @@
 //! is a `store-write` failure, and a transaction killed at the caller's
 //! deadline has an unknown outcome.
 
+use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
 use std::fmt;
@@ -137,6 +138,48 @@ pub trait Backend {
         edits: &[Edit],
         deadline: Option<Instant>,
     ) -> Publication;
+}
+
+/// Observe whether a publication had an unknown outcome while delegating all
+/// writes to the underlying backend.
+pub struct PublicationWatch<'b> {
+    backend: &'b dyn Backend,
+    uncertain: Cell<bool>,
+}
+
+impl<'b> PublicationWatch<'b> {
+    /// Create a watch for an operation whose backend outcomes matter.
+    pub const fn new(backend: &'b dyn Backend) -> Self {
+        Self {
+            backend,
+            uncertain: Cell::new(false),
+        }
+    }
+
+    /// Whether the watched backend returned [`Publication::Uncertain`].
+    #[must_use]
+    pub fn was_uncertain(&self) -> bool {
+        self.uncertain.get()
+    }
+}
+
+impl Backend for PublicationWatch<'_> {
+    fn write_blob(&self, bytes: &[u8], deadline: Option<Instant>) -> Result<String, WriteError> {
+        self.backend.write_blob(bytes, deadline)
+    }
+
+    fn publish(
+        &self,
+        expected: Option<&str>,
+        edits: &[Edit],
+        deadline: Option<Instant>,
+    ) -> Publication {
+        let publication = self.backend.publish(expected, edits, deadline);
+        if matches!(publication, Publication::Uncertain(_)) {
+            self.uncertain.set(true);
+        }
+        publication
+    }
 }
 
 /// The Git CLI backend for one store.
