@@ -662,6 +662,9 @@ with_cleanup() { # report-lost (0/1) -> one guarded release of all still-owned r
 }
 
 with_suspend() { # keep ownership while the foreground command is stopped
+  if [[ -n "${pass_pid:-}" ]]; then
+    pass_interrupted=1
+  fi
   if ((W_SIGNAL == 0)); then
     [[ -z "${W_CHILD}" ]] || kill -STOP -- "-${W_CHILD}" 2>/dev/null || true
     kill -STOP "$$"
