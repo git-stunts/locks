@@ -1228,8 +1228,11 @@ fn a_store_that_refuses_the_renewal_stops_the_command_and_reports_renewal() {
         gate = gate.path.display(),
         ready = ready.path.display()
     );
+    let diagnostics = fixture.path("renewal-stderr");
     let running = Fixture::watch(
-        &mut fixture.with(&renewal_args(true, &["--sem", "gpu", "x.md"], &script)),
+        fixture
+            .with(&renewal_args(true, &["--sem", "gpu", "x.md"], &script))
+            .stderr(fs::File::create(&diagnostics).expect("capture wrapper diagnostics")),
         &[&ready, &announced, &term],
     );
     assert_eq!(ready.line(), "ready");
@@ -1240,11 +1243,17 @@ fn a_store_that_refuses_the_renewal_stops_the_command_and_reports_renewal() {
     let admitted = fixture.root();
     fixture.set_clock(START + 1);
     assert_eq!(term.line(), "term");
+    let before_exit = fs::read_to_string(&diagnostics).expect("read in-flight diagnostics");
     assert_eq!(fixture.root(), admitted, "a renewal published");
     fs::remove_file(&lock).expect("remove the lock");
     gate.send("go");
-    let output = running.output();
+    let mut output = running.output();
+    output.stderr = fs::read(&diagnostics).expect("read final diagnostics");
     assert_eq!(output.status.code(), Some(125), "{output:?}");
+    assert!(
+        !before_exit.contains(r#"{"event":"error""#),
+        "renewal printed before supervision returned: {before_exit}"
+    );
     let lines = stderr_lines(&output);
     assert!(
         lines
