@@ -121,6 +121,29 @@ class ReleaseVerification(unittest.TestCase):
         self.assertNotEqual(rejected.returncode, 0)
         self.assertIn("release manifest checksum mismatch", rejected.stderr)
 
+    def test_artifact_assembly_includes_each_requested_candidate_in_signed_inventory(self):
+        fixture = self.rust_inventory(RUST_TARGETS)
+        directories = []
+        for entry in reversed(fixture["rust_candidates"]):
+            directory = self.home / entry["target"]
+            directory.mkdir()
+            (directory / "candidate.json").write_text(json.dumps(entry))
+            shutil.copyfile(self.assets / entry["filename"], directory / "git-locks-preview")
+            directories.append(directory)
+        output = self.home / "assembled"
+        flags = [arg for directory in directories for arg in ("--rust-candidate", str(directory))]
+        prepared = run("python3", str(ROOT / "scripts/release-artifacts.py"), "--source", SOURCE,
+                       "--output", str(output), *flags)
+        self.assertEqual(prepared.returncode, 0, prepared.stderr)
+        self.assertEqual(json.loads((output / "release-manifest.json").read_text()), fixture)
+        for entry in fixture["rust_candidates"]:
+            artifact = output / entry["filename"]
+            self.assertTrue(os.access(artifact, os.X_OK))
+            self.assertEqual(artifact.read_bytes(), (self.assets / artifact.name).read_bytes())
+        shutil.copyfile(self.bundle, output / self.bundle.name)
+        verified = run("sh", "-c", verify_block(), "verify-git-locks.sh", IDENTITY, cwd=output, env=self.env)
+        self.assertEqual(verified.returncode, 0, verified.stderr)
+
     def test_consumer_uses_the_readme_and_manifest_matches_its_schema(self):
         manifest = json.loads((self.assets / "release-manifest.json").read_text())
         schema = json.loads((ROOT / "schema/release-manifest.schema.json").read_text())
