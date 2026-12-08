@@ -1284,11 +1284,18 @@ with os.fdopen(os.pidfd_open(int(sys.argv[1])), 'rb') as exited:
     assert_eq!(group, leader, "the descendant was in the Git group");
     assert_ne!(group, pid.to_string(), "Git had its own process group");
     assert_ne!(leader, descendant, "Git spawned a separate descendant");
-    assert_eq!(fs::read_to_string(receipt).expect("signal receipt"), "TERM\n");
+    assert_eq!(
+        fs::read_to_string(receipt).expect("signal receipt"),
+        "TERM\n"
+    );
     assert_eq!((run.exit, run.stdout.as_str()), (Some(2), ""), "{run:?}");
     assert_eq!(run.reason(), "store-write", "{run:?}");
     assert!(run.stderr.contains("cancelled"), "{run:?}");
-    assert_eq!(fixture.stored(), published, "cancelled GC changed authority");
+    assert_eq!(
+        fixture.stored(),
+        published,
+        "cancelled GC changed authority"
+    );
     healthy(&fixture);
 }
 
