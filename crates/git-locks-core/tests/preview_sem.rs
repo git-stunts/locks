@@ -1077,104 +1077,110 @@ PATH="$SEM_REAL_PATH" exec git "$@"
 }
 
 #[test]
-fn uncertain_acquisition_identifies_the_slot_git_committed() {
-    for refresh in [false, true] {
-        let fixture = Fixture::new();
-        fixture.reference(CREATE.args, NOW);
-        let initial =
-            refresh.then(|| field(&fixture.reference(ACQUIRE_A.args, NOW), "acquisition"));
-        let before = fixture.root_oid();
-        let ready = fixture.root.join("committed.ready");
-        let receipt = fixture.root.join("receipt.gate");
-        assert!(
-            Command::new("mkfifo")
-                .args([&ready, &receipt])
-                .status()
-                .expect("mkfifo")
-                .success()
-        );
-        set_clock(&fixture, NOW + 1);
-        let child = fixture
-            .command(Program::Preview)
-            .env("SEM_REAL_PATH", std::env::var_os("PATH").expect("PATH"))
-            .env("PATH", publication_shim(&fixture))
-            .env("SEM_PUBLICATION", "uncertain")
-            .env("SEM_READY", &ready)
-            .env("SEM_RECEIPT", &receipt)
-            .env("GIT_LOCKS_CLOCK", fixture.root.join("clock"))
-            .args(ACQUIRE_A.args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("start acquiring");
-        let (events, next) = std::sync::mpsc::channel();
-        let reader = events.clone();
-        std::thread::spawn(move || {
-            let ready = fs::read_to_string(&ready).expect("read publication announcement");
-            let _ = reader.send(Next::Ready(ready));
-        });
-        std::thread::spawn(move || {
-            let _ = events.send(Next::Exit(
-                child.wait_with_output().expect("wait for acquire"),
-            ));
-        });
-        match next.recv().expect("publication event") {
-            Next::Ready(line) => assert_eq!(line, "committed\n"),
-            Next::Exit(output) => panic!("acquire exited before committing: {output:?}"),
-        }
-        let published = fixture.root_oid();
-        set_clock(&fixture, NOW + 11);
-        let output = match next.recv().expect("uncertain acquire exit") {
-            Next::Exit(output) => output,
-            Next::Ready(line) => panic!("acquire published twice: {line}"),
-        };
-        assert_ne!(published, before, "real Git must change the root");
-        assert_eq!(fixture.root_oid(), published);
-        let record = fixture.store_git(
-            &["cat-file", "blob", "refs/locks/state:sem/gpu/slots/a"],
-            None,
-            None,
-        );
-        let acquisition = record
-            .lines()
-            .find_map(|line| line.strip_prefix("acquisition: "))
-            .expect("committed slot's acquisition");
-        assert!(!acquisition.is_empty(), "{record}");
-        if let Some(initial) = initial {
-            assert_eq!(acquisition, initial, "refresh changed acquisition");
-        }
-        assert_eq!(output.status.code(), Some(2), "{output:?}");
-        assert!(output.stdout.is_empty(), "{output:?}");
-        let stderr = String::from_utf8(output.stderr).expect("UTF-8 stderr");
-        assert_eq!(stderr.lines().count(), 1, "{stderr}");
-        assert_eq!(field(&stderr, "event"), "error");
-        assert_eq!(field(&stderr, "reason"), "store-write");
-        assert_eq!(
-            field(&stderr, "detail"),
-            format!(
-                "could not publish the state root: the Git call exceeded its 10-second budget and was terminated; whether it published is unknown; attempted acquisition ID: {acquisition}"
-            )
-        );
-        let released = fixture.ok(
-            Program::Preview,
-            &[
-                "sem",
-                "release",
-                "gpu",
-                "--job",
-                "a",
-                "--acquisition",
-                acquisition,
-            ],
-            NOW + 11,
-        );
-        assert!(
-            released.starts_with("{\"event\":\"released\","),
-            "{released}"
-        );
-        fixture.assert_healthy("after resolving the uncertain acquisition");
+fn a_fresh_uncertain_acquisition_reports_the_committed_id() {
+    assert_uncertain_acquisition(false);
+}
+
+#[test]
+fn an_uncertain_acquisition_refresh_reports_the_retained_id() {
+    assert_uncertain_acquisition(true);
+}
+
+fn assert_uncertain_acquisition(refresh: bool) {
+    let fixture = Fixture::new();
+    fixture.reference(CREATE.args, NOW);
+    let initial = refresh.then(|| field(&fixture.reference(ACQUIRE_A.args, NOW), "acquisition"));
+    let before = fixture.root_oid();
+    let ready = fixture.root.join("committed.ready");
+    let receipt = fixture.root.join("receipt.gate");
+    assert!(
+        Command::new("mkfifo")
+            .args([&ready, &receipt])
+            .status()
+            .expect("mkfifo")
+            .success()
+    );
+    set_clock(&fixture, NOW + 1);
+    let child = fixture
+        .command(Program::Preview)
+        .env("SEM_REAL_PATH", std::env::var_os("PATH").expect("PATH"))
+        .env("PATH", publication_shim(&fixture))
+        .env("SEM_PUBLICATION", "uncertain")
+        .env("SEM_READY", &ready)
+        .env("SEM_RECEIPT", &receipt)
+        .env("GIT_LOCKS_CLOCK", fixture.root.join("clock"))
+        .args(ACQUIRE_A.args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start acquiring");
+    let (events, next) = std::sync::mpsc::channel();
+    let reader = events.clone();
+    std::thread::spawn(move || {
+        let ready = fs::read_to_string(&ready).expect("read publication announcement");
+        let _ = reader.send(Next::Ready(ready));
+    });
+    std::thread::spawn(move || {
+        let _ = events.send(Next::Exit(
+            child.wait_with_output().expect("wait for acquire"),
+        ));
+    });
+    match next.recv().expect("publication event") {
+        Next::Ready(line) => assert_eq!(line, "committed\n"),
+        Next::Exit(output) => panic!("acquire exited before committing: {output:?}"),
     }
+    let published = fixture.root_oid();
+    set_clock(&fixture, NOW + 11);
+    let output = match next.recv().expect("uncertain acquire exit") {
+        Next::Exit(output) => output,
+        Next::Ready(line) => panic!("acquire published twice: {line}"),
+    };
+    assert_ne!(published, before, "real Git must change the root");
+    assert_eq!(fixture.root_oid(), published);
+    let record = fixture.store_git(
+        &["cat-file", "blob", "refs/locks/state:sem/gpu/slots/a"],
+        None,
+        None,
+    );
+    let acquisition = record
+        .lines()
+        .find_map(|line| line.strip_prefix("acquisition: "))
+        .expect("committed slot's acquisition");
+    assert!(!acquisition.is_empty(), "{record}");
+    if let Some(initial) = initial {
+        assert_eq!(acquisition, initial, "refresh changed acquisition");
+    }
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    let stderr = String::from_utf8(output.stderr).expect("UTF-8 stderr");
+    assert_eq!(stderr.lines().count(), 1, "{stderr}");
+    assert_eq!(field(&stderr, "event"), "error");
+    assert_eq!(field(&stderr, "reason"), "store-write");
+    assert_eq!(
+        field(&stderr, "detail"),
+        format!(
+            "could not publish the state root: the Git call exceeded its 10-second budget and was terminated; whether it published is unknown; attempted acquisition ID: {acquisition}"
+        )
+    );
+    let released = fixture.ok(
+        Program::Preview,
+        &[
+            "sem",
+            "release",
+            "gpu",
+            "--job",
+            "a",
+            "--acquisition",
+            acquisition,
+        ],
+        NOW + 11,
+    );
+    assert!(
+        released.starts_with("{\"event\":\"released\","),
+        "{released}"
+    );
+    fixture.assert_healthy("after resolving the uncertain acquisition");
 }
 
 #[test]

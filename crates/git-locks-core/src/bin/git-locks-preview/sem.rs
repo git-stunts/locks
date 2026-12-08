@@ -22,10 +22,10 @@ use std::sync::Arc;
 
 use git_locks_core::{
     ClockFault, CommitError, Committed, Deadlined, GIT_BUDGET, Gate, GitCli, Pass, PassEnd,
-    Planner, Random, RetryPolicy, SemAcquire, SemClaim, SemCreate, SemDecision, SemPlanError,
-    SemPlanned, SemRefusal, SemRelease, SemView, SlotGrant, SplitMix64, State, Stopped, Store,
-    SystemClock, Waited, acquire_and_wait, commit, plan_sem_acquire, plan_sem_create,
-    plan_sem_delete, plan_sem_release, remaining, view_sem,
+    Planner, PublicationWatch, Random, RetryPolicy, SemAcquire, SemClaim, SemCreate, SemDecision,
+    SemPlanError, SemPlanned, SemRefusal, SemRelease, SemView, SlotGrant, SplitMix64, State,
+    Stopped, Store, SystemClock, Waited, acquire_and_wait, commit, plan_sem_acquire,
+    plan_sem_create, plan_sem_delete, plan_sem_release, remaining, view_sem,
 };
 
 use crate::claim::{Traced, new_acquisition, test_gate};
@@ -42,6 +42,7 @@ pub(crate) fn run(request: &Semaphore, environment: &Environment, store: PathBuf
         request,
         environment,
         random: SplitMix64::from_entropy(),
+        attempted_acquisition: None,
     };
     if let Semaphore::Acquire { wait, .. } = request {
         return acquire(store, &mut writer, *wait);
@@ -86,8 +87,8 @@ fn failure(error: CommitError<Decision>) -> Decision {
 /// one for every command but `with`, then the passes of the crate's one
 /// acquire-and-wait loop, `acquire_and_wait`, as the reference's
 /// `sem_acquire_with_wait` does. Each snapshot, hash and publication Git
-/// call has the 10-second budget; a slot committed by a publication
-/// killed at its budget stays until its TTL, as in the reference.
+/// call has the 10-second budget. An uncertain publication reports the
+/// attempted slot's acquisition ID for guarded release.
 fn acquire(store: Store, writer: &mut Writer<'_>, wait: u64) -> Decision {
     let environment = writer.environment;
     let monotonic = environment::monotonic(environment);
@@ -112,9 +113,10 @@ fn acquire(store: Store, writer: &mut Writer<'_>, wait: u64) -> Decision {
     let waited = acquire_and_wait(wait, &mut *clock, &*monotonic, |deadline| {
         let seed = writer.random.next_u64();
         let mut gated = Deadlined::new(&mut *writer, deadline);
+        let watched = PublicationWatch::new(&backend);
         let outcome = commit(
             &source,
-            &backend,
+            &watched,
             &*monotonic,
             RetryPolicy::REPLAN,
             SplitMix64::new(seed),
@@ -134,7 +136,15 @@ fn acquire(store: Store, writer: &mut Writer<'_>, wait: u64) -> Decision {
             )),
             Err(CommitError::Plan(Stopped::Writer(decision))) => PassEnd::Failed(decision),
             Err(CommitError::Read(error)) => PassEnd::Failed(failure(CommitError::Read(error))),
-            Err(CommitError::Write(detail)) => PassEnd::Failed(failure(CommitError::Write(detail))),
+            Err(CommitError::Write(mut detail)) => {
+                if watched.was_uncertain()
+                    && let Some(acquisition) = &writer.attempted_acquisition
+                {
+                    detail.push_str("; attempted acquisition ID: ");
+                    detail.push_str(acquisition);
+                }
+                PassEnd::Failed(Decision::error(Reason::StoreWrite, &detail))
+            }
         }
     });
     match waited {
@@ -190,6 +200,8 @@ struct Writer<'r> {
     request: &'r Semaphore,
     environment: &'r Environment,
     random: SplitMix64,
+    /// The slot ID from the latest plan, which may be retained on refresh.
+    attempted_acquisition: Option<String>,
 }
 
 impl Writer<'_> {
@@ -264,6 +276,10 @@ impl Writer<'_> {
                 }
                 return Ok(Pass::Refused(Decision { lines, exit: 0 }));
             }
+        };
+        self.attempted_acquisition = match &planned.decision {
+            SemDecision::Acquired(grants) => grants.first().map(|grant| grant.acquisition.clone()),
+            _ => None,
         };
         Ok(publication(planned))
     }
