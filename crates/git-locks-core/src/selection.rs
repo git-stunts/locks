@@ -263,11 +263,11 @@ pub trait BootstrapControl {
     /// Stop before the next initialization step.
     fn interrupted(&self) -> bool;
 
-    /// Run the isolated Git command for the private preparation.
+    /// Run Git initialization or the pending publication.
     ///
     /// # Errors
-    /// Returns an I/O error if Git could not run or was interrupted.
-    fn run_init(&self, command: &mut Command) -> io::Result<Output>;
+    /// Returns an I/O error if the process could not run or was interrupted.
+    fn run_step(&self, command: &mut Command) -> io::Result<Output>;
 }
 
 struct Uninterrupted;
@@ -277,7 +277,7 @@ impl BootstrapControl for Uninterrupted {
         false
     }
 
-    fn run_init(&self, command: &mut Command) -> io::Result<Output> {
+    fn run_step(&self, command: &mut Command) -> io::Result<Output> {
         command.output()
     }
 }
@@ -448,8 +448,8 @@ fn existing(
 }
 
 /// Complete a short filesystem step outside the caller's process group. On
-/// cancellation, allocation still reports the private path and publication
-/// and its cleanup finish before the caller returns the signal status.
+/// cancellation, allocation still reports the private path and removal of
+/// an owned preparation can finish.
 fn step(
     program: &str,
     args: &[&OsStr],
@@ -457,10 +457,16 @@ fn step(
     environment: &[(OsString, OsString)],
     cwd: &Path,
 ) -> Result<Vec<u8>, SelectError> {
-    let output = caller_command(program, args, environment, cwd)
-        .process_group(0)
-        .output()
-        .map_err(|error| write(format!("{what}: {error}")))?;
+    step_output(
+        caller_command(program, args, environment, cwd)
+            .process_group(0)
+            .output(),
+        what,
+    )
+}
+
+fn step_output(output: io::Result<Output>, what: &str) -> Result<Vec<u8>, SelectError> {
+    let output = output.map_err(|error| write(format!("{what}: {error}")))?;
     let said = substituted(&combined(&output)).to_vec();
     if output.status.success() {
         Ok(said)
@@ -520,7 +526,7 @@ fn create(
     let prepared = Prepared(path_of(prepared));
     checkpoint()?;
     let init = bootstrap
-        .run_init(&mut Runner::without_repository(environment).command(&[
+        .run_step(&mut Runner::without_repository(environment).command(&[
             OsStr::new("init"),
             OsStr::new("-q"),
             OsStr::new("--bare"),
@@ -544,7 +550,7 @@ fn create(
     // may place our directory INSIDE its completed store. Remove only that
     // owned directory; the caller then validates the winning store.
     checkpoint()?;
-    let publication = step(
+    let mut publish = caller_command(
         "mv",
         &[
             OsStr::new("-n"),
@@ -552,9 +558,12 @@ fn create(
             prepared.0.as_os_str(),
             store.as_os_str(),
         ],
-        "cannot publish the lock store",
         environment,
         cwd,
+    );
+    let publication = step_output(
+        bootstrap.run_step(&mut publish),
+        "cannot publish the lock store",
     );
     let nested = store.join(prepared.0.file_name().unwrap_or_default());
     if !prepared.0.exists() && nested.is_dir() {

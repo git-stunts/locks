@@ -1,8 +1,8 @@
-//! Stop and reap Git before the private store preparation is removed.
+//! Stop and reap the initializer or pending publication before private cleanup.
 
 use std::cell::OnceCell;
 use std::io;
-use std::process::{Child, Command, ExitStatus, Output};
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::thread;
 
 use git_locks_core::BootstrapControl;
@@ -32,11 +32,12 @@ impl BootstrapControl for Initialize {
         self.received().is_some()
     }
 
-    fn run_init(&self, command: &mut Command) -> io::Result<Output> {
+    fn run_step(&self, command: &mut Command) -> io::Result<Output> {
         let channel = self
             .channel
             .get()
             .ok_or_else(|| io::Error::other("store initialization has not started"))?;
+        command.stdout(Stdio::piped()).stderr(Stdio::piped());
         let (mut child, group) =
             Group::spawn(command, None, channel, None).map_err(|error| match error {
                 SpawnError::Cancelled => io::ErrorKind::Interrupted.into(),
@@ -44,7 +45,7 @@ impl BootstrapControl for Initialize {
             })?;
         let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
             stop(group, &mut child);
-            return Err(io::Error::other("Git initialization output is not piped"));
+            return Err(io::Error::other("bootstrap command output is not piped"));
         };
         thread::scope(|scope| {
             let stdout = scope.spawn(|| read_all(stdout));
@@ -57,10 +58,10 @@ impl BootstrapControl for Initialize {
                 status: status?,
                 stdout: stdout
                     .join()
-                    .map_err(|_| io::Error::other("Git stdout reader panicked"))??,
+                    .map_err(|_| io::Error::other("bootstrap stdout reader panicked"))??,
                 stderr: stderr
                     .join()
-                    .map_err(|_| io::Error::other("Git stderr reader panicked"))??,
+                    .map_err(|_| io::Error::other("bootstrap stderr reader panicked"))??,
             })
         })
     }

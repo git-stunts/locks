@@ -1068,8 +1068,48 @@ fn publish_winning_claim(
     inventory(target)
 }
 
-fn cancelled_initialization(signal: &str, expected_status: i32, another_wins: bool) {
-    let fixture = root(&format!("bootstrap-{signal}-{another_wins}"));
+fn bootstrap_shim(root: &Path, before_publish: bool) -> (OsString, OsString) {
+    let shim = root.join("shim");
+    fs::create_dir(&shim).expect("shim directory");
+    let (program, script) = if before_publish {
+        (
+            "mv",
+            r#"#!/usr/bin/env bash
+printf '%s\n' "${@: -2:1}" >"${BOOTSTRAP_GATE}.ready"
+read -r _ <"${BOOTSTRAP_GATE}.release"
+PATH="${BOOTSTRAP_PATH}" exec mv "$@"
+"#,
+        )
+    } else {
+        (
+            "git",
+            r#"#!/usr/bin/env bash
+if [[ " $* " == *' init -q --bare '* ]]; then
+  printf '%s\n' "${!#}" >"${BOOTSTRAP_GATE}.ready"
+  read -r _ <"${BOOTSTRAP_GATE}.release"
+fi
+PATH="${BOOTSTRAP_PATH}" exec git "$@"
+"#,
+        )
+    };
+    let executable = shim.join(program);
+    fs::write(&executable, script).expect("write bootstrap shim");
+    fs::set_permissions(&executable, fs::Permissions::from_mode(0o755)).expect("chmod shim");
+    let path = std::env::var_os("PATH").expect("PATH");
+    let shim_path = std::env::join_paths(std::iter::once(shim).chain(std::env::split_paths(&path)))
+        .expect("shim PATH");
+    (path, shim_path)
+}
+
+fn cancelled_initialization(
+    signal: &str,
+    expected_status: i32,
+    another_wins: bool,
+    before_publish: bool,
+) {
+    let fixture = root(&format!(
+        "bootstrap-{signal}-{another_wins}-{before_publish}"
+    ));
     let subject = repository(&fixture.0);
     let parent = fixture.0.join("stores");
     let target = parent.join("store.git");
@@ -1089,24 +1129,7 @@ fn cancelled_initialization(signal: &str, expected_status: i32, another_wins: bo
             .expect("mkfifo")
             .success()
     );
-    let shim = fixture.0.join("shim");
-    fs::create_dir(&shim).expect("shim directory");
-    let executable = shim.join("git");
-    fs::write(
-        &executable,
-        r#"#!/usr/bin/env bash
-if [[ " $* " == *' init -q --bare '* ]]; then
-  printf '%s\n' "${!#}" >"${BOOTSTRAP_GATE}.ready"
-  read -r _ <"${BOOTSTRAP_GATE}.release"
-fi
-PATH="${BOOTSTRAP_PATH}" exec git "$@"
-"#,
-    )
-    .expect("write Git shim");
-    fs::set_permissions(&executable, fs::Permissions::from_mode(0o755)).expect("chmod shim");
-    let path = std::env::var_os("PATH").expect("PATH");
-    let shim_path = std::env::join_paths(std::iter::once(shim).chain(std::env::split_paths(&path)))
-        .expect("shim PATH");
+    let (path, shim_path) = bootstrap_shim(&fixture.0, before_publish);
     let mut environment = base_environment();
     environment.push(("GIT_LOCKS_STORE".into(), os(&target)));
 
@@ -1126,7 +1149,7 @@ PATH="${BOOTSTRAP_PATH}" exec git "$@"
             .spawn()
             .expect("start private initialization"),
     ));
-    let prepared = fs::read_to_string(&ready).expect("Git init reached its gate");
+    let prepared = fs::read_to_string(&ready).expect("initializer reached its gate");
     let prepared = PathBuf::from(prepared.trim_end());
     assert!(
         prepared.is_dir() && prepared.parent() == Some(parent.as_path()),
@@ -1139,6 +1162,10 @@ PATH="${BOOTSTRAP_PATH}" exec git "$@"
         "the stopped initializer already published"
     );
 
+    if before_publish {
+        assert!(prepared.join("HEAD").is_file());
+        eprintln!("private store is ready and the publication helper reached its gate");
+    }
     let winner = another_wins.then(|| publish_winning_claim(&subject, &target, &environment));
 
     assert!(signal_initializer(
@@ -1167,22 +1194,27 @@ PATH="${BOOTSTRAP_PATH}" exec git "$@"
 
 #[test]
 fn cancelled_bootstrap_int_leaves_no_store_and_can_retry() {
-    cancelled_initialization("INT", 130, false);
+    cancelled_initialization("INT", 130, false, false);
 }
 
 #[test]
 fn cancelled_bootstrap_term_leaves_no_store_and_can_retry() {
-    cancelled_initialization("TERM", 143, false);
+    cancelled_initialization("TERM", 143, false, false);
 }
 
 #[test]
 fn cancelled_bootstrap_int_preserves_another_initializers_store() {
-    cancelled_initialization("INT", 130, true);
+    cancelled_initialization("INT", 130, true, false);
 }
 
 #[test]
 fn cancelled_bootstrap_term_preserves_another_initializers_store() {
-    cancelled_initialization("TERM", 143, true);
+    cancelled_initialization("TERM", 143, true, false);
+}
+
+#[test]
+fn cancelled_bootstrap_cannot_publish_while_the_move_is_blocked() {
+    cancelled_initialization("TERM", 143, false, true);
 }
 
 /// A caller's `GIT_DIR`, `GIT_INDEX_FILE`, global hooks, `core.hooksPath` and
