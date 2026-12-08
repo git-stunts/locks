@@ -15,7 +15,7 @@
     ],
     "after-renewal.jsonl": [
       {
-        "acquisition": "1000000-00105-3165723060",
+        "acquisition": "1000000-00104-0841323949",
         "claimed": 1000000,
         "expires": 1000120,
         "holder": "alice",
@@ -25,7 +25,7 @@
           "generated/api.txt",
           "generated/types.txt"
         ],
-        "record": "39bedba84937423c223479d36720a7fb87b301f6",
+        "record": "a9a83e4f92fd8e978e365e96b064d7855e908f3d",
         "remaining": 120,
         "state": "live"
       }
@@ -42,7 +42,7 @@
     ],
     "before-renewal.jsonl": [
       {
-        "acquisition": "1000000-00105-3165723060",
+        "acquisition": "1000000-00104-0841323949",
         "claimed": 1000000,
         "expires": 1000060,
         "holder": "alice",
@@ -52,7 +52,7 @@
           "generated/api.txt",
           "generated/types.txt"
         ],
-        "record": "d1392018379a129d13075fec0672bc9655fedd9c",
+        "record": "2cd5452fb703947de8db37ec2094c31ee70a7c87",
         "remaining": 60,
         "state": "live"
       }
@@ -69,7 +69,7 @@
     ],
     "failing-entered.jsonl": [
       {
-        "acquisition": "1000000-01115-0036401240",
+        "acquisition": "1000000-01185-2636527356",
         "claimed": 1000000,
         "expires": 1014400,
         "holder": "alice",
@@ -77,14 +77,14 @@
         "paths": [
           "failed.txt"
         ],
-        "record": "7816c5d0dd431fd923738f697cca18357bfd8d1b",
+        "record": "dc76cd745cef98d1e66112ff01c829d28a56c998",
         "remaining": 14400,
         "state": "live"
       }
     ],
     "failing-worker.jsonl": [
       {
-        "acquisition": "1000000-01115-0036401240",
+        "acquisition": "1000000-01185-2636527356",
         "claimed": 1000000,
         "event": "claimed",
         "expires": 1014400,
@@ -93,7 +93,7 @@
         "paths": [
           "failed.txt"
         ],
-        "record": "7816c5d0dd431fd923738f697cca18357bfd8d1b"
+        "record": "dc76cd745cef98d1e66112ff01c829d28a56c998"
       },
       {
         "event": "released",
@@ -131,19 +131,19 @@
         "healthy": true,
         "hooks": {
           "configured_path": null,
-          "directory": "/tmp/git-locks-demo-tests-3pa4ckh3/golden path with spaces/store.git/hooks",
+          "directory": "/tmp/git-locks-demo-tests-ei0wnynh/golden path with spaces/store.git/hooks",
           "disabled": true,
           "executables": [],
           "fsmonitor_disabled": true
         },
         "operational": [],
-        "store": "/tmp/git-locks-demo-tests-3pa4ckh3/golden path with spaces/store.git"
+        "store": "/tmp/git-locks-demo-tests-ei0wnynh/golden path with spaces/store.git"
       }
     ],
     "final-list.jsonl": [],
     "independent-during.jsonl": [
       {
-        "acquisition": "1000000-00105-3165723060",
+        "acquisition": "1000000-00104-0841323949",
         "claimed": 1000000,
         "expires": 1000060,
         "holder": "alice",
@@ -153,14 +153,14 @@
           "generated/api.txt",
           "generated/types.txt"
         ],
-        "record": "d1392018379a129d13075fec0672bc9655fedd9c",
+        "record": "2cd5452fb703947de8db37ec2094c31ee70a7c87",
         "remaining": 60,
         "state": "live"
       }
     ],
     "independent-entered.jsonl": [
       {
-        "acquisition": "1000000-00316-1521401707",
+        "acquisition": "1000000-00344-0093408336",
         "claimed": 1000000,
         "expires": 1014400,
         "holder": "bob",
@@ -169,14 +169,14 @@
         "paths": [
           "independent.txt"
         ],
-        "record": "6494eb0a92f2e6552995dfc5bc6114b924701cde",
+        "record": "09401d221a15ec4f52a6e3f20d8676e120c9c449",
         "remaining": 14400,
         "state": "live"
       }
     ],
     "independent.jsonl": [
       {
-        "acquisition": "1000000-00316-1521401707",
+        "acquisition": "1000000-00344-0093408336",
         "claimed": 1000000,
         "event": "claimed",
         "expires": 1014400,
@@ -186,7 +186,7 @@
         "paths": [
           "independent.txt"
         ],
-        "record": "6494eb0a92f2e6552995dfc5bc6114b924701cde"
+        "record": "09401d221a15ec4f52a6e3f20d8676e120c9c449"
       },
       {
         "event": "released",
@@ -196,7 +196,7 @@
     ],
     "old-entered.jsonl": [
       {
-        "acquisition": "1000000-00777-2940812046",
+        "acquisition": "1000000-00830-2213116185",
         "claimed": 1000000,
         "expires": 1014400,
         "holder": "alice",
@@ -204,7 +204,7 @@
         "paths": [
           "reused.txt"
         ],
-        "record": "bb0f721bbc8db8ac28f9c3fd7eb258366764dce1",
+        "record": "05db210faa6480545969da7ef21a1dc8c29931c5",
         "remaining": 14400,
         "state": "live"
       }
@@ -225,7 +225,7 @@
     ],
     "replacement-survives.jsonl": [
       {
-        "acquisition": "1000000-00922-3036825398",
+        "acquisition": "1000000-00991-2139901786",
         "claimed": 1000000,
         "expires": 1014400,
         "holder": "bob",
@@ -233,14 +233,14 @@
         "paths": [
           "reused.txt"
         ],
-        "record": "04872b0c8a654b3bed63b64b1405283ab052ad18",
+        "record": "ba6f0ec3df24c340e177573b72c5d24463353c64",
         "remaining": 14400,
         "state": "live"
       }
     ],
     "replacement.jsonl": [
       {
-        "acquisition": "1000000-00922-3036825398",
+        "acquisition": "1000000-00991-2139901786",
         "claimed": 1000000,
         "event": "claimed",
         "expires": 1014400,
@@ -249,19 +249,19 @@
         "paths": [
           "reused.txt"
         ],
-        "record": "04872b0c8a654b3bed63b64b1405283ab052ad18"
+        "record": "ba6f0ec3df24c340e177573b72c5d24463353c64"
       }
     ],
     "store.jsonl": [
       {
         "self": false,
         "source": "env",
-        "store": "/tmp/git-locks-demo-tests-3pa4ckh3/golden path with spaces/store.git"
+        "store": "/tmp/git-locks-demo-tests-ei0wnynh/golden path with spaces/store.git"
       }
     ],
     "superseded-worker.jsonl": [
       {
-        "acquisition": "1000000-00777-2940812046",
+        "acquisition": "1000000-00830-2213116185",
         "claimed": 1000000,
         "event": "claimed",
         "expires": 1014400,
@@ -270,10 +270,10 @@
         "paths": [
           "reused.txt"
         ],
-        "record": "bb0f721bbc8db8ac28f9c3fd7eb258366764dce1"
+        "record": "05db210faa6480545969da7ef21a1dc8c29931c5"
       },
       {
-        "acquisition": "1000000-00777-2940812046",
+        "acquisition": "1000000-00830-2213116185",
         "command_status": 0,
         "event": "lost",
         "job": "reused",
@@ -282,7 +282,7 @@
     ],
     "ttl-entered.jsonl": [
       {
-        "acquisition": "1000000-01329-2590217461",
+        "acquisition": "1000000-01407-0066716814",
         "claimed": 1000000,
         "expires": 1000001,
         "holder": "alice",
@@ -290,14 +290,14 @@
         "paths": [
           "short.txt"
         ],
-        "record": "2141cb531011ebe560206d220393c59f96ed0744",
+        "record": "56208f4e1a0c8c6ab9b093e4def06566e0101976",
         "remaining": 1,
         "state": "live"
       }
     ],
     "ttl-worker.jsonl": [
       {
-        "acquisition": "1000000-01329-2590217461",
+        "acquisition": "1000000-01407-0066716814",
         "claimed": 1000000,
         "event": "claimed",
         "expires": 1000001,
@@ -306,7 +306,7 @@
         "paths": [
           "short.txt"
         ],
-        "record": "2141cb531011ebe560206d220393c59f96ed0744"
+        "record": "56208f4e1a0c8c6ab9b093e4def06566e0101976"
       },
       {
         "event": "released",
@@ -322,7 +322,7 @@
     ],
     "worker-a-entered.jsonl": [
       {
-        "acquisition": "1000000-00105-3165723060",
+        "acquisition": "1000000-00104-0841323949",
         "claimed": 1000000,
         "expires": 1000060,
         "holder": "alice",
@@ -332,14 +332,14 @@
           "generated/api.txt",
           "generated/types.txt"
         ],
-        "record": "d1392018379a129d13075fec0672bc9655fedd9c",
+        "record": "2cd5452fb703947de8db37ec2094c31ee70a7c87",
         "remaining": 60,
         "state": "live"
       }
     ],
     "worker-a.jsonl": [
       {
-        "acquisition": "1000000-00105-3165723060",
+        "acquisition": "1000000-00104-0841323949",
         "claimed": 1000000,
         "event": "claimed",
         "expires": 1000060,
@@ -350,7 +350,7 @@
           "generated/api.txt",
           "generated/types.txt"
         ],
-        "record": "d1392018379a129d13075fec0672bc9655fedd9c"
+        "record": "2cd5452fb703947de8db37ec2094c31ee70a7c87"
       },
       {
         "event": "released",
@@ -377,7 +377,7 @@
   "external_adoption": "not run",
   "failing_worker_status": 17,
   "schema_validated_records": 30,
-  "source_revision": "a3fb0ac3f9bdf9796eb7add62cba9a083107d6f2",
+  "source_revision": "51df7fbbd0ebd805ed9357e28d75cb6ef07b8dd8",
   "source_revision_kind": "synthetic copied-input commit, with no upstream history",
   "superseded_worker_status": 125,
   "transcript": [
@@ -385,7 +385,7 @@
     "Superseded cleanup preserved the replacement acquisition.",
     "Worker exit 17 propagated; its reservation was released.",
     "TTL expired while the command remained active; automatic renewal is not provided.",
-    "Artifacts and JSONL receipts: /tmp/git-locks-demo-tests-3pa4ckh3/golden path with spaces"
+    "Artifacts and JSONL receipts: /tmp/git-locks-demo-tests-ei0wnynh/golden path with spaces"
   ],
   "worker_active_after_expiry": true
 }
