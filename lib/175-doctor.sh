@@ -14,8 +14,6 @@
 # opened, judged by age or removed, and no write is attempted.
 
 DOC_FINDINGS=0
-DOC_HOOKS=() # executable hooks doctor_hook_policy saw, for the operational pass
-DOC_HOOK_DIR=''
 DOC_CHECKS='"record-decodes","job-ref-name","path-ref-missing","path-ref-elsewhere","path-ref-orphan","path-ref-stray","path-overlap","parent-missing","parent-expired","parent-holder","family-cycle","sem-meta","sem-gen","sem-record","sem-capacity","unknown-ref"'
 
 finding() { # check subject detail -> one finding line on stdout
@@ -134,7 +132,8 @@ doctor_operational() { # VAR -> the JSON array of operational observations; read
 
 cmd_doctor() {
   ensure_snapshot
-  local rows ref oid job name rest at refs_n=0 recs_n="${#BLOB[@]}" hook_policy
+  local rows ref oid job name rest at refs_n=0 recs_n="${#BLOB[@]}" hook_policy DOC_HOOK_DIR=''
+  local -a DOC_HOOKS=() # executable hooks this call reports in its operational findings
   doctor_hook_policy hook_policy
   local -A JOB_OID=() OID_JOBS=() PATHREF_OID=() EXPECTED_PATHREF=() JOB_OK=() LOCK_OK=()
   local -A SEM_META=() SEM_BARE_META=() SEM_GEN=() SEM_SLOT_OIDS=() SEM_SLOT_JOBS=() SEM_NAMES=()
