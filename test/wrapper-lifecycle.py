@@ -357,6 +357,30 @@ def launch_diagnostic(base, label):
         restricted.chmod(0o700)
 
 
+def missing_interpreter_with_noexec_scratch(base):
+    # The guard's /dev/shm is writable but does not permit executable files.
+    # A permission error from a scratch probe must not become the child's status.
+    env = dict(setup(base), LC_ALL='C')
+    comparison_bash = os.environ.get('GIT_LOCKS_TEST_WRAPPER_BASH', 'bash')
+    script = base / 'interpreted'
+    script.write_text('#!/nonexistent/interpreter\n')
+    script.chmod(0o755)
+    plain = subprocess.run([comparison_bash, '--noprofile', '--norc', '-c', '"$@"', 'bash', str(script)],
+                           env=env, capture_output=True, check=False, timeout=10)
+    assert plain.returncode in (126, 127), plain
+    with tempfile.TemporaryDirectory(dir='/dev/shm') as scratch:
+        probe = Path(scratch) / 'probe'
+        probe.write_text('#!/bin/sh\nexit 0\n')
+        probe.chmod(0o755)
+        assert not os.access(probe, os.X_OK), 'fixture directory must prevent execution'
+        result = invoke(dict(env, TMPDIR=scratch), 'with', '--job', 'w', '--holder', 'alice', 'x.md',
+                        '--', str(script))
+    assert result.returncode == plain.returncode, (plain.returncode, result)
+    lifecycle = rows('\n'.join(line for line in result.stderr.splitlines() if line.startswith('{')))
+    assert [event['event'] for event in lifecycle] == ['claimed', 'released'], lifecycle
+    assert not invoke(env, 'list').stdout
+
+
 def command_owns_diagnostic(base):
     env = setup(base)
     message = 'git-locks-command: line 80: tool: File name too long'
@@ -1265,6 +1289,8 @@ for kind in UNSTARTABLE:
 for kind in ('long missing path', 'overlong component', 'symlink loop', 'symlink loop in parent',
              'dangling chain', 'missing interpreter', 'missing interpreter on PATH', 'unsearchable parent'):
     case(f'launcher diagnostic {kind}', lambda base, k=kind: launch_diagnostic(base, k))
+if Path(CLI).samefile(REFERENCE):
+    case('missing interpreter with noexec scratch', missing_interpreter_with_noexec_scratch)
 case('wrapped command owns diagnostic text', command_owns_diagnostic)
 case('remaining command group stops before cleanup', leftover_child)
 case('blocked SIGCHLD in the caller', blocked_child_signal)

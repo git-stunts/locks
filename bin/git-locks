@@ -2944,11 +2944,20 @@ with_supervise() { # wrapper-pid work input-fd error-fd command...; fresh Bash
       # A missing shebang interpreter can produce 126 or 127, depending on
       # the launcher Bash. Ask that same shell with a private, empty script
       # whose interpreter cannot exist. Never execute the user script twice.
-      if printf "%s\n" "#!./absent-interpreter" >"${work}/interpreter-probe" &&
-        chmod u+x "${work}/interpreter-probe"; then
-        status=0
-        (CDPATH="" builtin cd -P -- "${work}" && ./interpreter-probe) >/dev/null 2>&1 || status=$?
-        case "${status}" in 126|127) return "${status}" ;; esac
+      status=0
+      error="$({
+        export LC_ALL=C
+        CDPATH="" builtin cd -P -- "${work}" &&
+          printf "%s\n" "#!./absent-interpreter" >interpreter-probe &&
+          chmod u+x interpreter-probe &&
+          ./interpreter-probe
+      } 2>&1)" || status=$?
+      # A scratch directory mounted noexec can also yield status 126. Leave
+      # launch to Bash unless the probe confirmed the missing interpreter.
+      if ((status == 126 || status == 127)); then
+        case "${error}" in
+          *": No such file or directory" | *": cannot execute: required file not found") return "${status}" ;;
+        esac
       fi
       return 0
     }

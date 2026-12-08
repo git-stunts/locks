@@ -699,6 +699,13 @@ git-locks with --job w2 --holder hw b.md -- sh -c 'exit 7' >/dev/null 2>&1
 check "with propagates a non-zero exit status" "$?" "7"
 git-locks check b.md >/dev/null 2>&1
 check "with releases even when the command fails" "$?" "0"
+ln -s loop-b loop-a
+ln -s loop-a loop-b
+err="$(git-locks with --job launch-loop --holder hw b.md -- ./loop-a 2>&1 >/dev/null)"
+check "with exits 126 when the command is a symlink loop" "$?" "126"
+contains "with reports the symlink loop as a launcher diagnostic" "${err}" 'git-locks: ./loop-a: Too many levels of symbolic links'
+git-locks check b.md >/dev/null 2>&1
+check "with releases when the launcher cannot run the command" "$?" "0"
 git-locks claim --job holder --holder other c.md >/dev/null 2>&1
 err="$(git-locks with --job w3 --holder hw c.md -- echo never 2>&1 >/dev/null)"
 check "with exits 1 when the path is held and no --wait is given" "$?" "1"
