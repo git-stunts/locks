@@ -52,8 +52,11 @@ workflow are below the supported floor and exercise reference refusal.
 
 The **Linux parity matrix** workflow builds the Rust preview from the exact
 source commit in the pinned Rust container. Complete CI calls it for pull
-requests and pushes to main. A separate manual run is available for fixture
-diagnosis. It passes the executable,
+requests and pushes to main. The job calls `linux-parity.yml` from the same
+commit as its caller. External actions in both workflows remain pinned to full
+release SHAs. Candidate staging dispatches require the suite to pass and the
+parity job to be skipped, because staging verifies its own executable artifacts.
+A separate manual run is available for fixture diagnosis. It passes the executable,
 build receipt, and separate renewal result to one guarded job per Git and
 implementation. Separate jobs give each executable the full worker time
 budget and retain separate evidence directories in the same workflow run. For a

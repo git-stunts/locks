@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check that workflow action references name full release commit SHAs."""
+"""Check external action pins and the same-revision Linux parity workflow call."""
 
 import re
 import subprocess
@@ -14,6 +14,7 @@ PINNED_ENTRY = re.compile(
     r"\s*(?:-\s+)?uses:[ \t]+(?P<ref>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@[0-9a-f]{40})  "
     r"# v[0-9]+\.[0-9]+\.[0-9]+"
 )
+PARITY_WORKFLOW = "./.github/workflows/linux-parity.yml"
 
 
 def fields(node: Node | None, label: str) -> dict[str, tuple[ScalarNode, Node]]:
@@ -30,17 +31,17 @@ def fields(node: Node | None, label: str) -> dict[str, tuple[ScalarNode, Node]]:
     return entries
 
 
-def action_entries(document: Node | None) -> list[tuple[ScalarNode, Node]]:
+def action_entries(document: Node | None) -> list[tuple[ScalarNode, Node, bool]]:
     """Find job and step uses fields in a composed YAML workflow."""
     workflow = fields(document, "workflow")
     if "jobs" not in workflow:
         raise ValueError("workflow must declare jobs")
-    actions: list[tuple[ScalarNode, Node]] = []
+    actions: list[tuple[ScalarNode, Node, bool]] = []
     jobs = fields(workflow["jobs"][1], "jobs")
     for name, (_, job) in jobs.items():
         job_fields = fields(job, f"job {name}")
         if "uses" in job_fields:
-            actions.append(job_fields["uses"])
+            actions.append((*job_fields["uses"], True))
         if "steps" not in job_fields:
             continue
         steps = job_fields["steps"][1]
@@ -49,7 +50,7 @@ def action_entries(document: Node | None) -> list[tuple[ScalarNode, Node]]:
         for number, step in enumerate(steps.value, start=1):
             step_fields = fields(step, f"step {number} of job {name}")
             if "uses" in step_fields:
-                actions.append(step_fields["uses"])
+                actions.append((*step_fields["uses"], False))
     return actions
 
 
@@ -58,8 +59,12 @@ def invalid_lines(workflow: str) -> list[int]:
     lines = workflow.splitlines()
     document = yaml.compose(workflow, Loader=yaml.SafeLoader)
     result: list[int] = []
-    for key, value in action_entries(document):
+    for key, value, job_level in action_entries(document):
         number = key.start_mark.line
+        if (job_level and isinstance(value, ScalarNode) and value.value == PARITY_WORKFLOW
+                and lines[number] == f"    uses: {PARITY_WORKFLOW}"
+                and (ROOT / PARITY_WORKFLOW).is_file()):
+            continue  # GitHub resolves this workflow from the caller's commit.
         pin = PINNED_ENTRY.fullmatch(lines[number])
         if not isinstance(value, ScalarNode) or pin is None or value.value != pin["ref"]:
             result.append(number + 1)
@@ -81,6 +86,9 @@ def verify_fixtures() -> None:
         ("short SHA", workflow_with_steps("      - uses: example/action@1234567  # v4.1.2"), [7]),
         ("subpath", workflow_with_steps(f"      - uses: example/action/path@{sha}  # v4.1.2"), [7]),
         ("local action", workflow_with_steps("      - uses: ./local-action"), [7]),
+        ("parity workflow at step level", workflow_with_steps(f"      - uses: {PARITY_WORKFLOW}"), [7]),
+        ("same-revision parity job", f"name: provenance-check\non: push\njobs:\n  sample:\n    uses: {PARITY_WORKFLOW}", []),
+        ("other local job", "name: provenance-check\non: push\njobs:\n  sample:\n    uses: ./.github/workflows/other.yml", [5]),
         ("missing release comment", workflow_with_steps(f"      - uses: example/action@{sha}"), [7]),
         ("flow mapping", workflow_with_steps("      - {uses: example/action@v4}"), [7]),
         ("quoted key", workflow_with_steps('      - "uses": example/action@v4'), [7]),
@@ -135,7 +143,7 @@ def main() -> int:
         except (TypeError, ValueError) as error:
             errors.append(f"{relative}: {error}")
         else:
-            errors.extend(f"{relative}:{line}: expected owner/repo@<40 hex SHA>  # vX.Y.Z" for line in lines)
+            errors.extend(f"{relative}:{line}: expected a release SHA pin or the same-revision parity job" for line in lines)
     if errors:
         print("\n".join(errors), file=sys.stderr)
         return 1
