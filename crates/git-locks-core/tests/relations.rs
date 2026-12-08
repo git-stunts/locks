@@ -807,28 +807,81 @@ fn right_operand(chars: &[char], start: usize) -> usize {
     chars.len()
 }
 
-/// The index of the `(` that opens a call whose name ends just before `at`:
-/// directly, or after a turbofish such as `::<u64>`. `None` when no call
-/// follows, as when the name is an identifier's prefix or a path segment. The
-/// `>` of a `->` inside the generics, as in `::<fn() -> u64>`, closes nothing.
-fn call_open(chars: &[char], at: usize) -> Option<usize> {
-    match chars.get(at) {
-        Some('(') => Some(at),
-        Some(':') if chars.get(at + 1) == Some(&':') && chars.get(at + 2) == Some(&'<') => {
-            let mut depth = 0_usize;
-            for (i, c) in chars.iter().enumerate().skip(at + 2) {
-                match c {
-                    '<' => depth += 1,
-                    '>' if chars[i - 1] == '-' => {}
-                    '>' if depth == 1 => return (chars.get(i + 1) == Some(&'(')).then_some(i + 1),
-                    '>' => depth -= 1,
-                    _ => {}
+/// Find the end of a turbofish and the constant expressions inside it.
+/// Grouped parentheses, brackets and braces can contain non-generic `>` tokens.
+fn turbofish(chars: &[char], at: usize) -> Option<(usize, Vec<std::ops::Range<usize>>)> {
+    if !chars.get(at..)?.starts_with(&[':', ':']) {
+        return None;
+    }
+    let open = skip_spaces(chars, at + 2);
+    if chars.get(open) != Some(&'<') {
+        return None;
+    }
+    let mut depth = 1_usize;
+    let mut groups = Vec::new();
+    let mut expressions = Vec::new();
+    let mut expression = None;
+    for (i, &c) in chars.iter().enumerate().skip(open + 1) {
+        match c {
+            '(' => groups.push(')'),
+            '[' => groups.push(']'),
+            '{' => {
+                groups.push('}');
+                if expression.is_none() {
+                    expression = Some((groups.len(), i + 1));
                 }
             }
-            None
+            ';' if groups.last() == Some(&']') && expression.is_none() => {
+                expression = Some((groups.len(), i + 1));
+            }
+            ')' | ']' | '}' if groups.last() == Some(&c) => {
+                if let Some((level, start)) = expression
+                    && level == groups.len()
+                {
+                    expressions.push(start..i);
+                    expression = None;
+                }
+                groups.pop();
+            }
+            '<' if groups.is_empty() => depth += 1,
+            '>' if groups.is_empty() && chars[i - 1] != '-' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some((i + 1, expressions));
+                }
+            }
+            _ => {}
         }
-        _ => None,
     }
+    None
+}
+
+fn skip_spaces(chars: &[char], mut at: usize) -> usize {
+    while chars.get(at) == Some(&' ') {
+        at += 1;
+    }
+    at
+}
+
+/// Remove generic arguments before splitting statements. Scan const blocks and
+/// array lengths separately so a real comparison within a type is still found.
+fn expressions_without_turbofish(code: &str) -> Vec<String> {
+    let mut pending = vec![code.chars().collect::<Vec<_>>()];
+    let mut expressions = Vec::new();
+    while let Some(mut chars) = pending.pop() {
+        let mut i = 0;
+        while i < chars.len() {
+            if let Some((end, constants)) = turbofish(&chars, i) {
+                pending.extend(constants.into_iter().map(|range| chars[range].to_vec()));
+                chars[i..end].fill(' ');
+                i = end;
+            } else {
+                i += 1;
+            }
+        }
+        expressions.push(chars.into_iter().collect());
+    }
+    expressions
 }
 
 /// The index of the `)` that closes the `(` at `open`, or the end of `chars`.
@@ -874,7 +927,11 @@ fn expires_comparisons(text: &str) -> Vec<String> {
     let code = code_only(text);
     let code = code.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut found = Vec::new();
-    for statement in code.split([';', '{', '}']) {
+    let expressions = expressions_without_turbofish(&code);
+    for statement in expressions
+        .iter()
+        .flat_map(|code| code.split([';', '{', '}']))
+    {
         let chars: Vec<char> = statement.chars().collect();
         let mut i = 0;
         while i < chars.len() {
@@ -893,11 +950,8 @@ fn expires_comparisons(text: &str) -> Vec<String> {
                         .chars()
                         .enumerate()
                         .all(|(k, c)| chars.get(i + k) == Some(&c));
-                if matched {
-                    call_open(&chars, i + name.len())
-                } else {
-                    None
-                }
+                let open = skip_spaces(&chars, i + name.len());
+                (matched && chars.get(open) == Some(&'(')).then_some(open)
             });
             if let Some(open) = method {
                 let from = left_operand(&chars, i);
@@ -919,6 +973,35 @@ fn expires_comparisons(text: &str) -> Vec<String> {
         }
     }
     found
+}
+
+#[test]
+fn the_expiry_detector_distinguishes_turbofish_from_comparisons() {
+    let false_positives: Vec<_> = [
+        "Some::<u64>(expires)",
+        "parse::<u64>(expires)",
+        "module::parse::<Option<Vec<u64>>>(expires)",
+        "parse::<fn() -> u64>(expires)",
+        "parse :: <u64>(expires)",
+        "parse::<[u64; 4]>(expires)",
+        "parse::<{ 4 }>(expires)",
+    ]
+    .into_iter()
+    .filter(|spelling| !expires_comparisons(spelling).is_empty())
+    .collect();
+    assert!(false_positives.is_empty(), "{false_positives:?}");
+
+    for spelling in [
+        "expires.max::<u64>(now)",
+        "expires.max :: <u64> (now)",
+        "parse::<u64>(expires) > now",
+        "parse::<u64>(expires > now)",
+        "expires.max::<[u64; 4]>(now)",
+        "parse::<{ expires > now }>(other)",
+        "parse::<[u64; (expires > now) as usize]>(other)",
+    ] {
+        assert_eq!(expires_comparisons(spelling).len(), 1, "{spelling}");
+    }
 }
 
 #[test]
