@@ -524,6 +524,63 @@ fn migrate_of_an_empty_or_missing_store_publishes_an_empty_root() {
 }
 
 #[test]
+fn migrate_distinguishes_lost_publication_receipt_from_rejection() {
+    let fixture = Fixture::new(false);
+    fixture.ok(
+        &["claim", "--job", "live", "--holder", "alice", "src/a.md"],
+        NOW,
+    );
+    let legacy = fixture.entries();
+    fixture.to_legacy();
+    let authority = fixture.stored().refs;
+    let lock = fixture.store().join("refs/locks/state.lock");
+    fs::write(&lock, "competing writer\n").expect("create the held state lock");
+
+    let refused = fixture.run(Program::Preview, &["migrate", "--offline"], &[]);
+    eprintln!("definite Git refusal: {refused:?}");
+    assert_eq!(refused.exit, Some(2), "{refused:?}");
+    assert!(refused.stdout.is_empty(), "{refused:?}");
+    assert_eq!(refused.reason(), "store-write");
+    assert!(
+        refused.stderr.contains("offline migration failed:"),
+        "{refused:?}"
+    );
+    assert!(refused.stderr.contains("state.lock"), "{refused:?}");
+    assert_eq!(
+        fixture.stored().refs,
+        authority,
+        "Git changed the legacy refs"
+    );
+    fs::remove_file(lock).expect("release the fixture's state lock");
+
+    // Real Git receives and commits the CLI's transaction. The transport
+    // then dies without returning either the Git output or its exit status.
+    let path = fixture.shim(
+        "git",
+        &format!(
+            "#!/bin/sh\ncase \" $* \" in *\" update-ref \"*\" --stdin \"*) '{}' \"$@\" >/dev/null || exit \"$?\"; kill -KILL \"$$\";; esac\nexec '{}' \"$@\"\n",
+            real_git().display(),
+            real_git().display()
+        ),
+    );
+    let lost = fixture.run(
+        Program::Preview,
+        &["migrate", "--offline"],
+        &[("PATH", &path)],
+    );
+    eprintln!("lost receipt after Git committed: {lost:?}");
+    migrated(&fixture, &legacy);
+    assert_eq!(lost.exit, Some(2), "{lost:?}");
+    assert!(lost.stdout.is_empty(), "{lost:?}");
+    assert_eq!(lost.reason(), "store-write");
+    assert!(
+        lost.stderr
+            .contains("offline migration may have published; run git locks doctor"),
+        "a lost receipt must report uncertain publication: {lost:?}"
+    );
+}
+
+#[test]
 fn migrate_of_a_migrated_store_reports_its_root_and_changes_nothing() {
     let fixture = Fixture::new(false);
     populated(&fixture);
