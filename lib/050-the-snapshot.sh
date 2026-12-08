@@ -75,6 +75,10 @@ parse_record() { # oid -> R_FIELD["oid key"] and R_PATHS[oid] from BLOB[oid], on
   return 0
 }
 
+valid_state_entry_name() {
+  [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ && "/$1/" != *'/../'* && "/$1/" != *'/./'* && "$1" != *'//'* ]]
+}
+
 snapshot() {
   NOW_CACHED='' # a lost publication or a new wait attempt needs a fresh lease clock
   local -A refs=() blobs=()
@@ -122,7 +126,7 @@ snapshot() {
       oid="${meta#* }"
       [[ "${mode}" == 100644 && "${kind}" == blob ]] || store_error 'state entries must be ordinary record blobs'
       valid_oid "${oid}" || store_error 'invalid state entry object id'
-      [[ "${path}" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ && "/${path}/" != *'/../'* && "/${path}/" != *'/./'* && "${path}" != *'//'* ]] || store_error 'invalid state entry name'
+      valid_state_entry_name "${path}" || store_error 'invalid state entry name'
       ref="${NS}/${path}"
       [[ -z "${refs[${ref}]+x}" ]] || store_error 'duplicate state entry'
       refs["${ref}"]="${oid}"

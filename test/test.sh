@@ -2236,6 +2236,26 @@ got="$(git --git-dir="${GIT_LOCKS_STORE}" for-each-ref --format='%(refname)' ref
 check 'claim does not publish through the dangling target' "${got}" ''
 unset GIT_LOCKS_STORE
 
+# Offline migration must reject legacy names that cannot be read in a state tree.
+R="$(mkrepo)"
+export GIT_LOCKS_STORE="${R}/legacy.git"
+git init -q --bare "${GIT_LOCKS_STORE}"
+oid="$(printf 'historical directory token\n' | git --git-dir="${GIT_LOCKS_STORE}" hash-object -w --stdin)"
+git --git-dir="${GIT_LOCKS_STORE}" update-ref refs/locks/dirs/a+b "${oid}"
+git --git-dir="${GIT_LOCKS_STORE}" update-ref refs/locks/dirs/valid "${oid}"
+before="$(git --git-dir="${GIT_LOCKS_STORE}" for-each-ref --format='%(refname) %(objectname)')"
+objects_before="$(git --git-dir="${GIT_LOCKS_STORE}" count-objects -v)"
+out="$(git-locks migrate --offline 2>"${R}/migration.err")"
+check 'offline migration refuses an invalid legacy entry name' "$?" 2
+check 'refused offline migration prints no success' "${out}" ''
+err="$(cat "${R}/migration.err")"
+jfields 'invalid legacy entry name is a store-read error' "${err}" 'event="error"' 'reason="store-read"'
+after="$(git --git-dir="${GIT_LOCKS_STORE}" for-each-ref --format='%(refname) %(objectname)')"
+check 'refused offline migration preserves all refs' "${after}" "${before}"
+objects_after="$(git --git-dir="${GIT_LOCKS_STORE}" count-objects -v)"
+check 'refused offline migration writes no Git objects' "${objects_after}" "${objects_before}"
+unset GIT_LOCKS_STORE
+
 printf '\n%d passed, %d failed\n' "${PASS}" "${FAIL}"
 if ((FAIL > 0)); then
   printf 'failed: %s\n' "${FAILED[@]}"
