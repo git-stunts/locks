@@ -541,12 +541,25 @@ fn each_command_reads_one_root() {
     }
 }
 
+fn append_quoted_path(script: &mut Vec<u8>, path: &Path) {
+    script.push(b'\'');
+    for &byte in path.as_os_str().as_encoded_bytes() {
+        if byte == b'\'' {
+            // Close the quoted word, write one escaped apostrophe, and reopen it.
+            script.extend_from_slice(b"'\\''");
+        } else {
+            script.push(byte);
+        }
+    }
+    script.push(b'\'');
+}
+
 fn write_git_count_shim(shim: &Path, count: &Path, real: &Path) {
-    let script = format!(
-        "#!/bin/sh\nprintf 1 >> '{}'\nexec '{}' \"$@\"\n",
-        count.display(),
-        real.display()
-    );
+    let mut script = b"#!/bin/sh\nprintf 1 >> ".to_vec();
+    append_quoted_path(&mut script, count);
+    script.extend_from_slice(b"\nexec ");
+    append_quoted_path(&mut script, real);
+    script.extend_from_slice(b" \"$@\"\n");
     fs::write(shim, script).expect("write the git shim");
     fs::set_permissions(shim, fs::Permissions::from_mode(0o755)).expect("chmod the git shim");
 }
