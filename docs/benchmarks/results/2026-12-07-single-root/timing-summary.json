@@ -11,7 +11,9 @@
     "p99": 44.449952,
     "objects": 5,
     "bytes": 553,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 5.0,
+    "bytes_per_operation": 553.0
   },
   {
     "size": 1,
@@ -25,7 +27,9 @@
     "p99": 137.57173741,
     "objects": 23,
     "bytes": 2604,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 5.75,
+    "bytes_per_operation": 651.0
   },
   {
     "size": 32,
@@ -39,7 +43,9 @@
     "p99": 93.736728,
     "objects": 5,
     "bytes": 2917,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 5.0,
+    "bytes_per_operation": 2917.0
   },
   {
     "size": 32,
@@ -53,7 +59,9 @@
     "p99": 568.06212196,
     "objects": 50,
     "bytes": 29995,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 12.5,
+    "bytes_per_operation": 7498.75
   },
   {
     "size": 32,
@@ -67,7 +75,9 @@
     "p99": 93.696767,
     "objects": 5,
     "bytes": 2922,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 5.0,
+    "bytes_per_operation": 2922.0
   },
   {
     "size": 32,
@@ -81,7 +91,9 @@
     "p99": 402.49184352,
     "objects": 24,
     "bytes": 1918,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 6.0,
+    "bytes_per_operation": 479.5
   },
   {
     "size": 1,
@@ -95,7 +107,9 @@
     "p99": 332.60365612,
     "objects": 54,
     "bytes": 7851,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 13.5,
+    "bytes_per_operation": 1962.75
   },
   {
     "size": 1,
@@ -109,7 +123,9 @@
     "p99": 43.002592,
     "objects": 5,
     "bytes": 555,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 5.0,
+    "bytes_per_operation": 555.0
   },
   {
     "size": 32,
@@ -123,7 +139,9 @@
     "p99": 286.2739435,
     "objects": 23,
     "bytes": 12075,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 5.75,
+    "bytes_per_operation": 3018.75
   },
   {
     "size": 32,
@@ -137,7 +155,9 @@
     "p99": 90.85426,
     "objects": 0,
     "bytes": 0,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 0.0,
+    "bytes_per_operation": 0.0
   },
   {
     "size": 1,
@@ -151,7 +171,9 @@
     "p99": 149.79695478000002,
     "objects": 23,
     "bytes": 2608,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 5.75,
+    "bytes_per_operation": 652.0
   },
   {
     "size": 1,
@@ -165,7 +187,9 @@
     "p99": 259.20808282999997,
     "objects": 50,
     "bytes": 6397,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 12.5,
+    "bytes_per_operation": 1599.25
   },
   {
     "size": 32,
@@ -179,7 +203,9 @@
     "p99": 91.552604,
     "objects": 5,
     "bytes": 2922,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 5.0,
+    "bytes_per_operation": 2922.0
   },
   {
     "size": 32,
@@ -193,7 +219,9 @@
     "p99": 458.78127502999996,
     "objects": 36,
     "bytes": 20866,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 9.0,
+    "bytes_per_operation": 5216.5
   },
   {
     "size": 32,
@@ -207,7 +235,9 @@
     "p99": 594.08068454,
     "objects": 54,
     "bytes": 31379,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 13.5,
+    "bytes_per_operation": 7844.75
   },
   {
     "size": 32,
@@ -221,7 +251,9 @@
     "p99": 159.70542655,
     "objects": 0,
     "bytes": 0,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 0.0,
+    "bytes_per_operation": 0.0
   },
   {
     "size": 1,
@@ -235,7 +267,9 @@
     "p99": 67.818056,
     "objects": 6,
     "bytes": 478,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 6.0,
+    "bytes_per_operation": 478.0
   },
   {
     "size": 1,
@@ -249,7 +283,9 @@
     "p99": 48.757778,
     "objects": 6,
     "bytes": 787,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 6.0,
+    "bytes_per_operation": 787.0
   },
   {
     "size": 32,
@@ -263,7 +299,9 @@
     "p99": 90.365265,
     "objects": 5,
     "bytes": 2917,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 5.0,
+    "bytes_per_operation": 2917.0
   },
   {
     "size": 1,
@@ -277,7 +315,9 @@
     "p99": 141.5799026,
     "objects": 23,
     "bytes": 2618,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 5.75,
+    "bytes_per_operation": 654.5
   },
   {
     "size": 32,
@@ -291,7 +331,9 @@
     "p99": 90.319594,
     "objects": 5,
     "bytes": 2919,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 5.0,
+    "bytes_per_operation": 2919.0
   },
   {
     "size": 32,
@@ -305,7 +347,9 @@
     "p99": 130.686445,
     "objects": 6,
     "bytes": 3143,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 6.0,
+    "bytes_per_operation": 3143.0
   },
   {
     "size": 1,
@@ -319,7 +363,9 @@
     "p99": 48.071267,
     "objects": 5,
     "bytes": 553,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 5.0,
+    "bytes_per_operation": 553.0
   },
   {
     "size": 32,
@@ -333,7 +379,9 @@
     "p99": 91.280626,
     "objects": 5,
     "bytes": 2913,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 5.0,
+    "bytes_per_operation": 2913.0
   },
   {
     "size": 1,
@@ -347,7 +395,9 @@
     "p99": 173.67626636,
     "objects": 24,
     "bytes": 1912,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 6.0,
+    "bytes_per_operation": 478.0
   },
   {
     "size": 32,
@@ -361,7 +411,9 @@
     "p99": 303.98099036,
     "objects": 23,
     "bytes": 12078,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 5.75,
+    "bytes_per_operation": 3019.5
   },
   {
     "size": 1,
@@ -375,7 +427,9 @@
     "p99": 114.604102,
     "objects": 6,
     "bytes": 478,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 6.0,
+    "bytes_per_operation": 478.0
   },
   {
     "size": 1,
@@ -389,7 +443,9 @@
     "p99": 39.580791,
     "objects": 5,
     "bytes": 556,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 5.0,
+    "bytes_per_operation": 556.0
   },
   {
     "size": 1,
@@ -403,7 +459,9 @@
     "p99": 52.674658,
     "objects": 6,
     "bytes": 785,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 6.0,
+    "bytes_per_operation": 785.0
   },
   {
     "size": 1,
@@ -417,7 +475,9 @@
     "p99": 117.67922611,
     "objects": 24,
     "bytes": 1914,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 6.0,
+    "bytes_per_operation": 478.5
   },
   {
     "size": 32,
@@ -431,7 +491,9 @@
     "p99": 156.167626,
     "objects": 6,
     "bytes": 481,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 6.0,
+    "bytes_per_operation": 481.0
   },
   {
     "size": 1,
@@ -445,7 +507,9 @@
     "p99": 44.266271,
     "objects": 5,
     "bytes": 552,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 5.0,
+    "bytes_per_operation": 552.0
   },
   {
     "size": 32,
@@ -459,7 +523,9 @@
     "p99": 468.55880937,
     "objects": 24,
     "bytes": 1918,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 6.0,
+    "bytes_per_operation": 479.5
   },
   {
     "size": 1,
@@ -473,7 +539,9 @@
     "p99": 274.86701313,
     "objects": 50,
     "bytes": 6387,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 12.5,
+    "bytes_per_operation": 1596.75
   },
   {
     "size": 1,
@@ -487,7 +555,9 @@
     "p99": 35.608570869999994,
     "objects": 0,
     "bytes": 0,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 0.0,
+    "bytes_per_operation": 0.0
   },
   {
     "size": 32,
@@ -501,7 +571,9 @@
     "p99": 598.1502903999999,
     "objects": 54,
     "bytes": 31404,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 13.5,
+    "bytes_per_operation": 7851.0
   },
   {
     "size": 1,
@@ -515,7 +587,9 @@
     "p99": 43.637682,
     "objects": 5,
     "bytes": 551,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 5.0,
+    "bytes_per_operation": 551.0
   },
   {
     "size": 32,
@@ -529,7 +603,9 @@
     "p99": 91.816124,
     "objects": 0,
     "bytes": 0,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 0.0,
+    "bytes_per_operation": 0.0
   },
   {
     "size": 1,
@@ -543,7 +619,9 @@
     "p99": 401.6419381,
     "objects": 54,
     "bytes": 7875,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 13.5,
+    "bytes_per_operation": 1968.75
   },
   {
     "size": 32,
@@ -557,7 +635,9 @@
     "p99": 166.45600668,
     "objects": 0,
     "bytes": 0,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 0.0,
+    "bytes_per_operation": 0.0
   },
   {
     "size": 1,
@@ -571,7 +651,9 @@
     "p99": 33.45489188,
     "objects": 0,
     "bytes": 0,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 0.0,
+    "bytes_per_operation": 0.0
   },
   {
     "size": 32,
@@ -585,7 +667,9 @@
     "p99": 493.05373965,
     "objects": 50,
     "bytes": 29995,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 12.5,
+    "bytes_per_operation": 7498.75
   },
   {
     "size": 1,
@@ -599,7 +683,9 @@
     "p99": 46.484189,
     "objects": 0,
     "bytes": 0,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 0.0,
+    "bytes_per_operation": 0.0
   },
   {
     "size": 1,
@@ -613,7 +699,9 @@
     "p99": 24.458645,
     "objects": 0,
     "bytes": 0,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 0.0,
+    "bytes_per_operation": 0.0
   },
   {
     "size": 32,
@@ -627,7 +715,9 @@
     "p99": 101.008613,
     "objects": 6,
     "bytes": 3144,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 6.0,
+    "bytes_per_operation": 3144.0
   },
   {
     "size": 32,
@@ -641,7 +731,9 @@
     "p99": 382.51367573,
     "objects": 36,
     "bytes": 20863,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 9.0,
+    "bytes_per_operation": 5215.75
   },
   {
     "size": 1,
@@ -655,7 +747,9 @@
     "p99": 140.50054948999997,
     "objects": 23,
     "bytes": 2617,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 5.75,
+    "bytes_per_operation": 654.25
   },
   {
     "size": 32,
@@ -669,7 +763,9 @@
     "p99": 157.007398,
     "objects": 6,
     "bytes": 482,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 6.0,
+    "bytes_per_operation": 482.0
   },
   {
     "size": 1024,
@@ -683,7 +779,9 @@
     "p99": 1521.785904,
     "objects": 5,
     "bytes": 77287,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 5.0,
+    "bytes_per_operation": 77287.0
   },
   {
     "size": 1024,
@@ -697,7 +795,9 @@
     "p99": 5677.33858605,
     "objects": 23,
     "bytes": 309541,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 5.75,
+    "bytes_per_operation": 77385.25
   },
   {
     "size": 1024,
@@ -711,7 +811,9 @@
     "p99": 1539.207432,
     "objects": 5,
     "bytes": 77220,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 5.0,
+    "bytes_per_operation": 77220.0
   },
   {
     "size": 1024,
@@ -725,7 +827,9 @@
     "p99": 8852.45959402,
     "objects": 50,
     "bytes": 772940,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 12.5,
+    "bytes_per_operation": 193235.0
   },
   {
     "size": 1024,
@@ -739,7 +843,9 @@
     "p99": 1661.608499,
     "objects": 5,
     "bytes": 77219,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 5.0,
+    "bytes_per_operation": 77219.0
   },
   {
     "size": 1024,
@@ -753,7 +859,9 @@
     "p99": 8605.29216979,
     "objects": 24,
     "bytes": 1911,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 6.0,
+    "bytes_per_operation": 477.75
   },
   {
     "size": 1024,
@@ -767,7 +875,9 @@
     "p99": 9048.55958256,
     "objects": 54,
     "bytes": 775065,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 13.5,
+    "bytes_per_operation": 193766.25
   },
   {
     "size": 1024,
@@ -781,7 +891,9 @@
     "p99": 1674.252793,
     "objects": 5,
     "bytes": 77288,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 5.0,
+    "bytes_per_operation": 77288.0
   },
   {
     "size": 1024,
@@ -795,7 +907,9 @@
     "p99": 5747.12347237,
     "objects": 23,
     "bytes": 309282,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 5.75,
+    "bytes_per_operation": 77320.5
   },
   {
     "size": 1024,
@@ -809,7 +923,9 @@
     "p99": 2226.360223,
     "objects": 0,
     "bytes": 0,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 0.0,
+    "bytes_per_operation": 0.0
   },
   {
     "size": 1024,
@@ -823,7 +939,9 @@
     "p99": 5609.26937713,
     "objects": 23,
     "bytes": 309547,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 5.75,
+    "bytes_per_operation": 77386.75
   },
   {
     "size": 1024,
@@ -837,7 +955,9 @@
     "p99": 8825.920225079999,
     "objects": 50,
     "bytes": 773630,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 12.5,
+    "bytes_per_operation": 193407.5
   },
   {
     "size": 1024,
@@ -851,7 +971,9 @@
     "p99": 1633.884167,
     "objects": 5,
     "bytes": 77220,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 5.0,
+    "bytes_per_operation": 77220.0
   },
   {
     "size": 1024,
@@ -865,7 +987,9 @@
     "p99": 7332.58482466,
     "objects": 36,
     "bytes": 540955,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 9.0,
+    "bytes_per_operation": 135238.75
   },
   {
     "size": 1024,
@@ -879,7 +1003,9 @@
     "p99": 8827.649529949998,
     "objects": 54,
     "bytes": 774409,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 13.5,
+    "bytes_per_operation": 193602.25
   },
   {
     "size": 1024,
@@ -893,7 +1019,9 @@
     "p99": 4565.51168853,
     "objects": 0,
     "bytes": 0,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 0.0,
+    "bytes_per_operation": 0.0
   },
   {
     "size": 1024,
@@ -907,7 +1035,9 @@
     "p99": 3072.796251,
     "objects": 6,
     "bytes": 478,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 6.0,
+    "bytes_per_operation": 478.0
   },
   {
     "size": 1024,
@@ -921,7 +1051,9 @@
     "p99": 1595.794959,
     "objects": 6,
     "bytes": 77515,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 6.0,
+    "bytes_per_operation": 77515.0
   },
   {
     "size": 1024,
@@ -935,7 +1067,9 @@
     "p99": 1691.424654,
     "objects": 5,
     "bytes": 77212,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 5.0,
+    "bytes_per_operation": 77212.0
   },
   {
     "size": 1024,
@@ -949,7 +1083,9 @@
     "p99": 7289.936238509999,
     "objects": 36,
     "bytes": 541437,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 9.0,
+    "bytes_per_operation": 135359.25
   },
   {
     "size": 1024,
@@ -963,7 +1099,9 @@
     "p99": 1514.884881,
     "objects": 5,
     "bytes": 77224,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 5.0,
+    "bytes_per_operation": 77224.0
   },
   {
     "size": 1024,
@@ -977,7 +1115,9 @@
     "p99": 1564.958093,
     "objects": 6,
     "bytes": 77452,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 6.0,
+    "bytes_per_operation": 77452.0
   },
   {
     "size": 1024,
@@ -991,7 +1131,9 @@
     "p99": 1512.723915,
     "objects": 5,
     "bytes": 77286,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 5.0,
+    "bytes_per_operation": 77286.0
   },
   {
     "size": 1024,
@@ -1005,7 +1147,9 @@
     "p99": 1608.319191,
     "objects": 5,
     "bytes": 77214,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 5.0,
+    "bytes_per_operation": 77214.0
   },
   {
     "size": 1024,
@@ -1019,7 +1163,9 @@
     "p99": 8608.91556473,
     "objects": 24,
     "bytes": 1919,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 6.0,
+    "bytes_per_operation": 479.75
   },
   {
     "size": 1024,
@@ -1033,7 +1179,9 @@
     "p99": 5663.37820056,
     "objects": 23,
     "bytes": 309284,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 5.75,
+    "bytes_per_operation": 77321.0
   },
   {
     "size": 1024,
@@ -1047,7 +1195,9 @@
     "p99": 3125.940335,
     "objects": 6,
     "bytes": 478,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 6.0,
+    "bytes_per_operation": 478.0
   },
   {
     "size": 1024,
@@ -1061,7 +1211,9 @@
     "p99": 1646.072059,
     "objects": 5,
     "bytes": 77291,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 5.0,
+    "bytes_per_operation": 77291.0
   },
   {
     "size": 1024,
@@ -1075,7 +1227,9 @@
     "p99": 1624.477469,
     "objects": 6,
     "bytes": 77518,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 6.0,
+    "bytes_per_operation": 77518.0
   },
   {
     "size": 1024,
@@ -1089,7 +1243,9 @@
     "p99": 8714.265074840001,
     "objects": 24,
     "bytes": 1919,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 6.0,
+    "bytes_per_operation": 479.75
   },
   {
     "size": 1024,
@@ -1103,7 +1259,9 @@
     "p99": 2950.443263,
     "objects": 6,
     "bytes": 476,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 6.0,
+    "bytes_per_operation": 476.0
   },
   {
     "size": 1024,
@@ -1117,7 +1275,9 @@
     "p99": 1581.375578,
     "objects": 5,
     "bytes": 77284,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 5.0,
+    "bytes_per_operation": 77284.0
   },
   {
     "size": 1024,
@@ -1131,7 +1291,9 @@
     "p99": 8560.01620644,
     "objects": 24,
     "bytes": 1910,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 6.0,
+    "bytes_per_operation": 477.5
   },
   {
     "size": 1024,
@@ -1145,7 +1307,9 @@
     "p99": 9003.31061873,
     "objects": 50,
     "bytes": 773637,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 12.5,
+    "bytes_per_operation": 193409.25
   },
   {
     "size": 1024,
@@ -1159,7 +1323,9 @@
     "p99": 4612.539976919999,
     "objects": 0,
     "bytes": 0,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 0.0,
+    "bytes_per_operation": 0.0
   },
   {
     "size": 1024,
@@ -1173,7 +1339,9 @@
     "p99": 8929.376419119999,
     "objects": 54,
     "bytes": 774377,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 13.5,
+    "bytes_per_operation": 193594.25
   },
   {
     "size": 1024,
@@ -1187,7 +1355,9 @@
     "p99": 1576.133086,
     "objects": 5,
     "bytes": 77284,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 5.0,
+    "bytes_per_operation": 77284.0
   },
   {
     "size": 1024,
@@ -1201,7 +1371,9 @@
     "p99": 2116.409811,
     "objects": 0,
     "bytes": 0,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 0.0,
+    "bytes_per_operation": 0.0
   },
   {
     "size": 1024,
@@ -1215,7 +1387,9 @@
     "p99": 9053.79138397,
     "objects": 54,
     "bytes": 775015,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 13.5,
+    "bytes_per_operation": 193753.75
   },
   {
     "size": 1024,
@@ -1229,7 +1403,9 @@
     "p99": 4597.95343461,
     "objects": 0,
     "bytes": 0,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 0.0,
+    "bytes_per_operation": 0.0
   },
   {
     "size": 1024,
@@ -1243,7 +1419,9 @@
     "p99": 4502.65448527,
     "objects": 0,
     "bytes": 0,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 0.0,
+    "bytes_per_operation": 0.0
   },
   {
     "size": 1024,
@@ -1257,7 +1435,9 @@
     "p99": 8787.56950586,
     "objects": 50,
     "bytes": 772906,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 12.5,
+    "bytes_per_operation": 193226.5
   },
   {
     "size": 1024,
@@ -1271,7 +1451,9 @@
     "p99": 2131.802242,
     "objects": 0,
     "bytes": 0,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 0.0,
+    "bytes_per_operation": 0.0
   },
   {
     "size": 1024,
@@ -1285,7 +1467,9 @@
     "p99": 2169.18702,
     "objects": 0,
     "bytes": 0,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 0.0,
+    "bytes_per_operation": 0.0
   },
   {
     "size": 1024,
@@ -1299,7 +1483,9 @@
     "p99": 1558.724303,
     "objects": 6,
     "bytes": 77449,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 6.0,
+    "bytes_per_operation": 77449.0
   },
   {
     "size": 1024,
@@ -1313,7 +1499,9 @@
     "p99": 7240.591653719999,
     "objects": 36,
     "bytes": 540970,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 9.0,
+    "bytes_per_operation": 135242.5
   },
   {
     "size": 1024,
@@ -1327,7 +1515,9 @@
     "p99": 7313.427811309999,
     "objects": 36,
     "bytes": 541405,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 9.0,
+    "bytes_per_operation": 135351.25
   },
   {
     "size": 1024,
@@ -1341,7 +1531,9 @@
     "p99": 3065.385215,
     "objects": 6,
     "bytes": 481,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 6.0,
+    "bytes_per_operation": 481.0
   },
   {
     "size": 1,
@@ -1355,7 +1547,9 @@
     "p99": 2423.2637210499997,
     "objects": 95,
     "bytes": 10835,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 5.9375,
+    "bytes_per_operation": 677.1875
   },
   {
     "size": 32,
@@ -1369,7 +1563,9 @@
     "p99": 11246.57176855,
     "objects": 696,
     "bytes": 461762,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 43.5,
+    "bytes_per_operation": 28860.125
   },
   {
     "size": 1,
@@ -1383,7 +1579,9 @@
     "p99": 4492.87419425,
     "objects": 606,
     "bytes": 110944,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 37.875,
+    "bytes_per_operation": 6934.0
   },
   {
     "size": 32,
@@ -1397,7 +1595,9 @@
     "p99": 11016.1257847,
     "objects": 696,
     "bytes": 462026,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 43.5,
+    "bytes_per_operation": 28876.625
   },
   {
     "size": 1,
@@ -1411,7 +1611,9 @@
     "p99": 5455.7402347,
     "objects": 680,
     "bytes": 129403,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 42.5,
+    "bytes_per_operation": 8087.6875
   },
   {
     "size": 32,
@@ -1425,7 +1627,9 @@
     "p99": 2146.8931958999997,
     "objects": 95,
     "bytes": 48730,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 5.9375,
+    "bytes_per_operation": 3045.625
   },
   {
     "size": 32,
@@ -1439,7 +1643,9 @@
     "p99": 1103.8495412000002,
     "objects": 0,
     "bytes": 0,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 0.0,
+    "bytes_per_operation": 0.0
   },
   {
     "size": 1,
@@ -1453,7 +1659,9 @@
     "p99": 935.71822665,
     "objects": 95,
     "bytes": 10853,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 5.9375,
+    "bytes_per_operation": 678.3125
   },
   {
     "size": 32,
@@ -1467,7 +1675,9 @@
     "p99": 10573.931746,
     "objects": 680,
     "bytes": 448114,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 42.5,
+    "bytes_per_operation": 28007.125
   },
   {
     "size": 32,
@@ -1481,7 +1691,9 @@
     "p99": 970.2618331,
     "objects": 0,
     "bytes": 0,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 0.0,
+    "bytes_per_operation": 0.0
   },
   {
     "size": 1,
@@ -1495,7 +1707,9 @@
     "p99": 5796.38847975,
     "objects": 696,
     "bytes": 143424,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 43.5,
+    "bytes_per_operation": 8964.0
   },
   {
     "size": 1,
@@ -1509,7 +1723,9 @@
     "p99": 1032.68666185,
     "objects": 96,
     "bytes": 7690,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 6.0,
+    "bytes_per_operation": 480.625
   },
   {
     "size": 32,
@@ -1523,7 +1739,9 @@
     "p99": 8011.58693195,
     "objects": 606,
     "bytes": 395182,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 37.875,
+    "bytes_per_operation": 24698.875
   },
   {
     "size": 32,
@@ -1537,7 +1755,9 @@
     "p99": 1980.0442547500002,
     "objects": 95,
     "bytes": 48742,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 5.9375,
+    "bytes_per_operation": 3046.375
   },
   {
     "size": 1,
@@ -1551,7 +1771,9 @@
     "p99": 4698.956324950001,
     "objects": 680,
     "bytes": 128832,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 42.5,
+    "bytes_per_operation": 8052.0
   },
   {
     "size": 1,
@@ -1565,7 +1787,9 @@
     "p99": 1111.3539685,
     "objects": 96,
     "bytes": 7683,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 6.0,
+    "bytes_per_operation": 480.1875
   },
   {
     "size": 1,
@@ -1579,7 +1803,9 @@
     "p99": 240.72476865,
     "objects": 0,
     "bytes": 0,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 0.0,
+    "bytes_per_operation": 0.0
   },
   {
     "size": 32,
@@ -1593,7 +1819,9 @@
     "p99": 8501.04390055,
     "objects": 606,
     "bytes": 395033,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 37.875,
+    "bytes_per_operation": 24689.5625
   },
   {
     "size": 1,
@@ -1607,7 +1835,9 @@
     "p99": 4764.9310624,
     "objects": 606,
     "bytes": 111360,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 37.875,
+    "bytes_per_operation": 6960.0
   },
   {
     "size": 1,
@@ -1621,7 +1851,9 @@
     "p99": 255.43809805,
     "objects": 0,
     "bytes": 0,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 0.0,
+    "bytes_per_operation": 0.0
   },
   {
     "size": 32,
@@ -1635,7 +1867,9 @@
     "p99": 2927.33478755,
     "objects": 96,
     "bytes": 7707,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 6.0,
+    "bytes_per_operation": 481.6875
   },
   {
     "size": 32,
@@ -1649,7 +1883,9 @@
     "p99": 9325.408511200001,
     "objects": 680,
     "bytes": 448623,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 42.5,
+    "bytes_per_operation": 28038.9375
   },
   {
     "size": 1,
@@ -1663,7 +1899,9 @@
     "p99": 5936.6495985,
     "objects": 696,
     "bytes": 143271,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 43.5,
+    "bytes_per_operation": 8954.4375
   },
   {
     "size": 32,
@@ -1677,7 +1915,9 @@
     "p99": 2465.14189225,
     "objects": 96,
     "bytes": 7725,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 6.0,
+    "bytes_per_operation": 482.8125
   },
   {
     "size": 1024,
@@ -1693,7 +1933,9 @@
     "bytes": 4330448,
     "rejected": [
       "operation or store invariant failed"
-    ]
+    ],
+    "objects_per_operation": null,
+    "bytes_per_operation": null
   },
   {
     "size": 1024,
@@ -1707,7 +1949,9 @@
     "p99": 41641.150520099996,
     "objects": 95,
     "bytes": 1237538,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 5.9375,
+    "bytes_per_operation": 77346.125
   },
   {
     "size": 1024,
@@ -1723,7 +1967,9 @@
     "bytes": 2629398,
     "rejected": [
       "operation or store invariant failed"
-    ]
+    ],
+    "objects_per_operation": null,
+    "bytes_per_operation": null
   },
   {
     "size": 1024,
@@ -1737,7 +1983,9 @@
     "p99": 55528.715036249996,
     "objects": 96,
     "bytes": 7666,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 6.0,
+    "bytes_per_operation": 479.125
   },
   {
     "size": 1024,
@@ -1751,7 +1999,9 @@
     "p99": 28185.234523799998,
     "objects": 0,
     "bytes": 0,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 0.0,
+    "bytes_per_operation": 0.0
   },
   {
     "size": 1024,
@@ -1767,7 +2017,9 @@
     "bytes": 5105630,
     "rejected": [
       "operation or store invariant failed"
-    ]
+    ],
+    "objects_per_operation": null,
+    "bytes_per_operation": null
   },
   {
     "size": 1,
@@ -1781,7 +2033,9 @@
     "p99": 50.251387,
     "objects": 0,
     "bytes": 0,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 0.0,
+    "bytes_per_operation": 0.0
   },
   {
     "size": 32,
@@ -1795,7 +2049,9 @@
     "p99": 163.527235,
     "objects": 0,
     "bytes": 0,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 0.0,
+    "bytes_per_operation": 0.0
   },
   {
     "size": 1,
@@ -1809,7 +2065,9 @@
     "p99": 63.336087,
     "objects": 0,
     "bytes": 0,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 0.0,
+    "bytes_per_operation": 0.0
   },
   {
     "size": 1,
@@ -1823,7 +2081,9 @@
     "p99": 36.746797,
     "objects": 0,
     "bytes": 0,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 0.0,
+    "bytes_per_operation": 0.0
   },
   {
     "size": 1,
@@ -1837,7 +2097,9 @@
     "p99": 65.330523,
     "objects": 0,
     "bytes": 0,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 0.0,
+    "bytes_per_operation": 0.0
   },
   {
     "size": 32,
@@ -1851,7 +2113,9 @@
     "p99": 85.465086,
     "objects": 0,
     "bytes": 0,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 0.0,
+    "bytes_per_operation": 0.0
   },
   {
     "size": 32,
@@ -1865,7 +2129,9 @@
     "p99": 190.119981,
     "objects": 0,
     "bytes": 0,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 0.0,
+    "bytes_per_operation": 0.0
   },
   {
     "size": 1,
@@ -1879,7 +2145,9 @@
     "p99": 33.581001,
     "objects": 0,
     "bytes": 0,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 0.0,
+    "bytes_per_operation": 0.0
   },
   {
     "size": 32,
@@ -1893,7 +2161,9 @@
     "p99": 88.751018,
     "objects": 0,
     "bytes": 0,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 0.0,
+    "bytes_per_operation": 0.0
   },
   {
     "size": 32,
@@ -1907,7 +2177,9 @@
     "p99": 77.88911,
     "objects": 0,
     "bytes": 0,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 0.0,
+    "bytes_per_operation": 0.0
   },
   {
     "size": 1,
@@ -1921,7 +2193,9 @@
     "p99": 34.23987,
     "objects": 0,
     "bytes": 0,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 0.0,
+    "bytes_per_operation": 0.0
   },
   {
     "size": 32,
@@ -1935,7 +2209,9 @@
     "p99": 81.083733,
     "objects": 0,
     "bytes": 0,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 0.0,
+    "bytes_per_operation": 0.0
   },
   {
     "size": 1024,
@@ -1949,7 +2225,9 @@
     "p99": 1611.256925,
     "objects": 0,
     "bytes": 0,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 0.0,
+    "bytes_per_operation": 0.0
   },
   {
     "size": 1024,
@@ -1963,7 +2241,9 @@
     "p99": 3794.887477,
     "objects": 0,
     "bytes": 0,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 0.0,
+    "bytes_per_operation": 0.0
   },
   {
     "size": 1024,
@@ -1977,7 +2257,9 @@
     "p99": 3913.877495,
     "objects": 0,
     "bytes": 0,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 0.0,
+    "bytes_per_operation": 0.0
   },
   {
     "size": 1024,
@@ -1991,7 +2273,9 @@
     "p99": 1846.681881,
     "objects": 0,
     "bytes": 0,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 0.0,
+    "bytes_per_operation": 0.0
   },
   {
     "size": 1024,
@@ -2005,7 +2289,9 @@
     "p99": 3544.279371,
     "objects": 0,
     "bytes": 0,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 0.0,
+    "bytes_per_operation": 0.0
   },
   {
     "size": 1024,
@@ -2019,7 +2305,9 @@
     "p99": 1794.589974,
     "objects": 0,
     "bytes": 0,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 0.0,
+    "bytes_per_operation": 0.0
   },
   {
     "size": 1024,
@@ -2033,7 +2321,9 @@
     "p99": 5129.090462,
     "objects": 0,
     "bytes": 0,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 0.0,
+    "bytes_per_operation": 0.0
   },
   {
     "size": 1024,
@@ -2047,7 +2337,9 @@
     "p99": 2271.417657,
     "objects": 0,
     "bytes": 0,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 0.0,
+    "bytes_per_operation": 0.0
   },
   {
     "size": 1024,
@@ -2061,7 +2353,9 @@
     "p99": 1666.479159,
     "objects": 0,
     "bytes": 0,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 0.0,
+    "bytes_per_operation": 0.0
   },
   {
     "size": 1024,
@@ -2075,7 +2369,9 @@
     "p99": 1556.531616,
     "objects": 0,
     "bytes": 0,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 0.0,
+    "bytes_per_operation": 0.0
   },
   {
     "size": 1024,
@@ -2089,7 +2385,9 @@
     "p99": 1753.749814,
     "objects": 0,
     "bytes": 0,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 0.0,
+    "bytes_per_operation": 0.0
   },
   {
     "size": 1024,
@@ -2103,6 +2401,8 @@
     "p99": 2240.217181,
     "objects": 0,
     "bytes": 0,
-    "rejected": []
+    "rejected": [],
+    "objects_per_operation": 0.0,
+    "bytes_per_operation": 0.0
   }
 ]

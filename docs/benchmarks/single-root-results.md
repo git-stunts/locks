@@ -11,7 +11,7 @@
 | Single-writer check, release, and doctor | 24 accepted cells across all fixture shapes and cache treatments. |
 | Publication attempts | An instrumented small-store run recorded 54 retries across 68 successful publishes, with at most three per publish. |
 
-All 147 accepted timing cells have one repetition. The interactive report gives the latency percentiles and object growth for each cell. With at most 16 samples per cell, the percentiles describe the measured operations. Each slice measures whole-operation latency. The separate publication counts do not time validation, object construction, or Git subprocess phases. [Interactive timings and evidence](results/2026-12-07-single-root/index.html)
+All 147 accepted timing cells have one repetition. The interactive report gives latency percentiles, total loose-object growth, and mean objects and bytes added per operation for each accepted cell. Growth includes objects left by retries and objects no longer reachable from the state root. With at most 16 samples per cell, the percentiles describe the measured operations. Each slice measures whole-operation latency. The separate publication counts do not time validation, object construction, or Git subprocess phases. [Interactive timings and evidence](results/2026-12-07-single-root/index.html)
 
 ## Method and environment
 
