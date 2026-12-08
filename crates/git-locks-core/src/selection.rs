@@ -66,7 +66,7 @@ impl fmt::Debug for SelectedStore {
             .field("path", &self.path)
             .field("source", &self.source)
             .field("is_self", &self.is_self)
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -116,8 +116,8 @@ impl SelectedStore {
     ///
     /// # Errors
     ///
-    /// Returns the store validation error if Git cannot open the physical path
-    /// as the same kind of repository.
+    /// Returns an error if `physical` is relative or fails validation under
+    /// the original selection policy.
     pub fn into_recovery_store(mut self, physical: &Path) -> Result<Store, SelectError> {
         if !physical.is_absolute() {
             return Err(read("the physical store path must be absolute"));
