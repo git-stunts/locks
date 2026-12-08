@@ -27,11 +27,23 @@ assert fixture_outcome(input_contract, 'rust', 2, absent, ['D1']) == ('failed', 
 candidate_summary = '0 success fixtures are not available in this candidate yet: \n'
 assert fixture_outcome(input_contract, 'rust', 0, candidate_summary, ['D1']) == ('passed', None)
 kind, reason = fixture_outcome(input_contract, 'bash', 0, '312 passed; 0 failed\n', ['D1'])
-assert kind == 'deliberate-difference' and 'D1' in reason and '/issues/169' in reason
+assert kind == 'deliberate-difference' and 'D1' in reason and '#deliberate-differences-from-the-bash-reference' in reason
 assert fixture_outcome('test/unicode-locale.sh', 'rust', 0, '4 passed, 0 failed, 1 skipped\n', []) == (
     'unrun', 'Unicode integration was skipped by the fixture',
 )
 assert fixture_outcome('test/unicode-locale.sh', 'bash', 0, '4 passed, 0 failed, 0 skipped\n', []) == ('passed', None)
+
+configuration_outcome = runner['configuration_outcome']
+root_case = {'witness': 'damaged root: cycle', 'configuration': {'case': 'root=symbolic-cycle'}}
+assert configuration_outcome(root_case, 'PASS damaged root: cycle\n', 'failed') == ('passed', None)
+assert configuration_outcome(root_case, 'FAIL damaged root: cycle broken\n', 'failed')[0] == 'failed'
+assert configuration_outcome(root_case, 'PASS damaged root: cycle-extra\n', 'passed')[0] == 'failed'
+assert configuration_outcome(root_case, '', 'failed')[0] == 'unrun'
+
+wrapper_case = {'witness': 'distinct launch behavior', 'configuration': {'case': 'wrapper=failing-ps'}}
+assert configuration_outcome(wrapper_case, 'PASS distinct launch behavior\n', 'passed')[0] == 'failed'
+d1_case = {'witness': 'usage-errors', 'configuration': {'case': 'difference=D1'}}
+assert configuration_outcome(d1_case, 'PASS usage-errors\n', 'passed')[0] == 'deliberate-difference'
 
 with tempfile.TemporaryDirectory() as scratch:
     inputs = Path(scratch)

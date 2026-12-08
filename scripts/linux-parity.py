@@ -48,9 +48,34 @@ TOPICS = {
     'test/unicode-locale.sh': ['unicode-paths'],
     'test/wrapper-lifecycle.py': ['wrapper-lifecycle'],
 }
+CONFIGURATION_WITNESSES = {
+    'test/state-coherence.py': {
+        'object-format=sha1': 'SHA-1 state publication',
+        'object-format=sha256': 'SHA-256 state publication',
+        'migration=offline': 'offline migration preserved object identity',
+    },
+    'test/input-contract.py': {
+        'invocation=unknown-command': 'F-unknown-command',
+    },
+    'test/output-contract.py': {
+        'difference=D1': 'usage-errors',
+    },
+    'test/wrapper-lifecycle.py': {
+        'wrapper=failing-ps': 'failing ps preserves the terminal ownership contract',
+        'wrapper=denied-ps': 'denied ps preserves the terminal ownership contract',
+    },
+    'test/root-refs.py': {
+        'root=packed': 'packed root remains valid authority',
+        **{f'root=symbolic-{mode}': f'damaged root: {mode}'
+           for mode in ('dangling', 'chain', 'cycle', 'resolved')},
+        **{f'root=damaged-{mode}': f'damaged root: {mode}'
+           for mode in ('empty', 'malformed', 'missing-object')},
+    },
+}
+
 UNAVAILABLE = re.compile(r'^([1-9][0-9]*) success fixtures are not available in this candidate yet: (.*)$', re.MULTILINE)
 UNICODE_SKIP = re.compile(r'^[0-9]+ passed, 0 failed, [1-9][0-9]* skipped$', re.MULTILINE)
-CONTRACT = 'https://github.com/git-stunts/locks/issues/169'
+CONTRACT = 'https://github.com/git-stunts/locks/blob/main/docs/contract.md#deliberate-differences-from-the-bash-reference'
 CELL_TIMEOUT = 300
 
 
@@ -107,6 +132,24 @@ def fixture_outcome(suite, implementation, code, text, differences):
     if suite == 'test/unicode-locale.sh' and UNICODE_SKIP.search(text):
         return 'unrun', 'Unicode integration was skipped by the fixture'
     return 'passed', None
+
+
+def configuration_outcome(case, text, suite_outcome):
+    label = case['witness']
+    lines = text.splitlines()
+    failure = f'FAIL {label}'
+    if any(line == failure or line.startswith(f'{failure} ') for line in lines):
+        return 'failed', f'fixture reported a failed case: {label}'
+    if f'PASS {label}' in lines:
+        configuration = case['configuration']['case']
+        if configuration == 'difference=D1':
+            return 'deliberate-difference', f'D1 ({CONTRACT})'
+        if configuration in ('wrapper=failing-ps', 'wrapper=denied-ps'):
+            return 'failed', 'observed wrapper difference awaits disposition in #285'
+        return 'passed', None
+    if suite_outcome == 'passed':
+        return 'failed', f'fixture omitted its expected case result: {label}'
+    return 'unrun', f'no result for {label}; suite outcome was {suite_outcome}'
 
 
 def shared_recipe(fixture, recipe, implementation):
@@ -228,6 +271,15 @@ def main():
         'rust_only': ({**preview['renewal'], 'log': 'build/parity-input/renewal.txt'} if preview and 'rust' in implementations
                       else {'outcome': 'unrun', 'reason': startup['reason']}),
     }
+    configuration_rows = {
+        (row['implementation'], row['fixture']): [
+            {**row, 'configuration': {**row['configuration'], 'case': configuration}, 'witness': label}
+            for configuration, label in CONFIGURATION_WITNESSES.get(row['fixture'], {}).items()
+        ]
+        for row in cells
+    }
+    configured_cells = [case for cases in configuration_rows.values() for case in cases]
+    body['cells'] = [*cells, *configured_cells]
     write_json(report, body)
     catalogue = json.loads((ROOT / 'test/input-contract.json').read_text())['fixtures']
     differences = sorted({item for fixture in catalogue for item in fixture.get('bash', {}).get('differences', [])} - {'D7'})
@@ -237,6 +289,12 @@ def main():
         binary = candidate if row['implementation'] == 'rust' else None
         recipe = shared_recipe(row['fixture'], shared[row['fixture']], row['implementation'])
         run_cell(row, recipe, binary, directory, differences)
+        cases = configuration_rows[row['implementation'], row['fixture']]
+        if cases:
+            text = (directory / row['log']).read_text(errors='replace')
+            for case in cases:
+                outcome, reason = configuration_outcome(case, text, row['outcome'])
+                case.update(outcome=outcome, reason=reason, log=row['log'])
         write_json(report, body)
     renewal_cells = []
     for name, option in (('test/input-contract.py', '--renewal'), ('test/output-contract.py', 'with-failed-renewal')):
@@ -247,7 +305,7 @@ def main():
     body['rust_only']['cli_fixtures'] = renewal_cells
     write_json(report, body)
     receipt(directory, args.revision, tools, recipes, report, input_dir, preview, args.implementation)
-    return int(any(row['outcome'] == 'failed' for row in [startup, body['rust_only'], *cells, *renewal_cells]))
+    return int(any(row['outcome'] == 'failed' for row in [startup, body['rust_only'], *body['cells'], *renewal_cells]))
 
 
 if __name__ == '__main__':

@@ -20,7 +20,7 @@ VALIDATOR = jsonschema.Draft202012Validator(json.loads((ROOT / 'schema/git-locks
 with tempfile.TemporaryDirectory(prefix='locks-state-') as tmp:
     store = Path(tmp) / 'store.git'
     env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
-    env.update(GIT_LOCKS_STORE=str(store), GIT_LOCKS_TEST_HOOKS='1', GIT_LOCKS_NOW='1000000')
+    env.update(GIT_LOCKS_STORE=str(store), GIT_LOCKS_TEST_HOOKS='1', GIT_LOCKS_NOW='1000000', GIT_DEFAULT_HASH='sha1')
 
     def locks(*args, expected=0):
         result = subprocess.run([CLI, *args], cwd=tmp, env=env, text=True, capture_output=True, timeout=20, check=False)
@@ -135,6 +135,7 @@ with tempfile.TemporaryDirectory(prefix='locks-state-') as tmp:
     assert state() == (old_root, old_entries)
     assert json.loads(locks('migrate', '--offline').stdout) == imported
     locks('doctor')
+    print('PASS offline migration preserved object identity', flush=True)
     # A symbolic authority must never redirect writes into an unrelated ref.
     git('update-ref', 'refs/private/other', old_root)
     git('symbolic-ref', 'refs/locks/state', 'refs/private/other')
@@ -188,6 +189,9 @@ with tempfile.TemporaryDirectory(prefix='locks-state-') as tmp:
     locks('doctor')
     assert state() == (old_root, old_entries)
 
+    assert len(state()[0]) == 40
+    print('PASS SHA-1 state publication', flush=True)
+
     # Git's other supported object format needs the same publication/deletion
     # behavior; a hard-coded forty-zero index deletion is not sufficient.
     store = Path(tmp) / 'sha256.git'
@@ -204,4 +208,5 @@ with tempfile.TemporaryDirectory(prefix='locks-state-') as tmp:
     locks('claim', '--job', 'case', '--holder', 'bob', 'two.md')
     assert set(state()[1]) >= {'jobs/Case', 'jobs/case'}
     locks('doctor')
+    print('PASS SHA-256 state publication', flush=True)
 print('state root: writers, structural sharing, conflicting/disjoint races, legacy and type refusal passed')
