@@ -24,7 +24,6 @@ import yaml
 tier_spec = importlib.util.spec_from_file_location('test_tier', ROOT / 'scripts/test-tier.py')
 tier = importlib.util.module_from_spec(tier_spec)
 tier_spec.loader.exec_module(tier)
-suite_file = tier.suite_file
 
 GUARD = 'node scripts/require-docker.mjs'
 FLOOR = re.search(r"^FLOOR = '([^']+)'$", (ROOT / 'scripts/git-compatibility.py').read_text(), re.MULTILINE).group(1)
@@ -99,21 +98,13 @@ def matrix(job_text, key):
     return [item.strip() for item in match.group(1).split(',')] if match else None
 
 
+suite_file = tier.suite_file
+
+
 def run_script(job_text):
     """The run: | block of a job's single step, dedented, or None when the job has no such block."""
     match = re.search(r'^        run: \|\n((?:          .*\n|\n)*)', job_text, re.MULTILINE)
     return textwrap.dedent(match.group(1)).strip('\n') if match else None
-
-
-def mapping(value):
-    return value if isinstance(value, dict) else {}
-
-
-def job_yaml(job_text):
-    try:
-        return mapping(yaml.safe_load(job_text))
-    except yaml.YAMLError:
-        return {}
 
 
 def floor_targets(job_text):
@@ -126,6 +117,17 @@ def floor_targets(job_text):
         entry.get('target') for entry in entries
         if isinstance(entry, dict) and entry.get('release') == FLOOR
     ]
+
+
+def mapping(value):
+    return value if isinstance(value, dict) else {}
+
+
+def job_yaml(job_text):
+    try:
+        return mapping(yaml.safe_load(job_text))
+    except yaml.YAMLError:
+        return {}
 
 
 def steps(job_text):
