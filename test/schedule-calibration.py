@@ -49,8 +49,8 @@ def run_case(command, case, executable, control, diagnostic=None):
         matched = (result.returncode == 1 and result.stdout.splitlines() == [f'FAIL {case} {diagnostic}']
                    and result.stderr.splitlines()[-1:] == [f'AssertionError: {diagnostic}'])
 
-    return dict(control=control, case=case, exit_code=result.returncode, matched=matched,
-                expected_diagnostic=diagnostic, stdout=result.stdout, stderr=result.stderr)
+    return {'control': control, 'case': case, 'exit_code': result.returncode, 'matched': matched,
+            'expected_diagnostic': diagnostic, 'stdout': result.stdout, 'stderr': result.stderr}
 
 
 def main():
@@ -62,8 +62,8 @@ def main():
         for control, original, replacement, fixture, selector, cases in MUTATIONS:
             script = ROOT / 'test' / fixture
             matches = source.count(original)
-            mutation = dict(control=control, source_matches=matches, fixture=fixture,
-                            fixture_sha256=hashlib.sha256(script.read_bytes()).hexdigest())
+            mutation = {'control': control, 'source_matches': matches, 'fixture': fixture,
+                        'fixture_sha256': hashlib.sha256(script.read_bytes()).hexdigest()}
             receipt['mutations'].append(mutation)
             if matches != 1:
                 print(f'FAIL {control}: expected one mutation target, found {matches}', flush=True)
