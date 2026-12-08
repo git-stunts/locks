@@ -96,6 +96,26 @@ impl Fixture {
             .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
     }
 
+    /// Read the exact blob the current authority names for this claim.
+    fn claimed_record(&self, line: &str) -> String {
+        let store = self.store();
+        let args = ["--git-dir", store.to_str().expect("UTF-8 store")];
+        let entry = format!("refs/locks/state:jobs/{}", field(line, "job"));
+        let oid = git(&[args[0], args[1], "rev-parse", &entry], &self.root);
+        assert!(oid.status.success(), "{entry}: {oid:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&oid.stdout).trim_end(),
+            field(line, "record"),
+            "{line}"
+        );
+        let record = git(&[args[0], args[1], "cat-file", "blob", &entry], &self.root);
+        assert!(record.status.success(), "{entry}: {record:?}");
+        let text = String::from_utf8(record.stdout).expect("UTF-8 record");
+        let acquisition = format!("\nacquisition: {}\n", field(line, "acquisition"));
+        assert_eq!(text.matches(&acquisition).count(), 1, "{line}: {text:?}");
+        text.replace(&acquisition, "\nacquisition: <opaque>\n")
+    }
+
     /// Every file under the store's object directory.
     fn objects(&self) -> Vec<PathBuf> {
         walk(&self.store().join("objects"))
@@ -432,6 +452,16 @@ fn claims_and_batches_match_the_reference() {
         );
         if case.exit == 0 {
             assert_ne!(preview.root_oid(), before, "{name}: published");
+            let expected = String::from_utf8(expected.stdout).expect("reference claim lines");
+            let got = String::from_utf8(got.stdout).expect("preview claim lines");
+            assert!(!expected.is_empty(), "{name}: no claim output");
+            for (reference_line, preview_line) in expected.lines().zip(got.lines()) {
+                assert_eq!(
+                    preview.claimed_record(preview_line),
+                    reference.claimed_record(reference_line),
+                    "{name}: stored record differs"
+                );
+            }
         } else {
             assert_eq!(preview.root_oid(), before, "{name}: nothing published");
         }
@@ -510,6 +540,13 @@ fn refused_names_change_nothing() {
     ] {
         let output = fixture.run(Program::Preview, &["batch"], input, NOW);
         assert_eq!(output.status.code(), Some(2), "{input}: {output:?}");
+        assert!(output.stdout.is_empty(), "{input}: {output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(stderr.lines().count(), 1, "{input}: {stderr}");
+        assert!(
+            stderr.starts_with("{\"event\":\"error\",\"reason\":\"usage\","),
+            "{input}: {stderr}"
+        );
         assert_eq!(fixture.root_oid(), root, "{input}");
         assert_eq!(fixture.objects(), objects, "{input}");
     }
@@ -623,6 +660,7 @@ fn ten_concurrent_claims_of_one_path_have_one_winner() {
         let transaction = stderr.starts_with("{\"event\":\"refused\",\"reason\":\"transaction\",");
         assert_eq!(output.status.code(), Some(1), "{output:?}");
         assert!(live || transaction, "{stderr}");
+        assert_eq!(stderr.lines().count(), 1, "{stderr}");
         assert!(output.stdout.is_empty(), "{output:?}");
     }
     fixture.assert_healthy("after the race");
