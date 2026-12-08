@@ -821,6 +821,10 @@ struct WithLease<'e> {
 impl Lease for WithLease<'_> {
     fn now(&mut self) -> Result<u64, String> {
         self.sampled = Some(self.monotonic.now());
+        self.publication_now()
+    }
+
+    fn publication_now(&mut self) -> Result<u64, String> {
         environment::clocks(self.environment)
             .map(|clocks| clocks.lease)
             .map_err(|decision| {

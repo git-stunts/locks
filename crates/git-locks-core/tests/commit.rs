@@ -585,6 +585,7 @@ struct Deadlined<'c> {
     deadline: Instant,
     stall: Option<Duration>,
     heeds: bool,
+    extend_on_reread: bool,
 }
 
 impl<'c> Deadlined<'c> {
@@ -595,6 +596,7 @@ impl<'c> Deadlined<'c> {
             deadline: clock.now() + Duration::from_secs(1),
             stall: Some(stall),
             heeds,
+            extend_on_reread: false,
         }
     }
 }
@@ -613,6 +615,9 @@ impl Planner for Deadlined<'_> {
         now: u64,
         hash: &dyn Fn(&[u8]) -> String,
     ) -> Result<Pass<usize>, String> {
+        if self.extend_on_reread && self.stall.is_none() {
+            self.deadline = self.clock.now() + Duration::from_secs(1);
+        }
         if self.heeds && self.clock.now() >= self.deadline {
             self.writer.events.push(format!("late at {now}"));
             return Ok(Pass::Refused(0));
@@ -665,11 +670,24 @@ fn a_publication_gate_reached_after_the_deadline_publishes_nothing_and_rereads()
 
 #[test]
 fn renewal_cannot_publish_after_a_shortened_lease_expires() {
-    struct LeaseAtGate<'a>(&'a FakeClock);
+    renewal_at_expiry(true);
+}
+
+#[test]
+fn renewal_cannot_publish_after_the_lease_clock_steps_past_expiry() {
+    renewal_at_expiry(false);
+}
+
+fn renewal_at_expiry(advance_monotonic: bool) {
+    struct LeaseAtGate<'a> {
+        clock: &'a FakeClock,
+        wall: u64,
+        advance_monotonic: bool,
+    }
 
     impl Lease for LeaseAtGate<'_> {
         fn now(&mut self) -> Result<u64, String> {
-            Ok(1_999_998 + self.0.pauses().iter().sum::<Duration>().as_secs())
+            Ok(self.wall)
         }
 
         fn generation(&mut self, _now: u64) -> String {
@@ -678,7 +696,10 @@ fn renewal_cannot_publish_after_a_shortened_lease_expires() {
 
         fn gate(&mut self, gate: Gate) {
             if gate == Gate::BeforeCommit {
-                self.0.sleep(Duration::from_secs(2));
+                self.wall += 2;
+                if self.advance_monotonic {
+                    self.clock.sleep(Duration::from_secs(2));
+                }
             }
         }
     }
@@ -701,7 +722,11 @@ fn renewal_cannot_publish_after_a_shortened_lease_expires() {
         &source,
         &backend,
         &clock,
-        &mut LeaseAtGate(&clock),
+        &mut LeaseAtGate {
+            clock: &clock,
+            wall: 1_999_998,
+            advance_monotonic,
+        },
         &claimant,
         9,
         clock.now() + Duration::from_secs(5),
@@ -721,6 +746,7 @@ fn a_writer_that_asks_again_after_its_deadline_is_store_write_and_publishes_noth
     let backend = FakeBackend::answering(&[Publication::Published("r".into())]);
     let clock = FakeClock::new();
     let mut writer = Deadlined::new(&clock, Duration::from_secs(1), false);
+    writer.extend_on_reread = true;
     let result = commit(
         &source,
         &backend,

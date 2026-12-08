@@ -49,6 +49,14 @@ pub trait Lease {
     /// What is wrong with the clock, reported as a `clock` error.
     fn now(&mut self) -> Result<u64, String>;
 
+    /// Read lease time at the publication gate, separately from planning.
+    ///
+    /// # Errors
+    /// What is wrong with the clock, reported as a `clock` error.
+    fn publication_now(&mut self) -> Result<u64, String> {
+        self.now()
+    }
+
     /// A fresh token for one semaphore's generation entry at `now`.
     fn generation(&mut self, now: u64) -> String;
 
@@ -413,6 +421,8 @@ struct Renewal<'c, 'l> {
     cycle_deadline: Instant,
     sampled: Instant,
     publication_deadline: Instant,
+    observed_lease: Option<(u64, u64)>,
+    missed_gate: bool,
 }
 
 impl Planner for Renewal<'_, '_> {
@@ -439,12 +449,18 @@ impl Planner for Renewal<'_, '_> {
             RenewalDecision::Renewed => true,
             RenewalDecision::Unchanged => false,
         };
+        if self.missed_gate {
+            return Ok(Pass::Refused(Renewed::Late));
+        }
         self.publication_deadline = self.cycle_deadline;
-        if let Some(expiry) = planned.earliest_expiry {
+        self.observed_lease = planned
+            .shortest_remaining
+            .map(|seconds_left| (now, seconds_left));
+        if let Some(seconds_left) = planned.shortest_remaining {
             // The lease sample has whole-second precision. Reserve up to
             // one second for the fraction of that second already elapsed.
-            let remaining = Duration::from_secs(expiry.saturating_sub(now).saturating_sub(1));
-            if let Some(bound) = self.sampled.checked_add(remaining) {
+            let budget = Duration::from_secs(seconds_left.saturating_sub(1));
+            if let Some(bound) = self.sampled.checked_add(budget) {
                 self.publication_deadline = self.cycle_deadline.min(bound);
             }
         }
@@ -469,6 +485,17 @@ impl Planner for Renewal<'_, '_> {
     /// The earlier of the cycle deadline and the bound from the last plan.
     fn deadline(&self) -> Option<Instant> {
         Some(self.publication_deadline)
+    }
+
+    fn publication_late(&mut self, deadline_reached: bool) -> Result<bool, Fault> {
+        self.missed_gate = deadline_reached;
+        if !self.missed_gate
+            && let Some((planned_at, seconds_left)) = self.observed_lease
+        {
+            let at_gate = self.lease.publication_now().map_err(Fault::Lease)?;
+            self.missed_gate = at_gate.saturating_sub(planned_at) >= seconds_left;
+        }
+        Ok(self.missed_gate)
     }
 }
 
@@ -513,6 +540,8 @@ pub fn renew(
         cycle_deadline: deadline,
         sampled: monotonic.now(),
         publication_deadline: deadline,
+        observed_lease: None,
+        missed_gate: false,
     };
     let outcome = commit(
         source,

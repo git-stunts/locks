@@ -193,6 +193,15 @@ pub trait Planner {
         None
     }
 
+    /// Check the deadline and any additional time bound at the publication
+    /// gate. A true result triggers one final read for the writer's refusal.
+    ///
+    /// # Errors
+    /// The writer's error if a required clock cannot be read.
+    fn publication_late(&mut self, deadline_reached: bool) -> Result<bool, Self::Error> {
+        Ok(deadline_reached)
+    }
+
     /// Called before each replan after a lost root comparison, once the
     /// retry pause has ended; an error ends the commit with it. A waiting
     /// admission's deadline stops replans here ([`crate::Deadlined`]).
@@ -347,6 +356,9 @@ pub fn commit<P: Planner>(
             Pass::Refused(value) => return Ok(Committed::Refused(value)),
             Pass::Publish { plan, blobs, value } => (plan, blobs, value),
         };
+        if late {
+            return Err(CommitError::Write(LATE.into()));
+        }
         for (oid, bytes) in &blobs {
             let written = backend
                 .write_blob(bytes, None)
@@ -362,10 +374,11 @@ pub fn commit<P: Planner>(
         // swap proves only that the root did not move, not that no deadline
         // passed meanwhile (git-stunts/locks#305).
         let deadline = planner.deadline();
-        if deadline.is_some_and(|deadline| clock.now() >= deadline) {
-            if late {
-                return Err(CommitError::Write(LATE.into()));
-            }
+        let deadline_reached = deadline.is_some_and(|deadline| clock.now() >= deadline);
+        if planner
+            .publication_late(deadline_reached)
+            .map_err(CommitError::Plan)?
+        {
             late = true;
             continue;
         }
