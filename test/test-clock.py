@@ -548,6 +548,11 @@ def first_pass_attempts(base, command):
     roots = [state(env).strip()]
     assert run(env, 'release', '--job', 'other').returncode == 0
     roots.append(state(env).strip())  # the current root; the first move goes back to roots[0]
+    assert run(env, 'claim', '--job', 'last', '--holder', 'carol', 'last.md').returncode == 0
+    final_root = state(env).strip()
+    assert final_root not in roots
+    assert run(env, 'release', '--job', 'last').returncode == 0
+    assert state(env).strip() == roots[1]
     trace = base / 'trace'
     waiter = Run(dict(stub_git(base, env, 'handshake'), GIT_LOCKS_TRACE=str(trace)), *args)
     attempts = 0
@@ -556,8 +561,10 @@ def first_pass_attempts(base, command):
         if kind == 'exit':
             break
         attempts += 1
-        # Move the root to the other known state, so this attempt's root comparison fails.
-        subprocess.run(['git', '--git-dir=' + store, 'update-ref', 'refs/locks/state', roots[(attempts - 1) % 2]],
+        # Move the root before each comparison. Use a distinct final root so
+        # restoring either of the earlier roots cannot pass the exit check.
+        competitor_root = final_root if attempts == 200 else roots[(attempts - 1) % 2]
+        subprocess.run(['git', '--git-dir=' + store, 'update-ref', 'refs/locks/state', competitor_root],
                        check=True)
         proceed(base)
     assert attempts == 200, f'expected 200 publication attempts in the first pass, got {attempts}'
@@ -566,6 +573,7 @@ def first_pass_attempts(base, command):
     assert result.returncode == 1 and not result.stdout, result
     row = lines(result.stderr)[-1]
     assert row['event'] == 'refused' and row['reason'] == 'transaction', result.stderr
+    assert state(env).strip() == final_root, 'the refused waiter changed the last competitor root'
     assert not (base / 'ran').exists(), 'the command ran without admission'
 
 
