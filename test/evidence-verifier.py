@@ -176,7 +176,7 @@ with tempfile.TemporaryDirectory(prefix='git-locks-evidence-') as tmp:
     check(rejected(result, 'examples/cooperating-workers/demo.sh'), result)
 
     # SHA-1 and SHA-256 hex are both accepted, chosen by length; a wrong SHA-1 still fails; other lengths are refused.
-    tree = fresh('sha1')
+    tree = fresh()
     observations = (tree / OBSERVATIONS).read_bytes()
     rewrite(tree / TARGETS[BENCHMARK], lambda m: m.__setitem__('observations.csv', hashlib.sha1(observations).hexdigest()))
     result = verify(root=tree)
