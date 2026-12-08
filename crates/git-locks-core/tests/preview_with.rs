@@ -40,6 +40,18 @@ struct Fifo {
 }
 
 impl Fifo {
+    fn open(path: PathBuf) -> Self {
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .expect("hold the FIFO");
+        Self {
+            path,
+            lines: BufReader::new(file),
+        }
+    }
+
     /// The next line, without its newline; `exited` once the wrapper ended.
     fn line(&mut self) -> String {
         let mut line = String::new();
@@ -179,18 +191,15 @@ impl Fixture {
 
     /// A FIFO under the fixture, held open.
     fn fifo(&self, name: &str) -> Fifo {
+        Fifo::open(self.fifo_path(name))
+    }
+
+    /// Create a FIFO without holding a descriptor open.
+    fn fifo_path(&self, name: &str) -> PathBuf {
         let path = self.path(name);
         let made = Command::new("mkfifo").arg(&path).status().expect("mkfifo");
         assert!(made.success());
-        let file = fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(&path)
-            .expect("hold the FIFO");
-        Fifo {
-            path,
-            lines: BufReader::new(file),
-        }
+        path
     }
 
     fn environment(&self) -> Vec<(OsString, OsString)> {
@@ -867,6 +876,83 @@ fn abandoning_a_running_fixture_stops_its_owned_wrapper() {
     }
     assert_eq!(paused.line(), "exited");
     assert!(!survived, "the abandoned fixture left its wrapper alive");
+}
+
+fn admission_waiting_for_ready_reader(fixture: &Fixture, waiting: &Fifo) -> Running {
+    fixture.ok(&["claim", "--job", "blocker", "--holder", "o", "held.md"]);
+    Fixture::watch(
+        &mut fixture.with(&[
+            "--job", "waiter", "--holder", "h", "--wait", "30", "held.md", "--", "true",
+        ]),
+        &[waiting],
+    )
+}
+
+#[test]
+fn int_interrupts_admission_at_a_readerless_ready_fifo() {
+    let fixture = Fixture::new().with_clock_file();
+    let _ready = fixture.fifo_path("clock.ready");
+    let mut waiting = fixture.fifo("clock.ready.waiting");
+    let running = admission_waiting_for_ready_reader(&fixture, &waiting);
+    assert_eq!(waiting.line(), "1000001");
+    let root = fixture.root();
+    running.signal("INT");
+    eprintln!("admission reached its readerless ready FIFO and received INT");
+    let output = running.output();
+    assert_eq!(output.status.code(), Some(130), "{output:?}");
+    assert!(
+        output.stdout.is_empty() && output.stderr.is_empty(),
+        "{output:?}"
+    );
+    assert_eq!(
+        fixture.root(),
+        root,
+        "interrupted admission changed the root"
+    );
+}
+
+#[test]
+fn a_late_ready_fifo_reader_receives_the_admission_target() {
+    let fixture = Fixture::new().with_clock_file();
+    let ready = fixture.fifo_path("clock.ready");
+    let mut waiting = fixture.fifo("clock.ready.waiting");
+    let running = admission_waiting_for_ready_reader(&fixture, &waiting);
+    assert_eq!(waiting.line(), "1000001");
+    let mut reader = Fifo::open(ready);
+    assert_eq!(reader.line(), "1000001");
+    running.signal("INT");
+    let output = running.output();
+    assert_eq!(output.status.code(), Some(130), "{output:?}");
+}
+
+#[test]
+fn term_interrupts_renewal_at_a_readerless_ready_fifo() {
+    let fixture = Fixture::new().with_clock_file();
+    let _ready = fixture.fifo_path("clock.ready");
+    let mut waiting = fixture.fifo("clock.ready.waiting");
+    let mut started = fixture.fifo("command-started");
+    let control = fixture.fifo("command-control");
+    let command = format!(
+        "printf '%s\n' started > '{}'; exec cat '{}'",
+        started.path.display(),
+        control.path.display(),
+    );
+    let running = Fixture::watch(
+        &mut fixture.with(&renewal_args(true, &["x.md"], &command)),
+        &[&started, &waiting],
+    );
+    assert_eq!(started.line(), "started");
+    assert_eq!(waiting.line(), "1000001");
+    running.signal("TERM");
+    eprintln!("running renewal reached its readerless ready FIFO and received TERM");
+    let output = running.output();
+    assert_eq!(output.status.code(), Some(143), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    assert_eq!(
+        lines_with(&output, r#"{"event":"released""#),
+        [r#"{"event":"released","job":"w","paths":1}"#],
+    );
+    fixture.assert_empty();
 }
 
 #[test]
