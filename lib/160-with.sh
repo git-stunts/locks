@@ -30,7 +30,7 @@ pause_then_sample() { # deadline previous-var: pause one second, then 0 when ano
 
 sem_acquire_with_wait() { # errfile -> 0 acquired (ACQUIRED_LINE set); waits from WAIT_START until WAIT_DEADLINE (wait_deadline)
   local errfile="$1" out rc clock deadline="${WAIT_DEADLINE}" previous="${WAIT_START}" last=''
-  PASS_DEADLINE='' # the first pass has no wait deadline
+  PASS_DEADLINE='' # the first pass always runs to its end
   while :; do
     SNAP_LOADED=0 # each attempt reads afresh; a subshell cannot invalidate for us
     PASS_PREVIOUS="${previous}"
@@ -485,7 +485,7 @@ with_acquire_once() { # one root publication owns every requested resource: 0 ad
 with_wait() { # errfile -> complete admission or refusal, never a partial slot; waits from WAIT_START until WAIT_DEADLINE (wait_deadline)
   local errfile="$1" clock deadline="${WAIT_DEADLINE}" previous="${WAIT_START}" out rc last=''
   local pass_pid='' pass_interrupted
-  PASS_DEADLINE='' # the first pass always runs to its end
+  PASS_DEADLINE='' # the first pass has no wait deadline
   while ((W_SIGNAL == 0)); do
     PASS_PREVIOUS="${previous}"
     with_acquire_once >"${work}/admitted" 2>"${errfile}" &
