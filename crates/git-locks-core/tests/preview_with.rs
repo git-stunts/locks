@@ -77,11 +77,16 @@ struct Running {
 }
 
 impl Running {
-    fn watch(mut child: Child, terminal_input: Option<ChildStdin>, fifos: &[&Fifo]) -> Self {
+    fn watch(
+        mut child: Child,
+        terminal_input: Option<ChildStdin>,
+        fifos: &[&Fifo],
+        cleanup_signal: &str,
+    ) -> Self {
         let pid = child.id();
         // Open the pidfd before the watcher can reap this owned child. The
         // helper cannot signal a process that later reuses the number.
-        let cleanup = wrapper_cleanup(pid).unwrap_or_else(|error| {
+        let cleanup = wrapper_cleanup(pid, &[cleanup_signal]).unwrap_or_else(|error| {
             let _ = child.kill();
             let _ = child.wait();
             panic!("protect the fixture-owned wrapper: {error}");
@@ -133,21 +138,23 @@ impl Drop for Running {
 }
 
 /// Wait on Linux's stable process handle while the Rust watcher collects
-/// streams. When a test abandons the handle, kill only its owned wrapper.
-fn wrapper_cleanup(pid: u32) -> io::Result<Child> {
+/// streams. The cleanup signals address only the child this fixture owns.
+fn wrapper_cleanup(pid: u32, signals: &[&str]) -> io::Result<Child> {
     let script = r"
 import os, select, signal, sys
 pidfd = os.pidfd_open(int(sys.argv[1]))
 print('ready', flush=True)
 if sys.stdin.readline() == 'stop\n':
-    try:
-        signal.pidfd_send_signal(pidfd, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
+    for name in sys.argv[2:]:
+        try:
+            signal.pidfd_send_signal(pidfd, getattr(signal, name))
+        except ProcessLookupError:
+            break
     select.select([pidfd], [], [])
 ";
     let mut helper = Command::new("python3")
         .args(["-c", script, &pid.to_string()])
+        .args(signals)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()?;
@@ -258,7 +265,7 @@ impl Fixture {
     /// Start `command` and write `exited` to each of `fifos` when it ends.
     fn watch(command: &mut Command, fifos: &[&Fifo]) -> Running {
         let child = command.spawn().expect("spawn with");
-        Running::watch(child, None, fifos)
+        Running::watch(child, None, fifos, "SIGKILL")
     }
 
     /// Nothing is held: no path reservation and no live slot of `gpu`.
@@ -985,23 +992,56 @@ fn a_stopped_command_stops_the_wrapper_until_it_is_continued() {
     fixture.assert_empty();
 }
 
-#[test]
-fn tstp_to_the_wrapper_suspends_the_job_and_continues_it_with_the_reservation() {
-    let fixture = Fixture::new();
-    let ready = fixture.fifo("command-ready");
-    let mut stopped = fixture.fifo("wrapper-stopped");
-    let resume = fixture.fifo("resume-wrapper");
-    let finish = fixture.fifo("finish-command");
-    // Bash owns the wrapper job and sends TSTP to that PID alone after the
-    // command announces startup. Job-control wait reports the actual stop.
-    let driver = r#"
+struct TstpDriver {
+    ready: Fifo,
+    finish: Fifo,
+    phase: Fifo,
+    resume: Fifo,
+}
+
+impl TstpDriver {
+    fn new(fixture: &Fixture) -> Self {
+        Self {
+            ready: fixture.fifo("command-ready"),
+            finish: fixture.fifo("finish-command"),
+            phase: fixture.fifo("wrapper-phase"),
+            resume: fixture.fifo("resume-wrapper"),
+        }
+    }
+
+    fn start(&self, fixture: &Fixture, phase: &str) -> Running {
+        // Bash owns the wrapper job and sends TSTP to that PID alone after the
+        // command announces startup. Job-control wait reports the actual stop.
+        let driver = r#"
 set -m
+trap '' HUP
+cleanup_driver() {
+    trap '' TERM
+    # The driver has at most two jobs: the wrapper and the TSTP sender.
+    # Resume a stopped job so it can handle TERM and complete its cleanup.
+    for job in %1 %2; do
+        kill -TERM "$job" 2>/dev/null
+        kill -CONT "$job" 2>/dev/null
+    done
+    wait -f %2 2>/dev/null
+    wait -f "${wrapper:-%1}" 2>/dev/null
+    printf 'reaped=%s\n' "$?" >"$1"
+    exit 143
+}
+trap 'cleanup_driver "$4"' TERM
 "$1" with --job w --holder h x.md -- sh -c '
     printf "ready\n" >"$1"
     IFS= read -r _ <"$2"
     exit 5
 ' command "$2" "$3" &
 wrapper=$!
+printf '%s\n' "$wrapper" >"$6"
+if [[ "$7" == running ]]; then
+    IFS= read -r _ <"$2"
+    printf 'running\n' >"$4"
+    wait -f "$wrapper"
+    exit "$?"
+fi
 (
     IFS= read -r _ <"$2"
     kill -TSTP "$wrapper"
@@ -1023,22 +1063,37 @@ case "$status" in
         exit "$status" ;;
 esac
 "#;
-    let running = Fixture::watch(
-        Command::new("bash")
+        let child = Command::new("bash")
             .args(["-c", driver, "driver", PREVIEW])
-            .args([&ready.path, &finish.path, &stopped.path, &resume.path])
+            .args([
+                &self.ready.path,
+                &self.finish.path,
+                &self.phase.path,
+                &self.resume.path,
+            ])
+            .arg(fixture.path("wrapper.pid"))
+            .arg(phase)
             .env_clear()
             .envs(fixture.environment())
             .current_dir(&fixture.root)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped()),
-        &[&stopped],
-    );
-    let stop = stopped.line();
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("start the job-control driver");
+        Running::watch(child, None, &[&self.phase], "SIGTERM")
+    }
+}
+
+#[test]
+fn tstp_to_the_wrapper_suspends_the_job_and_continues_it_with_the_reservation() {
+    let fixture = Fixture::new();
+    let mut tstp = TstpDriver::new(&fixture);
+    let running = tstp.start(&fixture, "stopped");
+    let stop = tstp.phase.line();
     let held = fixture.reference(&["show", "--job", "w"]);
-    resume.send("resume");
-    finish.send("finish");
+    tstp.resume.send("resume");
+    tstp.finish.send("finish");
     let output = running.output();
     // 147 is SIGSTOP after handling TSTP. The default TSTP action stops only
     // the wrapper and reports 148 instead.
@@ -1046,6 +1101,42 @@ esac
     assert!(held.status.success(), "{held:?}");
     assert_eq!(output.status.code(), Some(5), "{output:?}");
     fixture.assert_empty();
+}
+
+fn abandon_tstp_driver(phase: &str, announcement: &str) {
+    let fixture = Fixture::new();
+    let mut tstp = TstpDriver::new(&fixture);
+    let driver = tstp.start(&fixture, phase);
+    assert_eq!(tstp.phase.line(), announcement);
+    let wrapper = fs::read_to_string(fixture.path("wrapper.pid")).expect("the driver's child PID");
+    let wrapper = wrapper.trim();
+    assert_eq!(stat(wrapper)[1], driver.pid.to_string());
+    let pid = wrapper.parse().expect("numeric wrapper PID");
+    let mut fallback = wrapper_cleanup(pid, &["SIGTERM", "SIGCONT"]).expect("protect test cleanup");
+    drop(driver);
+    let survived = alive(wrapper);
+    if let Some(mut control) = fallback.stdin.take()
+        && survived
+    {
+        control
+            .write_all(b"stop\n")
+            .expect("clean a surviving fixture");
+    }
+    assert!(fallback.wait().expect("wait for fixture cleanup").success());
+    assert!(!survived, "the driver's abandoned {phase} wrapper survived");
+    assert_eq!(tstp.phase.line(), "reaped=143");
+    assert_eq!(tstp.phase.line(), "exited");
+    fixture.assert_empty();
+}
+
+#[test]
+fn abandoning_the_tstp_driver_cleans_up_its_stopped_wrapper() {
+    abandon_tstp_driver("stopped", "147");
+}
+
+#[test]
+fn abandoning_the_tstp_driver_cleans_up_its_running_wrapper() {
+    abandon_tstp_driver("running", "running");
 }
 
 /// `/proc/<pid>/stat` fields after the command name: state, ppid, pgrp,
@@ -1079,7 +1170,7 @@ fn in_terminal(fixture: &Fixture, line: &str, input: &[u8], fifos: &[&Fifo]) -> 
     let mut stdin = child.stdin.take().expect("stdin");
     stdin.write_all(input).expect("type on the terminal");
     // The terminal's input stays open until the session ends.
-    Running::watch(child, Some(stdin), fifos)
+    Running::watch(child, Some(stdin), fifos, "SIGKILL")
 }
 
 /// The terminal's lines, without carriage returns.
