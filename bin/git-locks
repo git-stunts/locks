@@ -1468,6 +1468,7 @@ plan_set() { # ref before after -> 0, or 1 with PLAN_CONFLICT set
 TRANSACT_ERR=''
 GIT_BUDGET=10          # seconds one budgeted Git call may run before it is terminated
 GIT_ADMISSION_BUDGET=0 # scope reads, hashing and tree construction to admission
+ADMISSION_CANCELLED=0  # the wrapper's admission pass sets this on TERM
 PUBLISH_SCRATCH=''     # with and sem acquire name a scratch file here; then each publication runs within GIT_BUDGET
 
 publication_input_v() { # VAR next: the update-ref --stdin transaction that moves the root from STATE_OID to next
@@ -1575,6 +1576,7 @@ publication_lock_busy() { # a files-backend ref lock may belong to an active pub
 
 transact() { # success, stale snapshot (return 1), or operational error (exit 2)
   local next rc lock_try input
+  ((ADMISSION_CANCELLED == 0)) || return 1
   next="$(state_tree 2>&1)" || store_write_error "could not build the successor state tree: ${next}"
   valid_oid "${next}" || store_write_error 'invalid successor state object id'
   test_gate "${GIT_LOCKS_PAUSE_BEFORE_COMMIT:-}" # tests force an interleaving between planning and commit
@@ -1583,6 +1585,7 @@ transact() { # success, stale snapshot (return 1), or operational error (exit 2)
   # to allow an active publisher to finish; never delete its lock or keep
   # rebuilding records while a possibly abandoned lock remains in place.
   for ((lock_try = 0; lock_try < 6; lock_try++)); do
+    ((ADMISSION_CANCELLED == 0)) || return 1
     if [[ -n "${PUBLISH_SCRATCH}" ]]; then
       publish_within_budget "${input}"
       rc=$?
@@ -1592,6 +1595,7 @@ transact() { # success, stale snapshot (return 1), or operational error (exit 2)
     fi
     SNAP_LOADED=0
     ((rc == 0)) && return 0
+    ((ADMISSION_CANCELLED == 0)) || return 1
     publication_conflict && return 1
     if publication_lock_busy && ((lock_try < 5)); then
       sleep 0.02
@@ -3090,8 +3094,11 @@ with_active_refusal() { # [semaphore] -> this job is already owned by a live inv
 
 with_acquire_once() { # one root publication owns every requested resource: 0 admitted, 1 refused, 3 past the wait deadline before a replan
   local attempt ref oid at name sem_lines=()
-  local GIT_ADMISSION_BUDGET=1
+  local GIT_ADMISSION_BUDGET=1 ADMISSION_CANCELLED=0
+  # Let budgeted Git finish before the wrapper starts cleanup by acquisition ID.
+  trap 'ADMISSION_CANCELLED=1' TERM
   for ((attempt = 0; attempt < RETRIES; attempt++)); do
+    ((ADMISSION_CANCELLED == 0)) || return 1
     if ((attempt > 0)); then
       replan_allowed || return
     fi
@@ -3128,6 +3135,7 @@ with_acquire_once() { # one root publication owns every requested resource: 0 ad
       ((${#W_PATHS[@]} == 0)) || printf '%s\n' "${CLAIM_LINE}"
       return 0
     fi
+    ((ADMISSION_CANCELLED == 0)) || return 1
     sleep 0.01
   done
   transaction_refusal
@@ -3136,11 +3144,26 @@ with_acquire_once() { # one root publication owns every requested resource: 0 ad
 
 with_wait() { # errfile -> complete admission or refusal, never a partial slot; waits from WAIT_START until WAIT_DEADLINE (wait_deadline)
   local errfile="$1" clock deadline="${WAIT_DEADLINE}" previous="${WAIT_START}" out rc last=''
+  local pass_pid='' pass_interrupted
   PASS_DEADLINE='' # the first pass always runs to its end
   while ((W_SIGNAL == 0)); do
     PASS_PREVIOUS="${previous}"
-    out="$(with_acquire_once 2>"${errfile}")"
-    rc=$?
+    with_acquire_once >"${work}/admitted" 2>"${errfile}" &
+    pass_pid=$!
+    # Cover a trap between starting the pass and recording its PID.
+    if ((W_SIGNAL)); then
+      kill -TERM "${pass_pid}" 2>/dev/null || true
+    fi
+    # Bash interrupts wait to run the wrapper's trap. Join the same pass
+    # afterwards so it cannot publish after cleanup starts.
+    while :; do
+      pass_interrupted=0
+      wait "${pass_pid}" 2>/dev/null
+      rc=$?
+      ((pass_interrupted)) || break
+    done
+    pass_pid=''
+    out="$(<"${work}/admitted")"
     # Bash 4.4 can report success after TERM interrupts an empty capture.
     if ((rc == 0)) && [[ "${W_SIGNAL}" == 0 || -n "${out}" ]]; then
       ACQUIRED_LINE="${out}"
@@ -3308,6 +3331,10 @@ with_suspend() { # keep ownership while the foreground command is stopped
 
 with_signal() { # signal exit-status: defer cleanup until any active Git publication finishes
   W_SIGNAL="$2"
+  if [[ -n "${pass_pid:-}" ]]; then
+    pass_interrupted=1
+    kill -TERM "${pass_pid}" 2>/dev/null || true
+  fi
   [[ -z "${W_CHILD}" ]] || kill -s "$1" -- "-${W_CHILD}" 2>/dev/null || true
 }
 

@@ -772,6 +772,7 @@ term_original="$(fixture_git --git-dir="${term_store}" rev-parse --verify refs/l
 open_events 1000000
 mkdir "${EV}/git-shim"
 mkfifo "${EV}/compare" "${EV}/receipt"
+exec {term_compare_fd}<>"${EV}/compare" {term_receipt_fd}<>"${EV}/receipt"
 cat >"${EV}/git-shim/git" <<'TERM_GIT'
 #!/usr/bin/env bash
 if [[ "$*" == *'update-ref --no-deref --stdin'* ]]; then
@@ -803,11 +804,12 @@ term_winner="$(fixture_git --git-dir="${term_store}" rev-parse --verify refs/loc
 term_moved=no
 [[ "${term_winner}" == "${term_original}" ]] || term_moved=yes
 check "the competing publication advanced the root" "${term_moved}" yes
-printf 'go\n' >"${EV}/compare"
+printf 'go\n' >&"${term_compare_fd}"
 announced "the wrapper's real comparison lost before it received TERM" 'compare status 128'
 contains "Git reports the competing root on the failed comparison" "$(<"${EV}/compare.err")" "is at ${term_winner} but expected ${term_original}"
 signal_bg TERM
-printf 'go\n' >"${EV}/receipt"
+printf 'go\n' >&"${term_receipt_fd}"
+exec {term_compare_fd}>&- {term_receipt_fd}>&-
 term_result=''
 next_event term_result
 check "wrapper-only TERM ends the contended pass without a second attempt" "${term_result}" 'exit 143'

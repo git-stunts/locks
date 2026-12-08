@@ -434,8 +434,11 @@ with_active_refusal() { # [semaphore] -> this job is already owned by a live inv
 
 with_acquire_once() { # one root publication owns every requested resource: 0 admitted, 1 refused, 3 past the wait deadline before a replan
   local attempt ref oid at name sem_lines=()
-  local GIT_ADMISSION_BUDGET=1
+  local GIT_ADMISSION_BUDGET=1 ADMISSION_CANCELLED=0
+  # Let budgeted Git finish before the wrapper starts cleanup by acquisition ID.
+  trap 'ADMISSION_CANCELLED=1' TERM
   for ((attempt = 0; attempt < RETRIES; attempt++)); do
+    ((ADMISSION_CANCELLED == 0)) || return 1
     if ((attempt > 0)); then
       replan_allowed || return
     fi
@@ -472,6 +475,7 @@ with_acquire_once() { # one root publication owns every requested resource: 0 ad
       ((${#W_PATHS[@]} == 0)) || printf '%s\n' "${CLAIM_LINE}"
       return 0
     fi
+    ((ADMISSION_CANCELLED == 0)) || return 1
     sleep 0.01
   done
   transaction_refusal
@@ -480,11 +484,26 @@ with_acquire_once() { # one root publication owns every requested resource: 0 ad
 
 with_wait() { # errfile -> complete admission or refusal, never a partial slot; waits from WAIT_START until WAIT_DEADLINE (wait_deadline)
   local errfile="$1" clock deadline="${WAIT_DEADLINE}" previous="${WAIT_START}" out rc last=''
+  local pass_pid='' pass_interrupted
   PASS_DEADLINE='' # the first pass always runs to its end
   while ((W_SIGNAL == 0)); do
     PASS_PREVIOUS="${previous}"
-    out="$(with_acquire_once 2>"${errfile}")"
-    rc=$?
+    with_acquire_once >"${work}/admitted" 2>"${errfile}" &
+    pass_pid=$!
+    # Cover a trap between starting the pass and recording its PID.
+    if ((W_SIGNAL)); then
+      kill -TERM "${pass_pid}" 2>/dev/null || true
+    fi
+    # Bash interrupts wait to run the wrapper's trap. Join the same pass
+    # afterwards so it cannot publish after cleanup starts.
+    while :; do
+      pass_interrupted=0
+      wait "${pass_pid}" 2>/dev/null
+      rc=$?
+      ((pass_interrupted)) || break
+    done
+    pass_pid=''
+    out="$(<"${work}/admitted")"
     # Bash 4.4 can report success after TERM interrupts an empty capture.
     if ((rc == 0)) && [[ "${W_SIGNAL}" == 0 || -n "${out}" ]]; then
       ACQUIRED_LINE="${out}"
@@ -652,6 +671,10 @@ with_suspend() { # keep ownership while the foreground command is stopped
 
 with_signal() { # signal exit-status: defer cleanup until any active Git publication finishes
   W_SIGNAL="$2"
+  if [[ -n "${pass_pid:-}" ]]; then
+    pass_interrupted=1
+    kill -TERM "${pass_pid}" 2>/dev/null || true
+  fi
   [[ -z "${W_CHILD}" ]] || kill -s "$1" -- "-${W_CHILD}" 2>/dev/null || true
 }
 

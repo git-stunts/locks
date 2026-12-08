@@ -43,6 +43,7 @@ plan_set() { # ref before after -> 0, or 1 with PLAN_CONFLICT set
 TRANSACT_ERR=''
 GIT_BUDGET=10          # seconds one budgeted Git call may run before it is terminated
 GIT_ADMISSION_BUDGET=0 # scope reads, hashing and tree construction to admission
+ADMISSION_CANCELLED=0  # the wrapper's admission pass sets this on TERM
 PUBLISH_SCRATCH=''     # with and sem acquire name a scratch file here; then each publication runs within GIT_BUDGET
 
 publication_input_v() { # VAR next: the update-ref --stdin transaction that moves the root from STATE_OID to next
@@ -150,6 +151,7 @@ publication_lock_busy() { # a files-backend ref lock may belong to an active pub
 
 transact() { # success, stale snapshot (return 1), or operational error (exit 2)
   local next rc lock_try input
+  ((ADMISSION_CANCELLED == 0)) || return 1
   next="$(state_tree 2>&1)" || store_write_error "could not build the successor state tree: ${next}"
   valid_oid "${next}" || store_write_error 'invalid successor state object id'
   test_gate "${GIT_LOCKS_PAUSE_BEFORE_COMMIT:-}" # tests force an interleaving between planning and commit
@@ -158,6 +160,7 @@ transact() { # success, stale snapshot (return 1), or operational error (exit 2)
   # to allow an active publisher to finish; never delete its lock or keep
   # rebuilding records while a possibly abandoned lock remains in place.
   for ((lock_try = 0; lock_try < 6; lock_try++)); do
+    ((ADMISSION_CANCELLED == 0)) || return 1
     if [[ -n "${PUBLISH_SCRATCH}" ]]; then
       publish_within_budget "${input}"
       rc=$?
@@ -167,6 +170,7 @@ transact() { # success, stale snapshot (return 1), or operational error (exit 2)
     fi
     SNAP_LOADED=0
     ((rc == 0)) && return 0
+    ((ADMISSION_CANCELLED == 0)) || return 1
     publication_conflict && return 1
     if publication_lock_busy && ((lock_try < 5)); then
       sleep 0.02
