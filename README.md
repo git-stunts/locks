@@ -184,6 +184,7 @@ Rust callers can use [PublicationGuard](docs/development.md#repository-publicati
 - [State protocol and offline upgrade](docs/state-protocol.md)
 - [Git-backed design options: libraries, indexing, notifications, and fencing](docs/design-options.md)
 - [Development and releases](docs/development.md), [test isolation](docs/testing.md), and [changelog](CHANGELOG.md)
+- [Contributing and merge review](CONTRIBUTING.md#merge-review)
 
 ## License
 

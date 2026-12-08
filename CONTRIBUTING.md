@@ -21,6 +21,14 @@
   - `${text:pos:len}` on a large string copies from `pos` every call; a loop over it is quadratic. Read structured output with `read -N` instead (the snapshot's `cat-file --batch` parse).
 
 
+## Merge review
+
+The [merge-review proposal](docs/decisions/merge-review.md) records the evidence
+for merging to `main`. It calls for an author checklist, successful
+`lint-and-test`, and findings resolved with evidence on the current head.
+Safety-critical changes also need independent review and human code-owner
+approval. The proposal awaits the project owner's decision.
+
 ## Request a hosted fast-tier receipt
 
 Run `make check-fast` locally, or request the same receipt on a GitHub-hosted
