@@ -603,6 +603,87 @@ fn a_caller_ignored_interrupt_stays_ignored_in_the_command() {
 }
 
 #[test]
+fn path_lookup_skips_a_file_the_caller_cannot_execute() {
+    let fixture = Fixture::new();
+    let first = fixture.path("first");
+    let second = fixture.path("second");
+    for (directory, mode, status) in [(&first, 0o001, 4), (&second, 0o700, 9)] {
+        fs::create_dir(directory).expect("create the PATH directory");
+        let command = directory.join("path-fixture");
+        fs::write(&command, format!("exit {status}\n")).expect("write the script");
+        fs::set_permissions(&command, fs::Permissions::from_mode(mode)).expect("chmod");
+    }
+    let caller_can_execute = Command::new("test")
+        .arg("-x")
+        .arg(first.join("path-fixture"))
+        .status()
+        .expect("check the caller's access")
+        .success();
+    // Root may execute a file with any execute bit. The guarded non-root
+    // run exercises the denial, and both cases check the caller's selection.
+    let expected = if caller_can_execute { 4 } else { 9 };
+    let inherited = std::env::var_os("PATH").unwrap_or_default();
+    let path = std::env::join_paths(
+        [first, second]
+            .into_iter()
+            .chain(std::env::split_paths(&inherited)),
+    )
+    .expect("join PATH");
+    let output = fixture
+        .with(&["--job", "w", "--holder", "h", "x.md", "--", "path-fixture"])
+        .env("PATH", path)
+        .output()
+        .expect("run with");
+    assert_eq!(output.status.code(), Some(expected), "{output:?}");
+    fixture.assert_empty();
+}
+
+#[test]
+fn path_lookup_uses_empty_dot_and_relative_entries() {
+    let fixture = Fixture::new();
+    let relative = fixture.path("relative");
+    fs::create_dir(&relative).expect("create the relative PATH directory");
+    for (file, status) in [
+        (fixture.path("path-fixture"), 4),
+        (relative.join("path-fixture"), 9),
+    ] {
+        fs::write(&file, format!("exit {status}\n")).expect("write the script");
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o700)).expect("chmod");
+    }
+    let inherited = std::env::var_os("PATH").unwrap_or_default();
+    for (entry, status) in [("", 4), (".", 4), ("relative", 9)] {
+        let path = std::env::join_paths(
+            std::iter::once(PathBuf::from(entry)).chain(std::env::split_paths(&inherited)),
+        )
+        .expect("join PATH");
+        let output = fixture
+            .with(&["--job", "w", "--holder", "h", "x.md", "--", "path-fixture"])
+            .env("PATH", path)
+            .output()
+            .expect("run with");
+        assert_eq!(output.status.code(), Some(status), "{entry:?}: {output:?}");
+        fixture.assert_empty();
+    }
+}
+
+#[test]
+fn path_lookup_uses_the_system_search_path_when_unset() {
+    let fixture = Fixture::new();
+    let decoy = fixture.path("sh");
+    fs::write(&decoy, "exit 4\n").expect("write the local decoy");
+    fs::set_permissions(&decoy, fs::Permissions::from_mode(0o700)).expect("chmod");
+    let output = fixture
+        .with(&[
+            "--job", "w", "--holder", "h", "x.md", "--", "sh", "-c", "exit 9",
+        ])
+        .env_remove("PATH")
+        .output()
+        .expect("run with unset PATH");
+    assert_eq!(output.status.code(), Some(9), "{output:?}");
+    fixture.assert_empty();
+}
+
+#[test]
 fn a_command_that_cannot_run_ends_like_the_shell_and_cleans_up() {
     let fixture = Fixture::new();
     let plain = fixture.path("plain");

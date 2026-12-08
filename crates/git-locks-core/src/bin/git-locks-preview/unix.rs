@@ -25,6 +25,8 @@
 //!   child and its signal; [`Group::hand`] and [`Group::reclaim`] move the
 //!   terminal's foreground to the group and back; [`stop_self`] stops the
 //!   wrapper until it is continued.
+//! - [`default_search_path`] and [`can_execute`]: system defaults and the
+//!   invoking user's executable access for bare command search.
 //!
 //! Nothing here forks or executes by itself: the child is spawned by
 //! `std::process::Command`, which keeps the wrapper's signal mask and resets
@@ -87,13 +89,41 @@
 
 #![allow(unsafe_code)]
 
+use std::ffi::{CString, OsString};
 use std::fs::File;
 use std::io::{self, Read as _};
 use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd, RawFd};
+use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::os::unix::process::CommandExt as _;
+use std::path::Path;
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::time::Duration;
+
+/// The standard system utility search path for an unset `PATH`.
+pub(crate) fn default_search_path() -> Option<OsString> {
+    // SAFETY: a null buffer and length 0 query the required size only.
+    let length = unsafe { libc::confstr(libc::_CS_PATH, std::ptr::null_mut(), 0) };
+    if length == 0 {
+        return None;
+    }
+    let mut path = vec![0_u8; length];
+    // SAFETY: path has length writable bytes and is live through the call.
+    let written = unsafe { libc::confstr(libc::_CS_PATH, path.as_mut_ptr().cast(), length) };
+    if written != length || path.pop() != Some(0) {
+        return None;
+    }
+    Some(OsString::from_vec(path))
+}
+
+/// Whether the invoking user can execute `path`.
+pub(crate) fn can_execute(path: &Path) -> bool {
+    let Ok(path) = CString::new(path.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // SAFETY: path is a C string and is live through the access check.
+    unsafe { libc::access(path.as_ptr(), libc::X_OK) == 0 }
+}
 
 /// The write end of the installed channel's pipe, or -1.
 static WRITE_END: AtomicI32 = AtomicI32::new(-1);
