@@ -72,7 +72,7 @@ fn say_all(decision: &Decision) {
 
 /// Run `with` against `store`.
 pub(crate) fn run(with: &parse::With, environment: &Environment, store: PathBuf) -> Decision {
-    let channel = match SignalChannel::install() {
+    let channel = match SignalChannel::install_with_stops() {
         Ok(channel) => channel,
         Err(error) => {
             return Decision::error(
@@ -626,6 +626,10 @@ impl Supervised for Launched<'_> {
 
     fn stopped(&mut self) -> io::Result<Option<Stop>> {
         self.group.stopped()
+    }
+
+    fn take_stop_request(&mut self) -> bool {
+        self.channel.take_stop_request()
     }
 
     fn suspend(&mut self) -> io::Result<()> {

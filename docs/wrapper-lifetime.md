@@ -71,6 +71,8 @@ The preview owns the terminal as the Bash wrapper does ([#266](https://github.co
 
 Like the Bash wrapper, this supervisor is not a resource fence, with or without a terminal. Without `--renew` it reports a lost reservation when the command ends; it does not stop a command whose reservation expired or was released, and it cannot retract what the command wrote. Commands that leave its process group, or start a new session, are outside its cancellation.
 
+TSTP sent to the preview wrapper while its command is running requests a job stop. The supervisor sends SIGSTOP to the entire command group before stopping the wrapper, with reservations held. This also applies when the command's leader stops by itself and the wrapper must suspend. On resume, the wrapper continues the group. A TSTP that arrives during launch is handled when supervision starts. INT and TERM use the separate launch cancellation path. The guarded Linux tests cover direct wrapper TSTP and the order of these actions ([#276](https://github.com/git-stunts/locks/issues/276)).
+
 ### Renewal: `with --renew`
 
 `git-locks-preview with --renew ...` renews every member of the invocation while the command runs ([#78](https://github.com/git-stunts/locks/issues/78)), as the [reservation lifecycle decision](decisions/reservation-lifecycle.md#opt-in-renewal-with---renew) defines it: the path reservation (its job record and the path entries naming it) and every semaphore slot, weighted or not, but not a `--parent` job. The flag takes no value and needs `--ttl` of at least 3; a smaller TTL is a `usage` error naming `--ttl`, exit 2, before the store is selected. The Bash reference refuses `--renew` as an unknown option ([contract register](contract.md#deliberate-differences-from-the-bash-reference), D7).
