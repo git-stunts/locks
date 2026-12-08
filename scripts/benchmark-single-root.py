@@ -21,6 +21,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 PROGRAM = ROOT / "bin/git-locks"
 CASE_TYPES = ("scan", "disjoint", "overlap", "prefix", "family", "semaphore")
+READ_CASES = ("scan", "check", "doctor")
+AVAILABLE_CASES = (*CASE_TYPES, "check", "doctor", "release")
 ROOT_REF = "refs/locks/state"
 WRITERS = 16
 SEED = 912026
@@ -55,6 +57,12 @@ def command(workload, worker):
     job = f"sample-{worker}"
     if workload == "scan":
         return ("list", "--no-init")
+    if workload == "check":
+        return ("check", "seed-0000.md")
+    if workload == "doctor":
+        return ("doctor",)
+    if workload == "release":
+        return ("release", "--job", job)
     if workload == "semaphore":
         return ("sem", "acquire", "gpu", "--job", job, "--holder", "pilot")
     base = ("claim", "--job", job, "--holder", "pilot")
@@ -145,6 +153,9 @@ def outcome(workload, size, store, writers=WRITERS, cache_check=None, trace=None
         must(env, "claim", "--job", "parent", "--holder", "pilot", "parent-control.md")
     if workload == "semaphore":
         must(env, "sem", "create", "gpu", "--capacity", "1")
+    if workload == "release":
+        for worker in range(writers):
+            must(env, "claim", "--job", f"sample-{worker}", "--holder", "pilot", f"release-{worker}.md")
     objects = metrics(store)
     barrier = threading.Barrier(writers)
     done = threading.Event()
@@ -201,6 +212,9 @@ def outcome(workload, size, store, writers=WRITERS, cache_check=None, trace=None
         if workload == "prefix"
         else {
             "scan": (writers,),
+            "check": (0,),
+            "doctor": (writers,),
+            "release": (writers,),
             "disjoint": (writers,),
             "family": (writers,),
             "overlap": (1,),
@@ -210,6 +224,8 @@ def outcome(workload, size, store, writers=WRITERS, cache_check=None, trace=None
     rejected = []
     if good not in expected or any(row.get("exit") not in (0, 1) for row in rows) or health["exit"] != 0:
         rejected.append("operation or store invariant failed")
+    if workload == "check" and any((row.get("first_event") or {}).get("state") != "held" for row in rows):
+        rejected.append("check did not observe the seeded reservation")
     # Set before running. Keep cells that cross either guard, marked rejected.
     if max(row["pids"] for row in samples) >= 230:
         rejected.append("process count reached 230 of 256")
@@ -239,9 +255,12 @@ def arguments():
     parser.add_argument("--phase", choices=("timing", "ref-attempts"), required=True)
     parser.add_argument("--repeat", type=int, choices=(1, 2, 3), default=2)
     parser.add_argument("--writers", type=int, choices=(1, 4, 16), nargs="+", default=[1, 4, 16])
+    parser.add_argument("--workloads", choices=AVAILABLE_CASES, nargs="+", default=list(CASE_TYPES))
     parser.add_argument("--start-cell", type=int, default=0, help="first zero-based shuffled cell")
     parser.add_argument("--cell-count", type=int, help="number of consecutive shuffled cells to run")
     args = parser.parse_args()
+    if len(args.workloads) != len(set(args.workloads)):
+        parser.error("--workloads must name each selected workload once")
     total = len(cells(args))
     stop = total if args.cell_count is None else args.start_cell + args.cell_count
     if not 0 <= args.start_cell < stop <= total:
@@ -301,7 +320,7 @@ exec "$GIT_LOCKS_BENCH_REAL_GIT" "$@"
 
 def cells(args):
     sizes = ((1, "fresh"), (32, "fresh")) if args.bucket == "small" else ((1024, "fresh"), (1024, "churned"))
-    result = list(itertools.product(range(args.repeat), sizes, args.writers, ("warm", "cold"), CASE_TYPES))
+    result = list(itertools.product(range(args.repeat), sizes, args.writers, ("warm", "cold"), args.workloads))
     random.Random(SEED).shuffle(result)
     return result
 
@@ -373,7 +392,9 @@ def main():
                                 log = case / f"worker-{row['worker']}.refs"
                                 calls = log.read_text().count("\n") if log.exists() else 0
                                 row["update_ref_attempts"] = calls
-                                if row.get("exit") == 0 and workload != "scan":
+                                if workload in READ_CASES and calls:
+                                    result["rejected"].append("read workload attempted a root publication")
+                                if row.get("exit") == 0 and workload not in READ_CASES:
                                     if calls == 0:
                                         result["rejected"].append("publication tracer observed no successful write")
                                     else:

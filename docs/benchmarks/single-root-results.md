@@ -37,3 +37,8 @@ python3 "$monitor" --out "$out/host" -- \
 ```
 
 Use `--start-cell` and `--cell-count` to split an unchanged seeded schedule. Use a separate `--phase ref-attempts` run for publication counts because tracing adds I/O to each write. Keep observations from rejected runs alongside their host and worker records.
+
+Select individual workloads with `--workloads`. The original six-workload
+schedule remains the default. The additional `check`, `release`, and `doctor`
+workloads use the same fixture sizes, cache checks, and worker bounds. The
+`scan` workload measures `list --no-init`.
