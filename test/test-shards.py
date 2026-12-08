@@ -324,7 +324,26 @@ TESTS = ROOT / 'test'
 HOOKS = ROOT / 'scripts/hooks'
 CHECK_FAST = ROOT / 'scripts/check-fast.py'
 
-errors = check(MAKEFILE, WORKFLOW, TESTS) + modes(ROOT)
+def cli_suite_errors(aggregate, complete):
+    """The aggregate parity entry and complete tier run the same named CLI suites."""
+    delegates = re.findall(r'^source "\$\{HERE\}/(cli-suite-[a-z-]+\.sh)"$', aggregate, re.MULTILINE)
+    if not delegates:
+        return ['test/test.sh does not delegate to any CLI suites']
+    registered = [
+        path.removeprefix('test/') for line in complete if (path := suite_file(line))
+        and path.startswith('test/cli-suite-')
+    ]
+    errors = []
+    if len(delegates) != len(set(delegates)) or sorted(delegates) != sorted(registered):
+        errors.append('parity and the complete tier must each run every CLI suite once')
+    if any(suite_file(line) == 'test/test.sh' for line in complete):
+        errors.append('test/test.sh is a parity entry and must not duplicate the sharded CLI cases')
+    return errors
+
+
+cli_aggregate = (TESTS / 'test.sh').read_text()
+complete = recipe(MAKEFILE, 'test-container')
+errors = check(MAKEFILE, WORKFLOW, TESTS) + modes(ROOT) + cli_suite_errors(cli_aggregate, complete)
 assert errors == [], '\n'.join(errors)
 
 with tempfile.TemporaryDirectory(prefix='git-locks-test-shards-') as tmp:
