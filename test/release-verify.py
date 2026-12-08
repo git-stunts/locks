@@ -113,6 +113,20 @@ class ReleaseVerification(unittest.TestCase):
         self.assertNotEqual(rejected.returncode, 0)
         self.assertIn(f"unsupported Rust candidate platform: {target}", rejected.stderr)
 
+        manifest = self.rust_inventory(RUST_TARGETS[:1])
+        name = f"git-locks-preview-{target}"
+        candidate = manifest["rust_candidates"][0]
+        (self.assets / candidate["filename"]).rename(self.assets / name)
+        candidate["filename"] = name
+        (self.assets / "release-manifest.json").write_text(json.dumps(manifest) + "\n")
+        (self.assets / "SHA256SUMS").write_text("".join(
+            f"{hashlib.sha256((self.assets / entry).read_bytes()).hexdigest()}  {entry}\n"
+            for entry in (*ASSETS, name)
+        ))
+        rejected = self.verify()
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertIn(f"unsupported Rust candidate filename: {name}", rejected.stderr)
+
     def test_manifest_is_checked_before_using_its_rust_inventory(self):
         manifest = self.rust_inventory(RUST_TARGETS)
         manifest["rust_candidates"][0]["target"] = "x86_64-pc-windows-msvc"

@@ -100,7 +100,9 @@ for entry in entries:
     if target not in targets:
         raise SystemExit(f"unsupported Rust candidate platform: {target}")
     name = f"git-locks-preview-{target}"
-    if (entry["filename"] != name or name in payloads or entry["source_commit"] != source
+    if entry["filename"] != name:
+        raise SystemExit(f"unsupported Rust candidate filename: {entry['filename']} for {target}")
+    if (name in payloads or entry["source_commit"] != source
             or not re.fullmatch(r"rustc [^\r\n]+", entry["rustc_version"])
             or not re.fullmatch(r"[0-9a-f]{64}", entry["cargo_lock_sha256"])
             or entry["build_command"] != f"cargo build --release --locked --bin git-locks-preview --target {target}"):

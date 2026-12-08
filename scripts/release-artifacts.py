@@ -24,7 +24,9 @@ def rust_candidates(source: str, directories: list[Path]) -> tuple[list[dict], d
         if target not in RUST_TARGETS:
             raise ValueError(f"unsupported Rust candidate platform: {target}")
         name = f"git-locks-preview-{target}"
-        if (entry["filename"] != name or target in records or entry["source_commit"] != source
+        if entry["filename"] != name:
+            raise ValueError(f"unsupported Rust candidate filename: {entry['filename']} for {target}")
+        if (target in records or entry["source_commit"] != source
                 or entry["cargo_lock_sha256"] != cargo_lock or not re.fullmatch(r"rustc [^\r\n]+", entry["rustc_version"])
                 or entry["build_command"] != f"cargo build --release --locked --bin git-locks-preview --target {target}"):
             raise ValueError(f"invalid Rust candidate metadata for {target}")
