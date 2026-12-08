@@ -86,11 +86,11 @@ Internal differences from the Bash reference, for the parity verdict ([#153](htt
 - `sem_show_line` prints each live slot's `remaining` seconds; `SlotView` carries the expiry, and the `sem show` port ([#149](https://github.com/git-stunts/locks/issues/149)) derives `remaining` through the predicates module, which alone subtracts from an expiry.
 - `create` in `cmd_sem` expects the generation entry absent; the Rust planner expects the value the snapshot shows. On a root that passes `validate_relations`, a semaphore without metadata has no generation entry, so the two agree.
 
-`rust-toolchain.toml` pins Rust 1.96.0. `Cargo.lock` is committed; every Cargo command passes `--locked`. The crate's one dependency is [`libc`](https://crates.io/crates/libc) (MIT or Apache-2.0, maintained by the Rust project), for the `with` supervisor's Unix calls ([#265](https://github.com/git-stunts/locks/issues/265), owner ruling on [#146](https://github.com/git-stunts/locks/issues/146)). A new dependency needs the same kind of ruling. Dependencies are fetched only by the guarded runner's fetch phase (`make rust-test`, which runs `cargo fetch --locked` with network before the offline build) and by the `rust-core` CI job's fetch step; the builds themselves run offline. `rust-dev` has no fetch phase and builds from the runner's dependency cache, so run `make rust-test` once after a dependency changes.
+`rust-toolchain.toml` pins Rust 1.96.0. `Cargo.lock` is committed; every Cargo command passes `--locked`. The crate's one dependency is [`libc`](https://crates.io/crates/libc) (MIT or Apache-2.0, maintained by the Rust project), for the `with` supervisor's Unix calls ([#265](https://github.com/git-stunts/locks/issues/265), owner ruling on [#146](https://github.com/git-stunts/locks/issues/146)). A new dependency needs the same kind of ruling. Dependencies are fetched only by the guarded runner's fetch phase (`make rust-test`, which runs `cargo fetch --locked` with network before the offline build) and by the hosted Rust CI and candidate packaging jobs' fetch steps. The builds themselves run offline. `rust-dev` has no fetch phase and builds from the runner's dependency cache, so run `make rust-test` once after a dependency changes.
 
 The workspace denies `unsafe_code`; it is not `forbid`, so that exactly one module may allow it. `src/bin/git-locks-preview/unix.rs` is the preview's one Unix boundary and the only place `#[allow(unsafe_code)]` appears: it installs the INT, TERM and CHLD handlers (`sigaction`, a non-blocking self-pipe, `poll`, `pthread_sigmask` to unblock them) and restores the caller's dispositions and mask when the channel is dropped, leaving a signal the caller ignored ignored; it spawns the command as the leader of a new process group (`Group::spawn`) and signals that group (`kill(-pgid, …)`, only for a group the boundary created and never group 0, 1 or the wrapper's own); it observes the leader's stop (`waitid` with `WSTOPPED | WNOHANG`) and stops the wrapper (`kill(getpid(), SIGSTOP)`); and it reads a terminal's foreground group (`tcgetpgrp`, `getpgrp`) on the three streams or `/dev/tty`. Each unsafe operation states its safety requirements beside it, and the module's public operations enforce them. The supervisor's state machine (`supervise.rs`) and every lock-ownership decision (`with.rs` and the core crate) are safe Rust.
 
-Build and test the crate only in the guarded runner that every flyingrobots Rust repository uses: `bin/devrun` from [flyingrobots/devcontainers](https://github.com/flyingrobots/devcontainers), with the `flyingrobots/rust-dev` image whose tag equals the pinned toolchain. Do not run Cargo on the host. Clone it to `~/git/devcontainers`, the Makefile default, or set `DEVRUN` to its `bin/devrun`, and build the image once:
+For local builds and tests, use `bin/devrun` from [flyingrobots/devcontainers](https://github.com/flyingrobots/devcontainers), with the `flyingrobots/rust-dev` image whose tag equals the pinned toolchain. Do not run Cargo on the workstation. The hosted [candidate packaging jobs](#stage-rust-candidate-artifacts) build and check each binary on its own target. Clone devcontainers to `~/git/devcontainers`, the Makefile default, or set `DEVRUN` to its `bin/devrun`, and build the image once:
 
 ```sh
 ~/git/devcontainers/scripts/build-image 1.96.0
@@ -234,6 +234,18 @@ For a release:
 
 After successful checks on `main`, the [release job](../.github/workflows/ci.yml) checks for an existing tag or release.
 For a new version, the job builds the script, records the exact source revision in the release copy and manifest, and hashes the script, schema, and manifest. It signs `SHA256SUMS` using the release job’s GitHub Actions OIDC identity and verifies the signature before creating the annotated `v<version>` tag. The GitHub release includes those assets and the Sigstore bundle. See [Verify a download](../README.md#verify-a-download) for the pinned consumer identity.
+
+### Stage Rust candidate artifacts
+
+Run the `ci` workflow on `main` with `rust-candidate=true`. The two native build jobs compile the exact source revision with locked dependencies and check that the binary recognizes every command in the built Bash reference. The Linux target is `x86_64-unknown-linux-gnu` on Ubuntu 22.04. The Apple silicon target is `aarch64-apple-darwin` on macOS 15 with `MACOSX_DEPLOYMENT_TARGET=11.0`.
+
+```sh
+gh workflow run ci.yml --ref main -f rust-candidate=true
+```
+
+The `git-locks-candidate-release-<commit>` workflow artifact contains both candidates, the Bash script, the CLI schema, the release manifest, and one signed `SHA256SUMS` for the set. Run the documented [download verifier](../README.md#verify-a-download) on the extracted files. The stage prepares workflow artifacts for verification. The installed default remains Bash, and release publication is decided separately.
+
+GitHub Actions artifact extraction can reset file modes. After verifying the extracted set, restore execute permission on `git-locks` and the candidate you intend to run.
 An existing version causes no new release.
 
 `make install` copies the committed script to `$(PREFIX)/bin/git-locks`; the default prefix is `~/.local`.

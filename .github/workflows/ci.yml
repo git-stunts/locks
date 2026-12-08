@@ -9,7 +9,11 @@ on:
       guard-version:
         description: Numeric version to stage for PublicationGuard
         type: string
-        required: true
+        required: false
+      rust-candidate:
+        description: Stage the signed Rust candidate set alongside Bash
+        type: boolean
+        default: false
 
 # Pull requests deduplicate superseded heads. Pushes and staging dispatches
 # use separate groups, and each staging dispatch has its own run identity.
@@ -27,6 +31,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       shell: ${{ steps.diff.outputs.shell }}
+      rust-packaging: ${{ steps.diff.outputs.rust-packaging }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:
@@ -45,6 +50,9 @@ jobs:
             echo shell=true >> "$GITHUB_OUTPUT"
           else
             echo shell=false >> "$GITHUB_OUTPUT"
+          fi
+          if printf '%s\n' "$files" | grep -qE '^(\.github/workflows/ci\.yml|scripts/(release-artifacts|stage-rust-candidate)\.py|schema/release-manifest\.schema\.json|test/release-verify\.py)$'; then
+            echo rust-packaging=true >> "$GITHUB_OUTPUT"
           fi
 
   # Builds actual Bash 4.3 and 4.4 from the pinned sources once, runs the focused checks with them,
@@ -212,11 +220,102 @@ jobs:
           CARGO_NET_OFFLINE: 'true'
         run: make rust-container
 
+  rust-candidates:
+    needs: changes
+    if: >-
+      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository &&
+      needs.changes.outputs.rust-packaging == 'true') ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.rust-candidate)
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+          - runner: macos-15
+            target: aarch64-apple-darwin
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Build and check the candidate on its target
+        env:
+          TARGET: ${{ matrix.target }}
+          SOURCE: ${{ github.event.pull_request.head.sha || github.sha }}
+          MACOSX_DEPLOYMENT_TARGET: '11.0'
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          test "$(rustc -vV | sed -n 's/^host: //p')" = "$TARGET"
+          cargo fetch --locked --target "$TARGET"
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/rust-candidate-build"
+          CARGO_NET_OFFLINE=true cargo build --release --locked --bin git-locks-preview --target "$TARGET"
+          git diff --exit-code -- Cargo.lock
+          python3 scripts/stage-rust-candidate.py --source "$SOURCE" --target "$TARGET" \
+            --rustc-version "$(rustc --version)" \
+            --binary "$CARGO_TARGET_DIR/$TARGET/release/git-locks-preview" \
+            --output "$RUNNER_TEMP/rust-candidate"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: rust-candidate-${{ matrix.target }}
+          path: ${{ runner.temp }}/rust-candidate/
+          if-no-files-found: error
+          retention-days: 7
+
+  rust-candidate-release:
+    needs: [rust-candidates, lint-and-test, rust-core]
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.rust-candidate
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          pattern: rust-candidate-*
+          path: ${{ runner.temp }}/rust-candidates
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab  # v4.1.4
+        with:
+          cosign-release: v3.1.6
+      - name: Prepare and verify the signed candidate set
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          make build
+          git diff --exit-code -- bin/git-locks schema/git-locks.schema.json
+          inputs="$RUNNER_TEMP/rust-candidates"
+          assets="$RUNNER_TEMP/git-locks-candidate-release"
+          python3 scripts/release-artifacts.py --source "$GITHUB_SHA" --output "$assets" \
+            --rust-candidate "$inputs/rust-candidate-x86_64-unknown-linux-gnu" \
+            --rust-candidate "$inputs/rust-candidate-aarch64-apple-darwin"
+          awk '/^<!-- begin release verification -->$/ { active=1; next }
+               /^<!-- end release verification -->$/ { exit }
+               active && $0 !~ /^```/ { print }' \
+            README.md > "$RUNNER_TEMP/verify-git-locks.sh"
+          test -s "$RUNNER_TEMP/verify-git-locks.sh"
+          cd "$assets"
+          cosign sign-blob --yes --bundle SHA256SUMS.sigstore.json SHA256SUMS
+          sh "$RUNNER_TEMP/verify-git-locks.sh" 'https://github.com/git-stunts/locks/.github/workflows/ci.yml@refs/heads/main'
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: git-locks-candidate-release-${{ github.sha }}
+          path: ${{ runner.temp }}/git-locks-candidate-release/
+          if-no-files-found: error
+          retention-days: 7
+
   release:
     needs: [lint-and-test, unicode-without-en-us, bash-interpreters, bash-compatibility, git-compatibility, rust-core]
     if: >-
       github.ref == 'refs/heads/main' &&
-      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+      (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.guard-version != ''))
     runs-on: ubuntu-latest
     permissions:
       contents: write
