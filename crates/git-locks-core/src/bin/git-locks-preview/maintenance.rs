@@ -207,7 +207,7 @@ pub(crate) fn missing(path: &Path) -> Decision {
         }
         Err(refusal) => return refusal,
     }
-    for component in components.iter().rev() {
+    for component in components {
         let probe = ancestor.join(component);
         if let Err(error) = fs::metadata(&probe)
             && error.kind() == std::io::ErrorKind::InvalidFilename
@@ -428,27 +428,34 @@ fn maintain(environment: &Environment) -> Result<Decision, Decision> {
     let next = published(outcome, planner.root.clone())?;
     prune(environment, &store, &channel)?;
     stop()?;
-    let snapshot = source
-        .read_state()
-        .map_err(|error| Decision::error(Reason::StoreRead, &error.to_string()))?;
-    let now = environment::clocks(environment)?.lease;
-    validated(&store, &snapshot, now)
-        .map_err(|error| Decision::error(Reason::StoreRead, &error.to_string()))?;
-    source.note_validated_snapshot(&snapshot);
-    if snapshot.root != next {
-        return Err(Decision::error(
-            Reason::StoreWrite,
-            "the root moved during maintenance: a client is running; run git locks doctor",
-        ));
-    }
-    if !doctor::healthy(environment, &physical) {
-        return Err(Decision::error(
-            Reason::StoreRead,
-            "after maintenance git locks doctor reports findings: run git locks doctor",
-        ));
-    }
-    let after = objects(&store)?;
+    let verified = (|| {
+        let snapshot = source
+            .read_state()
+            .map_err(|error| Decision::error(Reason::StoreRead, &error.to_string()))?;
+        stop()?;
+        let now = environment::clocks(environment)?.lease;
+        validated(&store, &snapshot, now)
+            .map_err(|error| Decision::error(Reason::StoreRead, &error.to_string()))?;
+        stop()?;
+        source.note_validated_snapshot(&snapshot);
+        if snapshot.root != next {
+            return Err(Decision::error(
+                Reason::StoreWrite,
+                "the root moved during maintenance: a client is running; run git locks doctor",
+            ));
+        }
+        if !doctor::healthy(environment, &physical) {
+            return Err(Decision::error(
+                Reason::StoreRead,
+                "after maintenance git locks doctor reports findings: run git locks doctor",
+            ));
+        }
+        stop()?;
+        objects(&store)
+    })();
+    // An interrupted Git read may report a failure before we observe the signal.
     stop()?;
+    let after = verified?;
     let root = next.map_or_else(|| "null".to_owned(), |root| format!("\"{root}\""));
     Ok(Decision::output(format!(
         "{{\"event\":\"maintained\",\"store\":{},\"root\":{root},\"retired\":{},\"before\":{},\"after\":{after}}}",

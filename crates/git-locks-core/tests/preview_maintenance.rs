@@ -599,6 +599,57 @@ fn migrate_refuses_a_root_beside_legacy_refs() {
     same_unreadable(&runs, Some(&before), "root beside legacy refs");
 }
 
+#[test]
+fn migrate_reports_coexisting_authorities_before_malformed_legacy_names() {
+    let fixture = Fixture::new(false);
+    populated(&fixture);
+    let job = &fixture.entries()["jobs/live"];
+    fixture.git(&["update-ref", "refs/locks/jobs/live@x", job]);
+    let before = fixture.stored();
+    let runs = fixture.both(&["migrate", "--offline"], &[]);
+    same_unreadable(&runs, Some(&before), "root beside a malformed legacy ref");
+    for (run, _) in runs {
+        assert!(
+            run.stderr.contains("state root and legacy refs coexist"),
+            "{run:?}"
+        );
+    }
+}
+
+#[test]
+fn migrate_keeps_the_doctor_lease_clock_for_validation() {
+    let fixture = Fixture::new(false);
+    populated(&fixture);
+    fixture.to_legacy();
+    let clock = fixture.root.join("lease-clock");
+    fs::write(&clock, format!("{NOW}\n")).expect("initialize test clock");
+    let path = fixture.shim(
+        "git",
+        &format!(
+            "#!/bin/sh\ncase \" $* \" in *\" --stdin-paths \"*) printf 'invalid clock\\n' > '{}';; esac\nexec '{}' \"$@\"\n",
+            clock.display(),
+            real_git().display()
+        ),
+    );
+    let run: Run = fixture
+        .command(
+            Program::Preview,
+            &["migrate", "--offline"],
+            &[("PATH", &path)],
+        )
+        .env_remove("GIT_LOCKS_NOW")
+        .env("GIT_LOCKS_CLOCK", &clock)
+        .output()
+        .expect("run migrate")
+        .into();
+    assert_eq!(run.exit, Some(0), "{run:?}");
+    assert!(run.stdout.contains("\"event\":\"migrated\""), "{run:?}");
+    assert_eq!(
+        fs::read_to_string(clock).expect("test clock"),
+        "invalid clock\n"
+    );
+}
+
 /// A legacy ref whose entry name breaks the state name rule (Git accepts
 /// `+`, `@` and non-ASCII bytes in ref names) must never reach a published
 /// root that every later read refuses: the preview's migration refuses it as
@@ -893,6 +944,26 @@ fn gc_of_a_missing_store_creates_nothing() {
 }
 
 #[test]
+fn missing_store_reports_the_deepest_overlong_component_first() {
+    let fixture = Fixture::new(false);
+    let missing = fixture.root.join("missing");
+    let outer = "a".repeat(256);
+    let inner = "b".repeat(256);
+    let store = missing.join(&outer).join(&inner);
+    for program in BOTH {
+        let run = fixture.run(
+            program,
+            &["gc", "--offline"],
+            &[("GIT_LOCKS_STORE", store.as_os_str())],
+        );
+        assert_eq!(run.reason(), "store-read", "{program:?}: {run:?}");
+        assert!(run.stderr.contains(&inner), "{program:?}: {run:?}");
+        assert!(!run.stderr.contains(&outer), "{program:?}: {run:?}");
+    }
+    assert!(!missing.exists());
+}
+
+#[test]
 fn a_failing_git_gc_is_store_write_and_keeps_a_healthy_store() {
     let fixture = Fixture::new(false);
     churned(&fixture);
@@ -1002,6 +1073,40 @@ fn sigterm_during_git_gc_is_store_write_and_keeps_a_healthy_store() {
         runs.push(run);
     }
     assert_eq!(runs[0], runs[1]);
+}
+
+#[test]
+fn sigint_during_the_post_gc_read_reports_cancellation() {
+    let fixture = Fixture::new(false);
+    churned(&fixture);
+    let pruned = fixture.root.join("gc.finished");
+    let ready = fixture.fifo("post-gc.ready");
+    let release = fixture.fifo("post-gc.release");
+    let git = real_git();
+    let git = git.display();
+    let path = fixture.shim(
+        "git",
+        &format!(
+            "#!/bin/sh\ncase \" $* \" in *\" gc \"*) '{git}' \"$@\" && touch '{}'; exit $?;; esac\nif [ -f '{}' ]; then echo reading > '{}'; read x < '{}'; exit 128; fi\nexec '{git}' \"$@\"\n",
+            pruned.display(),
+            pruned.display(),
+            ready.display(),
+            release.display()
+        ),
+    );
+    let (pid, events) = until_ready(
+        &fixture,
+        Program::Preview,
+        &["gc", "--offline"],
+        &[("PATH", &path)],
+        &ready,
+    );
+    signal("INT", pid);
+    fs::write(release, "go\n").expect("finish the post-gc Git command");
+    let run = exited(&events);
+    assert_eq!(run.reason(), "store-write", "{run:?}");
+    assert!(run.stderr.contains("cancelled"), "{run:?}");
+    healthy(&fixture);
 }
 
 #[test]
