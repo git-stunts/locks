@@ -151,6 +151,44 @@ def case(label, body):
         started.clear()
 
 
+def fast_publication(base):
+    env, _ = fixture(base)
+    hold(env)
+    root = state(env).strip()
+    transaction = f'start\nupdate refs/locks/state {root} {root}\nprepare\ncommit\n'
+    script = r'''
+source lib/040-the-store.sh
+source lib/060-the-transition-plan.sh
+STORE="${GIT_LOCKS_STORE}"
+PUBLISH_SCRATCH="$1"
+test_clock_enabled() { return 0; }
+clock_file_v() { printf -v "$1" '%s' 1000; }
+# Simulate the child being live at the first liveness check, regardless of
+# whether the OS schedules the successful Git child before or after that check.
+kill() {
+  if [[ "$1" == -0 && -z "${checked:-}" ]]; then
+    checked=1
+    return 0
+  fi
+  builtin kill "$@"
+}
+sleep() { printf '%s\n' 'forked a publication poll' > "${POLL_MARKER}"; }
+publish_within_budget "$2" || exit "$?"
+printf '%s\n' "${TRANSACT_ERR}"
+'''
+    marker = base / 'forked-poll'
+    result = subprocess.run(['bash', '-c', script, 'publication-fixture', str(base / 'publication'),
+                             transaction], cwd=ROOT, env=dict(env, POLL_MARKER=str(marker)),
+                            text=True, capture_output=True, check=False)
+    assert result.returncode == 0 and not result.stderr, result
+    assert result.stdout.splitlines() == ['start: ok', 'prepare: ok', 'commit: ok'], result
+    assert state(env).strip() == root
+    assert not marker.exists(), 'a successful publication forked a fixed poll'
+
+
+case('a fast successful publication does not fork a poll', fast_publication)
+
+
 def lease_time(base):
     env, clock = fixture(base)
     record = hold(env)
