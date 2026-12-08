@@ -12,6 +12,7 @@ use std::fmt;
 use std::fs;
 use std::io;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
@@ -161,7 +162,17 @@ fn caller<S: AsRef<OsStr>>(
     environment: &[(OsString, OsString)],
     cwd: &Path,
 ) -> io::Result<Output> {
-    Command::new(program)
+    caller_command(program, args, environment, cwd).output()
+}
+
+fn caller_command<S: AsRef<OsStr>>(
+    program: &str,
+    args: &[S],
+    environment: &[(OsString, OsString)],
+    cwd: &Path,
+) -> Command {
+    let mut command = Command::new(program);
+    command
         .env_clear()
         .envs(
             environment
@@ -172,8 +183,8 @@ fn caller<S: AsRef<OsStr>>(
         .env("LC_ALL", "C")
         .args(args)
         .current_dir(cwd)
-        .stdin(Stdio::null())
-        .output()
+        .stdin(Stdio::null());
+    command
 }
 
 fn present(path: &Path) -> bool {
@@ -236,7 +247,52 @@ pub fn select_store(
     environment: &[(OsString, OsString)],
     cwd: &Path,
 ) -> Result<SelectedStore, SelectError> {
-    match select(environment, cwd, true)? {
+    select_store_with_bootstrap(environment, cwd, &Uninterrupted)
+}
+
+/// Controls cancellation while preparing a missing store.
+pub trait BootstrapControl {
+    /// Start monitoring a missing store's initialization.
+    ///
+    /// # Errors
+    /// Returns an I/O error if initialization cannot be monitored.
+    fn begin(&self) -> io::Result<()> {
+        Ok(())
+    }
+
+    /// Stop before the next initialization step.
+    fn interrupted(&self) -> bool;
+
+    /// Run the isolated Git command for the private preparation.
+    ///
+    /// # Errors
+    /// Returns an I/O error if Git could not run or was interrupted.
+    fn run_init(&self, command: &mut Command) -> io::Result<Output>;
+}
+
+struct Uninterrupted;
+
+impl BootstrapControl for Uninterrupted {
+    fn interrupted(&self) -> bool {
+        false
+    }
+
+    fn run_init(&self, command: &mut Command) -> io::Result<Output> {
+        command.output()
+    }
+}
+
+/// Select a store, using `bootstrap` if a private initialization is needed.
+///
+/// # Errors
+/// Returns the same errors as [`select_store`], including a write error for
+/// interrupted initialization.
+pub fn select_store_with_bootstrap(
+    environment: &[(OsString, OsString)],
+    cwd: &Path,
+    bootstrap: &dyn BootstrapControl,
+) -> Result<SelectedStore, SelectError> {
+    match select(environment, cwd, Some(bootstrap))? {
         Selection::Store(store) => Ok(store),
         // A selection that may create the store never reports it missing.
         Selection::Missing(path) => Err(read(joined(
@@ -268,13 +324,13 @@ pub fn select_existing_store(
     environment: &[(OsString, OsString)],
     cwd: &Path,
 ) -> Result<Selection, SelectError> {
-    select(environment, cwd, false)
+    select(environment, cwd, None)
 }
 
 fn select(
     environment: &[(OsString, OsString)],
     cwd: &Path,
-    init: bool,
+    bootstrap: Option<&dyn BootstrapControl>,
 ) -> Result<Selection, SelectError> {
     let discovery = caller(
         "git",
@@ -364,24 +420,24 @@ fn select(
         store.pop();
     }
     let is_self = common.as_deref() == Some(&store[..]);
-    existing(path_of(store), source, is_self, init, environment, cwd)
+    existing(path_of(store), source, is_self, bootstrap, environment, cwd)
 }
 
-/// The selected `path`, created when it is missing and `init` allows it,
-/// then validated; a missing path is reported when `init` does not.
+/// Validate the selected path and create it if missing when a bootstrap
+/// controller is supplied.
 fn existing(
     path: PathBuf,
     source: StoreSource,
     is_self: bool,
-    init: bool,
+    bootstrap: Option<&dyn BootstrapControl>,
     environment: &[(OsString, OsString)],
     cwd: &Path,
 ) -> Result<Selection, SelectError> {
     if !present(&path) {
-        if !init {
+        let Some(bootstrap) = bootstrap else {
             return Ok(Selection::Missing(path));
-        }
-        create(&path, environment, cwd)?;
+        };
+        create(&path, environment, cwd, bootstrap)?;
     }
     validate(&path, is_self, environment)?;
     Ok(Selection::Store(SelectedStore {
@@ -410,11 +466,8 @@ fn step(
     }
 }
 
-/// Removes the private initialization directory when dropped: on every
-/// return and unwind, as the `EXIT` trap of `create_store` does on exit. Unlike
-/// that trap, it does not run when INT or TERM kills the process, so an
-/// interrupted preview can leave its `.git-locks.init.*` directory behind; no
-/// reader treats that directory as a store.
+/// Removes the private initialization directory on return or unwind,
+/// including when the caller handles INT or TERM and interrupts initialization.
 struct Prepared(PathBuf);
 
 impl Drop for Prepared {
@@ -428,7 +481,19 @@ fn create(
     store: &Path,
     environment: &[(OsString, OsString)],
     cwd: &Path,
+    bootstrap: &dyn BootstrapControl,
 ) -> Result<(), SelectError> {
+    bootstrap
+        .begin()
+        .map_err(|error| write(format!("cannot monitor lock store initialization: {error}")))?;
+    let checkpoint = || {
+        if bootstrap.interrupted() {
+            Err(write("lock store initialization interrupted"))
+        } else {
+            Ok(())
+        }
+    };
+    checkpoint()?;
     let bytes = store.as_os_str().as_bytes();
     // `${STORE%/*}`: everything before the last slash, empty for `/name`.
     let parent = OsStr::from_bytes(&bytes[..bytes.iter().rposition(|&b| b == b'/').unwrap_or(0)]);
@@ -441,24 +506,33 @@ fn create(
     )?;
     let mut template = parent.to_os_string();
     template.push("/.git-locks.init.XXXXXXXX");
-    let prepared = step(
-        "mktemp",
-        &[OsStr::new("-d"), &template],
-        "cannot prepare the lock store",
-        environment,
-        cwd,
-    )?;
-    let prepared = Prepared(path_of(prepared));
-    let init = Runner::without_repository(environment)
-        .run(&[
+    checkpoint()?;
+    // Let this short helper finish and return the directory identity even if
+    // the caller's process group receives a signal during allocation.
+    let allocation = caller_command("mktemp", &[OsStr::new("-d"), &template], environment, cwd)
+        .process_group(0)
+        .output()
+        .map_err(|error| write(format!("cannot prepare the lock store: {error}")))?;
+    let said = combined(&allocation);
+    if !allocation.status.success() {
+        return Err(write(joined(
+            "cannot prepare the lock store: ",
+            substituted(&said),
+        )));
+    }
+    let prepared = Prepared(path_of(substituted(&said).to_vec()));
+    checkpoint()?;
+    let init = bootstrap
+        .run_init(&mut Runner::without_repository(environment).command(&[
             OsStr::new("init"),
             OsStr::new("-q"),
             OsStr::new("--bare"),
             OsStr::new("--object-format=sha1"),
             OsStr::new("--template="),
             prepared.0.as_os_str(),
-        ])
+        ]))
         .map_err(|error| write(format!("cannot initialize the lock store: {error}")))?;
+    checkpoint()?;
     if !init.status.success() {
         return Err(write(joined(
             "cannot initialize the lock store: ",
@@ -472,7 +546,8 @@ fn create(
     // If another initializer wins between the check and the rename, `mv -n`
     // may place our directory INSIDE its completed store. Remove only that
     // owned directory; the caller then validates the winning store.
-    step(
+    checkpoint()?;
+    let publication = step(
         "mv",
         &[
             OsStr::new("-n"),
@@ -483,7 +558,7 @@ fn create(
         "cannot publish the lock store",
         environment,
         cwd,
-    )?;
+    );
     let nested = store.join(prepared.0.file_name().unwrap_or_default());
     if !prepared.0.exists() && nested.is_dir() {
         step(
@@ -494,7 +569,8 @@ fn create(
             cwd,
         )?;
     }
-    Ok(())
+    publication?;
+    checkpoint()
 }
 
 /// Refuse anything but an existing bare repository, or the subject's own Git

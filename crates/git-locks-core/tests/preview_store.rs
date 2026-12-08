@@ -1051,6 +1051,23 @@ impl Drop for Initializer {
     }
 }
 
+fn publish_winning_claim(
+    subject: &Path,
+    target: &Path,
+    environment: &[(OsString, OsString)],
+) -> Vec<(PathBuf, u32, Vec<u8>)> {
+    let won = Command::new(PREVIEW)
+        .env_clear()
+        .envs(environment.iter().map(|(name, value)| (name, value)))
+        .args(["claim", "--job", "winner", "--holder", "alice", "winner.md"])
+        .current_dir(subject)
+        .output()
+        .expect("another initializer claims a path");
+    assert!(won.status.success(), "{won:?}");
+    assert!(!git(target, &["rev-parse", "refs/locks/state"]).is_empty());
+    inventory(target)
+}
+
 fn cancelled_initialization(signal: &str, expected_status: i32, another_wins: bool) {
     let fixture = root(&format!("bootstrap-{signal}-{another_wins}"));
     let subject = repository(&fixture.0);
@@ -1113,7 +1130,8 @@ PATH="${BOOTSTRAP_PATH}" exec git "$@"
     let prepared = PathBuf::from(prepared.trim_end());
     assert!(
         prepared.is_dir() && prepared.parent() == Some(parent.as_path()),
-        "{prepared:?}"
+        "{}",
+        prepared.display()
     );
     assert_ne!(prepared, other);
     assert!(
@@ -1121,13 +1139,7 @@ PATH="${BOOTSTRAP_PATH}" exec git "$@"
         "the stopped initializer already published"
     );
 
-    let winner = another_wins.then(|| {
-        let won = store(Program::Preview, &subject, &environment);
-        assert!(won.status.success(), "{won:?}");
-        fs::write(target.join("winner"), "preserve the complete winning store")
-            .expect("winner marker");
-        inventory(&target)
-    });
+    let winner = another_wins.then(|| publish_winning_claim(&subject, &target, &environment));
 
     assert!(signal_initializer(
         initializer.0.as_ref().expect("running initializer"),
@@ -1139,7 +1151,7 @@ PATH="${BOOTSTRAP_PATH}" exec git "$@"
         .expect("initializer")
         .wait_with_output()
         .expect("wait for cancellation");
-    assert!(!prepared.exists(), "{signal} leaked {prepared:?}");
+    assert!(!prepared.exists(), "{signal} leaked {}", prepared.display());
     assert_eq!(result.status.code(), Some(expected_status), "{result:?}");
     assert!(result.stdout.is_empty(), "{result:?}");
     assert_eq!(inventory(&other), untouched, "another preparation changed");
