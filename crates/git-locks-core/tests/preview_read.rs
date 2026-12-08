@@ -541,6 +541,42 @@ fn each_command_reads_one_root() {
     }
 }
 
+fn write_git_count_shim(shim: &Path, count: &Path, real: &Path) {
+    let script = format!(
+        "#!/bin/sh\nprintf 1 >> '{}'\nexec '{}' \"$@\"\n",
+        count.display(),
+        real.display()
+    );
+    fs::write(shim, script).expect("write the git shim");
+    fs::set_permissions(shim, fs::Permissions::from_mode(0o755)).expect("chmod the git shim");
+}
+
+#[test]
+fn the_git_count_shim_uses_literal_paths() {
+    let fixture = Fixture::new();
+    let count = fixture.root.join("owner's count");
+    let real = fixture.root.join("owner's git");
+    let shim = fixture.root.join("git");
+    fs::write(&real, "#!/bin/sh\nprintf '%s\\n' \"$@\"\n").expect("write the fixture delegate");
+    fs::set_permissions(&real, fs::Permissions::from_mode(0o755)).expect("chmod the delegate");
+    write_git_count_shim(&shim, &count, &real);
+
+    let output = Command::new(&shim)
+        .current_dir(&fixture.root)
+        .args(["path with spaces", "owner's object"])
+        .output()
+        .expect("run the git shim");
+    assert!(
+        output.status.success() && output.stderr.is_empty(),
+        "{output:?}"
+    );
+    assert_eq!(
+        output.stdout, b"path with spaces\nowner's object\n",
+        "the shim did not forward arguments to the literal delegate path"
+    );
+    assert_eq!(fs::read(count).expect("read the literal count path"), b"1");
+}
+
 /// The Git processes `program ARGS` starts, counted by a `git` shim first on
 /// `PATH`, as `git_count` in `test/test.sh` counts them.
 fn git_processes(fixture: &Fixture, program: Program, args: &[&str]) -> usize {
@@ -552,14 +588,7 @@ fn git_processes(fixture: &Fixture, program: Program, args: &[&str]) -> usize {
             .find(|candidate| candidate.is_file())
             .expect("git is on PATH");
         fs::create_dir(&shim).expect("create the shim directory");
-        let script = format!(
-            "#!/bin/sh\nprintf 1 >> '{}'\nexec '{}' \"$@\"\n",
-            count.display(),
-            real.display()
-        );
-        fs::write(shim.join("git"), script).expect("write the git shim");
-        fs::set_permissions(shim.join("git"), fs::Permissions::from_mode(0o755))
-            .expect("chmod the git shim");
+        write_git_count_shim(&shim.join("git"), &count, &real);
     }
     let _ = fs::remove_file(&count);
     let mut path = shim.into_os_string();
