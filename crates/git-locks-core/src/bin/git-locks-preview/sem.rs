@@ -38,15 +38,15 @@ use crate::text::json_string;
 /// Run `request` against `store`, which store selection has validated.
 pub(crate) fn run(request: &Semaphore, environment: &Environment, store: PathBuf) -> Decision {
     let store = Store::with_environment(store, environment.variables().iter().cloned()).selected();
-    let source = Traced::for_semaphore(&store, environment);
     let mut writer = Writer {
         request,
         environment,
         random: SplitMix64::from_entropy(),
     };
     if let Semaphore::Acquire { wait, .. } = request {
-        return acquire(&store, &source, &mut writer, *wait);
+        return acquire(store, &mut writer, *wait);
     }
+    let source = Traced::for_semaphore(&store, environment);
     let backend = GitCli::new(&store);
     let seed = writer.random.next_u64();
     let outcome = commit(
@@ -85,19 +85,21 @@ fn failure(error: CommitError<Decision>) -> Decision {
 /// `sem acquire [--wait N]`: one read before admission, as `main` takes
 /// one for every command but `with`, then the passes of the crate's one
 /// acquire-and-wait loop, `acquire_and_wait`, as the reference's
-/// `sem_acquire_with_wait` does. Every Git call the backend makes to
-/// publish has the 10-second budget; a slot committed by a publication
+/// `sem_acquire_with_wait` does. Each snapshot, hash and publication Git
+/// call has the 10-second budget; a slot committed by a publication
 /// killed at its budget stays until its TTL, as in the reference.
-fn acquire(store: &Store, source: &Traced<'_>, writer: &mut Writer<'_>, wait: u64) -> Decision {
+fn acquire(store: Store, writer: &mut Writer<'_>, wait: u64) -> Decision {
     let environment = writer.environment;
     let monotonic = environment::monotonic(environment);
-    let backend = GitCli::new(store)
+    let store = store.with_read_budget(GIT_BUDGET, Arc::clone(&monotonic));
+    let source = Traced::for_semaphore(&store, environment);
+    let backend = GitCli::new(&store)
         .with_clock(Arc::clone(&monotonic))
         .with_budget(GIT_BUDGET);
     let mut read = ReadOnce(writer);
     let seed = read.0.random.next_u64();
     if let Err(error) = commit(
-        source,
+        &source,
         &backend,
         &*monotonic,
         RetryPolicy::REPLAN,
@@ -119,7 +121,7 @@ fn acquire(store: &Store, source: &Traced<'_>, writer: &mut Writer<'_>, wait: u6
         let seed = writer.random.next_u64();
         let mut gated = Deadlined::new(&mut *writer, deadline);
         let outcome = commit(
-            source,
+            &source,
             &backend,
             &*monotonic,
             RetryPolicy::REPLAN,
@@ -299,6 +301,7 @@ impl Planner for Writer<'_> {
         }
         self.decide(state, now, hash).map_err(|error| {
             let reason = match error {
+                SemPlanError::EmptyAcquisition | SemPlanError::InvalidName(_) => Reason::Usage,
                 // A root that passed the relation checks has no overflow.
                 SemPlanError::Overflow(_) => Reason::StoreRead,
                 _ => Reason::Failed,

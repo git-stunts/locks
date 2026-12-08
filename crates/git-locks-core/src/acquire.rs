@@ -18,8 +18,8 @@
 //! Every Git call of the backend should carry the 10-second budget
 //! ([`crate::GitCli::with_budget`], [`crate::GIT_BUDGET`]); the snapshot read
 //! and the planner's hashing through the [`crate::Source`] are bounded only
-//! when the source is a [`crate::Store::with_read_budget`] store, as every
-//! renewal cycle's is. A publication killed at its budget, or whose Git process could
+//! when the source is a [`crate::Store::with_read_budget`] store, as the
+//! preview uses during admission and renewal. A publication killed at its budget, or whose Git process could
 //! not be talked to, may have committed; [`AdmitError::Write`] says so in `uncertain`, and the
 //! caller then releases by the request's [`crate::Claimant`] instead of
 //! running anything.

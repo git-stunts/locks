@@ -91,6 +91,7 @@ test-shard-4: # about 190 s
 	python3 test/time-arithmetic.py
 	python3 test/store-failures.py
 	python3 test/store-bootstrap.py
+	python3 test/frozen-name-grammar.py
 	python3 test/store-environment.py
 	python3 test/input-contract.py
 	python3 test/store-integrity.py

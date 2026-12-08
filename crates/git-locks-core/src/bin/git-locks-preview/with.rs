@@ -85,6 +85,8 @@ pub(crate) fn run(with: &parse::With, environment: &Environment, store: PathBuf)
     let store = Store::with_environment(store, environment.variables().iter().cloned());
     let source = Traced::new(&store, environment);
     let monotonic = environment::monotonic(environment);
+    let budgeted_store = budgeted(&store, &monotonic);
+    let budgeted_source = Traced::new(&budgeted_store, environment);
     let backend = GitCli::new(&store)
         .with_clock(Arc::clone(&monotonic))
         .with_budget(GIT_BUDGET);
@@ -108,7 +110,7 @@ pub(crate) fn run(with: &parse::With, environment: &Environment, store: PathBuf)
         channel: &channel,
     };
     let admitted = admit(
-        &source,
+        &budgeted_source,
         &backend,
         &mut clock,
         &*monotonic,
@@ -124,9 +126,8 @@ pub(crate) fn run(with: &parse::With, environment: &Environment, store: PathBuf)
     if stage.cleanup && stage.status == 0 && channel.received().is_none() {
         match reverify(&source, &*monotonic, &mut lease, &request.claimant()) {
             Ok(Reverified::Owned(owned)) => {
-                let budgeted = budgeted(&store, &monotonic);
                 let io = Io {
-                    source: &Traced::new(&budgeted, environment),
+                    source: &budgeted_source,
                     backend: &backend,
                     monotonic: &*monotonic,
                 };
@@ -176,10 +177,7 @@ pub(crate) fn run(with: &parse::With, environment: &Environment, store: PathBuf)
     }
 }
 
-/// `store` with each read and hash under [`GIT_BUDGET`] on `monotonic`. A
-/// renewal cycle runs inside the supervisor's loop, so every Git call it
-/// makes, not only its publication, has the budget: a stalled call cannot
-/// hold the loop, and so signal forwarding and stop-on-loss, past it.
+/// Use the same per-call budget and clock for admission and renewal reads.
 fn budgeted(store: &Store, monotonic: &Arc<dyn Clock>) -> Store {
     store
         .clone()

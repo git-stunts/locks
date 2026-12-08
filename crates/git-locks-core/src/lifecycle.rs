@@ -56,7 +56,9 @@ use crate::{
 pub struct ExtendRequest {
     /// The job ID.
     pub job: String,
-    /// The TTL in seconds; the new expiry is the planning clock plus it.
+    /// A positive TTL in seconds. The command parser rejects zero before
+    /// planning; direct callers must supply a positive value. The planner
+    /// checks that the planning clock plus this TTL fits `INTEGER_MAX`.
     pub ttl: u64,
     /// The `--acquisition` guard: the acquisition the job's record must hold.
     pub acquisition: Option<String>,
@@ -400,10 +402,10 @@ pub fn plan_release(
             cascaded: cascaded.into_iter().map(str::to_owned).collect(),
         });
     }
-    let nothing = |superseded| {
+    let nothing = |is_superseded| {
         move |job: &str| ReleaseDecision::Nothing {
             job: job.to_owned(),
-            superseded,
+            superseded: is_superseded,
         }
     };
     let mut decisions = released;

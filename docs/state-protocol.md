@@ -150,9 +150,12 @@ git locks doctor
 ```
 
 `--offline` explicitly asserts that old clients have stopped; the tool cannot
-prove that no old process will wake up. Migration runs doctor over the legacy
-refs first and, on any finding, refuses with doctor's output and, for a legacy
-per-ref store, the hint to repair with the old client. It then validates the records and invariants,
+prove that no old process will wake up. Migration checks each legacy ref name
+against the state tree's entry-name rule before it writes any objects or refs.
+A name such as `refs/locks/dirs/a+b` is refused with exit 2 and `store-read`.
+Migration runs doctor over the legacy refs and, on any finding, refuses with
+doctor's output and, for a legacy per-ref store, the hint to repair with the
+old client. It then validates the records and invariants,
 constructs a tree preserving their OIDs, and creates the
 root while conditionally deleting every observed legacy ref in one transaction.
 New readers reject a mixture of old refs and a root during publication. Retrying

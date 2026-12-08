@@ -182,6 +182,7 @@
     {"id": "F-sem-name-dotdot", "setup": [["sem", "create", "a..b", "--capacity", "1"]], "args": ["sem", "acquire", "a..b", "--job", "j", "--holder", "h"], "contract": {"kind": "ok", "fields": [{"event": "acquired", "semaphore": "a..b", "job": "j"}]}},
     {"id": "F-sem-name-leading-dot", "args": ["sem", "create", ".x", "--capacity", "1"], "contract": {"kind": "usage-error", "names": ".x"}},
     {"id": "F-sem-acquire", "setup": [["sem", "create", "s", "--capacity", "1"]], "args": ["sem", "acquire", "s", "--job", "j", "--holder", "h", "--ttl", "60", "--wait", "0"], "contract": {"kind": "ok", "fields": [{"event": "acquired", "semaphore": "s", "job": "j", "expires": 1000060}]}},
+    {"id": "F-sem-acquire-no-name", "args": ["sem", "acquire"], "contract": {"kind": "usage-error", "names": "<name>"}, "bash": {"differences": ["D1"], "kind": "usage-object"}},
     {"id": "F-sem-acquire-missing-value", "args": ["sem", "acquire", "s", "--job"], "contract": {"kind": "usage-error", "names": "--job"}, "bash": {"differences": ["D1"], "kind": "usage-object"}},
     {"id": "F-sem-acquire-unknown-option", "args": ["sem", "acquire", "s", "--job", "j", "--holder", "h", "--bogus"], "contract": {"kind": "usage-error", "names": "--bogus"}, "bash": {"differences": ["D1"], "kind": "usage-object"}},
     {"id": "F-sem-acquire-no-holder", "args": ["sem", "acquire", "s", "--job", "j"], "contract": {"kind": "usage-error", "names": "--holder"}, "bash": {"differences": ["D1"], "kind": "usage-object"}},

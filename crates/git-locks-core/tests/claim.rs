@@ -19,11 +19,13 @@ mod support {
     pub mod locks;
     pub mod objects;
     pub mod random;
+    pub mod rust_source;
 }
 use support::claims::{CASES, Claim, NOW, TTL};
 use support::locks::{Lock, rows};
 use support::objects::{FORMATS, blob_oid, snapshot};
 use support::random::Bytes;
+use support::rust_source::{code_only, is_ident};
 
 /// A decoded state holding `locks`.
 fn state(format: &str, locks: &[Lock]) -> State {
@@ -562,6 +564,7 @@ fn an_invalid_new_record_is_an_error_not_a_refusal() {
 fn random_state(random: &mut Bytes, format: &str) -> Option<State> {
     const JOBS: [&str; 4] = ["a", "b", "c", "A"];
     const PATHS: [&str; 6] = ["src/", "src/x.md", "src/x/", "docs/a.md", "a", "a/"];
+    const DIRS: [&str; 4] = ["src/", "src/x/", "docs/", "a/"];
     const EXPIRES: [u64; 4] = [NOW - 1, NOW, NOW + 1, 2_000_000];
     let hash = |text: &str| blob_oid(format, text.as_bytes());
     let mut used: Vec<&str> = Vec::new();
@@ -591,6 +594,14 @@ fn random_state(random: &mut Bytes, format: &str) -> Option<State> {
         rows.push((format!("jobs/{job}"), text.clone()));
         for path in paths {
             rows.push((format!("paths/{}", hash(path)), text.clone()));
+        }
+    }
+    for directory in DIRS {
+        if random.below(2) == 0 {
+            rows.push((
+                format!("dirs/{}", hash(directory)),
+                format!("old directory token for {directory}"),
+            ));
         }
     }
     let rows: Vec<(&str, &[u8])> = rows
@@ -684,8 +695,10 @@ fn apply(state: &State, planned: &Planned) -> Vec<(String, Vec<u8>)> {
 fn every_granted_plan_preserves_the_invariants_of_its_random_root() {
     let mut random = Bytes(0x9E37_79B9_7F4A_7C15);
     let (mut granted, mut refused, mut conflicts, mut roots) = (0, 0, 0, 0);
+    let mut directory_moves = [0; FORMATS.len()];
     for round in 0..4_000 {
-        let format = FORMATS[round % 2];
+        let format_index = round % FORMATS.len();
+        let format = FORMATS[format_index];
         let Some(state) = random_state(&mut random, format) else {
             continue;
         };
@@ -710,6 +723,17 @@ fn every_granted_plan_preserves_the_invariants_of_its_random_root() {
         }
         granted += 1;
         let rows = apply(&state, &planned);
+        directory_moves[format_index] += planned
+            .plan
+            .transitions()
+            .filter(|(entry, transition)| {
+                entry.starts_with(b"dirs/")
+                    && matches!(
+                        (&transition.before, &transition.after),
+                        (Some(before), After::Write(after)) if before != after
+                    )
+            })
+            .count();
         let rows: Vec<(&str, &[u8])> = rows
             .iter()
             .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
@@ -727,24 +751,37 @@ fn every_granted_plan_preserves_the_invariants_of_its_random_root() {
         roots > 1_000 && granted > 300 && refused > 300 && conflicts < roots / 10,
         "the generator must reach both verdicts: {roots} roots, {granted} granted, {refused} refused, {conflicts} conflicts"
     );
+    assert!(
+        directory_moves.iter().all(|moves| *moves > 0),
+        "the generator must move an existing directory entry in both formats: {directory_moves:?}"
+    );
 }
 
 // ---------------------------------------------------------------- purity
 
-/// `text` without `//` comments, doc comments included.
-fn without_comments(text: &str) -> String {
-    text.lines()
-        .map(|line| line.split_once("//").map_or(line, |(code, _)| code))
-        .collect::<Vec<_>>()
-        .join("\n")
+/// The source before and after occurrences of a whole identifier.
+fn identifier_contexts<'a>(
+    code: &'a str,
+    name: &'a str,
+) -> impl Iterator<Item = (&'a str, &'a str)> {
+    code.match_indices(name).filter_map(move |(start, _)| {
+        let before = &code[..start];
+        let after = &code[start + name.len()..];
+        (!is_ident(before.chars().next_back().as_ref()) && !is_ident(after.chars().next().as_ref()))
+            .then_some((before, after))
+    })
 }
 
 /// The leaf paths of one use tree: `a::{b, c::{d, e}}` is `a::b`, `a::c::d`
 /// and `a::c::e`.
 fn use_leaves(tree: &str) -> Vec<String> {
-    let tree: String = tree.chars().filter(|c| !c.is_whitespace()).collect();
+    let tree = tree.trim();
     let Some(open) = tree.find('{') else {
-        return vec![tree];
+        let path = tree
+            .split_whitespace()
+            .take_while(|word| *word != "as")
+            .collect();
+        return vec![path];
     };
     let prefix = &tree[..open];
     let inner = tree[open + 1..].strip_suffix('}').expect("a closed group");
@@ -764,7 +801,7 @@ fn use_leaves(tree: &str) -> Vec<String> {
     parts.push(&inner[start..]);
     parts
         .into_iter()
-        .filter(|part| !part.is_empty())
+        .filter(|part| !part.trim().is_empty())
         .flat_map(|part| use_leaves(&format!("{prefix}{part}")))
         .collect()
 }
@@ -788,7 +825,7 @@ fn use_trees_flatten_to_their_leaf_paths() {
 fn pure_items() -> Vec<String> {
     let lib = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/lib.rs"))
         .expect("read lib.rs");
-    let lib = without_comments(&lib);
+    let lib = code_only(&lib);
     let mut items = Vec::new();
     for statement in lib.split(';') {
         let Some(tree) = statement.trim().strip_prefix("pub use ") else {
@@ -846,6 +883,78 @@ fn the_admission_planner_module_names_only_pure_items() {
     );
 }
 
+#[test]
+fn the_isolation_guard_rejects_ways_to_hide_impure_code() {
+    let planner = include_str!("../src/claim.rs");
+    let cases = [
+        ("child module", "mod helper;", "child module"),
+        ("inline child module", "mod helper {}", "child module"),
+        (
+            "path-qualified child module",
+            "#[path = \"helper.rs\"]\nmod helper;",
+            "child module",
+        ),
+        ("include macro", "include ! (\"helper.rs\");", "include!"),
+        (
+            "line comment inside a string",
+            r#"fn helper() { let _ = "//"; std::process::id(); }"#,
+            "std::process::id",
+        ),
+        (
+            "line comment inside a raw string",
+            r##"fn helper() { let _ = r#"//"#; std::process::id(); }"##,
+            "std::process::id",
+        ),
+        (
+            "aliased impure import",
+            "use std::{fmt, process::id as process_id};",
+            "uses std::process::id, outside the pure modules",
+        ),
+        (
+            "newline after use",
+            "use\n    std :: process :: id as process_id;",
+            "uses std::process::id, outside the pure modules",
+        ),
+        (
+            "tab after use",
+            "    use\tstd :: {fmt, process :: id as process_id};",
+            "uses std::process::id, outside the pure modules",
+        ),
+        (
+            "use followed immediately by a group",
+            "use{std :: process :: id as process_id};",
+            "uses std::process::id, outside the pure modules",
+        ),
+    ];
+    let failures: Vec<_> = cases
+        .into_iter()
+        .filter_map(|(name, snippet, expected)| {
+            let source = format!("{planner}\n{snippet}\n");
+            let actual = pure_item_violation("claim.rs", &source, &[]);
+            (!actual
+                .as_deref()
+                .is_some_and(|line| line.contains(expected)))
+            .then_some((name, expected, actual))
+        })
+        .collect();
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+#[test]
+fn the_isolation_guard_accepts_pure_imports_comments_and_literals() {
+    let planner = include_str!("../src/claim.rs");
+    let extra = r##"
+use
+    crate :: {Plan as ClaimPlan};
+// mod helper;
+/* include!("helper.rs"); */
+const EXAMPLE: &str = r#"// mod helper; include!("helper.rs");"#;
+fn raw_identifier() { let r#use = EXAMPLE; assert!(!r#use.is_empty()); }
+"##;
+    let source = format!("{planner}\n{extra}\nuse\tstd :: fmt as formatting;\n");
+    assert_eq!(pure_item_violation("claim.rs", &source, &[]), None);
+}
+
 fn assert_names_only_pure_items(module: &str) {
     assert_names_only_pure_items_or(module, &[]);
 }
@@ -859,24 +968,33 @@ fn assert_names_only_pure_items_or(module: &str, checked: &[&str]) {
             .join(module),
     )
     .unwrap_or_else(|error| panic!("read {module}: {error}"));
-    let code = without_comments(&source);
+    if let Some(violation) = pure_item_violation(module, &source, checked) {
+        panic!("{violation}");
+    }
+    assert!(source.contains("clippy::exit,") && source.contains("clippy::print_stderr,"));
+}
+
+fn pure_item_violation(module: &str, source: &str, checked: &[&str]) -> Option<String> {
+    let code = code_only(source);
+    if identifier_contexts(&code, "mod").any(|(before, _)| !before.ends_with("r#")) {
+        return Some(format!("{module} declares a child module"));
+    }
+    if identifier_contexts(&code, "include").any(|(_, after)| after.trim_start().starts_with('!')) {
+        return Some(format!("{module} expands include!"));
+    }
     let allowed = pure_items();
     let mut body = String::new();
     let mut uses = 0;
     for statement in code.split_inclusive(';') {
-        // A statement runs from the previous `;`, so attributes and items
-        // without one may come before a `use` that starts its own line.
-        let start = if statement.starts_with("use ") {
-            Some(0)
-        } else {
-            statement.find("\nuse ").map(|at| at + 1)
-        };
-        let Some(start) = start else {
+        // Attributes and items without semicolons may precede an import.
+        // Find the keyword independently of indentation or spacing in its tree.
+        let Some((before, tree)) = identifier_contexts(statement, "use")
+            .find(|(before, _)| !before.ends_with("r#") && !before.ends_with('\''))
+        else {
             body.push_str(statement);
             continue;
         };
-        body.push_str(&statement[..start]);
-        let tree = &statement[start + "use ".len()..];
+        body.push_str(before);
         uses += 1;
         for leaf in use_leaves(tree.trim_end_matches(';')) {
             let pure = allowed.contains(&leaf)
@@ -886,7 +1004,9 @@ fn assert_names_only_pure_items_or(module: &str, checked: &[&str]) {
                     .any(|module| leaf.starts_with(module))
                 || leaf.starts_with("std::collections::")
                 || leaf == "std::fmt";
-            assert!(pure, "{module} uses {leaf}, outside the pure modules");
+            if !pure {
+                return Some(format!("{module} uses {leaf}, outside the pure modules"));
+            }
         }
     }
     assert!(uses >= 3, "the use statements were found: {uses}");
@@ -899,10 +1019,9 @@ fn assert_names_only_pure_items_or(module: &str, checked: &[&str]) {
         "core::",
         "alloc::",
     ] {
-        assert!(
-            !body.contains(forbidden),
-            "{module} names {forbidden} outside a use"
-        );
+        if body.contains(forbidden) {
+            return Some(format!("{module} names {forbidden} outside a use"));
+        }
     }
     let mut rest = body.as_str();
     while let Some(at) = rest.find("std::") {
@@ -910,11 +1029,10 @@ fn assert_names_only_pure_items_or(module: &str, checked: &[&str]) {
             .chars()
             .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == ':')
             .collect();
-        assert!(
-            ["std::slice::from_ref", "std::error::Error"].contains(&path.as_str()),
-            "{module} names {path}"
-        );
+        if !["std::slice::from_ref", "std::error::Error"].contains(&path.as_str()) {
+            return Some(format!("{module} names {path}"));
+        }
         rest = &rest[at + path.len()..];
     }
-    assert!(source.contains("clippy::exit,") && source.contains("clippy::print_stderr,"));
+    None
 }
