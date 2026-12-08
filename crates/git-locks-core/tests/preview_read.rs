@@ -579,6 +579,28 @@ fn git_processes(fixture: &Fixture, program: Program, args: &[&str]) -> usize {
 fn read_commands_fit_the_git_process_budget() {
     const BUDGET: usize = 9;
     let fixture = fixture_store();
+    let subject = fixture.subject();
+    let relative_subject = subject.strip_prefix("/").expect("an absolute subject path");
+    let default_store = fixture
+        .root
+        .join("home/.git-stunts/locks")
+        .join(relative_subject);
+    let authority = git(
+        &[
+            "--git-dir",
+            default_store.to_str().expect("UTF-8 store"),
+            "rev-parse",
+            "--verify",
+            "refs/locks/state",
+        ],
+        &subject,
+        None,
+        None,
+    );
+    assert!(
+        authority.status.success(),
+        "the default store must have a seeded state root: {authority:?}"
+    );
     for args in [
         &["list"][..],
         &["check", "src/a.md", "fam/p.md", "dist/"],
