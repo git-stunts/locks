@@ -1,0 +1,10 @@
+Traceback (most recent call last):
+  File "/work/source/pilot/single-root.py", line 146, in <module>
+    main()
+  File "/work/source/pilot/single-root.py", line 135, in main
+    sample = trial(index, *cell, work)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/work/source/pilot/single-root.py", line 115, in trial
+    assert successes in admissible and all(row["exit"] in (0, 1) for row in rows), rows
+           ^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: [{'args': ['claim', '--job', 'sample-0', '--holder', 'pilot', '--parent', 'parent', 'family/item-0'], 'elapsed_ns': 85350257, 'exit': 1, 'events': [{'event': 'refused', 'path': 'family/item-0', 'holder': 'pilot', 'job': 'parent', 'via': 'family/', 'expires': 1014400}], 'worker': 0, 'snapshots': 1, 'parsed_records': 2}, {'args': ['claim', '--job', 'sample-1', '--holder', 'pilot', '--parent', 'parent', 'family/item-1'], 'elapsed_ns': 78387433, 'exit': 1, 'events': [{'event': 'refused', 'path': 'family/item-1', 'holder': 'pilot', 'job': 'parent', 'via': 'family/', 'expires': 1014400}], 'worker': 1, 'snapshots': 1, 'parsed_records': 2}, {'args': ['claim', '--job', 'sample-2', '--holder', 'pilot', '--parent', 'parent', 'family/item-2'], 'elapsed_ns': 80183390, 'exit': 1, 'events': [{'event': 'refused', 'path': 'family/item-2', 'holder': 'pilot', 'job': 'parent', 'via': 'family/', 'expires': 1014400}], 'worker': 2, 'snapshots': 1, 'parsed_records': 2}, {'args': ['claim', '--job', 'sample-3', '--holder', 'pilot', '--parent', 'parent', 'family/item-3'], 'elapsed_ns': 77296852, 'exit': 1, 'events': [{'event': 'refused', 'path': 'family/item-3', 'holder': 'pilot', 'job': 'parent', 'via': 'family/', 'expires': 1014400}], 'worker': 3, 'snapshots': 1, 'parsed_records': 2}]

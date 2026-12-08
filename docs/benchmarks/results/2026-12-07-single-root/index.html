@@ -113,7 +113,7 @@ pre { overflow: auto; padding: .6rem; background: #e8eeeb; line-height: 1.4; }
 </script>
 <h3 id="large-writer-guard">Largest sixteen-writer run</h3>
 <p>The guarded 1,024-job run stopped at its 1,150-second whole-run limit. The runner logged 17 of 24 cells, 9 accepted and 8 rejected. The deadline interrupted export of per-operation observations. These cells do not contribute to the latency table.</p>
-<ul><li><a href="matrix-large-16-host/runner.log">Runner transcript</a></li><li><a href="matrix-large-16-host/host-telemetry.jsonl">Host telemetry</a></li><li><a href="matrix-large-16-host/host-result.json">Exit record</a></li></ul>
+<ul><li><a href="matrix-large-16-host/runner.txt">Runner transcript</a></li><li><a href="matrix-large-16-host/host-telemetry.jsonl">Host telemetry</a></li><li><a href="matrix-large-16-host/host-result.json">Exit record</a></li></ul>
 <h2>Limits</h2>
 <p>This is a calibration run with trace I/O, one execution of each cell and two small store sizes. The host reports substantial allocated swap. A controlled baseline still needs pressure thresholds, repeated seeded controls, three orders of magnitude of live entries, 16 concurrent writers, churned history and warm/cold cache treatments. Snapshot counts are observations, not isolated publication retry counts.</p>
 <h2>Evidence</h2>
@@ -121,7 +121,7 @@ pre { overflow: auto; padding: .6rem; background: #e8eeeb; line-height: 1.4; }
 <li><a href="accepted/observations.jsonl">Corrected raw observations and telemetry</a></li>
 <li><a href="accepted/single-root.py">Pilot recipe</a> and <a href="accepted/metadata.json">build metadata</a></li>
 <li><a href="accepted/isolation.json">Docker isolation receipt</a> and <a href="accepted/resources.json">resource receipt</a></li>
-<li><a href="rejected/latest.log">Rejected fixture log</a> and <a href="rejected/single-root-pilot/observations.jsonl">retained observations</a></li>
+<li><a href="rejected/latest.txt">Rejected fixture log</a> and <a href="rejected/single-root-pilot/observations.jsonl">retained observations</a></li>
 <li><a href="host-before.txt">Host before</a>, <a href="host-after.txt">host after</a> and <a href="sha256.json">SHA-256 manifest</a></li>
 </ul>
 </main>

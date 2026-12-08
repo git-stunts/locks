@@ -1,0 +1,12 @@
+family, 1024 jobs: ['operation or store invariant failed']
+semaphore, 32 jobs: passed
+overlap, 1024 jobs: passed
+family, 32 jobs: passed
+semaphore, 1024 jobs: passed
+prefix, 32 jobs: passed
+disjoint, 1024 jobs: ['operation or store invariant failed']
+overlap, 32 jobs: passed
+scan, 1024 jobs: passed
+disjoint, 32 jobs: passed
+scan, 32 jobs: passed
+prefix, 1024 jobs: ['operation or store invariant failed']
