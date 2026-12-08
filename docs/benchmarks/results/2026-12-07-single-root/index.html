@@ -139,7 +139,7 @@ const {metadata, rows} = JSON.parse(document.querySelector("#data").textContent)
 const selects = [["workload", "workload"], ["size", "seed_jobs"], ["writers", "writers"]];
 const output = document.querySelector("#rows");
 document.querySelector("#provenance").textContent =
-    "Source " + metadata.source + " · " + metadata.git + " · executable SHA-256 " + metadata.executable_sha256;
+    "Base commit " + metadata.source + " · " + metadata.git + " · executable SHA-256 " + metadata.executable_sha256;
 for (const [id, field] of selects) {
     const select = document.getElementById(id);
     select.add(new Option("All", ""));
