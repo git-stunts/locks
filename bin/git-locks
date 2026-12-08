@@ -2577,10 +2577,11 @@ cmd_sweep() {
   rows="$(job_refs)"
   while IFS=' ' read -r ref oid; do
     [[ -z "${ref}" ]] && continue
+    # The latest snapshot may no longer contain records swept in an earlier cascade.
+    in_list "${ref#"${NS}/jobs/"}" "${done_jobs[@]}" && continue
     describe "${oid}"
     [[ "${D_EXPIRES}" -gt "${at}" ]] && continue
     rjob="${D_JOB}"
-    in_list "${rjob}" "${done_jobs[@]}" && continue # already swept as someone's descendant
     rholder="${D_HOLDER}"
     rexpires="${D_EXPIRES}"
     local swept=0
