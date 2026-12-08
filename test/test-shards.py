@@ -360,6 +360,21 @@ with tempfile.TemporaryDirectory(prefix='git-locks-test-shards-') as tmp:
     expect(check(MAKEFILE, skippable, TESTS), 'lint-and-test does not run with if: always()')
     missing_parity = mutated(scratch, 'missing-parity.yml', WORKFLOW, GATE_NEEDS, '    needs: suite')
     expect(check(MAKEFILE, missing_parity, TESTS), 'lint-and-test does not need both suite and Linux parity jobs')
+    # These are inert workflow fixtures. Do not execute the modified jobs.
+    gate_step = '      - name: Require the Docker suites and Linux parity to have succeeded\n'
+    job_always = GATE_NEEDS + '\n    if: always()\n'
+    missed = []
+    for name, old, new in (
+        ('job-continue-on-error', job_always, job_always + '    continue-on-error: true\n'),
+        ('job-skips', job_always, GATE_NEEDS + '\n    if: false\n'),
+        ('job-without-runner', job_always + '    runs-on: ubuntu-latest\n', job_always),
+        ('step-continue-on-error', gate_step, gate_step + '        continue-on-error: true\n'),
+        ('step-skips', gate_step, gate_step + '        if: false\n'),
+    ):
+        changed_gate = mutated(scratch, f'{name}.yml', WORKFLOW, old, new)
+        if not any(error.startswith('lint-and-test ') for error in check(MAKEFILE, changed_gate, TESTS)):
+            missed.append(name)
+    assert not missed, f'unreported required gate changes: {missed}'
     wrong_trigger = mutated(scratch, 'wrong-parity-trigger.yml', WORKFLOW, PARITY_CONDITION,
                             "    if: github.event_name == 'push'")
     expect(check(MAKEFILE, wrong_trigger, TESTS), 'complete CI does not call Linux parity except on staging dispatches')
