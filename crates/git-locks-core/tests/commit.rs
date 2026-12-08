@@ -567,3 +567,6 @@ fn a_path_batch_git_cannot_hash_is_store_read_before_the_read_gate() {
     assert!(writer.events.is_empty(), "{:?}", writer.events);
     assert!(backend.writes.borrow().is_empty());
 }
+
+#[path = "support/parity_commit.rs"]
+mod parity;
