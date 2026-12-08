@@ -434,11 +434,18 @@ case('GIT_LOCKS_CLOCK and GIT_LOCKS_NOW together exit 2', exclusive)
 # so the test can move the root or the clock in between. before, after and competitor: the first
 # publication stalls (after running the real one, for after and after-competitor) until a signal ends it.
 STUB_GIT = """#!/usr/bin/env bash
+advance_clock_on_launch() {
+  if [[ -n "${STUB_LAUNCH_EPOCH:-}" ]]; then
+    printf '%s\\n' "${STUB_LAUNCH_EPOCH}" >"${GIT_LOCKS_CLOCK}.next"
+    mv "${GIT_LOCKS_CLOCK}.next" "${GIT_LOCKS_CLOCK}"
+  fi
+}
 if [[ "${STUB_MODE}" == admission ]]; then
   if [[ " $* " == *" ${STUB_ADMISSION_CALL} "* ]]; then
     if [[ "${STUB_SKIP_FIRST}" == 1 && ! -e "${STUB_DIR}/first-read" ]]; then
       : >"${STUB_DIR}/first-read"
     else
+      advance_clock_on_launch
       printf '%s\\n' "$$" >"${STUB_DIR}/stall.ready"
       : <"${STUB_DIR}/never"
     fi
@@ -455,6 +462,7 @@ elif [[ " $* " == *' update-ref --no-deref --stdin'* ]]; then
         if [[ "${STUB_MODE}" == after* ]]; then
           "${STUB_REAL_GIT}" "$@" || exit
         fi
+        advance_clock_on_launch
         printf 'stalled\\n' >"${STUB_DIR}/stall.ready"
         : <"${STUB_DIR}/never" # a FIFO that no writer opens: only a signal ends this wait
       fi
@@ -570,7 +578,7 @@ BUDGET_DETAIL = ('could not publish the state root: the Git call exceeded its 10
                  'whether it published is unknown')
 
 
-def stalled_publication(base, command, mode, wait=()):
+def stalled_publication(base, command, mode, wait=(), advance_on_launch=False):
     """A publication that outlives the 10-second Git budget on the test clock is terminated and reported."""
     env, clock = fixture(base)
     store = Path(env['GIT_LOCKS_STORE'])
@@ -581,12 +589,16 @@ def stalled_publication(base, command, mode, wait=()):
         assert run(env, 'sem', 'create', 's', '--capacity', '1').returncode == 0
         args = ('sem', 'acquire', 's', '--job', 'w', '--holder', 'bob', *wait)
     before = state(env)
-    waiter = Run(stub_git(base, env, mode), *args)
+    shim = stub_git(base, env, mode)
+    if advance_on_launch:
+        shim['STUB_LAUNCH_EPOCH'] = str(T + 10)
+    waiter = Run(shim, *args)
     assert waiter.ready(base / 'stall.ready') == 'stalled\n'
     lock = store / 'refs/locks/state.lock'
     if mode == 'competitor':
         lock.write_text('another publisher\n')  # a competitor's ref lock, which cleanup must never remove
-    set_clock(clock, T + 10)  # the Git budget is 10 seconds on the waiting clock
+    if not advance_on_launch:
+        set_clock(clock, T + 10)  # the Git budget is 10 seconds on the waiting clock
     result = waiter.finish()
     assert result.returncode == 2 and not result.stdout, result
     rows = lines(result.stderr)
@@ -622,7 +634,13 @@ case('a sem acquire --wait 2 whose every publication stalls ends at the 10-secon
      lambda base: stalled_publication(base, 'sem', 'before', ('--wait', '2')))
 
 
-def stalled_admission_git(base, command, git_call, reason, skip_first):
+# The shim advances the clock itself before announcing readiness, immediately
+# after launch. The waiter never moves the clock again in these cases.
+case('a stalled publication times out when Git advances the clock at launch',
+     lambda base: stalled_publication(base, 'with', 'before', advance_on_launch=True))
+
+
+def stalled_admission_git(base, command, git_call, reason, skip_first, advance_on_launch=False):
     env, clock = fixture(base)
     hold(env, 'other', 'other.md')
     if command == 'with':
@@ -632,10 +650,13 @@ def stalled_admission_git(base, command, git_call, reason, skip_first):
         args = ('sem', 'acquire', 's', '--job', 'w', '--holder', 'bob')
     before = state(env)
     shim = dict(stub_git(base, env, 'admission'), STUB_ADMISSION_CALL=git_call, STUB_SKIP_FIRST=str(int(skip_first)))
+    if advance_on_launch:
+        shim['STUB_LAUNCH_EPOCH'] = str(T + 10)
     waiter = Run(shim, *args)
     pid = waiter.ready(base / 'stall.ready').strip()
     assert pid.isdecimal(), pid
-    set_clock(clock, T + 10)
+    if not advance_on_launch:
+        set_clock(clock, T + 10)
     result = waiter.finish()
     assert result.returncode == 2 and not result.stdout, result
     rows = lines(result.stderr)
@@ -662,6 +683,10 @@ for command, git_call, reason, skip_first in (
     phase = 'after preflight' if skip_first else 'on the first call'
     case(f'{command} bounds stalled {git_call} {phase}',
          lambda base, c=command, g=git_call, r=reason, s=skip_first: stalled_admission_git(base, c, g, r, s))
+
+
+case('a stalled admission read times out when Git advances the clock at launch',
+     lambda base: stalled_admission_git(base, 'with', 'ls-tree', 'store-read', False, advance_on_launch=True))
 
 
 def uncertain_cleanup_blocked(base):
