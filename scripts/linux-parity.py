@@ -25,6 +25,7 @@ REFERENCE_ONLY = {
     'test/evidence-verifier.py': 'evidence verifier',
     'test/parity-results.py': 'parity reporting and evidence classification',
     'test/build-help.py': 'generated Bash script help',
+    'test/install.py': 'Bash executable installation',
     'test/git-floor-docs.py': 'Git floor documentation',
     'test/output-doc-tables.py': 'output contract documentation',
     'scripts/roadmap.py': 'planning graph',

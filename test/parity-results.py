@@ -11,6 +11,9 @@ shared_recipe = runner['shared_recipe']
 input_contract = 'test/input-contract.py'
 absent = '1 success fixtures are not available in this candidate yet: F-claim\n'
 
+# The install fixture exercises make install, which always stages the Bash binary.
+assert 'test/install.py' in runner['REFERENCE_ONLY'], 'Bash install reported as shared CLI coverage'
+
 # Preserve aggregate evidence and give the same labels only to the split suites
 # with family, slot and acquisition witnesses.
 topics = runner['TOPICS']
