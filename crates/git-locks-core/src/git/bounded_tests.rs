@@ -1,0 +1,98 @@
+//! The helper has no Git pipes and exits on a release byte or socket EOF.
+//! Timeouts on fixture sockets are setup guards. Only FixedClock expires Git.
+use super::{Bounded, Capture, Clock, Runner};
+use std::fs;
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::os::unix::fs::PermissionsExt;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+struct FixedClock {
+    deadline: Instant,
+    ready: Mutex<std::sync::mpsc::Receiver<()>>,
+}
+
+impl Clock for FixedClock {
+    fn now(&self) -> Instant {
+        self.ready
+            .lock()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap();
+        self.deadline
+    }
+
+    fn sleep(&self, _: Duration) {
+        panic!("the first clock read reaches the deadline");
+    }
+}
+
+#[test]
+fn deadline_terminates_owned_helper() {
+    let dir = std::env::temp_dir().join(format!("locks-bounded-git-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let git = dir.join("git");
+    fs::write(
+        &git,
+        r#"#!/usr/bin/env python3
+import os, socket
+with socket.create_connection(("127.0.0.1", int(os.environ["PORT"])), timeout=10) as control:
+    if os.fork() == 0:
+        for fd in (0, 1, 2):
+            os.close(fd)
+        control.sendall(b"R")
+        if control.recv(1):
+            control.sendall(b"S")
+        os._exit(0)
+    os.wait()
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&git, fs::Permissions::from_mode(0o700)).unwrap();
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port().to_string();
+    let (ready, receiver) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel();
+    let observer = std::thread::spawn(move || {
+        let (mut peer, _) = listener.accept().unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let mut byte = [0];
+        peer.read_exact(&mut byte).unwrap();
+        assert_eq!(&byte, b"R");
+        ready.send(()).unwrap();
+        released.recv_timeout(Duration::from_secs(10)).unwrap();
+        let _ = peer.write_all(b"X");
+        match peer.read(&mut byte) {
+            Ok(0) => false,
+            Ok(_) => {
+                assert_eq!(&byte, b"S");
+                true
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => false,
+            Err(e) => panic!("fixture handshake: {e}"),
+        }
+    });
+    let mut paths = vec![dir.clone()];
+    paths.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
+    let runner =
+        Runner::without_repository(&[("PATH".into(), std::env::join_paths(paths).unwrap())])
+            .in_directory(&dir);
+    let clock = FixedClock {
+        deadline: Instant::now(),
+        ready: Mutex::new(receiver),
+    };
+    let result = runner.run_bounded(
+        &["fixture"],
+        &[("PORT", port.as_ref())],
+        b"",
+        Some((clock.deadline, &clock)),
+        Capture::Combined,
+    );
+    release.send(()).unwrap();
+    let survived = observer.join().unwrap();
+    fs::remove_dir_all(dir).unwrap();
+    assert!(matches!(result, Err(Bounded::Deadline)));
+    assert!(!survived, "owned helper answered after deadline cleanup");
+}
