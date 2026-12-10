@@ -417,6 +417,16 @@ exec /usr/bin/mktemp "$@"
                 result = fixture.run(*command, env=dict(env, FAIL_SCRATCH=scratch))
                 assert 'cannot create a temporary file' in one_error(result, reason)['detail']
 
+            # A stale lock makes recovery require a verified backup before repair.
+            (fixture.store / 'packed-refs.lock').touch()
+            backup = base / 'backup'
+            result = fixture.run('recover', '--offline', '--backup', str(backup),
+                                 env=dict(env, FAIL_SCRATCH='manifest'))
+            assert result.returncode == 1 and not result.stdout, result
+            [refusal] = rows(result.stderr)
+            assert (refusal['event'], refusal['reason'], refusal['class']) == ('refused', 'recovery', 'backup')
+            assert not backup.exists() and (fixture.store / 'packed-refs.lock').exists()
+
 
 @case('a stale lock file is refused before any write')
 def _():
