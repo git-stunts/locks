@@ -579,8 +579,7 @@ def _():
         assert fixture.ok('list').stdout == listed
 
 
-@case('cancelling GC signals and reaps Git and its child and removes its scratch file')
-def _():
+def cancel_gc_tree(reject_group_lookup=False):
     with tempfile.TemporaryDirectory(prefix='locks-maintenance-') as tmp:
         fixture = Store(Path(tmp))
         fixture.ok('claim', '--job', 'keep', '--holder', 'alice', 'dir/file')
@@ -607,6 +606,8 @@ os.kill(child, signal.SIGUSR1)
 _, outcome = os.waitpid(child, 0)
 Path({str(status)!r}).write_text(f'{{os.getpid()}} {{child}} {{os.waitstatus_to_exitcode(outcome)}}')
 """
+        if reject_group_lookup:
+            fixture.shimmed('pgrep', '#!/bin/sh\necho "unsupported group selection" >&2\nexit 1\n')
         process = start(fixture, ['gc', '--offline'], fixture.shimmed('git', shim))
         try:
             until_ready(process, ready)
@@ -622,6 +623,11 @@ Path({str(status)!r}).write_text(f'{{os.getpid()}} {{child}} {{os.waitstatus_to_
         assert (child_status, scratch.exists()) == (0, False), (child_status, scratch)
         assert all(not Path('/proc', str(pid)).exists() for pid in (leader, child))
         doctor_reads(fixture)
+
+
+case('cancelling GC signals and reaps Git and its child and removes its scratch file')(cancel_gc_tree)
+case('cancelling GC confirms group membership when pgrep rejects its group option')(
+    lambda: cancel_gc_tree(reject_group_lookup=True))
 
 
 def await_gc_exit(handle, name):

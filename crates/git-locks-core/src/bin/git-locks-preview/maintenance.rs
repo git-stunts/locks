@@ -624,7 +624,7 @@ fn observe_gc_group(group: Group, leader: u32, send_term: bool) -> std::io::Resu
                 pids.sort_unstable();
                 Ok(pids)
             }
-            Some(1) => Ok(Vec::new()),
+            Some(1) => ps_group_members(leader, false),
             _ => Err(std::io::Error::other("cannot read GC group membership")),
         }
     };

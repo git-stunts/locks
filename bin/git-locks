@@ -4981,14 +4981,15 @@ gc_ps_members() { # PGID MODE: report group members, or only those still running
   return 0
 }
 
-gc_group_members() { # PGID: pgrep status 1 means the group has no visible members
+gc_group_members() { # PGID: confirm an empty pgrep selection against the process table
   local members pid
   if ! command -v pgrep >/dev/null 2>&1; then
     gc_ps_members "$1" "$2"
     return
   fi
   members="$(pgrep -g "$1" '.*' 2>/dev/null)" || {
-    [[ $? == 1 ]]
+    [[ $? == 1 ]] || return 1
+    gc_ps_members "$1" "$2"
     return
   }
   while IFS= read -r pid; do
