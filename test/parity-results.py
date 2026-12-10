@@ -8,6 +8,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+from contextlib import redirect_stderr
 from pathlib import Path
 from unittest.mock import patch
 
@@ -114,8 +115,6 @@ class FixtureProcess(subprocess.Popen):
     def expire_after_readiness(self, deadline):
         with self.readiness:
             if not select.select([self.readiness], [], [], deadline)[0]:
-                self.kill()
-                super().wait()
                 raise AssertionError('fixture readiness watchdog expired')
             if self.readiness.read(1) != b'R':
                 raise AssertionError('fixture exited before its child signalled readiness')
@@ -131,16 +130,6 @@ with FixtureProcess([sys.executable, '-c', 'pass']) as early_exit:
     else:
         raise AssertionError('accepted a fixture that never signalled readiness')
 
-# Exercise a stalled writer without waiting for the watchdog.
-with FixtureProcess([sys.executable, '-c', 'import signal; signal.pause()']) as stalled:
-    with patch.object(select, 'select', return_value=([], [], [])):
-        try:
-            stalled.expire_after_readiness(runner['CELL_TIMEOUT'])
-        except AssertionError as error:
-            assert 'readiness watchdog expired' in str(error)
-        else:
-            raise AssertionError('accepted a stalled fixture')
-
 # The child holds the only FIFO writer across its independent session.
 with tempfile.TemporaryDirectory() as tmp, subprocess.Popen([sys.executable, '-c', 'import signal; signal.pause()']) as sentinel:
     try:
@@ -151,6 +140,9 @@ with tempfile.TemporaryDirectory() as tmp, subprocess.Popen([sys.executable, '-c
         child.write_text(
             "import os, signal, sys\n"
             "with open(sys.argv[1], 'wb') as lifetime:\n"
+            "    if os.environ.get('FIXTURE_STALL'):\n"
+            "        lifetime.write(b'W'); lifetime.flush()\n"
+            "        signal.pause()\n"
             "    with os.fdopen(int(os.environ['FIXTURE_READY_FD']), 'wb') as ready: ready.write(b'R')\n"
             "    signal.pause()\n"
         )
@@ -169,6 +161,27 @@ with tempfile.TemporaryDirectory() as tmp, subprocess.Popen([sys.executable, '-c
                 runner['run_cell'](row, recipe, None, directory, [])
             assert row['outcome'] == 'failed' and 'runner bound' in row['reason'], row
             assert reader.read(1) == b'', 'fixture child still holds its FIFO writer'
+        # A separate byte on the lifetime FIFO proves the stalled child owns it
+        # before the injected watchdog reports that the readiness pipe timed out.
+        with os.fdopen(os.open(lifetime, os.O_RDONLY | os.O_NONBLOCK), 'rb', buffering=0) as reader:
+            real_select = select.select
+
+            def stalled_after_open(*args):
+                assert real_select([reader], [], [], runner['CELL_TIMEOUT'])[0], 'stalled child never opened its FIFO'
+                assert reader.read(1) == b'W', 'missing detached child witness'
+                return [], [], []
+
+            diagnostic = directory / 'watchdog-error'
+            with (patch.dict(os.environ, FIXTURE_STALL='1'), patch.object(subprocess, 'Popen', FixtureProcess),
+                  patch.object(select, 'select', stalled_after_open), diagnostic.open('w') as output, redirect_stderr(output)):
+                try:
+                    runner['run_cell'](row, recipe, None, directory, [])
+                except RuntimeError as error:
+                    assert 'cell supervisor exited' in str(error)
+                else:
+                    raise AssertionError('accepted a stalled fixture')
+            assert 'AssertionError: fixture readiness watchdog expired' in diagnostic.read_text()
+            assert reader.read(1) == b'', 'stalled child still holds its FIFO writer'
         assert sentinel.poll() is None, 'unrelated process was terminated'
     finally:
         sentinel.terminate()

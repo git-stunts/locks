@@ -209,21 +209,22 @@ def supervise_fixture(command, env, stream, timeout, result):
         raise OSError(error, os.strerror(error))
     children = Path(f'/proc/self/task/{os.getpid()}/children')
     children.read_text()  # Require ownership information before starting.
-    with subprocess.Popen(command, cwd=ROOT, env=env, stdout=stream,
-                          stderr=subprocess.STDOUT, start_new_session=True) as process:
-        try:
-            code = process.wait(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            process.kill()
-            process.wait()
-            code = None
-    # Reaping a parent can expose another generation. A direct child's PID
-    # remains exclusively its own until this single-threaded supervisor waits.
-    while owned := children.read_text().split():
-        for value in owned:
-            pid = int(value)
-            os.kill(pid, signal.SIGKILL)
-            os.waitpid(pid, 0)
+    process = subprocess.Popen(command, cwd=ROOT, env=env, stdout=stream,
+                               stderr=subprocess.STDOUT, start_new_session=True)
+    try:
+        code = process.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        code = None
+    finally:
+        process.kill()  # A completed Popen has already recorded its exit code.
+        process.wait()
+        # Reaping a parent can expose another generation. A direct child's PID
+        # remains exclusively its own until this single-threaded supervisor waits.
+        while owned := children.read_text().split():
+            for value in owned:
+                pid = int(value)
+                os.kill(pid, signal.SIGKILL)
+                os.waitpid(pid, 0)
     result.send(code)
 
 
