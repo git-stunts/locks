@@ -19,13 +19,12 @@
 //! path itself is `expired`; anything else is `free`. Exit 1 when any path
 //! is held.
 
-use std::collections::BTreeMap;
-use std::path::PathBuf;
-
 use git_locks_core::{
     CommitError, Committed, GitCli, LockRecord, Pass, Planner, ReadError, Record, RetryPolicy,
-    SplitMix64, State, Store, SystemClock, Violation, ancestors, commit, is_live, remaining,
+    SelectedStore, SplitMix64, State, SystemClock, Violation, ancestors, commit, is_live,
+    remaining,
 };
+use std::collections::BTreeMap;
 
 use crate::claim::{Traced, test_gate};
 use crate::decision::{Decision, Reason, Stream};
@@ -46,8 +45,12 @@ pub(crate) enum Inspect<'r> {
 }
 
 /// Run `request` against `store`, which store selection has validated.
-pub(crate) fn run(request: Inspect<'_>, environment: &Environment, store: PathBuf) -> Decision {
-    let store = Store::with_environment(store, environment.variables().iter().cloned()).selected();
+pub(crate) fn run(
+    request: Inspect<'_>,
+    environment: &Environment,
+    store: SelectedStore,
+) -> Decision {
+    let store = store.into_store();
     let source = Traced::new(&store, environment);
     let backend = GitCli::new(&store);
     let mut reader = Reader {

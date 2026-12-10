@@ -274,14 +274,26 @@ class ReleaseWorkflow(unittest.TestCase):
             "## [0.9.0]\nPrevious release\n"
         )
         with tempfile.TemporaryDirectory() as directory:
-            (Path(directory) / "CHANGELOG.md").write_text(changelog)
+            root = Path(directory)
+            (root / "CHANGELOG.md").write_text(changelog)
+            scripts = root / "scripts"
+            scripts.mkdir()
+            # Exercise changelog extraction after a successful release probe.
+            # test/release-intent.py exercises the real probe with mocked Git and GitHub.
+            (scripts / "release-intent.sh").write_text(
+                '[[ $# -eq 2 && $1 == release-is-absent && $2 == "v$RELEASE_VERSION" ]] || exit 2\n'
+                'echo "mock release probe checked $2" >&2\n'
+            )
             for version in ("0.10.0", "0.10.1"):
                 with self.subTest(version=version):
                     result = run(
                         "bash", "-c", preflight + '\nprintf "%s\\n" "$notes"\n',
                         cwd=directory,
-                        env=os.environ | {"RELEASE_VERSION": version, "RUNNER_TEMP": directory},
+                        env=os.environ | {
+                            "RELEASE_VERSION": version, "RELEASE_TAG": f"v{version}", "RUNNER_TEMP": directory,
+                        },
                     )
+                    self.assertIn(f"mock release probe checked v{version}", result.stderr)
                     if version == "0.10.0":
                         self.assertEqual(result.returncode, 0, result.stderr)
                         self.assertEqual(result.stdout, "Requested release\n")
@@ -311,8 +323,9 @@ class ReleaseWorkflow(unittest.TestCase):
         dispatch = "github.event_name == 'workflow_dispatch'"
         steps_by_name = {step.get("name"): step for step in steps}
         self.assertEqual(steps[0]["with"]["persist-credentials"], "${{ github.event_name == 'push' }}")
-        for name in ("Check whether this version needs a release", "Prepare and sign release assets",
-                     "Tag and publish the signed release"):
+        handoff, = (step for step in steps if step.get("id") == "release_version")
+        self.assertEqual(handoff["if"], push)
+        for name in ("Prepare and sign release assets", "Tag and publish the signed release"):
             self.assertTrue(steps_by_name[name]["if"].startswith(push))
         guard = steps_by_name["Stage signed PublicationGuard candidate"]
         upload = steps_by_name["Upload staged PublicationGuard files"]
