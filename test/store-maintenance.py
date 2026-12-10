@@ -373,6 +373,19 @@ def _():
         assert not missing.exists(), 'gc created a store'
 
 
+if Path(CLI).resolve() == ROOT / 'bin/git-locks':
+    @case('a failed loose-object scan emits one structured error before mutation')
+    def _():
+        with tempfile.TemporaryDirectory(prefix='locks-maintenance-') as tmp:
+            fixture = Store(Path(tmp))
+            real_find = shutil.which('find')
+            env = fixture.shimmed('find', '#!/bin/sh\ncase " $* " in *" -type l "*) '
+                                  f'echo "unreadable buckets" >&2; exit 1;; esac\nexec "{real_find}" "$@"\n')
+            before = tree_state(fixture.store)
+            assert 'inspect' in one_error(fixture.gc(env=env), 'store-read')['detail']
+            assert tree_state(fixture.store) == before
+
+
 for layout in ('symlink', 'linked pack', 'linked info', 'linked loose directory', 'mixed-case loose directory', 'alternates', 'alternates loop', 'dangling alternates'):
     @case(f'gc refuses a non-dedicated object directory: {layout}')
     def _(layout=layout):

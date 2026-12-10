@@ -5013,7 +5013,7 @@ gc_check_object_directory() {
     else
       [[ -d "${path}" && -x "${path}" ]] || store_error "cannot inspect the GC object layout at ${path}"
       if [[ "${relative}" == objects ]]; then
-        entry="$(LC_ALL=C find "${path}" -mindepth 1 -maxdepth 1 -name '[0-9a-fA-F][0-9a-fA-F]' -type l -print -quit)" \
+        entry="$(LC_ALL=C find "${path}" -mindepth 1 -maxdepth 1 -name '[0-9a-fA-F][0-9a-fA-F]' -type l -print -quit 2>/dev/null)" \
           || store_error "cannot inspect the GC object layout at ${path}"
         [[ -z "${entry}" ]] || fail 'gc requires a dedicated object directory: a loose-object directory is a symbolic link' 2
         # Ask the filesystem to resolve the canonical names Git opens as well.
