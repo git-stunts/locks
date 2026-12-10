@@ -1112,11 +1112,10 @@ sys.exit(17)
             os.execvpe('bash', ['bash', '--norc', '--noprofile', '-c',
                                 'set -m; export SHELLOPTS; "$@"; echo "RC-$?"; read -r line; echo "CALLER-INPUT:$line"',
                                 'caller', CLI, 'with', '--job', 'w', '--holder', 'alice', 'x.md', '--', *command], env)
-        except Exception as error:
-            try:
-                print(f'PTY caller setup failed: {error}', file=sys.stderr, flush=True)
-            finally:
-                os._exit(1)
+        except (OSError, ValueError) as error:
+            print(f'PTY caller setup failed: {error}', file=sys.stderr, flush=True)
+        finally:
+            os._exit(1)
     output = b''
 
     def expect(marker):
