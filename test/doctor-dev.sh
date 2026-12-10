@@ -64,5 +64,11 @@ floors_match() {
 floors_match "${root}/README.md"
 sed 's/\*\*Git 2\.39+\*\*/**Git 2.38+**/' "${root}/README.md" >"${scratch}/changed"
 if floors_match "${scratch}/changed"; then exit 1; fi
+make_bin=$(command -v make)
+mv "${scratch}/bin/bash" "${scratch}/bash"
+if report=$(cd "${root}" && PATH="${scratch}/bin" "${make_bin}" doctor-dev); then exit 1; fi
+row bash '.*missing.*fail'
+row shfmt ok
+
 echo "Guarded Linux worker, installed tools:"
 (cd "${root}" && make doctor-dev) || :

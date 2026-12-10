@@ -13,6 +13,7 @@ PARITY_SCHEDULES ?= 0
 build: # assemble bin/git-locks from lib/*.sh and schema/git-locks.schema.json; commit the result with the lib change
 	bash scripts/build.sh
 
+doctor-dev: SHELL := /bin/sh
 doctor-dev: export PREFIX := $(PREFIX)
 doctor-dev:
 	@scripts/doctor-dev.sh
