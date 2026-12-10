@@ -961,6 +961,23 @@ valid_state_entry_name() {
   [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ && "/$1/" != *'/../'* && "/$1/" != *'/./'* && "$1" != *'//'* ]]
 }
 
+snapshot_batch() ( # object IDs -> one cat-file batch
+  if ((GIT_ADMISSION_BUDGET == 0)); then
+    printf '%s\n' "$@" | sort -u | capture_text g cat-file --batch
+    return
+  fi
+  # Finish the producer before starting Git. An inherited input descriptor
+  # can then neither block a writer nor delay the timeout of a batch read.
+  local batch_path
+  batch_path="$(mktemp "${TMPDIR:-/tmp}/git-locks-batch.XXXXXXXX")" || return 2
+  trap 'rm -f -- "${batch_path}"' EXIT
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  printf '%s\n' "$@" | sort -u >"${batch_path}" || return 2
+  capture_text g cat-file --batch <"${batch_path}"
+)
+
 snapshot() {
   NOW_CACHED='' # a lost publication or a new wait attempt needs a fresh lease clock
   local -A refs=() blobs=()
@@ -1023,7 +1040,7 @@ snapshot() {
   if ((${#oids[@]} > 0)); then
     local out
     out="$(
-      printf '%s\n' "${oids[@]}" | sort -u | capture_text g cat-file --batch 2>&1
+      snapshot_batch "${oids[@]}" 2>&1
       rc=$?
       printf x # preserve trailing newlines on success and failure
       exit "${rc}"

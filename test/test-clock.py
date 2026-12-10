@@ -16,6 +16,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
 
+import hashlib
 import json
 import os
 import queue
@@ -492,7 +493,7 @@ if [[ "${STUB_MODE}" == wrapper-read ]]; then
     : >"${STUB_DIR}/published"
     exit 0
   fi
-  if [[ " $* " == *' for-each-ref '* && -e "${STUB_PHASE_MARKER}" && ! -e "${STUB_DIR}/stalled" ]]; then
+  if [[ " $* " == *" ${STUB_WRAPPER_READ} "* && -e "${STUB_PHASE_MARKER}" && ! -e "${STUB_DIR}/stalled" ]]; then
     : >"${STUB_DIR}/stalled"
     stall_git "$$"
   fi
@@ -720,11 +721,11 @@ case('a stalled publication keeps its budget after closing the completion descri
      lambda base: stalled_publication(base, 'with', 'close-completion'))
 
 
-def stalled_wrapper_read(base, phase):
+def stalled_wrapper_read(base, phase, operation="for-each-ref"):
     env, clock = fixture(base)
     marker = base / 'ran'
     armed = base / 'published' if phase == 'verification' else marker
-    shim = dict(stub_git(base, env, 'wrapper-read'), STUB_PHASE_MARKER=str(armed))
+    shim = dict(stub_git(base, env, 'wrapper-read'), STUB_PHASE_MARKER=str(armed), STUB_WRAPPER_READ=operation)
     waiter = Run(shim, 'with', '--job', 'w', '--holder', 'bob', 'x.md', '--', 'touch', str(marker))
     pid = waiter.ready(base / 'stall.ready').strip()
     assert pid.isdecimal(), pid
@@ -732,15 +733,16 @@ def stalled_wrapper_read(base, phase):
     # Only retain regular files. A pipe is already a failed isolation check.
     with contextlib.ExitStack() as held:
         captured = []
+        descriptors = (0, 1, 2) if operation == 'cat-file --batch' else (1, 2)
         if Path(CLI) == ROOT / 'bin/git-locks':
-            for fd in (1, 2):
+            for fd in descriptors:
                 path = Path(f'/proc/{pid}/fd/{fd}')
                 if path.is_file():
-                    captured.append(held.enter_context(path.open('ab')))
+                    captured.append(held.enter_context(path.open('rb' if fd == 0 else 'ab')))
         set_clock(clock, T + 10)
         result = waiter.finish()
         if Path(CLI) == ROOT / 'bin/git-locks':
-            assert len(captured) == 2 and all(not stream.closed for stream in captured), captured
+            assert len(captured) == len(descriptors) and all(not stream.closed for stream in captured), captured
     assert result.returncode == 125 and not result.stdout, result
     rows = lines(result.stderr)
     assert any(row.get('reason') == 'store-read' and '10-second budget' in row['detail'] for row in rows), rows
@@ -755,6 +757,34 @@ def stalled_wrapper_read(base, phase):
 
 for phase in ('verification', 'cleanup'):
     case(f'with bounds snapshot reads during {phase}', lambda base, target=phase: stalled_wrapper_read(base, target))
+
+    if Path(CLI) == ROOT / 'bin/git-locks':
+        case(f'with bounds batch input and output during {phase}',
+             lambda base, target=phase: stalled_wrapper_read(base, target, 'cat-file --batch'))
+
+
+def large_snapshot_batch(base):
+    # More than a MiB of distinct IDs, with duplicates and reversed order.
+    # The stand-in for cat-file only inspects the transport and reads its bytes.
+    ordered = [f'{i:040x}\n' for i in range(32768)]
+    inputs = base / 'batch-input'
+    inputs.write_text(''.join(reversed(ordered)) + ordered[0])
+    script = """
+set -uo pipefail
+source lib/050-the-snapshot.sh
+GIT_ADMISSION_BUDGET=1
+g() { [[ "$*" == "cat-file --batch" && -f /dev/stdin ]] || return 1; sha256sum; }
+mapfile -t oids < "$1"
+snapshot_batch "${oids[@]}"
+"""
+    observed = subprocess.run(['bash', '-c', script, 'batch', str(inputs)], cwd=ROOT,
+                              capture_output=True, text=True, check=False)
+    expected = hashlib.sha256(''.join(ordered).encode()).hexdigest()
+    assert observed.returncode == 0 and observed.stdout.split()[0] == expected, observed
+
+
+if Path(CLI) == ROOT / 'bin/git-locks':
+    case('bounded batch input stages the complete sorted unique object list', large_snapshot_batch)
 
 
 def stalled_admission_git(base, command, git_call, reason, skip_first, advance_on_launch=False):
