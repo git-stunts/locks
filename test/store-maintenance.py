@@ -911,6 +911,24 @@ os.execv({real_ps!r}, [{real_ps!r}, *sys.argv[1:]])
             stop(process)
 
 
+@case('ordinary offline GC succeeds with pgrep absent from PATH')
+def _():
+    with tempfile.TemporaryDirectory(prefix='locks-maintenance-') as tmp:
+        fixture = Store(Path(tmp))
+        fixture.ok('claim', '--job', 'keep', '--holder', 'alice', 'dir/file')
+        tools = fixture.base / 'tools'
+        tools.mkdir()
+        for directory in map(Path, fixture.env['PATH'].split(os.pathsep)):
+            if directory.is_dir():
+                for tool in directory.iterdir():
+                    entry = tools / tool.name
+                    if tool.name != 'pgrep' and tool.is_file() and not entry.is_symlink():
+                        entry.symlink_to(tool.resolve())
+        fixture.env['PATH'] = str(tools)
+        assert shutil.which('pgrep', path=str(tools)) is None
+        maintained(fixture, 'no pgrep')
+
+
 @case('cancelling a stopped GC leader with no children escalates and removes scratch')
 def _():
     with tempfile.TemporaryDirectory(prefix='locks-maintenance-') as tmp:

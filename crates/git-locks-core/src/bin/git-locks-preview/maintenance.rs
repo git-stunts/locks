@@ -554,12 +554,44 @@ enum GcGroup {
     Pending,
 }
 
+/// POSIX ps supplies group membership on hosts without pgrep.
+fn ps_group_members(leader: u32) -> std::io::Result<Vec<u32>> {
+    let output = Command::new("ps")
+        .args(["-A", "-o", "pid=", "-o", "pgid="])
+        .output()?;
+    if !output.status.success() || output.stdout.is_empty() {
+        return Err(std::io::Error::other("cannot read GC group membership"));
+    }
+    let mut members = Vec::new();
+    for row in std::str::from_utf8(&output.stdout)
+        .map_err(std::io::Error::other)?
+        .lines()
+    {
+        let mut fields = row.split_whitespace();
+        let pid = fields.next().and_then(|field| field.parse::<u32>().ok());
+        let pgid = fields.next().and_then(|field| field.parse::<u32>().ok());
+        let (Some(pid), Some(pgid), None) = (pid, pgid, fields.next()) else {
+            return Err(std::io::Error::other("cannot read GC group membership"));
+        };
+        if pgid == leader {
+            members.push(pid);
+        }
+    }
+    members.sort_unstable();
+    Ok(members)
+}
+
 /// Keep the Git leader unreaped while inspecting its group. This reserves
 /// the group ID until the last broadcast, even when only zombies remain.
 fn observe_gc_group(group: Group, leader: u32, send_term: bool) -> std::io::Result<GcGroup> {
     let id = leader.to_string();
     let members = || {
-        let output = Command::new("pgrep").args(["-g", &id, ".*"]).output()?;
+        let output = match Command::new("pgrep").args(["-g", &id, ".*"]).output() {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return ps_group_members(leader);
+            }
+            result => result?,
+        };
         match output.status.code() {
             Some(0) => {
                 let mut pids = std::str::from_utf8(&output.stdout)

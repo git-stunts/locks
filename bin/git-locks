@@ -4956,7 +4956,16 @@ gc_retire_v() { # VAR: plan the removal of every dirs/ entry whose object no oth
 }
 
 gc_group_members() { # PGID: pgrep status 1 means the group has no visible members
-  local members pid
+  local members pid pgid
+  if ! command -v pgrep >/dev/null 2>&1; then
+    members="$(ps -A -o pid= -o pgid=)" || return 1
+    [[ -n "${members}" ]] || return 1
+    while IFS=$' \t' read -r pid pgid; do
+      [[ "${pid}" =~ ^[0-9]+$ && "${pgid}" =~ ^[0-9]+$ ]] || return 1
+      [[ "${pgid}" != "$1" || "${pid}" == "$1" ]] || printf '%s\n' "${pid}"
+    done <<<"${members}"
+    return 0
+  fi
   members="$(pgrep -g "$1" '.*' 2>/dev/null)" || {
     [[ $? == 1 ]]
     return
