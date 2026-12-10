@@ -219,10 +219,16 @@ class ReleaseVerification(unittest.TestCase):
             self.assertIn("already exists" if invalid == output else "inside /work/artifacts", rejected.stderr)
         self.assertEqual(binary.stat().st_mode & 0o777, 0o644)
         marker = self.home / 'verifier-called'
-        for name in ('git-locks-preview-x86_64-unknown-linux-gnu', 'git-locks-preview-aarch64-apple-darwin'):
-            with (self.assets / name).open('ab') as candidate:
-                candidate.truncate(33 * 1024 * 1024)
-        oversized = run(*launch, cwd=checkout, env=os.environ | {'PARITY_TEST_VERIFY_MARKER': str(marker)})
+        # Scale the fixture's limit to one byte below its actual staged inputs.
+        listing = run('git', 'ls-tree', '-rlz', revision, cwd=checkout)
+        committed = sum(int(row.split('\t', 1)[0].split()[-1]) for row in listing.stdout.split('\0') if row)
+        signed = runpy.run_path(str(checkout / 'scripts/signed-parity-input.py'))
+        assets = sum((self.assets / name).stat().st_size for name in signed['ASSETS'] if (self.assets / name).is_file())
+        limit = committed + assets + trust.stat().st_size - 1
+        invoke = ("import runpy,sys; main=runpy.run_path('scripts/signed-parity-input.py')['main']; "
+                  f"main.__globals__['SOURCE_LIMIT']={limit}; sys.exit(main())")
+        oversized = run('python3', '-c', invoke, *launch[2:], cwd=checkout,
+                        env=os.environ | {'PARITY_TEST_VERIFY_MARKER': str(marker)})
         self.assertEqual(oversized.returncode, 1, oversized.stderr)
         self.assertIn('64 MiB worker limit', oversized.stderr)
         self.assertFalse(marker.exists())
