@@ -523,6 +523,73 @@ Path({str(status)!r}).write_text(f'{{os.getpid()}} {{child}} {{os.waitstatus_to_
         doctor_reads(fixture)
 
 
+@case('GC cancellation waits for a child that handles TERM after Git exits')
+def _():
+    with tempfile.TemporaryDirectory(prefix='locks-maintenance-') as tmp:
+        fixture = Store(Path(tmp))
+        fixture.ok('claim', '--job', 'keep', '--holder', 'alice', 'dir/file')
+        ready, release = fixture.base / 'ready', fixture.base / 'release'
+        exited, observed = fixture.base / 'exited', fixture.base / 'observed'
+        os.mkfifo(ready)
+        done = fixture.base / 'child.finished'
+        os.mkfifo(release)
+        os.mkfifo(done)
+        # The child keeps only its release pipe. Its parent's exit and the
+        # closing of stdout/stderr cannot stand in for finishing cancellation.
+        shim = f"""#!/usr/bin/env python3
+import os, signal, sys
+from pathlib import Path
+if 'gc' not in sys.argv[1:]:
+    os.execv({REAL_GIT!r}, [{REAL_GIT!r}, *sys.argv[1:]])
+signal.pthread_sigmask(signal.SIG_BLOCK, {{signal.SIGTERM}})
+if os.fork():
+    signal.sigwait({{signal.SIGTERM}})
+    os._exit(0)
+os.close(1)
+os.close(2)
+with open({str(release)!r}, 'rb', buffering=0) as gate:
+    Path({str(ready)!r}).write_text('ready')
+    signal.sigwait({{signal.SIGTERM}})
+    gate.read(1)
+Path({str(exited)!r}).write_text('finished TERM')
+with open({str(done)!r}, 'wb', buffering=0) as finished:
+    finished.write(b'x')
+os._exit(0)
+"""
+        fixture.shimmed('git', shim)
+        real_ps = shutil.which('ps')
+        # The first group snapshot observes the live child; the second
+        # releases it. A CLI that returns early leaves no completion record.
+        env = fixture.shimmed('ps', f"""#!/bin/sh
+if [ "$*" = '-A -o pgid= -o stat=' ]; then
+  if [ -e '{observed}' ]; then
+    printf r > '{release}'
+  else
+    : > '{observed}'
+  fi
+fi
+exec '{real_ps}' "$@"
+""")
+        with (os.fdopen(os.open(release, os.O_RDWR), 'wb', buffering=0) as gate,
+              os.fdopen(os.open(done, os.O_RDWR), 'rb', buffering=0) as finished):
+            child_ready = False
+            process = start(fixture, ['gc', '--offline'], env)
+            try:
+                until_ready(process, ready)
+                child_ready = True
+                process.terminate()
+                result = finish(process)
+                assert exited.exists(), 'CLI returned while the child was handling TERM'
+                assert 'cancelled' in one_error(result, 'store-write')['detail']
+            finally:
+                gate.write(b'x')
+                if process.poll() is None:
+                    process.terminate()
+                    process.communicate()
+                if child_ready:
+                    assert finished.read(1) == b'x'
+
+
 @case('a writer that moves the root before publication stops maintenance before any pruning')
 def _():
     with tempfile.TemporaryDirectory(prefix='locks-maintenance-') as tmp:

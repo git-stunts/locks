@@ -4955,11 +4955,30 @@ gc_retire_v() { # VAR: plan the removal of every dirs/ entry whose object no oth
   printf -v "$1" '%s' "${_gr_n}"
 }
 
+gc_wait_group() { # PGID: the Git leader may exit while a repack still handles TERM
+  local group="$1" processes pid_group state
+  while kill -0 -- "-${group}" 2>/dev/null; do
+    if processes="$(ps -A -o pgid= -o stat= 2>/dev/null)"; then
+      # Only a parent can reap a zombie. It has already exited and can no
+      # longer touch the store. An orphan may await its system reaper.
+      while read -r pid_group state; do
+        if [[ "${pid_group}" == "${group}" && "${state}" != Z* ]]; then
+          sleep 0.02
+          continue 2
+        fi
+      done <<<"${processes}"
+      return 0
+    fi
+    sleep 0.02
+  done
+}
+
 gc_cancel() { # INT or TERM: end a running git gc, then fail closed
   trap '' INT TERM
-  if [[ -n "${gc_pid}" ]]; then
-    kill -TERM -- "-${gc_pid}" 2>/dev/null
-    wait "${gc_pid}" 2>/dev/null
+  if [[ -n "${GC_PID}" ]]; then
+    kill -TERM -- "-${GC_PID}" 2>/dev/null
+    wait "${GC_PID}" 2>/dev/null
+    gc_wait_group "${GC_PID}"
   fi
   [[ -z "${scratch}" ]] || rm -f -- "${scratch}"
   store_write_error 'maintenance was cancelled by a signal; the store keeps its published root and may still hold unreachable objects: run git locks doctor, then git locks gc --offline again'
@@ -4977,23 +4996,22 @@ gc_run() { # git gc with a prune horizon of now, in the background so a signal e
     store_git_exec -c core.hooksPath=/dev/null -c core.fsmonitor=false -c gc.keepLargestPack=false \
       -c gc.bigPackThreshold=0 --git-dir="${STORE}" gc --prune=now --quiet
   ) </dev/null >"${scratch}" 2>&1 &
-  gc_pid=$!
+  GC_PID=$!
   set +m
   trap gc_cancel INT TERM
   ((cancel_requested == 0)) || gc_cancel
-  wait "${gc_pid}"
+  wait "${GC_PID}"
   rc=$?
-  gc_pid=''
+  GC_PID=''
   IFS= read -r -d '' detail <"${scratch}"
   rm -f -- "${scratch}"
-  scratch=''
   while [[ "${detail}" == *$'\n' ]]; do detail="${detail%$'\n'}"; done
   ((rc == 0)) || store_write_error "git gc exited ${rc}; the store keeps its published root: ${detail}"
 }
 
 cmd_gc() {
   local locks first before after retired next input _j1 root=null need avail
-  local gc_pid='' scratch='' cancel_requested=0
+  local GC_PID='' scratch='' cancel_requested=0
   trap gc_cancel INT TERM
   store_physical
   if ((RV_SELF)); then # self, or any other name of the subject's own Git directory
