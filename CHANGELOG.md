@@ -4,7 +4,7 @@ All notable changes to this project are recorded here. The format follows Keep a
 
 ## [Unreleased]
 
-- Bound Git output in Bash offline GC errors to a 1,024-byte excerpt with a truncation marker (#262).
+- Bound Git output in offline GC errors to a 1,024-byte excerpt with a truncation marker (#262).
 
 - Wake a budgeted Bash publication when Git closes its completion pipe, avoiding a forked sleep between polls on the normal publication path (#229).
 - Report the attempted acquisition ID when a Bash semaphore admission times out during publication, so a caller can release a possibly committed slot using its acquisition guard (#228).
