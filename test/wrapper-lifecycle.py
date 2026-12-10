@@ -1261,7 +1261,11 @@ sys.exit(result.returncode)
             assert 'sem/auxiliary/slots/w' in tree, tree
             assert json.loads(invoke(env, 'sem', 'show', 'gpu').stdout)['live'] == 2
         if mode == 'expired':
-            clock.write_text('105')
+            # A reader opened before publication still owns the complete earlier sample.
+            with clock.open() as earlier:
+                clock.write_text('105')
+                assert earlier.read() == '100', 'updating the test clock changed an already-open sample'
+            assert clock.read_text() == '105', 'a new reader did not see the complete next clock sample'
         elif mode in ('superseded', 'cleanup'):
             assert invoke(env, 'claim', '--job', 'w', '--holder', 'bob', 'x.md').returncode == 0
         elif mode in ('slot-superseded', 'slot-cleanup'):
