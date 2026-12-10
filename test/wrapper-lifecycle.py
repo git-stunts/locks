@@ -418,6 +418,7 @@ def command_statuses(base):
 
 
 UNSTARTABLE = {  # kind: (command, status, reason)
+    'keyword': ('if', 127, 'command not found'),
     'name': ('no-such-command-xyz', 127, 'command not found'),
     'relative': ('./missing', 127, 'command not found'),
     'absolute': (None, 127, 'command not found'),
@@ -511,7 +512,7 @@ def application_names_on_path(base):
     env = setup(base)
     env['PATH'] = str(base) + os.pathsep + env['PATH']
     (base / 'report').mkdir()
-    for name in ('_git_locks_missing_interpreter', '_git_locks_missing_interpreter_status', 'command_not_found_handle', 'report\n'):
+    for name in ('if', '_git_locks_missing_interpreter', '_git_locks_missing_interpreter_status', 'command_not_found_handle', 'report\n'):
         tool = base / name
         tool.write_text('#!/bin/sh\necho dispatched\nexit 7\n')
         tool.chmod(0o755)

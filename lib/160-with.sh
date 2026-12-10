@@ -306,10 +306,13 @@ with_supervise() { # wrapper-pid work input-fd error-fd caller-shellopts command
         _git_locks_path=""
         if ! _git_locks_kind="$(builtin type -t -- "$1")"; then
           _git_locks_reason="command not found"
-        elif [[ "${_git_locks_kind}" == file ]] &&
-          _git_locks_path="$(builtin type -P -- "$1" && printf x)"; then
-          # Remove the type output delimiter and sentinel, preserving newlines in the name.
-          _git_locks_path="${_git_locks_path%??}"
+        elif [[ "${_git_locks_kind}" == file || "${_git_locks_kind}" == keyword || "${_git_locks_kind}" == alias ]]; then
+          if _git_locks_path="$(builtin type -P -- "$1" && printf x)"; then
+            # Strip the output delimiter and sentinel, preserving newlines in the name.
+            _git_locks_path="${_git_locks_path%??}"
+          else
+            _git_locks_reason="command not found"
+          fi
         fi
       fi
       _git_locks_missing_interpreter_status() (
