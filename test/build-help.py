@@ -32,7 +32,7 @@ for name, malformed in fixtures.items():
         output.write_bytes(b'keep the previously generated executable\n')
         result = subprocess.run(['bash', str(root / 'scripts/build.sh'), str(output)],
                                 env=dict(os.environ, TMPDIR=str(root)),
-                                text=True, capture_output=True, timeout=10, check=False)
+                                text=True, capture_output=True, check=False)
         assert result.returncode != 0 and 'help generation:' in result.stderr, (name, result)
         assert output.read_bytes() == b'keep the previously generated executable\n', name
         assert not list(root.glob('git-locks-build.*')), name

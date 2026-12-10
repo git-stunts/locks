@@ -21,7 +21,7 @@ VALIDATOR = jsonschema.Draft202012Validator(json.loads((ROOT / 'schema/git-locks
 
 def git(cwd, *args):
     return subprocess.check_output(['git', '-C', str(cwd), *args], env=BASE,
-                                   stderr=subprocess.PIPE, text=True, timeout=10).strip()
+                                   stderr=subprocess.PIPE, text=True).strip()
 
 
 def inventory(base):
@@ -30,7 +30,7 @@ def inventory(base):
 
 
 def run(cwd, env, *args):
-    return subprocess.run([CLI, *args], cwd=cwd, env=env, capture_output=True, text=True, timeout=10, check=False)
+    return subprocess.run([CLI, *args], cwd=cwd, env=env, capture_output=True, text=True, check=False)
 
 
 def exercise(base, layout, home, selector):

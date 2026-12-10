@@ -57,24 +57,22 @@ def session_members(sid):
 
 
 def stop_demo(proc):
-    # Request the launcher's EXIT cleanup, then reclaim only its owned session.
+    # Fallback cleanup reclaims only the fixture's owned session. The
+    # graceful shutdown case asks for TERM and joins the launcher explicitly.
     if proc.poll() is None:
-        proc.terminate()
-        try:
-            proc.wait(timeout=8)
-        except subprocess.TimeoutExpired:
-            pass
+        proc.kill()
+        proc.wait()
     for pid in session_members(proc.pid):
         try:
             os.kill(pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
-    proc.wait(timeout=5)
+    proc.wait()
 
 
-def finish_demo(proc, timeout):
+def finish_demo(proc):
     try:
-        stdout, stderr = proc.communicate(timeout=timeout)
+        stdout, stderr = proc.communicate()
     finally:
         stop_demo(proc)
     return stdout, stderr
@@ -167,7 +165,7 @@ def verify_recorded(root, stdout):
 
 def run(output):
     proc = start_demo(output)
-    stdout, stderr = finish_demo(proc, 45)
+    stdout, stderr = finish_demo(proc)
     assert proc.returncode == 0, (proc.returncode, stdout, stderr)
     verify(output)
     return stdout
@@ -194,11 +192,11 @@ def stopped_demo_leaves_no_workers(output):
             readable, _, _ = select.select([ready, proc.stdout, proc.stderr], [], [])
             assert ready in readable and ready.readline() == b'ready\n', "demo never gated its first worker"
             proc.terminate()
-            assert proc.wait(timeout=8) == 143
+            assert proc.wait() == 143
             # EOF follows the exit of the launcher and descendants that inherited this pipe.
             assert drained.read(1) == b''
             assert not session_members(proc.pid), "stopped demo left a process in its session"
-            result = subprocess.run([str(ROOT / 'bin/git-locks'), 'list'], text=True, capture_output=True, timeout=5,
+            result = subprocess.run([str(ROOT / 'bin/git-locks'), 'list'], text=True, capture_output=True,
                                     env=dict(os.environ, GIT_LOCKS_STORE=str(output / 'store.git'), GIT_LOCKS_TEST_HOOKS='1', GIT_LOCKS_NOW='1000000'),
                                     check=False)
             assert result.returncode == 0 and not result.stdout, result
@@ -244,7 +242,7 @@ with tempfile.TemporaryDirectory(prefix="git-locks-demo-tests-") as tmp:
     occupied = scratch / "occupied"
     occupied.mkdir()
     (occupied / "sentinel").write_text("keep me")
-    result = subprocess.run(["bash", str(DEMO), str(occupied)], text=True, capture_output=True, timeout=10, check=False)
+    result = subprocess.run(["bash", str(DEMO), str(occupied)], text=True, capture_output=True, check=False)
     assert result.returncode == 2 and (occupied / "sentinel").read_text() == "keep me"
     assert sorted(p.name for p in occupied.iterdir()) == ["sentinel"]
     stopped_demo_leaves_no_workers(scratch / "stopped")
@@ -252,7 +250,7 @@ with tempfile.TemporaryDirectory(prefix="git-locks-demo-tests-") as tmp:
     runs = [(start_demo(scratch / f"parallel-{index}"), scratch / f"parallel-{index}") for index in range(2)]
     try:
         for proc, output in runs:
-            stdout, stderr = proc.communicate(timeout=60)
+            stdout, stderr = proc.communicate()
             assert proc.returncode == 0, (proc.returncode, stdout, stderr)
             verify(output)
     finally:

@@ -5,6 +5,7 @@ mod records;
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::decode::{Role, role};
 use crate::{Edit, ReadError, Snapshot, diagnose, is_live};
 
 use self::records::{Inventory, expiry};
@@ -69,6 +70,32 @@ pub enum RecoveryDecision {
     Refused(Vec<RecoveryFinding>),
 }
 
+fn nul_refusal(snapshot: &Snapshot) -> Option<RecoveryFinding> {
+    let contaminated: BTreeSet<&str> = snapshot
+        .blobs
+        .iter()
+        .filter_map(|(oid, bytes)| bytes.contains(&0).then_some(oid.as_str()))
+        .collect();
+    let first = contaminated.first()?;
+    if let Some(entry) = snapshot.entries.iter().find(|entry| {
+        contaminated.contains(entry.oid.as_str())
+            && !matches!(role(&entry.name), Ok(Role::Lock { .. } | Role::Slot { .. }))
+    }) {
+        return Some(RecoveryFinding::new(
+            RecoveryProblem::Other,
+            crate::STATE_REF,
+            format!("non-reservation blob {} contains a NUL byte", entry.oid),
+        ));
+    }
+    Some(RecoveryFinding::new(
+        RecoveryProblem::MalformedRecord,
+        crate::STATE_REF,
+        format!(
+            "a record holds a NUL byte, so its expiry cannot be read: record {first} contains a NUL byte"
+        ),
+    ))
+}
+
 /// Analyze the observed root using the ordinary diagnostic predicate set and
 /// the explicit offline approval rules for malformed records and the index.
 /// `hash_paths` names canonical `paths/` entries without writing objects.
@@ -80,14 +107,8 @@ pub fn plan_recovery(
     now: u64,
     hash_paths: impl Fn(&[&str]) -> Result<Vec<String>, ReadError>,
 ) -> Result<RecoveryDecision, ReadError> {
-    if let Some((oid, _)) = snapshot.blobs.iter().find(|(_, bytes)| bytes.contains(&0)) {
-        return Ok(RecoveryDecision::Refused(vec![RecoveryFinding::new(
-            RecoveryProblem::MalformedRecord,
-            crate::STATE_REF,
-            format!(
-                "a record holds a NUL byte, so its expiry cannot be read: record {oid} contains a NUL byte"
-            ),
-        )]));
+    if let Some(refusal) = nul_refusal(snapshot) {
+        return Ok(RecoveryDecision::Refused(vec![refusal]));
     }
     let findings = diagnose(snapshot, now, &hash_paths)?;
     let doctor_clear = findings

@@ -9,23 +9,45 @@ runs as the complete tier runs it, with the same recipe line. Every complete-tie
 `PASS <suite> <seconds> s` or `FAIL <suite> <seconds> s` line. All named suites run even after a failure;
 the exit status is 1 when any failed and 2 for a usage error.
 """
+import shlex
 import subprocess
-from pathlib import Path
-
-ROOT = Path(__file__).resolve().parents[1]
-subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
-
 import sys
 import time
+from pathlib import Path, PurePosixPath
 
+ROOT = Path(__file__).resolve().parents[1]
 GUARD = 'node scripts/require-docker.mjs'
 COMPLETE = 'test-container'
 
 
 def suite_file(line):
-    """The file one recipe line runs (python3 <file> ... or bash <file> ...), or None for any other line."""
-    words = line.split()
-    return words[1] if len(words) > 1 and words[0] in ('python3', 'bash') else None
+    """Identify a suite operand after supported, argument-free interpreter switches."""
+    try:
+        interpreter, *words = shlex.split(line)
+    except ValueError:
+        return None
+    # This grammar deliberately excludes options that name a different program
+    # (-c and -m) or bypass checks (-n for Bash and -O for Python).
+    options = {'python3': 'BEIPqSsuv', 'bash': 'Eeuvx'}
+    if interpreter not in options:
+        return None
+    remaining = iter(words)
+    for word in remaining:
+        if word == '--':
+            word = next(remaining, '')
+        elif word.startswith('-'):
+            if len(word) > 1 and set(word[1:]).issubset(options[interpreter]):
+                continue
+            return None
+
+        if interpreter == 'python3' and word == 'scripts/roadmap.py':
+            return word
+        path = PurePosixPath(word)
+        expected_suffix = '.py' if interpreter == 'python3' else '.sh'
+        if word.startswith('test/') and '..' not in path.parts and path.suffix == expected_suffix:
+            return path.as_posix()
+        return None
+    return None
 
 
 def complete_tier():
@@ -42,6 +64,7 @@ def complete_tier():
 
 
 def main(names):
+    subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
     if not names:
         print(__doc__.strip(), file=sys.stderr)
         return 2

@@ -29,6 +29,7 @@
 //! stdin, stdout and stderr. The exit statuses are those of
 //! `docs/wrapper-lifetime.md`.
 
+use std::borrow::Cow;
 use std::ffi::OsStr;
 use std::io::{self, Write as _};
 use std::os::unix::ffi::OsStrExt as _;
@@ -72,7 +73,7 @@ fn say_all(decision: &Decision) {
 
 /// Run `with` against `store`.
 pub(crate) fn run(with: &parse::With, environment: &Environment, store: PathBuf) -> Decision {
-    let channel = match SignalChannel::install() {
+    let channel = match SignalChannel::install_with_stops() {
         Ok(channel) => channel,
         Err(error) => {
             return Decision::error(
@@ -84,6 +85,8 @@ pub(crate) fn run(with: &parse::With, environment: &Environment, store: PathBuf)
     let store = Store::with_environment(store, environment.variables().iter().cloned());
     let source = Traced::new(&store, environment);
     let monotonic = environment::monotonic(environment);
+    let budgeted_store = budgeted(&store, &monotonic);
+    let budgeted_source = Traced::new(&budgeted_store, environment);
     let backend = GitCli::new(&store)
         .with_clock(Arc::clone(&monotonic))
         .with_budget(GIT_BUDGET);
@@ -107,7 +110,7 @@ pub(crate) fn run(with: &parse::With, environment: &Environment, store: PathBuf)
         channel: &channel,
     };
     let admitted = admit(
-        &source,
+        &budgeted_source,
         &backend,
         &mut clock,
         &*monotonic,
@@ -123,9 +126,8 @@ pub(crate) fn run(with: &parse::With, environment: &Environment, store: PathBuf)
     if stage.cleanup && stage.status == 0 && channel.received().is_none() {
         match reverify(&source, &*monotonic, &mut lease, &request.claimant()) {
             Ok(Reverified::Owned(owned)) => {
-                let budgeted = budgeted(&store, &monotonic);
                 let io = Io {
-                    source: &Traced::new(&budgeted, environment),
+                    source: &budgeted_source,
                     backend: &backend,
                     monotonic: &*monotonic,
                 };
@@ -175,10 +177,7 @@ pub(crate) fn run(with: &parse::With, environment: &Environment, store: PathBuf)
     }
 }
 
-/// `store` with each read and hash under [`GIT_BUDGET`] on `monotonic`. A
-/// renewal cycle runs inside the supervisor's loop, so every Git call it
-/// makes, not only its publication, has the budget: a stalled call cannot
-/// hold the loop, and so signal forwarding and stop-on-loss, past it.
+/// Use the same per-call budget and clock for admission and renewal reads.
 fn budgeted(store: &Store, monotonic: &Arc<dyn Clock>) -> Store {
     store
         .clone()
@@ -459,7 +458,7 @@ fn launch(
     let gate = launch_gate(environment);
     // A bare name is resolved through PATH here, as a shell resolves it, so
     // the `sh` fallback and the 127/126 decision see the file PATH named.
-    let resolved = on_path(program);
+    let resolved = on_path(program, std::env::var_os("PATH").as_deref());
     let target = resolved.as_deref().unwrap_or_else(|| Path::new(program));
     let spawned = Group::spawn(
         Command::new(target).arg0(program).args(arguments),
@@ -483,8 +482,7 @@ fn launch(
         Ok(spawned) => spawned,
         // The caller applies the signal's status; nothing ran.
         Err(SpawnError::Cancelled) => return 0,
-        Err(SpawnError::Gate(error)) => {
-            say(&format!("git-locks: cannot launch the command: {error}"));
+        Err(SpawnError::Gate(_)) => {
             say(&life.failed_line("launch"));
             return 125;
         }
@@ -494,23 +492,31 @@ fn launch(
             // executable) as the command's status. A failure to create the
             // process at all is a launch failure.
             let shown = program.to_string_lossy();
-            let found = resolved.is_some()
-                || (program.as_bytes().contains(&b'/') && Path::new(program).exists());
-            let status = match error.raw_os_error() {
+            let explicit_path = program.as_bytes().contains(&b'/');
+            let (status, detail): (u8, Cow<'_, str>) = match error.raw_os_error() {
                 Some(libc::EAGAIN | libc::ENOMEM) | None => {
                     say(&format!("git-locks: {shown}: {error}"));
                     say(&life.failed_line("launch"));
                     return 125;
                 }
-                Some(libc::ENOENT) if !found => {
-                    say(&format!("git-locks: {shown}: command not found"));
-                    127
+                Some(libc::ENOENT) => {
+                    let detail = if resolved.is_some() || (explicit_path && target.exists()) {
+                        "No such file or directory"
+                    } else {
+                        "command not found"
+                    };
+                    (127, detail.into())
                 }
-                Some(_) => {
-                    say(&format!("git-locks: {shown}: {error}"));
-                    126
+                Some(libc::EACCES) if explicit_path && target.is_dir() => {
+                    (126, "Is a directory".into())
                 }
+                Some(libc::EISDIR) => (126, "Is a directory".into()),
+                Some(libc::EACCES | libc::EPERM) => (126, "Permission denied".into()),
+                Some(libc::ENOTDIR) => (126, "Not a directory".into()),
+                Some(libc::ELOOP) => (126, "Too many levels of symbolic links".into()),
+                Some(_) => (126, error.to_string().into()),
             };
+            say(&format!("git-locks: {shown}: {detail}"));
             life.command_status = Some(status);
             return status;
         }
@@ -578,26 +584,36 @@ fn launch_gate(environment: &Environment) -> Option<LaunchGate> {
 }
 
 /// The first executable file named `program` in a `PATH` directory, as a
-/// shell's command search finds it (an empty entry is the working
-/// directory); `None` for a name with a `/`, which is used as given, or for
-/// a name no directory holds.
-fn on_path(program: &OsStr) -> Option<PathBuf> {
-    use std::os::unix::fs::PermissionsExt as _;
+/// shell's command search finds it. An empty entry is the working directory
+/// and an unset PATH uses the system utility path. A name with `/` is used
+/// as given, so it returns `None` here.
+fn on_path(program: &OsStr, path: Option<&OsStr>) -> Option<PathBuf> {
     if program.is_empty() || program.as_bytes().contains(&b'/') {
         return None;
     }
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path).find_map(|directory| {
+    let default_path;
+    let path = if let Some(path) = path {
+        path
+    } else {
+        default_path = unix::default_search_path()?;
+        &default_path
+    };
+    std::env::split_paths(path).find_map(|directory| {
         let directory = if directory.as_os_str().is_empty() {
             PathBuf::from(".")
         } else {
             directory
         };
         let candidate = directory.join(program);
-        std::fs::metadata(&candidate)
-            .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
-            .then_some(candidate)
+        (candidate.is_file() && unix::can_execute(&candidate)).then_some(candidate)
     })
+}
+
+#[test]
+fn unset_path_resolves_a_bare_command_through_the_default_search_path() {
+    let shell = on_path(OsStr::new("sh"), None).expect("find sh on the system search path");
+    assert!(shell.is_absolute(), "{shell:?}");
+    assert_eq!(shell.file_name(), Some(OsStr::new("sh")));
 }
 
 /// A shell's status for an exit status: the code, or 128 plus the signal.
@@ -628,6 +644,10 @@ impl Supervised for Launched<'_> {
 
     fn stopped(&mut self) -> io::Result<Option<Stop>> {
         self.group.stopped()
+    }
+
+    fn take_stop_request(&mut self) -> bool {
+        self.channel.take_stop_request()
     }
 
     fn suspend(&mut self) -> io::Result<()> {
@@ -821,12 +841,10 @@ struct WithLease<'e> {
 impl Lease for WithLease<'_> {
     fn now(&mut self) -> Result<u64, String> {
         self.sampled = Some(self.monotonic.now());
-        environment::clocks(self.environment)
-            .map(|clocks| clocks.lease)
-            .map_err(|decision| {
-                self.fault = Some(decision);
-                "the lease clock failed".to_owned()
-            })
+        environment::lease_clock(self.environment).map_err(|decision| {
+            self.fault = Some(decision);
+            "the lease clock failed".to_owned()
+        })
     }
 
     fn generation(&mut self, now: u64) -> String {
