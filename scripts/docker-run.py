@@ -140,21 +140,30 @@ def slot_names(environ):
 
 def retained_usage(receipts):
     target = receipts / "artifacts"
-    return sum(max(p.stat().st_size, p.stat().st_blocks * 512) for p in target.rglob('*')) if target.exists() else 0
+    if target.is_symlink():
+        raise RuntimeError("retained evidence root is a symbolic link")
+    if not target.exists():
+        return 0
+    total = 0
+    for path in (target, *target.rglob('*')):
+        entry = path.lstat()
+        total += max(4096, ((entry.st_size + 4095) // 4096) * 4096, entry.st_blocks * 512)
+    return total
 
 
 @contextmanager
-def evidence_directory(receipts, components):
+def evidence_directory(receipts, components, charge):
     """Open each directory relative to its verified parent without following links."""
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     current = os.open(receipts, flags)
     try:
         for name in components:
             try:
+                child = os.open(name, flags, dir_fd=current)
+            except FileNotFoundError:
+                charge(4096)
                 os.mkdir(name, dir_fd=current)
-            except FileExistsError:
-                pass
-            child = os.open(name, flags, dir_fd=current)
+                child = os.open(name, flags, dir_fd=current)
             os.close(current)
             current = child
         yield current
@@ -163,17 +172,22 @@ def evidence_directory(receipts, components):
 
 
 def retain_evidence(receipts, tar, used):
+    def charge(amount):
+        nonlocal used
+        if used + amount > ARTIFACT_LIMIT:
+            raise RuntimeError("retained evidence exceeds the 80 MiB project limit")
+        used += amount
+
     for member in tar:
         relative = Path(member.name)
         if relative.is_absolute() or '..' in relative.parts or relative.parts[:1] != ('artifacts',):
             raise RuntimeError("unsafe evidence archive path")
         if not (member.isdir() or member.isfile()):
             raise RuntimeError(f"evidence is not new regular data: {relative}")
-        used += 4096 if member.isdir() else max(4096, (member.size + 4095) // 4096 * 4096)
-        if used > ARTIFACT_LIMIT:
-            raise RuntimeError("retained evidence exceeds the 80 MiB project limit")
+        if member.isfile():
+            charge(max(4096, (member.size + 4095) // 4096 * 4096))
         parents = relative.parts if member.isdir() else relative.parts[:-1]
-        with evidence_directory(receipts, parents) as directory:
+        with evidence_directory(receipts, parents, charge) as directory:
             if member.isfile():
                 flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
                 fd = os.open(relative.name, flags, 0o666, dir_fd=directory)

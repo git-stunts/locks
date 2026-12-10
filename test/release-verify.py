@@ -234,7 +234,8 @@ class ReleaseVerification(unittest.TestCase):
         import io
         import tarfile
 
-        retain = runpy.run_path(str(ROOT / 'scripts/docker-run.py'))['retain_evidence']
+        runner = runpy.run_path(str(ROOT / 'scripts/docker-run.py'))
+        retain = runner['retain_evidence']
         receipts = self.home / 'receipts'
         artifacts = receipts / 'artifacts'
         artifacts.mkdir(parents=True)
@@ -242,7 +243,7 @@ class ReleaseVerification(unittest.TestCase):
         other.mkdir()
         (artifacts / 'linked').symlink_to(other, target_is_directory=True)
 
-        def export(directory):
+        def export(directory, used=0):
             stream = io.BytesIO()
             with tarfile.open(fileobj=stream, mode='w') as archive:
                 member = tarfile.TarInfo(f'artifacts/{directory}/fresh/result.txt')
@@ -250,7 +251,7 @@ class ReleaseVerification(unittest.TestCase):
                 archive.addfile(member, io.BytesIO(b'ok'))
             stream.seek(0)
             with tarfile.open(fileobj=stream, mode='r|') as archive:
-                retain(receipts, archive, 0)
+                retain(receipts, archive, used)
 
         with self.assertRaises(OSError):
             export('linked')
@@ -259,6 +260,15 @@ class ReleaseVerification(unittest.TestCase):
         self.assertEqual((artifacts / 'plain/fresh/result.txt').read_bytes(), b'ok')
         with self.assertRaises(FileExistsError):
             export('plain')
+        limit = runner['ARTIFACT_LIMIT']
+        with self.assertRaisesRegex(RuntimeError, '80 MiB'):
+            export('insufficient', limit - 2 * 4096)
+        self.assertFalse((artifacts / 'insufficient/fresh').exists())
+        export('exact', limit - 3 * 4096)
+        self.assertEqual((artifacts / 'exact/fresh/result.txt').read_bytes(), b'ok')
+        (artifacts / 'present/fresh').mkdir(parents=True)
+        export('present', limit - 4096)
+        self.assertEqual((artifacts / 'present/fresh/result.txt').read_bytes(), b'ok')
 
     def test_linux_parity_selects_only_the_verified_executable(self):
         parity = runpy.run_path(str(ROOT / "scripts/signed-parity-input.py"))
