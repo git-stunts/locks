@@ -13,6 +13,7 @@ import tempfile
 from collections import Counter
 
 import jsonschema
+from doctor_diagnostic import names_other
 from candidate import CLI  # bin/git-locks, or LOCKS_TEST_CANDIDATE
 
 BASE = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
@@ -130,10 +131,6 @@ BARE_SEM_CASES = {
                            ('sem/meta/gen', GEN)], '', [('sem-record', 'meta')]),
     'nested-meta-and-gen': ([('sem/meta/meta', sem_meta(b'meta')), ('sem/meta/gen', GEN)], None, []),
 }
-
-
-def names_other(detail):
-    return "'other'" in detail
 
 
 def bare_sem(base, fmt, case):

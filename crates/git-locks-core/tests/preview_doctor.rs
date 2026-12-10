@@ -645,10 +645,15 @@ fn bare_cases() -> [BareCase; 6] {
 }
 
 fn diagnostic_matches(kind: &str, line: &str) -> bool {
-    match kind {
-        "misnamed" => line.contains("'other'"),
-        "store-read" => line.starts_with(r#"{"event":"error","reason":"store-read","#),
-        _ => unreachable!(),
+    let output = Command::new("python3")
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test/doctor_diagnostic.py"))
+        .args([kind, line])
+        .output()
+        .expect("run Doctor diagnostic check");
+    match output.status.code() {
+        Some(0) => true,
+        Some(3) => false,
+        _ => panic!("Doctor diagnostic check failed: {output:?}"),
     }
 }
 
