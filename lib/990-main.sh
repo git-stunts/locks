@@ -38,6 +38,31 @@ command_args() { # cmd args...: refuse a malformed command; parsers set globals,
   esac
 }
 
+scan_command_help() {
+  local with_option='' a
+  for a in "$@"; do
+    if [[ "${with_option}" == --existing-store ]]; then
+      with_option=''
+      continue
+    fi
+    [[ "${a}" == '--' ]] && break # what follows belongs to the wrapped command
+    if [[ "${a}" == '--help' || "${a}" == '-h' ]]; then
+      sub_usage "${cmd}"
+      exit 0
+    fi
+    if [[ "${cmd}" == with ]]; then
+      if [[ -n "${with_option}" ]]; then
+        with_option=''
+      else
+        case "${a}" in
+          --job | --holder | --ttl | --wait | --parent | --sem | --note | --existing-store) with_option="${a}" ;;
+          *) ;;
+        esac
+      fi
+    fi
+  done
+}
+
 main() {
   (($# > 0)) || usage
   local cmd="$1" a line no_init=0 clock
@@ -60,28 +85,7 @@ main() {
     claim | batch | release | check | list | sweep | store | show | ttl | extend | with | sem | doctor | migrate | recover | gc) ;;
     *) usage ;;
   esac
-  local with_option=''
-  for a in "$@"; do
-    if [[ "${with_option}" == --existing-store ]]; then
-      with_option=''
-      continue
-    fi
-    [[ "${a}" == '--' ]] && break # what follows belongs to the wrapped command
-    if [[ "${a}" == '--help' || "${a}" == '-h' ]]; then
-      sub_usage "${cmd}"
-      exit 0
-    fi
-    if [[ "${cmd}" == with ]]; then
-      if [[ -n "${with_option}" ]]; then
-        with_option=''
-      else
-        case "${a}" in
-          --job | --holder | --ttl | --wait | --parent | --sem | --note | --existing-store) with_option="${a}" ;;
-          *) ;;
-        esac
-      fi
-    fi
-  done
+  scan_command_help "$@"
   if [[ "${cmd}" == list ]]; then
     if (($# == 1)) && [[ "$1" == --no-init ]]; then
       no_init=1

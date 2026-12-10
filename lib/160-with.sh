@@ -117,8 +117,7 @@ cmd_with() {
         ;;
       --existing-store)
         [[ $# -ge 2 ]] || fail '--existing-store requires an absolute path' 2
-        [[ -n "$2" ]] || fail '--existing-store requires an absolute path on one line' 2
-        command[0]="$2"
+        command[0]="x$2"
         shift 2
         ;;
       --wait)
@@ -153,11 +152,11 @@ cmd_with() {
     esac
   done
   # Keep the binding in positional parameters so parser state cannot shadow caller exports.
-  set -- "${command[0]}"
+  set -- "${command[0]}" "${TMPDIR+x}" "${TMPDIR-}"
   command=("${command[@]:1}")
   if [[ -n "$1" ]]; then
-    [[ "$1" == /* && "$1" != *$'\n'* ]] || fail '--existing-store requires an absolute path on one line' 2
-    valid_utf8 "$1" || fail '--existing-store requires a UTF-8 path' 2
+    [[ "${1#x}" == /* && "${1#x}" != *$'\n'* ]] || fail '--existing-store requires an absolute path on one line' 2
+    valid_utf8 "${1#x}" || fail '--existing-store requires a UTF-8 path' 2
   fi
   [[ -n "${W_JOB}" && -n "${W_HOLDER}" ]] || usage
   ((${#command[@]} > 0)) || usage
@@ -173,11 +172,10 @@ cmd_with() {
   paths_valid "${W_PATHS[@]}"
   ttl_in_range "${W_TTL}"
 
-  local caller_tmpdir="${TMPDIR-}" caller_has_tmpdir="${TMPDIR+x}"
   if [[ -z "$1" ]]; then
     resolve_store
   else
-    bind_existing_store "$1"
+    bind_existing_store "${1#x}"
     # The caller's temporary directory can be inside the store that moves.
     local TMPDIR=/tmp
   fi
@@ -238,8 +236,8 @@ cmd_with() {
         # the caller's group lets fg restore the terminal to that same group.
         trap - INT TERM TSTP
         if [[ -n "${STORE_EXPECTED}" ]]; then
-          if [[ -n "${caller_has_tmpdir}" ]]; then
-            supervisor_env+=("TMPDIR=${caller_tmpdir}")
+          if [[ -n "$2" ]]; then
+            supervisor_env+=("TMPDIR=$3")
           else
             supervisor_env=(env -u TMPDIR BASH_ENV=/dev/null)
           fi
