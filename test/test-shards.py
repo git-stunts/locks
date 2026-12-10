@@ -384,7 +384,7 @@ HOOKS = ROOT / 'scripts/hooks'
 CHECK_FAST = ROOT / 'scripts/check-fast.py'
 
 def ruff_policy_errors(source):
-    """Require a named reason for each Ruff rule or path removed from lint coverage."""
+    """Check explicit ignores, path exclusions, and overrides of default rule or file selection."""
     config = tomllib.loads(source)
     reasons = set()
     for token in tokenize.generate_tokens(io.StringIO(source).readline):
@@ -393,14 +393,16 @@ def ruff_policy_errors(source):
             if separator and reason.strip():
                 reasons.add(subject.strip())
 
-    exclusions = set()
+    exclusions = {key for key in ('include', 'extend', 'select') if key in config}
+    if 'select' in config.get('lint', {}):
+        exclusions.add('lint.select')
     for settings in (config, config.get('lint', {})):
         for key in ('ignore', 'extend-ignore', 'exclude', 'extend-exclude'):
             exclusions.update(settings.get(key, []))
         for key in ('per-file-ignores', 'extend-per-file-ignores'):
             for pattern, rules in settings.get(key, {}).items():
                 exclusions.update(f'{pattern} {rule}' for rule in rules)
-    return [f'ruff.toml needs a reason for {item}' for item in sorted(exclusions - reasons)]
+    return [f'ruff.toml needs a comment: # {item}: reason' for item in sorted(exclusions - reasons)]
 
 
 def cli_suite_errors(aggregate, complete):
@@ -440,6 +442,13 @@ with tempfile.TemporaryDirectory(prefix='git-locks-test-shards-') as tmp:
             (policy + '\n[lint]\nignore = ["F401", "F841"] # F401: fixture imports register cases\n', 'F841'),
             (policy + '\n[lint.per-file-ignores]\n"test/*.py" = ["E402"]\n', 'E402')):
         expect(ruff_policy_errors(sample), unexplained)
+    for subject, setting in (
+            ('lint.select', '[lint]\nselect = ["E9"]'),
+            ('include', 'include = ["scripts/example.py"]'),
+            ('extend', 'extend = "other.toml"')):
+        changed = policy + '\n' + setting + '\n'
+        expect(ruff_policy_errors(changed), subject)
+        assert not ruff_policy_errors(changed + f'# {subject}: Coverage is maintained by the shared policy\n')
     assert not ruff_policy_errors(policy)
     scoped = policy + '\n[lint.per-file-ignores]\n"test/*.py" = ["E402"] # test/*.py E402: Guard runs before test imports\n'
     assert not ruff_policy_errors(scoped)
