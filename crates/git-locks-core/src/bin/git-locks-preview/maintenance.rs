@@ -469,6 +469,19 @@ fn physical(environment: &Environment, selected: &SelectedStore) -> Result<PathB
             "gc refuses self mode: the store is the project's own Git directory, whose other refs and objects it must not prune; maintain a dedicated store",
         ));
     }
+    let objects = physical.join("objects");
+    if objects.is_symlink() {
+        return Err(Decision::error(
+            Reason::Usage,
+            "gc requires a dedicated object directory: objects is a symbolic link",
+        ));
+    }
+    if fs::metadata(objects.join("info/alternates")).is_ok_and(|metadata| metadata.len() > 0) {
+        return Err(Decision::error(
+            Reason::Usage,
+            "gc requires a dedicated object directory: objects/info/alternates is configured",
+        ));
+    }
     Ok(physical)
 }
 
