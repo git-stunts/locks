@@ -202,6 +202,36 @@ class ReleaseVerification(unittest.TestCase):
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertIn("requires a clean checkout", result.stderr)
 
+    def test_worker_evidence_stays_within_host_artifact_directory(self):
+        import io
+        import tarfile
+
+        retain = runpy.run_path(str(ROOT / 'scripts/docker-run.py'))['retain_evidence']
+        receipts = self.home / 'receipts'
+        artifacts = receipts / 'artifacts'
+        artifacts.mkdir(parents=True)
+        other = self.home / 'other'
+        other.mkdir()
+        (artifacts / 'linked').symlink_to(other, target_is_directory=True)
+
+        def export(directory):
+            stream = io.BytesIO()
+            with tarfile.open(fileobj=stream, mode='w') as archive:
+                member = tarfile.TarInfo(f'artifacts/{directory}/fresh/result.txt')
+                member.size = 2
+                archive.addfile(member, io.BytesIO(b'ok'))
+            stream.seek(0)
+            with tarfile.open(fileobj=stream, mode='r|') as archive:
+                retain(receipts, archive, 0)
+
+        with self.assertRaises(OSError):
+            export('linked')
+        self.assertEqual(list(other.iterdir()), [])
+        export('plain')
+        self.assertEqual((artifacts / 'plain/fresh/result.txt').read_bytes(), b'ok')
+        with self.assertRaises(FileExistsError):
+            export('plain')
+
     def test_linux_parity_selects_only_the_verified_executable(self):
         parity = runpy.run_path(str(ROOT / "scripts/signed-parity-input.py"))
         verify = parity['verify_signed_linux']

@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -85,31 +86,51 @@ def retained_usage(receipts):
     return sum(max(p.stat().st_size, p.stat().st_blocks * 512) for p in target.rglob('*')) if target.exists() else 0
 
 
+@contextmanager
+def evidence_directory(receipts, components):
+    """Open each directory relative to its verified parent without following links."""
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    current = os.open(receipts, flags)
+    try:
+        for name in components:
+            try:
+                os.mkdir(name, dir_fd=current)
+            except FileExistsError:
+                pass
+            child = os.open(name, flags, dir_fd=current)
+            os.close(current)
+            current = child
+        yield current
+    finally:
+        os.close(current)
+
+
+def retain_evidence(receipts, tar, used):
+    for member in tar:
+        relative = Path(member.name)
+        if relative.is_absolute() or '..' in relative.parts or relative.parts[:1] != ('artifacts',):
+            raise RuntimeError("unsafe evidence archive path")
+        if not (member.isdir() or member.isfile()):
+            raise RuntimeError(f"evidence is not new regular data: {relative}")
+        used += 4096 if member.isdir() else max(4096, (member.size + 4095) // 4096 * 4096)
+        if used > ARTIFACT_LIMIT:
+            raise RuntimeError("retained evidence exceeds the 80 MiB project limit")
+        parents = relative.parts if member.isdir() else relative.parts[:-1]
+        with evidence_directory(receipts, parents) as directory:
+            if member.isfile():
+                flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+                fd = os.open(relative.name, flags, 0o666, dir_fd=directory)
+                with os.fdopen(fd, 'wb') as output:
+                    shutil.copyfileobj(tar.extractfile(member), output)
+
+
 def export_artifacts(receipts, worker_name):
     """Retain explicitly named evidence, never overwrite an earlier receipt."""
     used = retained_usage(receipts)
     process = subprocess.Popen(["docker", "exec", worker_name, "tar", "cf", "-", "-C", "/evidence", "artifacts"], stdout=subprocess.PIPE)
     try:
         with tarfile.open(fileobj=process.stdout, mode="r|") as tar:
-            for member in tar:
-                relative = Path(member.name)
-                if relative.is_absolute() or '..' in relative.parts or relative.parts[0] != 'artifacts':
-                    raise RuntimeError("unsafe evidence archive path")
-                destination = receipts / relative
-                if member.isdir():
-                    destination.mkdir(parents=True, exist_ok=True)
-                    used += 4096
-                    if used > ARTIFACT_LIMIT:
-                        raise RuntimeError("retained evidence exceeds the 80 MiB project limit")
-                    continue
-                if not member.isfile() or destination.exists():
-                    raise RuntimeError(f"evidence is not new regular data: {relative}")
-                used += max(4096, (member.size + 4095) // 4096 * 4096)
-                if used > ARTIFACT_LIMIT:
-                    raise RuntimeError("retained evidence exceeds the 80 MiB project limit")
-                destination.parent.mkdir(parents=True, exist_ok=True)
-                with destination.open('xb') as output:
-                    shutil.copyfileobj(tar.extractfile(member), output)
+            retain_evidence(receipts, tar, used)
         if process.wait():
             raise RuntimeError("could not export container evidence")
     finally:
