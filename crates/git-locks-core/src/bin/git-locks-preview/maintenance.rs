@@ -673,6 +673,16 @@ fn settle_gc_group(group: Group, leader: u32) -> std::io::Result<GcGroup> {
     Ok(GcGroup::Pending)
 }
 
+/// After the final group broadcast, inspect only. Keep the direct child
+/// waitable until every remaining member has exited or observation fails.
+fn force_gc_group(group: Group, leader: u32) -> std::io::Result<()> {
+    group.signal(GroupSignal::Kill)?;
+    while !ps_group_members(leader, true)?.is_empty() {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    Ok(())
+}
+
 enum PruneOutcome {
     Finished,
     Cancelled(Decision),
@@ -725,18 +735,8 @@ fn prune(
                 Ok(GcGroup::Pending) => "GC group did not exit after TERM; requested SIGKILL; ",
                 Err(_) => "could not inspect the remaining GC group; requested SIGKILL; ",
             });
-            if !observation.is_empty() {
-                let _ = group.signal(GroupSignal::Kill);
-                loop {
-                    match ps_group_members(child.id(), true) {
-                        Ok(live) if live.is_empty() => break,
-                        Ok(_) => std::thread::sleep(Duration::from_millis(20)),
-                        Err(_) => {
-                            observation.push_str("could not confirm GC group exit; ");
-                            break;
-                        }
-                    }
-                }
+            if !observation.is_empty() && force_gc_group(group, child.id()).is_err() {
+                observation.push_str("could not confirm GC group exit; ");
             }
             let _ = child.wait();
             return Ok(PruneOutcome::Cancelled(failed(&cancellation_detail(
@@ -755,7 +755,7 @@ fn prune(
                     Ok(GcGroup::Settled) => {}
                     Ok(GcGroup::Pending) => continue,
                     Err(_) => {
-                        let _ = group.signal(GroupSignal::Kill);
+                        let _ = force_gc_group(group, child.id());
                         let _ = child.wait();
                         return Err(failed(
                             "cannot inspect the remaining GC group; requested SIGKILL",
@@ -768,7 +768,7 @@ fn prune(
             }
             Ok(false) => {}
             Err(error) => {
-                let _ = group.signal(GroupSignal::Kill);
+                let _ = force_gc_group(group, child.id());
                 let _ = child.wait();
                 return Err(failed(&format!("cannot wait for git gc: {error}")));
             }

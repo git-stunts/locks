@@ -148,8 +148,9 @@ gc_wait_group() { # PGID: the Git leader may exit while a repack still handles T
   done
 }
 
-gc_wait_after_kill() { # PGID: observe only; the anchor also received the final SIGKILL
+gc_force_group() { # PGID: observe only after the final group signal, which includes the anchor
   local live
+  kill -KILL -- "-$1" 2>/dev/null || true
   while :; do
     live="$(gc_ps_members "$1" live)" || return 1
     [[ -n "${live}" ]] || return 0
@@ -163,13 +164,12 @@ gc_cancel() { # INT or TERM: end a running git gc, then fail closed
   if [[ -n "${GC_PID}" ]]; then
     gc_wait_group "${GC_PID}" || status=$?
     if ((status != 0)); then
-      kill -KILL -- "-${GC_PID}" 2>/dev/null
       if ((status == 2)); then
         observation='GC group did not exit after TERM; requested SIGKILL; '
       else
         observation='could not inspect the remaining GC group; requested SIGKILL; '
       fi
-      gc_wait_after_kill "${GC_PID}" || observation+='could not confirm GC group exit; '
+      gc_force_group "${GC_PID}" || observation+='could not confirm GC group exit; '
     fi
     gc_release_anchor
   fi
@@ -225,7 +225,8 @@ gc_run() { # a private group leader holds its identity until all cancellation si
   # have exited. A later signal cannot strand a worker after this proof.
   test_gate "${GIT_LOCKS_PAUSE_AT_GC_HANDOFF:-}"
   if ! gc_wait_group "${GC_PID}" finish; then
-    kill -KILL -- "-${GC_PID}" 2>/dev/null || true
+    trap 'cancel_requested=1' INT TERM
+    gc_force_group "${GC_PID}" || true
     gc_release_anchor
     rm -f -- "${scratch}"
     store_write_error 'cannot inspect the remaining GC group; requested SIGKILL'
