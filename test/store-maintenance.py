@@ -148,10 +148,12 @@ def doctor_reads(fixture):
 
 def until_ready(process, ready):
     """Consume the FIFO notification even if the producer has already exited."""
-    with os.fdopen(os.open(ready, os.O_RDWR | os.O_NONBLOCK), 'rb', buffering=0) as fifo:
-        with os.fdopen(os.pidfd_open(process.pid), 'rb') as exited:
-            readable, _, _ = select.select([fifo, exited], [], [])
-            assert fifo in readable and fifo.readline().endswith(b'\n'), f'exited before {ready.name}'
+    with (
+        os.fdopen(os.open(ready, os.O_RDWR | os.O_NONBLOCK), 'rb', buffering=0) as fifo,
+        os.fdopen(os.pidfd_open(process.pid), 'rb') as exited,
+    ):
+        readable, _, _ = select.select([fifo, exited], [], [])
+        assert fifo in readable and fifo.readline().endswith(b'\n'), f'exited before {ready.name}'
 
 
 @case('a completed fixture can leave a readiness notification or exit without one')
