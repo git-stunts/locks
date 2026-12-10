@@ -475,8 +475,8 @@ def main():
     print(json.dumps(header), flush=True)
     results = []
     for condition in args.conditions or list(CONDITIONS):
-        if not args.conditions and condition == 'failed launch ungated' and args.layout == 'bash':
-            continue  # The Bash layout already runs 'failed launch' without a launch gate.
+        if not args.conditions and condition == 'failed launch ungated':
+            continue  # The original 13-condition study is the default on both layouts.
         if condition.endswith('via git') and (resolved is None or os.path.realpath(resolved) != os.path.realpath(executable)):
             results.append({'condition': condition, 'skipped': 'git locks would not run this executable; name it git-locks'})
             print(condition, 'skipped: git locks would not run this executable', flush=True)

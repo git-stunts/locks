@@ -10,6 +10,7 @@ import fnmatch
 import json
 import os
 import pty
+import re
 import runpy
 import select
 import signal
@@ -157,6 +158,40 @@ def probe_ready_or_exit(base):
             while probe['GATES']:
                 os.close(probe['GATES'].pop())
         terminal.send.assert_called_once()
+
+
+def probe_ungated_launch(base):
+    probe = runpy.run_path(str(ROOT / 'docs/studies/child-setpgid/probe.py'))
+    probe['LAYOUT']['roles'] = ('command', 'wrapper')
+    run = Mock(base=base)
+    terminal = Mock()
+    terminal.expect.side_effect = [re.match(rb'RC-(\d+)', b'RC-127'),
+                                   re.match(rb'OWNER-(FG|BG)', b'OWNER-FG'), None, None]
+    report = {}
+    # Fail synchronously if the ungated path tries to create or wait on a FIFO.
+    with patch.object(os, 'mkfifo', side_effect=AssertionError('unexpected test gate')), \
+            patch.dict(probe['failed_launch'].__globals__, foreground=lambda fd: 17):
+        probe['failed_launch'](run, report, terminal, 17, 0, 'preview -- command', pause=False)
+    line = terminal.send.call_args_list[0].args[0]
+    assert 'GIT_LOCKS_TEST_HOOKS' not in line and 'GIT_LOCKS_PAUSE_IN_LAUNCH' not in line, line
+    assert report == {'exit_status': 127, 'caller_owns_terminal_after': True, 'shell_owns_terminal_after': True}
+
+
+def probe_condition_selection(base):
+    probe = runpy.run_path(str(ROOT / 'docs/studies/child-setpgid/probe.py'))
+    executable = base / 'git-locks'
+    executable.touch(mode=0o755)
+    for layout, requested in [('bash', []), ('preview', []), ('preview', ['failed launch ungated'])]:
+        record = Mock(return_value={})
+        args = ['probe.py', '--executable', str(executable), '--layout', layout, '--out', str(base), *requested]
+        with patch.object(sys, 'argv', args), patch.dict(probe['CONDITIONS'], dict.fromkeys(probe['CONDITIONS'], record)), \
+                patch.dict(probe['main'].__globals__, Run=Mock(), describe=lambda path: {}), patch('builtins.print'):
+            probe['main']()
+        seen = [call.args[1] for call in record.call_args_list]
+        if requested:
+            assert seen == requested, seen
+        else:
+            assert len(seen) == 13 and 'failed launch' in seen and 'failed launch ungated' not in seen, seen
 
 
 def start(base, env, kind='path', code=0, stubborn=False, wait_ready=True, background=False):
@@ -1422,6 +1457,8 @@ def case(label, body):
 
 case('fixture cleanup after wrapper exit', cleanup_after_wrapper_exit)
 case('probe readiness or wrapper exit', probe_ready_or_exit)
+case('probe ungated launch', probe_ungated_launch)
+case('probe condition selection', probe_condition_selection)
 for kind in ('path', 'sem'):
     for mode in ('expired', 'missing', 'superseded'):
         case(f'{kind} lost {mode}', lambda base, k=kind, m=mode: lost(base, k, m))
