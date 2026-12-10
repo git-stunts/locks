@@ -229,7 +229,14 @@ fn run_owned(
         life,
         renewal,
     );
-    match renewing.and_then(|renewing| renewing.stopped) {
+    let stop = renewing.and_then(|renewing| renewing.stopped);
+    // A command can hold the terminal with TOSTOP set. Report an operational
+    // renewal failure only after supervision has stopped the command and
+    // attempted to reclaim the terminal.
+    if let Some(Halt::Failed(Some(diagnostic))) = &stop {
+        say_all(diagnostic);
+    }
+    match stop {
         Some(stop) => (125, Some(stop)),
         None => (status, None),
     }
@@ -329,7 +336,7 @@ fn cleaned(
     environment: &Environment,
     lease: &mut WithLease<'_>,
 ) -> Option<u8> {
-    let renewal_failed = matches!(stop, Some(Halt::Failed));
+    let renewal_failed = matches!(stop, Some(Halt::Failed(_)));
     let renewal_lost: &[Loss] = match stop {
         Some(Halt::Lost(losses)) => losses,
         _ => &[],
@@ -705,7 +712,7 @@ enum Halt {
     Lost(Vec<Loss>),
     /// A cycle failed operationally: a Git call, the lease clock, 200 lost
     /// root comparisons, or the cycle deadline.
-    Failed,
+    Failed(Option<Decision>),
 }
 
 /// The opt-in renewal of `with --renew` (git-stunts/locks#78), as
@@ -814,11 +821,14 @@ impl Renewal for Renewing<'_, '_> {
                 return true;
             }
             Ok(Renewed::Lost(losses)) => Some(Halt::Lost(losses)),
-            Ok(Renewed::Late) => Some(Halt::Failed),
+            Ok(Renewed::Late) => Some(Halt::Failed(None)),
             Err(error) => {
                 let environment = self.lease.environment;
-                say_all(&admit_failure(error, environment, self.lease));
-                Some(Halt::Failed)
+                Some(Halt::Failed(Some(admit_failure(
+                    error,
+                    environment,
+                    self.lease,
+                ))))
             }
         };
         false

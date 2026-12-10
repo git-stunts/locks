@@ -869,10 +869,10 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_renewal_stops_the_group_with_term_and_renews_no_more() {
+    fn a_failed_renewal_stops_the_group_and_returns_the_terminal() {
         let clock = clock();
         let second = Duration::from_secs(1);
-        let mut target = script(
+        let mut target = in_terminal(
             &clock,
             vec![
                 Step::Advance(second),
@@ -893,12 +893,14 @@ mod tests {
         // The second cycle failed; the third second passed while stopping.
         assert_eq!(renewal.cycles, 2);
         assert_eq!(
-            target.sent,
+            target.acts,
             [
-                GroupSignal::Forward(Signal::Terminate),
-                GroupSignal::Continue
+                Act::Sent(GroupSignal::Forward(Signal::Terminate)),
+                Act::Sent(GroupSignal::Continue),
+                Act::Reclaim,
             ]
         );
+        assert_eq!(target.foreground, Holder::Wrapper);
     }
 
     #[test]
