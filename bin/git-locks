@@ -4984,6 +4984,31 @@ gc_run() { # git gc with a prune horizon of now, in the background so a signal e
   ((rc == 0)) || store_write_error "git gc exited ${rc}; the store keeps its published root: ${detail}"
 }
 
+gc_check_object_directory() {
+  local parent="${RV_DIR}" name path entry
+  for name in objects info alternates; do
+    path="${parent}/${name}"
+    if [[ "${name}" == objects && -L "${path}" ]]; then
+      fail 'gc requires a dedicated object directory: objects is a symbolic link' 2
+    fi
+    if [[ ! -e "${path}" ]]; then
+      # Bash file tests cannot distinguish ENOENT from an inspection error.
+      # Confirm absence in the parent before accepting a missing component.
+      entry="$(find -H "${parent}" -mindepth 1 -maxdepth 1 -name "${name}" -print 2>/dev/null)" \
+        || store_error "cannot inspect the GC object layout at ${path}"
+      [[ -z "${entry}" ]] || store_error "cannot inspect the GC object layout at ${path}"
+      return 0
+    fi
+    if [[ "${name}" == alternates ]]; then
+      [[ -f "${path}" ]] || store_error "cannot inspect the GC object layout at ${path}"
+      [[ ! -s "${path}" ]] || fail 'gc requires a dedicated object directory: objects/info/alternates is configured' 2
+    else
+      [[ -d "${path}" && -x "${path}" ]] || store_error "cannot inspect the GC object layout at ${path}"
+    fi
+    parent="${path}"
+  done
+}
+
 cmd_gc() {
   local locks first before after retired next input _j1 root=null need avail
   trap gc_cancel INT TERM
@@ -4991,12 +5016,7 @@ cmd_gc() {
   if ((RV_SELF)); then # self, or any other name of the subject's own Git directory
     fail "gc refuses self mode: the store is the project's own Git directory, whose other refs and objects it must not prune; maintain a dedicated store" 2
   fi
-  if [[ -L "${RV_DIR}/objects" ]]; then
-    fail 'gc requires a dedicated object directory: objects is a symbolic link' 2
-  fi
-  if [[ -s "${RV_DIR}/objects/info/alternates" ]]; then
-    fail 'gc requires a dedicated object directory: objects/info/alternates is configured' 2
-  fi
+  gc_check_object_directory
   # A store the tool creates holds no other ref. Another ref means another repository's history (for example a
   # project's bare repository selected from outside it, which RV_SELF cannot see), whose objects gc must not prune.
   local refs other

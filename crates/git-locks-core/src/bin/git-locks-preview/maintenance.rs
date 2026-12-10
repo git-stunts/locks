@@ -469,20 +469,51 @@ fn physical(environment: &Environment, selected: &SelectedStore) -> Result<PathB
             "gc refuses self mode: the store is the project's own Git directory, whose other refs and objects it must not prune; maintain a dedicated store",
         ));
     }
-    let objects = physical.join("objects");
-    if objects.is_symlink() {
-        return Err(Decision::error(
-            Reason::Usage,
-            "gc requires a dedicated object directory: objects is a symbolic link",
-        ));
-    }
-    if fs::metadata(objects.join("info/alternates")).is_ok_and(|metadata| metadata.len() > 0) {
-        return Err(Decision::error(
-            Reason::Usage,
-            "gc requires a dedicated object directory: objects/info/alternates is configured",
-        ));
-    }
+    check_object_directory(&physical)?;
     Ok(physical)
+}
+
+fn check_object_directory(physical: &Path) -> Result<(), Decision> {
+    let mut path = physical.to_owned();
+    for name in ["objects", "info", "alternates"] {
+        path.push(name);
+        let unreadable = || {
+            Decision::error(
+                Reason::StoreRead,
+                &format!("cannot inspect the GC object layout at {}", path.display()),
+            )
+        };
+        let metadata = match fs::symlink_metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(_) => return Err(unreadable()),
+        };
+        let metadata = if metadata.is_symlink() {
+            if name == "objects" {
+                return Err(Decision::error(
+                    Reason::Usage,
+                    "gc requires a dedicated object directory: objects is a symbolic link",
+                ));
+            }
+            fs::metadata(&path).map_err(|_| unreadable())?
+        } else {
+            metadata
+        };
+        if name == "alternates" {
+            if !metadata.is_file() {
+                return Err(unreadable());
+            }
+            if metadata.len() > 0 {
+                return Err(Decision::error(
+                    Reason::Usage,
+                    "gc requires a dedicated object directory: objects/info/alternates is configured",
+                ));
+            }
+        } else if !metadata.is_dir() {
+            return Err(unreadable());
+        }
+    }
+    Ok(())
 }
 
 /// A lock file is a writer that is running or was killed; `recover`, not
