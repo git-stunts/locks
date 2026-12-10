@@ -178,6 +178,7 @@ HOOK_STATEMENTS = {
     'pre-push': (*HOOK_SETUP, HOST_LINT, 'python3 scripts/roadmap.py --check'),
     'lint-host.sh': (
         'set -euo pipefail',
+        'unset SHELLCHECK_OPTS',
         'required_shellcheck=0.9.0',
         'required_shfmt=3.6.0',
         "sc_version=$(shellcheck --version | sed -n 's/^version: //p')",
@@ -192,7 +193,7 @@ HOOK_STATEMENTS = {
         "echo 'lint-host: no SCRIPTS list in Makefile' >&2",
         'exit 1',
         '}',
-        'shellcheck -S style -o all "${scripts[@]}"',
+        'shellcheck --norc -S style -o all "${scripts[@]}"',
         'shfmt -d -i 2 -ci -bn "${scripts[@]}"',
     ),
 }
@@ -436,6 +437,25 @@ with tempfile.TemporaryDirectory(prefix='git-locks-test-shards-') as tmp:
         result = subprocess.run(['bash', str(HOOKS / 'lint-host.sh')], cwd=case, env=env,
                                 capture_output=True, text=True, check=False)
         assert result.returncode and label in result.stderr and required in result.stderr and '99.0' in result.stderr, result
+
+    # PR #247's argument check must produce SC2015 even when a developer's
+    # environment or personal ShellCheck configuration suppresses that rule.
+    sample = scratch / 'shellcheck-parity'
+    sample.mkdir()
+    (sample / 'Makefile').write_text('SCRIPTS := sample.sh\n')
+    (sample / 'sample.sh').write_text('#!/usr/bin/env bash\nfail() { exit 2; }\n'
+                                      '(($# > 1)) && [[ -n "$2" ]] || fail "missing directory" 2\n')
+    config = sample / 'config'
+    config.mkdir()
+    (config / 'shellcheckrc').write_text('disable=SC2015\n')
+    missed = []
+    for name, overrides in [('default', {}), ('options', {'SHELLCHECK_OPTS': '--exclude=SC2015'}),
+                            ('rc', {'XDG_CONFIG_HOME': str(config)})]:
+        result = subprocess.run(['bash', str(HOOKS / 'lint-host.sh')], cwd=sample,
+                                env=dict(os.environ, **overrides), capture_output=True, text=True, check=False)
+        if not result.returncode or 'SC2015' not in result.stdout:
+            missed.append(name)
+    assert not missed, f'host shell lint missed SC2015 with {missed}'
 
     # A suite dropped from every shard is reported.
     dropped = mutated(scratch, 'dropped.mk', MAKEFILE, '\tpython3 test/capacity.py\n', '')

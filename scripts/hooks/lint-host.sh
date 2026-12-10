@@ -2,6 +2,7 @@
 # Host lint for the git hooks: shellcheck with every optional check, and shfmt, over the SCRIPTS
 # list in the checkout's own Makefile. No Docker; the Docker lint and tests run in CI.
 set -euo pipefail
+unset SHELLCHECK_OPTS
 required_shellcheck=0.9.0
 required_shfmt=3.6.0
 sc_version=$(shellcheck --version | sed -n 's/^version: //p')
@@ -16,5 +17,5 @@ read -r -a scripts <<<"${list}"
   echo 'lint-host: no SCRIPTS list in Makefile' >&2
   exit 1
 }
-shellcheck -S style -o all "${scripts[@]}"
+shellcheck --norc -S style -o all "${scripts[@]}"
 shfmt -d -i 2 -ci -bn "${scripts[@]}"
