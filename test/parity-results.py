@@ -3,6 +3,7 @@
 import json
 import os
 import runpy
+import select
 import shlex
 import subprocess
 import sys
@@ -112,39 +113,62 @@ class FixtureProcess(subprocess.Popen):
 
     def expire_after_readiness(self, deadline):
         with self.readiness:
+            if not select.select([self.readiness], [], [], deadline)[0]:
+                self.kill()
+                super().wait()
+                raise AssertionError('fixture readiness watchdog expired')
             if self.readiness.read(1) != b'R':
-                raise AssertionError('fixture exited before recording its child')
+                raise AssertionError('fixture exited before its child signalled readiness')
         raise subprocess.TimeoutExpired(self.args, deadline)
 
 
-# If the fixture exits before publishing its PID, the pipe supplies EOF.
+# A fixture that exits before signalling produces an immediate EOF.
 with FixtureProcess([sys.executable, '-c', 'pass']) as early_exit:
     try:
         early_exit.expire_after_readiness(runner['CELL_TIMEOUT'])
     except AssertionError as error:
-        assert 'before recording its child' in str(error)
+        assert 'before its child signalled readiness' in str(error)
     else:
         raise AssertionError('accepted a fixture that never signalled readiness')
 
-# A stopped cell must leave no owned process for the following cell to observe.
+# Exercise a stalled writer without waiting for the watchdog.
+with FixtureProcess([sys.executable, '-c', 'import signal; signal.pause()']) as stalled:
+    with patch.object(select, 'select', return_value=([], [], [])):
+        try:
+            stalled.expire_after_readiness(runner['CELL_TIMEOUT'])
+        except AssertionError as error:
+            assert 'readiness watchdog expired' in str(error)
+        else:
+            raise AssertionError('accepted a stalled fixture')
+
+# The child holds the only FIFO writer across its independent session.
 with tempfile.TemporaryDirectory() as tmp, subprocess.Popen([sys.executable, '-c', 'import signal; signal.pause()']) as sentinel:
     try:
         directory = Path(tmp)
-        pid_file = directory / 'child.pid'
+        lifetime = directory / 'child.fifo'
+        os.mkfifo(lifetime)
+        child = directory / 'child.py'
+        child.write_text(
+            "import os, signal, sys\n"
+            "with open(sys.argv[1], 'wb') as lifetime:\n"
+            "    with os.fdopen(int(os.environ['FIXTURE_READY_FD']), 'wb') as ready: ready.write(b'R')\n"
+            "    signal.pause()\n"
+        )
         fixture = directory / 'fixture.py'
         fixture.write_text(
-            "import os, pathlib, subprocess, sys\n"
-            "child = subprocess.Popen([sys.executable, '-c', 'import signal; signal.pause()'], start_new_session=True)\n"
-            "pathlib.Path(sys.argv[1]).write_text(str(child.pid))\n"
-            "with os.fdopen(int(os.environ['FIXTURE_READY_FD']), 'wb') as ready: ready.write(b'R')\n"
+            "import os, subprocess, sys\n"
+            "fd = int(os.environ['FIXTURE_READY_FD'])\n"
+            "child = subprocess.Popen(sys.argv[1:], start_new_session=True, pass_fds=(fd,))\n"
+            "os.close(fd)\n"
             "child.wait()\n"
         )
         row = {'implementation': 'bash', 'fixture': 'test/synthetic.py'}
-        recipe = shlex.join([sys.executable, str(fixture), str(pid_file)])
-        with patch.object(subprocess, 'Popen', FixtureProcess):
-            runner['run_cell'](row, recipe, None, directory, [])
-        assert row['outcome'] == 'failed' and 'runner bound' in row['reason'], row
-        assert not Path('/proc', pid_file.read_text()).exists(), 'cell child still exists'
+        recipe = shlex.join([sys.executable, str(fixture), sys.executable, str(child), str(lifetime)])
+        with os.fdopen(os.open(lifetime, os.O_RDONLY | os.O_NONBLOCK), 'rb', buffering=0) as reader:
+            with patch.object(subprocess, 'Popen', FixtureProcess):
+                runner['run_cell'](row, recipe, None, directory, [])
+            assert row['outcome'] == 'failed' and 'runner bound' in row['reason'], row
+            assert reader.read(1) == b'', 'fixture child still holds its FIFO writer'
         assert sentinel.poll() is None, 'unrelated process was terminated'
     finally:
         sentinel.terminate()
