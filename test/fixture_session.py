@@ -2,8 +2,12 @@
 import ctypes
 import os
 import signal
+import subprocess
 from contextlib import contextmanager
 from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
 
 
 @contextmanager
