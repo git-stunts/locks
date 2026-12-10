@@ -232,7 +232,7 @@ def retain_evidence(receipts, tar, used, destination=None, staging=None):
                     shutil.copyfileobj(tar.extractfile(member), output)
 
 
-def export_artifacts(receipts, worker_name, destination=None):
+def export_artifacts(receipts, worker_name, destination=None, verification_sha256=None):
     """Retain explicitly named evidence, never overwrite an earlier receipt."""
     used = retained_usage(receipts)
     with ExitStack() as resources:
@@ -274,6 +274,17 @@ def export_artifacts(receipts, worker_name, destination=None):
                 raise RuntimeError("signed export did not produce a receipt") from exc
             if not stat.S_ISREG(marker.st_mode):
                 raise RuntimeError("signed export did not produce a regular receipt")
+            if verification_sha256 is not None:
+                staged = receipts / staging
+                record = (staged / 'signed/verification.json').read_bytes()
+                if hashlib.sha256(record).hexdigest() != verification_sha256:
+                    raise RuntimeError("exported verification record differs from host verification")
+                expected = json.loads(record)
+                expected['signature']['log'] = 'signed/verification.txt'
+                expected['inventory_log'] = 'signed/inventory.log'
+                matrix = json.loads((staged / 'matrix.json').read_bytes())
+                if matrix.get('signed_candidate') != expected:
+                    raise RuntimeError("exported candidate identity differs from host verification")
             # The checkout lock serializes publication with every other worker.
             try:
                 os.stat(destination.name, dir_fd=parent, follow_symlinks=False)
@@ -285,10 +296,10 @@ def export_artifacts(receipts, worker_name, destination=None):
             cleanup.pop_all()
 
 
-def finish_export(receipts, worker_name, destination, result_code, host_guard):
+def finish_export(receipts, worker_name, destination, result_code, host_guard, verification_sha256=None):
     result = {"exit_code": result_code, "host_guard": host_guard}
     try:
-        export_artifacts(receipts, worker_name, destination)
+        export_artifacts(receipts, worker_name, destination, verification_sha256)
     except Exception:
         result.update(exit_code=2, state="export_failed", workload_exit_code=result_code)
         raise
@@ -364,6 +375,12 @@ def main():
             raise RuntimeError("retained evidence leaves less than 16 MiB export reserve; archive owned evidence before running")
         (receipts / "result.json").write_text(json.dumps({"exit_code": None, "state": "preparing"}) + "\n")
         if signed:
+            if command.count('--signed-verification-sha256') != 1:
+                raise RuntimeError('signed parity requires one host verification digest')
+            index = command.index('--signed-verification-sha256') + 1
+            if index >= len(command) or not re.fullmatch(r'[0-9a-f]{64}', command[index]):
+                raise RuntimeError('signed parity requires a SHA-256 host verification digest')
+            verification_sha256 = command[index]
             payload = signed_source_archive(revision, stage)
         else:
             payload = source_archive()
@@ -454,7 +471,8 @@ def main():
                 run("docker", "exec", worker_name, "cat", "/evidence/test.log", stdout=log)
             with (receipts / "resources.json").open("wb") as receipt:
                 run("docker", "exec", worker_name, "cat", "/evidence/resources.json", stdout=receipt)
-            finish_export(receipts, worker_name, destination if signed else None, result_code, host_guard)
+            finish_export(receipts, worker_name, destination if signed else None, result_code, host_guard,
+                          verification_sha256 if signed else None)
             if result_code == 0:
                 # The checkout lock still protects the log from the next runner.
                 capture_fast_evidence(isolation, latest_log)

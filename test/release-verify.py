@@ -529,14 +529,20 @@ with (patch.object(platform, 'machine', return_value='aarch64'),
             stream = io.BytesIO()
             with tarfile.open(fileobj=stream, mode='w') as tar:
                 tar.add(output, arcname='artifacts/run')
+            archive_bytes = stream.getvalue()
             stream.seek(0)
             process = Mock(stdout=stream)
             process.wait.return_value = 0
             receipts = self.home / 'receipts'
             receipts.mkdir()
             destination = receipts / 'artifacts/run'
+            pinned = hashlib.sha256(record.read_bytes()).hexdigest()
             with patch.object(subprocess, 'Popen', return_value=process):
-                finish(receipts, 'worker', destination, process_result.returncode, False)
+                with self.assertRaisesRegex(RuntimeError, 'verification record differs'):
+                    finish(receipts, 'worker', destination, process_result.returncode, False, '0' * 64)
+                self.assertFalse(destination.exists())
+                process.stdout = io.BytesIO(archive_bytes)
+                finish(receipts, 'worker', destination, process_result.returncode, False, pinned)
             self.assertEqual(json.loads((receipts / 'result.json').read_text())['exit_code'], 1)
             self.assertEqual(verify(destination, 'receipt.json', '.')[1], [])
             self.assertEqual(json.loads((destination / 'signed/identity.json').read_text())['sha256'], sha)
