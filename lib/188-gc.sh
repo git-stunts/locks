@@ -156,7 +156,7 @@ gc_force_group() { # PGID: observe only after the final group signal, which incl
     [[ -n "${live}" ]] || return 0
     sleep 0.02
   done
-}
+} 2>/dev/null # Bash may report the killed coprocess while waiting; the caller emits the JSON failure.
 
 gc_cancel() { # INT or TERM: end a running git gc, then fail closed
   local observation='' status=0
