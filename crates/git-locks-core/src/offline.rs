@@ -77,6 +77,18 @@ impl Store {
         ])
     }
 
+    /// Whether Git can inspect the state ref and establishes it is not symbolic.
+    #[must_use]
+    pub fn state_ref_is_direct_or_absent(&self) -> bool {
+        self.offline_runner()
+            .run(&["symbolic-ref", "--quiet", "--no-recurse", crate::STATE_REF])
+            .is_ok_and(|output| {
+                output.status.code() == Some(1)
+                    && output.stdout.is_empty()
+                    && output.stderr.is_empty()
+            })
+    }
+
     /// Check whether Git can read `oid` from the store.
     #[must_use]
     pub fn has_object(&self, oid: &str) -> bool {

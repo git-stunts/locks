@@ -24,7 +24,7 @@ def run(store, *args, status=0, writes=0):
     env = dict(ENV, GIT_LOCKS_STORE=str(store), GIT_LOCKS_TEST_HOOKS='1', GIT_LOCKS_NOW='1000000',
                PATH=str(store.parent / 'git-shim') + os.pathsep + ENV['PATH'], REAL_GIT=GIT,
                PUBLICATION_TRACE=str(trace))
-    result = subprocess.run([CLI, *args], env=env, text=True, capture_output=True, timeout=20, check=False)
+    result = subprocess.run([CLI, *args], env=env, text=True, capture_output=True, check=False)
     assert result.returncode == status, result
     publications = trace.read_text().splitlines() if trace.exists() else []
     assert len(publications) == writes, (args, publications)

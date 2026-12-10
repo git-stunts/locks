@@ -34,7 +34,7 @@ import threading
 from contextlib import nullcontext
 
 import jsonschema
-from candidate import CANDIDATE, CLI  # bin/git-locks, or LOCKS_TEST_CANDIDATE
+from candidate import CANDIDATE, CLI, REFERENCE  # bin/git-locks, or LOCKS_TEST_CANDIDATE
 
 SCHEMA = json.loads((ROOT / 'schema/git-locks.schema.json').read_text())
 VALIDATOR = jsonschema.Draft202012Validator(SCHEMA)
@@ -732,8 +732,17 @@ def store_version_help(f):
 def usage_errors(f):
     f.run(expect=['usage'], status=2)
     f.run('unknown', expect=['usage'], status=2)
-    f.run('claim', expect=['usage'], status=2)
-    f.run('with', '--job', 'a', '--holder', 'alice', 'x.md', expect=['usage'], status=2)
+    # Contract D1 preserves the full usage event from Bash. The preview
+    # emits one error naming the missing argument for a recognized command.
+    for args, detail in (
+        (('claim',), 'claim needs --job <id>'),
+        (('with', '--job', 'a', '--holder', 'alice', 'x.md'), 'with needs -- followed by the <command> to run'),
+    ):
+        if Path(CLI).samefile(REFERENCE):
+            f.run(*args, expect=['usage'], status=2)
+        else:
+            result = f.run(*args, expect=['error/exit-2'], status=2)
+            assert json.loads(result.stderr) == {'event': 'error', 'reason': 'usage', 'detail': detail}, result
 
 
 @fixture
@@ -841,8 +850,14 @@ def sem_transactions(f):
 
 @fixture
 def sem_acquire_without_scratch_space(f):
-    env = dict(f.env, TMPDIR=str(f.dir / 'absent'))
-    f.run('sem', 'acquire', 'pool', '--job', 'a', '--holder', 'alice', env=env, expect=['error/failed'], status=1)
+    not_directory = f.dir / 'file'
+    not_directory.touch()
+    for temporary in (f.dir / 'absent', not_directory):
+        env = dict(f.env, TMPDIR=str(temporary))
+        result = f.run('sem', 'acquire', 'pool', '--job', 'a', '--holder', 'alice', env=env,
+                       expect=['error/failed'], status=1)
+        assert json.loads(result.stderr)['detail'].startswith('cannot create a temporary directory:')
+    f.run('sem', 'acquire', 'pool', '--job', 'a', '--holder', 'alice', expect=['missing/semaphore'], status=1)
 
 
 @fixture
@@ -1007,8 +1022,21 @@ def with_failed_cleanup(f):
 
 @fixture
 def with_failed_launch(f):
-    f.run('with', '--job', 'w', '--holder', 'alice', 'x.md', *wrapped(CHILD_SCRIPT), env=f.failing_ps(),
-          expect=['claimed', 'with-failed', 'released/path'], status=125, child={})
+    args = ('with', '--job', 'w', '--holder', 'alice', 'x.md', *wrapped(CHILD_SCRIPT))
+    expected = ['claimed', 'with-failed', 'released/path']
+    if Path(CLI).samefile(REFERENCE):
+        f.run(*args, env=f.failing_ps(), expect=expected, status=125, child={})
+        return
+
+    # The Rust supervisor uses the terminal API directly. Fail its launch
+    # handshake and check the same public output as the failing Bash probe.
+    gate = f.fifo('launch')
+    ready = f.fifo('launch.ready')
+    env = dict(f.env, GIT_LOCKS_PAUSE_IN_LAUNCH=str(gate))
+    with os.fdopen(os.open(ready, os.O_RDWR), 'rb', buffering=0), \
+         os.fdopen(os.open(gate, os.O_RDWR), 'wb', buffering=0) as verdict:
+        verdict.write(b'f')
+        f.run(*args, env=env, expect=expected, status=125, child={})
 
 
 @fixture
@@ -1033,7 +1061,8 @@ def with_failed_renewal(f):
         return
     env, clock = f.clock(NOW)
     started = f.fifo('started')
-    script = f'printf "started\\n" >"{started}"; while :; do sleep 300 & wait; done'
+    block = f.fifo('block')  # Nothing writes it; the supervisor terminates the blocked command.
+    script = f'printf "started\\n" >"{started}"; read -r line <"{block}"'
     proc = f.start(*args, *wrapped(script), env=env)
     proc.ready(started)
     f.stray_ref()
@@ -1108,7 +1137,7 @@ PREVIEW_ONLY = {
 }
 
 
-def coverage():
+def coverage(shared_only):
     problems = []
     table = []
     for route in ROUTES:
@@ -1131,7 +1160,7 @@ def coverage():
             problems.append(f'{route.id}: no fixture produces field {name}')
         values = {(n, o[2][n]) for o in rows for n in ENUM_FIELDS if n in o[2]}
         for name, value in sorted(outcomes(route.schema) - values):
-            if not CANDIDATE and (route.id, name, value) in PREVIEW_ONLY:
+            if (not CANDIDATE or shared_only) and (route.id, name, value) in PREVIEW_ONLY:
                 print(f'PREVIEW-ONLY {route.id} {name} {value!r}: {PREVIEW_ONLY[route.id, name, value]}', flush=True)
                 continue
             problems.append(f'{route.id}: no fixture produces {name} {value!r}')
@@ -1149,12 +1178,15 @@ def coverage():
 def main():
     """Run every fixture, then the coverage check; named fixtures alone skip the coverage check."""
     checks = 0
-    only = set(sys.argv[1:])
+    shared_only = sys.argv[1:] == ['--shared']
+    only = set() if shared_only else set(sys.argv[1:])
     for problem in ROUTE_PROBLEMS:
         failures.append(problem)
         print('FAIL schema', problem, flush=True)
     for function in FIXTURES:
         name = function.__name__.replace('_', '-')
+        if shared_only and function is with_failed_renewal:
+            continue
         if only and name not in only:
             continue
         try:
@@ -1179,7 +1211,7 @@ def main():
         failures.extend(f'unknown fixture {name}' for name in sorted(unknown))
         print(f'{checks} fixtures passed; {len(failures)} failed; coverage not checked')
         raise SystemExit(bool(failures))
-    problems, table = coverage()
+    problems, table = coverage(shared_only)
     for problem in problems:
         failures.append(problem)
         print('FAIL coverage', problem, flush=True)

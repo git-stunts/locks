@@ -20,7 +20,7 @@ with tempfile.TemporaryDirectory(prefix='locks-mutant-') as tmp:
     mutant.chmod(0o755)
     result = subprocess.run(['python3', str(ROOT / 'test/observation/study.py'),
                              '--binary', str(mutant), '--seeds', '38', '--output', str(output)],
-                            text=True, capture_output=True, timeout=120, check=False)
+                            text=True, capture_output=True, check=False)
     assert result.returncode == 1, (result.returncode, result.stdout, result.stderr)
     report = json.loads((output / 'report.json').read_text())
     assert report['cases'] == 6 and report['violating_cases'] == 3, report

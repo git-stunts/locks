@@ -26,7 +26,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use git_locks_core::{
     After, ExtendDecision, ExtendPlanned, ExtendRequest, LifecycleError, LockRecord, Plan, Record,
-    ReleaseDecision, ReleasePlanned, ReleaseRequest, RenewalRefusal, State, SweepPlanned, Swept,
+    ReleaseDecision, ReleasePlanned, ReleaseRequest, RenewalRefusal, State, SweepListing, Swept,
     Transition, decode, is_live, lease_expiry, plan_extend, plan_release, plan_sweep,
     validate_relations,
 };
@@ -205,10 +205,9 @@ fn run(format: &str, state: &State, command: &Command) -> (Plan, usize, i32, Vec
             (planned.plan, 0, 0, lines)
         }
         Command::Sweep => {
-            let planned = plan_sweep(state, NOW, hash(format))
-                .unwrap_or_else(|error| panic!("{format}: {error}"));
-            let lines = planned.swept.iter().map(swept_line).collect();
-            (planned.plan, 0, 0, lines)
+            let (plan, reports) = sweep_successors(format, state);
+            let lines = reports.iter().map(swept_line).collect();
+            (plan, 0, 0, lines)
         }
     }
 }
@@ -629,6 +628,84 @@ fn releasing_a_parent_deletes_it_then_each_descendant_in_byte_order() {
 
 // ---------------------------------------------------------------- sweep
 
+/// Apply each listed sweep publication in sequence and collect the transitions
+/// for tests that also verify the final state against the initial snapshot.
+fn sweep_successors(format: &str, initial: &State) -> (Plan, Vec<Swept>) {
+    let mut current = initial.clone();
+    let mut listing = SweepListing::new(initial, NOW);
+    let mut combined = Plan::new(initial.root.clone());
+    let mut reports = Vec::new();
+    while let Some(candidate) = listing.next_candidate() {
+        let mut planned = plan_sweep(&current, &candidate, hash(format))
+            .expect("plan a candidate")
+            .expect("candidate must still exist after earlier sweep publications");
+        for (entry, transition) in planned.plan.transitions() {
+            combined
+                .set(
+                    entry,
+                    transition.before.as_deref(),
+                    transition.after.clone(),
+                )
+                .expect("combine disjoint sweep publications");
+        }
+        current = successor(
+            format,
+            &apply(&current, &planned.plan, &BTreeMap::new()),
+            candidate.job(),
+        );
+        listing.record_publication(&mut planned.swept);
+        reports.push(planned.swept);
+    }
+    (combined, reports)
+}
+
+#[test]
+fn a_listed_sweep_keeps_its_original_candidates_and_record_guard() {
+    for format in FORMATS {
+        let initial = state(
+            format,
+            &[Lock {
+                job: "listed",
+                holder: "h",
+                expires: NOW,
+                parent: None,
+                note: None,
+                paths: &["listed.md"],
+            }],
+        );
+        let mut listing = SweepListing::new(&initial, NOW);
+        let listed = listing.next_candidate().expect("expired candidate");
+        assert_eq!(listed.job(), "listed");
+        let changed = state(
+            format,
+            &[
+                Lock {
+                    job: "listed",
+                    holder: "h",
+                    expires: NOW - 1,
+                    parent: None,
+                    note: None,
+                    paths: &["replacement.md"],
+                },
+                Lock {
+                    job: "added",
+                    holder: "h",
+                    expires: NOW,
+                    parent: None,
+                    note: None,
+                    paths: &["added.md"],
+                },
+            ],
+        );
+        assert!(
+            plan_sweep(&changed, &listed, hash(format))
+                .expect("plan")
+                .is_none()
+        );
+        assert!(listing.next_candidate().is_none(), "the listing was fixed");
+    }
+}
+
 #[test]
 fn a_sweep_deletes_every_expired_family_and_nothing_live() {
     for format in FORMATS {
@@ -659,7 +736,7 @@ fn a_sweep_deletes_every_expired_family_and_nothing_live() {
             },
         ];
         let state = state(format, locks);
-        let planned: SweepPlanned = plan_sweep(&state, NOW, hash(format)).expect("plan");
+        let (plan, reports) = sweep_successors(format, &state);
         let delete = |name: &str, job: &str| {
             (
                 name.to_owned(),
@@ -667,7 +744,7 @@ fn a_sweep_deletes_every_expired_family_and_nothing_live() {
             )
         };
         assert_eq!(
-            transitions(&planned.plan),
+            transitions(&plan),
             [
                 delete("jobs/a", "a"),
                 delete(&path_entry(format, "a.md"), "a"),
@@ -677,7 +754,7 @@ fn a_sweep_deletes_every_expired_family_and_nothing_live() {
             "{format}"
         );
         assert_eq!(
-            planned.swept,
+            reports,
             [Swept {
                 job: "a".into(),
                 holder: "h".into(),
@@ -952,14 +1029,9 @@ fn every_plan_preserves_the_invariants_of_its_random_root() {
         );
         released += assert_release_successor(&state, &after, &requests, &planned.decisions, &label);
 
-        let planned = plan_sweep(&state, NOW, hash(format))
-            .unwrap_or_else(|error| panic!("{label}: {error}"));
-        let after = successor(
-            format,
-            &apply(&state, &planned.plan, &BTreeMap::new()),
-            &label,
-        );
-        swept += planned.swept.len();
+        let (plan, reports) = sweep_successors(format, &state);
+        let after = successor(format, &apply(&state, &plan, &BTreeMap::new()), &label);
+        swept += reports.len();
         for (job, expires) in jobs_of(&after) {
             assert!(expires > NOW, "{label}: {job} expired and remains");
         }
@@ -971,8 +1043,8 @@ fn every_plan_preserves_the_invariants_of_its_random_root() {
             .collect();
         assert_live_jobs_outside_families_remain(&state, &after, &expired_roots, &label);
         if expired_roots.is_empty() {
-            assert_eq!(planned.plan.transitions().count(), 0, "{label}");
-            assert!(planned.swept.is_empty(), "{label}");
+            assert_eq!(plan.transitions().count(), 0, "{label}");
+            assert!(reports.is_empty(), "{label}");
         }
     }
     assert!(

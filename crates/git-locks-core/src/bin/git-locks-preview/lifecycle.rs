@@ -13,13 +13,14 @@
 //! each still-matching job and its descendants separately. It skips changed
 //! or contended jobs and retains earlier results if a later write fails.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use git_locks_core::{
     CommitError, Committed, ExtendDecision, ExtendRequest, Gate, GitCli, LifecycleError, Pass,
-    Plan, Planner, Random, Record, ReleaseDecision, ReleaseRequest, RetryPolicy, SplitMix64, State,
-    Store, SystemClock, commit, is_live, plan_extend, plan_release,
+    Plan, Planner, Random, ReleaseDecision, ReleaseRequest, RetryPolicy, SplitMix64, State, Store,
+    SweepCandidate, SweepListing, Swept, SystemClock, commit, plan_extend, plan_release,
+    plan_sweep,
 };
 
 use crate::claim::{Traced, test_gate};
@@ -145,15 +146,6 @@ impl Writer<'_> {
     }
 }
 
-/// One job `cmd_sweep` listed as expired: its record and the fields of its
-/// `swept` line, as read once from the first attempt's root.
-struct Listed {
-    job: String,
-    record: String,
-    holder: String,
-    expires: u64,
-}
-
 /// Read the listing once and drive one compare-and-swap sequence per
 /// listed job. A hard failure ends the sweep after preserving earlier results.
 pub(crate) fn sweep(environment: &Environment, store: PathBuf) -> Decision {
@@ -167,45 +159,42 @@ pub(crate) fn sweep(environment: &Environment, store: PathBuf) -> Decision {
         &SystemClock,
         RetryPolicy::REPLAN,
         SplitMix64::new(random.next_u64()),
-        &mut SweepListing(environment),
+        &mut ListSweep(environment),
     );
-    let jobs = match listed {
+    let mut listing = match listed {
         Ok(Committed::Refused(value) | Committed::Published { value, .. }) => value,
         Err(error) => return failure(error),
     };
-    let mut done = BTreeSet::new();
-    for item in &jobs {
-        if done.contains(item.job.as_str()) {
-            continue;
-        }
+    while let Some(candidate) = listing.next_candidate() {
         let outcome = commit(
             &source,
             &backend,
             &SystemClock,
             RetryPolicy::REPLAN,
             SplitMix64::new(random.next_u64()),
-            &mut SweepJob { item, environment },
+            &mut SweepJob {
+                candidate: &candidate,
+                environment,
+            },
         );
         match outcome {
             Ok(Committed::Published {
-                value: mut descendants,
+                value: Some(mut swept),
                 ..
             }) => {
-                descendants.retain(|job| !done.contains(job));
-                done.insert(item.job.clone());
+                listing.record_publication(&mut swept);
                 Stream::Stdout.write_line(&format!(
                     "{{\"event\":\"swept\",\"job\":{},\"holder\":{},\"expires\":{}{}}}",
-                    json_string(&item.job),
-                    json_string(&item.holder),
-                    item.expires,
-                    cascaded(&descendants),
+                    json_string(&swept.job),
+                    json_string(&swept.holder),
+                    swept.expires,
+                    cascaded(&swept.cascaded),
                 ));
-                done.extend(descendants);
             }
-            Ok(Committed::Refused(_)) | Err(CommitError::Transaction(_)) => {
+            Ok(_) | Err(CommitError::Transaction(_)) => {
                 Stream::Stderr.write_line(&format!(
                     "{{\"event\":\"skipped\",\"job\":{},\"reason\":\"changed underneath\"}}",
-                    json_string(&item.job),
+                    json_string(candidate.job()),
                 ));
             }
             Err(error) => return failure(error),
@@ -217,10 +206,10 @@ pub(crate) fn sweep(environment: &Environment, store: PathBuf) -> Decision {
     }
 }
 
-struct SweepListing<'e>(&'e Environment);
+struct ListSweep<'e>(&'e Environment);
 
-impl Planner for SweepListing<'_> {
-    type Value = Vec<Listed>;
+impl Planner for ListSweep<'_> {
+    type Value = SweepListing;
     type Error = Decision;
 
     fn now(&mut self) -> Result<u64, Decision> {
@@ -233,7 +222,7 @@ impl Planner for SweepListing<'_> {
         now: u64,
         _hash: &dyn Fn(&[u8]) -> String,
     ) -> Result<Pass<Self::Value>, Decision> {
-        Ok(Pass::Refused(expired_jobs(state, now)))
+        Ok(Pass::Refused(SweepListing::new(state, now)))
     }
 
     fn gate(&mut self, gate: Gate) {
@@ -242,12 +231,12 @@ impl Planner for SweepListing<'_> {
 }
 
 struct SweepJob<'a> {
-    item: &'a Listed,
+    candidate: &'a SweepCandidate,
     environment: &'a Environment,
 }
 
 impl Planner for SweepJob<'_> {
-    type Value = Vec<String>;
+    type Value = Option<Swept>;
     type Error = Decision;
 
     fn now(&mut self) -> Result<u64, Decision> {
@@ -260,20 +249,15 @@ impl Planner for SweepJob<'_> {
         _now: u64,
         hash: &dyn Fn(&[u8]) -> String,
     ) -> Result<Pass<Self::Value>, Decision> {
-        let request = ReleaseRequest {
-            job: self.item.job.clone(),
-            record: Some(self.item.record.clone()),
-            acquisition: None,
-        };
         let planned =
-            plan_release(state, &[request], hash).map_err(|error| plan_failure(&error))?;
-        let [ReleaseDecision::Released { cascaded, .. }] = planned.decisions.as_slice() else {
-            return Ok(Pass::Refused(Vec::new()));
+            plan_sweep(state, self.candidate, hash).map_err(|error| plan_failure(&error))?;
+        let Some(planned) = planned else {
+            return Ok(Pass::Refused(None));
         };
         Ok(Pass::Publish {
             plan: planned.plan,
             blobs: BTreeMap::new(),
-            value: cascaded.clone(),
+            value: Some(planned.swept),
         })
     }
 
@@ -342,25 +326,6 @@ fn outcome(plan: Plan, lines: Vec<(Stream, String)>) -> Pass<Decision> {
             value,
         }
     }
-}
-
-/// Every job of `state` that is not live at `now`, with its record's object
-/// ID, in entry order (byte order of job): the list `cmd_sweep` reads once.
-fn expired_jobs(state: &State, now: u64) -> Vec<Listed> {
-    state
-        .entries
-        .iter()
-        .filter(|entry| entry.name.starts_with(b"jobs/"))
-        .filter_map(|entry| match &entry.record {
-            Record::Lock(lock) if !is_live(lock.expires(), now) => Some(Listed {
-                job: lock.job().to_owned(),
-                record: lock.raw().oid().to_owned(),
-                holder: lock.holder().to_owned(),
-                expires: lock.expires(),
-            }),
-            _ => None,
-        })
-        .collect()
 }
 
 /// `,"cascaded":[...]` when `jobs` is not empty, as `json_jobs` prints it.

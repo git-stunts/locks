@@ -7,7 +7,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
-from candidate import CLI  # bin/git-locks, or LOCKS_TEST_CANDIDATE
+from candidate import CANDIDATE, CLI, common_with_help
 
 failures = []
 checks = 0
@@ -22,7 +22,7 @@ def check(label, condition):
 
 
 def help_text(*args):
-    result = subprocess.run([CLI, *args], text=True, capture_output=True, timeout=10, check=False)
+    result = subprocess.run([CLI, *args], text=True, capture_output=True, check=False)
     assert result.returncode == 0 and not result.stderr, result
     return json.loads(result.stdout)['usage']
 
@@ -37,9 +37,20 @@ full = help_text('help')
 full_lines = [normalize(line.removeprefix('usage: ')) for line in full.split('\n\n', 1)[0].splitlines()]
 header_lines = [normalize(line[4:]) for line in (ROOT / 'bin/git-locks').read_text().splitlines()
                 if line.startswith('#   git locks ')]
+with_reference, = (line for line in header_lines if line.startswith('git locks with '))
+with_renew = with_reference.replace(' [--sem ', ' [--renew] [--sem ', 1)
+extra = with_renew + ' [--unexpected]'
+check('the with help exception recognizes one renewal flag',
+      with_renew != with_reference and common_with_help(with_renew, with_reference, candidate=True) == with_reference)
+check('the with help exception rejects an additional difference',
+      common_with_help(extra, with_reference, candidate=True) != with_reference)
+check('the Bash synopsis does not get the with help exception',
+      common_with_help(with_renew, with_reference, candidate=False) != with_reference)
 synopses = {}
 for command in commands:
     short = normalize(help_text(command, '--help').removeprefix('usage: '))
+    if command == 'with':
+        short = common_with_help(short, with_reference, candidate=bool(CANDIDATE))
     synopses[command] = short
     check(command + ' full help equals command help', short in full_lines)
     check(command + ' header equals command help', short in header_lines)

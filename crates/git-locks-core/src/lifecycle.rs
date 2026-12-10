@@ -12,18 +12,11 @@
 //! claim planner's record and family helpers, `std::collections` and
 //! `std::fmt`; the allow-list test in `tests/claim.rs` enforces it.
 //!
-//! Each Bash command plans against one snapshot per attempt, as these do. Two
-//! results differ from Bash, both because one plan replaces several:
-//!
-//! - [`plan_sweep`] plans every expired family in one plan, where `cmd_sweep`
-//!   publishes one plan per expired job. Its decisions are the `swept` lines
-//!   `cmd_sweep` prints when every publication succeeds: a job is reported
-//!   once, as an expired job or in the `cascaded` list of its first expired
-//!   ancestor visited in byte order, which may sort after it.
-//! - `cmd_sweep` also prints a `skipped` line with an empty job for each job
-//!   listed after the job whose sweep removed it, because it reads the
-//!   removed record from the refreshed snapshot. That line is a reference bug;
-//!   [`plan_sweep`] reports nothing for those jobs.
+//! Renewal and release plan against the snapshot each attempt reads. Sweep
+//! captures one [`SweepListing`] at the initial clock. Its publications plan
+//! against the latest snapshot, but [`plan_sweep`] only removes a listed job
+//! if its original record still matches. A successful publication suppresses
+//! later reports for the jobs it already removed as descendants.
 
 #![forbid(
     clippy::arithmetic_side_effects,
@@ -42,13 +35,14 @@
     clippy::unwrap_used
 )]
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 
 use crate::claim::{NewRecord, View, delete_job, descendants, job_entry, path_entry, record_text};
 use crate::decode::lock_record;
 use crate::{
-    After, LockRecord, Plan, PlanConflict, RecordProblem, State, is_live, lease_expiry, lease_room,
+    After, LockRecord, Plan, PlanConflict, Record, RecordProblem, State, is_live, lease_expiry,
+    lease_room,
 };
 
 /// An `extend`, already parsed.
@@ -186,13 +180,78 @@ pub struct Swept {
     pub cascaded: Vec<String>,
 }
 
-/// A planned sweep: the plan and one decision per expired family.
+/// A deletion plan for one candidate and the report it will produce if published.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SweepPlanned {
-    /// The transitions to publish; empty when no record is expired.
+    /// The transitions to publish against the candidate's current snapshot.
     pub plan: Plan,
-    /// The swept jobs, in byte order of job.
-    pub swept: Vec<Swept>,
+    /// The report before omitting descendants reported by earlier publications.
+    pub swept: Swept,
+}
+
+/// One expired job as it appeared in the initial sweep snapshot.
+pub struct SweepCandidate {
+    job: String,
+    record: String,
+    holder: String,
+    expires: u64,
+}
+
+impl SweepCandidate {
+    /// The job ID, including when the original record can no longer be swept.
+    #[must_use]
+    pub fn job(&self) -> &str {
+        &self.job
+    }
+}
+
+/// The fixed sweep candidates and jobs removed by successful publications.
+pub struct SweepListing {
+    pending: VecDeque<SweepCandidate>,
+    published: BTreeSet<String>,
+}
+
+impl SweepListing {
+    /// List expired jobs from the initial decoded snapshot, in byte order by job ID.
+    #[must_use]
+    pub fn new(state: &State, now: u64) -> Self {
+        let mut candidates: Vec<_> = state
+            .entries
+            .iter()
+            .filter(|entry| entry.name.starts_with(b"jobs/"))
+            .filter_map(|entry| match &entry.record {
+                Record::Lock(lock) if !is_live(lock.expires(), now) => Some(SweepCandidate {
+                    job: lock.job().to_owned(),
+                    record: lock.raw().oid().to_owned(),
+                    holder: lock.holder().to_owned(),
+                    expires: lock.expires(),
+                }),
+                _ => None,
+            })
+            .collect();
+        candidates.sort_unstable_by(|left, right| left.job.cmp(&right.job));
+        Self {
+            pending: candidates.into(),
+            published: BTreeSet::new(),
+        }
+    }
+
+    /// Take the next listed job, omitting descendants already swept.
+    pub fn next_candidate(&mut self) -> Option<SweepCandidate> {
+        while let Some(candidate) = self.pending.pop_front() {
+            if !self.published.contains(&candidate.job) {
+                return Some(candidate);
+            }
+        }
+        None
+    }
+
+    /// Record a successful publication and omit previously reported descendants.
+    pub fn record_publication(&mut self, swept: &mut Swept) {
+        swept.cascaded.retain(|job| !self.published.contains(job));
+        self.published.insert(swept.job.clone());
+        self.published.extend(swept.cascaded.iter().cloned());
+    }
 }
 
 /// Why planning stopped without a decision. Each is an error of the whole
@@ -414,45 +473,36 @@ pub fn plan_release(
     Ok(ReleasePlanned { plan, decisions })
 }
 
-/// Plan `sweep` against `state` at `now`: every job that is not live, with
-/// every descendant, live or not, is deleted in one plan, and live jobs
-/// outside those families are untouched. Jobs are visited in byte order, as
-/// `cmd_sweep` lists them (`job_refs` sorts under `LC_ALL=C`); a job already
-/// deleted as a descendant is not visited again. `hash` is as for
-/// [`plan_extend`].
+/// Plan deletion of one listed job and its current descendants. Return `None`
+/// if the job is absent or its record differs from the initial listing. On a
+/// publication race, pass the same candidate and the new snapshot. Expiry is
+/// checked when building the listing. `hash` is as for [`plan_extend`].
 ///
 /// # Errors
 ///
 /// Returns [`LifecycleError::Conflict`] when the plan contradicts itself.
 pub fn plan_sweep(
     state: &State,
-    now: u64,
+    candidate: &SweepCandidate,
     hash: impl Fn(&[u8]) -> String,
-) -> Result<SweepPlanned, LifecycleError> {
-    let view = View::new(state);
-    let mut plan = Plan::new(state.root.clone());
-    let mut swept = Vec::new();
-    let mut done: BTreeSet<&str> = BTreeSet::new();
-    for (&job, lock) in &view.jobs {
-        if is_live(lock.expires(), now) || done.contains(job) {
-            continue;
-        }
-        let cascaded: Vec<&str> = descendants(&view, job)
-            .into_iter()
-            .filter(|descendant| !done.contains(descendant))
-            .collect();
-        delete_job(&view, &mut plan, &hash, job)?;
-        for descendant in &cascaded {
-            delete_job(&view, &mut plan, &hash, descendant)?;
-        }
-        done.insert(job);
-        done.extend(&cascaded);
-        swept.push(Swept {
-            job: job.to_owned(),
-            holder: lock.holder().to_owned(),
-            expires: lock.expires(),
-            cascaded: cascaded.into_iter().map(str::to_owned).collect(),
-        });
-    }
-    Ok(SweepPlanned { plan, swept })
+) -> Result<Option<SweepPlanned>, LifecycleError> {
+    let request = ReleaseRequest {
+        job: candidate.job.clone(),
+        record: Some(candidate.record.clone()),
+        acquisition: None,
+    };
+    let planned = plan_release(state, &[request], hash)?;
+    let Some(ReleaseDecision::Released { cascaded, .. }) = planned.decisions.into_iter().next()
+    else {
+        return Ok(None);
+    };
+    Ok(Some(SweepPlanned {
+        plan: planned.plan,
+        swept: Swept {
+            job: candidate.job.clone(),
+            holder: candidate.holder.clone(),
+            expires: candidate.expires,
+            cascaded,
+        },
+    }))
 }

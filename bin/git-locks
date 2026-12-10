@@ -62,6 +62,8 @@
 # GIT_LOCKS_TRACE=<file> appends one line per store read. Tests force
 # interleavings and count reads with them. GIT_LOCKS_DOCTOR_APPEND=<file> adds
 # its lines to the doctor output recover classifies.
+# Capture the options Bash received from the caller before enabling our own.
+W_CALLER_SHELLOPTS=":${SHELLOPTS}:"
 set -uo pipefail
 if ((BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4))); then
   # Older Bash treats empty arrays as unset under nounset. Reject before any
@@ -826,7 +828,17 @@ create_store() ( # private initialization; publish a complete directory on this 
   fi
 )
 
-g() { store_git -c core.hooksPath=/dev/null -c core.fsmonitor=false --git-dir="${STORE}" "$@"; }
+g() {
+  local runner=store_git
+  ((GIT_ADMISSION_BUDGET == 0)) || runner=admission_git_within_budget
+  store_git_with_options "${runner}" "$@"
+}
+
+store_git_with_options() {
+  local runner="$1"
+  shift
+  "${runner}" -c core.hooksPath=/dev/null -c core.fsmonitor=false --git-dir="${STORE}" "$@"
+}
 # ------------------------------------------------------- immutable state trees
 #
 # refs/locks/state is the only mutable authority. Its tree contains the logical
@@ -1462,8 +1474,10 @@ plan_set() { # ref before after -> 0, or 1 with PLAN_CONFLICT set
 }
 
 TRANSACT_ERR=''
-GIT_BUDGET=10      # seconds one budgeted publication may run before it is terminated
-PUBLISH_SCRATCH='' # with and sem acquire name a scratch file here; then each publication runs within GIT_BUDGET
+GIT_BUDGET=10          # seconds one budgeted Git call may run before it is terminated
+GIT_ADMISSION_BUDGET=0 # scope reads, hashing and tree construction to admission
+ADMISSION_CANCELLED=0  # the wrapper's admission pass sets this on TERM
+PUBLISH_SCRATCH=''     # with and sem acquire name a scratch file here; then each publication runs within GIT_BUDGET
 
 publication_input_v() { # VAR next: the update-ref --stdin transaction that moves the root from STATE_OID to next
   if [[ -n "${STATE_OID}" ]]; then
@@ -1473,23 +1487,20 @@ publication_input_v() { # VAR next: the update-ref --stdin transaction that move
   fi
 }
 
-publish_within_budget() { # input -> update-ref's status and TRANSACT_ERR; past GIT_BUDGET, terminate it and exit 2
-  local pid start=0 now=0 polls=0 try rc detail
-  # Elapsed time is whole seconds of the test clock under test hooks; otherwise it is counted in
-  # 10 ms polls, a relative interval that a wall-clock step cannot shorten (each poll takes at least 10 ms).
+git_budget_start_v() { # VAR -> the starting test epoch, empty if unreadable
   # Read the start before Git launches, so a test that advances the clock once Git is running
   # cannot move the baseline past the budget's start.
   if test_clock_enabled; then
-    clock_file_v start || start=''
+    clock_file_v "$1" || printf -v "$1" '%s' ''
+  else
+    printf -v "$1" '%s' 0
   fi
-  # The subshell becomes Git, so the PID below is Git's. An asynchronous command ignores INT;
-  # restore it so a group INT ends this publication as it ends a foreground one.
-  (
-    trap - INT QUIT
-    store_git_exec -c core.hooksPath=/dev/null -c core.fsmonitor=false --git-dir="${STORE}" \
-      -c core.filesRefLockTimeout=0 -c core.packedRefsTimeout=0 update-ref --no-deref --stdin
-  ) < <(printf '%s' "$1") >"${PUBLISH_SCRATCH}" 2>&1 &
-  pid=$!
+}
+
+wait_for_budgeted_git() { # pid start [completion_fd] -> Git's status or 2 with GIT_BUDGET_DETAIL set
+  local pid="$1" start="$2" completion_fd="${3:-}" now=0 polls=0 try
+  # Use the test clock in whole seconds, or count 10 ms polls on the host.
+  # A wall-clock step cannot shorten those relative intervals.
   while kill -0 "${pid}" 2>/dev/null; do
     if ! test_clock_enabled; then
       now=$((polls / 100))
@@ -1498,7 +1509,16 @@ publish_within_budget() { # input -> update-ref's status and TRANSACT_ERR; past 
       [[ -z "${start}" ]] || clock_file_v now || now=''
     fi
     if [[ -n "${now}" ]] && ((now - start < GIT_BUDGET)); then
-      sleep 0.01
+      if [[ -z "${completion_fd}" ]]; then
+        sleep 0.01
+      elif IFS= read -r -t 0.01 -u "${completion_fd}" _; then
+        : # the completion pipe carries no data
+      elif (($? == 1)); then
+        # EOF wakes us immediately. Check the PID again: even a Git shim
+        # that closes its inherited descriptor early must keep its budget.
+        completion_fd=''
+        continue
+      fi
       polls=$((polls + 1))
       continue
     fi
@@ -1510,13 +1530,55 @@ publish_within_budget() { # input -> update-ref's status and TRANSACT_ERR; past 
     done
     kill -KILL "${pid}" 2>/dev/null
     wait "${pid}" 2>/dev/null
-    : >"${PUBLISH_SCRATCH}.uncertain" # the call may have committed: with cleans up by its acquisition identity
-    detail="the Git call exceeded its ${GIT_BUDGET}-second budget and was terminated"
-    [[ -n "${now}" ]] || detail="the Git call was terminated because the test clock could not time its ${GIT_BUDGET}-second budget: ${CLOCK_PROBLEM}"
-    store_write_error "could not publish the state root: ${detail}; whether it published is unknown"
+    GIT_BUDGET_DETAIL="the Git call exceeded its ${GIT_BUDGET}-second budget and was terminated"
+    [[ -n "${now}" ]] || GIT_BUDGET_DETAIL="the Git call was terminated because the test clock could not time its ${GIT_BUDGET}-second budget: ${CLOCK_PROBLEM}"
+    return 2
   done
   wait "${pid}"
+}
+
+admission_git_within_budget() { # store Git args -> its output and status, with a timeout diagnostic on stderr
+  local start input_fd pid rc GIT_BUDGET_DETAIL=''
+  # Preserve input from pipes and redirections: an asynchronous subshell
+  # would otherwise start with stdin redirected from /dev/null.
+  exec {input_fd}<&0 || return 2
+  git_budget_start_v start
+  (
+    exec {input_fd}<&-
+    trap - INT QUIT
+    store_git_exec "$@"
+  ) <&"${input_fd}" &
+  pid=$!
+  exec {input_fd}<&-
+  wait_for_budgeted_git "${pid}" "${start}"
   rc=$?
+  [[ -z "${GIT_BUDGET_DETAIL}" ]] || printf '%s\n' "${GIT_BUDGET_DETAIL}" >&2
+  return "${rc}"
+}
+
+publish_within_budget() { # input [acquisition] -> update-ref status or an uncertain publication error
+  local pid start rc detail completion_fd GIT_BUDGET_DETAIL=''
+  git_budget_start_v start
+  # The subshell becomes Git, so the PID below is Git's. An asynchronous command ignores INT;
+  # restore it so a group INT ends this publication as it ends a foreground one.
+  # Git inherits the completion pipe on fd 3, with its output still captured separately.
+  # wait_for_budgeted_git collects the process substitution's exit status below.
+  # shellcheck disable=SC2312
+  exec {completion_fd}< <(
+    trap - INT QUIT
+    store_git_with_options store_git_exec -c core.filesRefLockTimeout=0 -c core.packedRefsTimeout=0 \
+      update-ref --no-deref --stdin 3>&1 < <(printf '%s' "$1") >"${PUBLISH_SCRATCH}" 2>&1
+  )
+  pid=$!
+  wait_for_budgeted_git "${pid}" "${start}" "${completion_fd}"
+  rc=$?
+  exec {completion_fd}<&-
+  if [[ -n "${GIT_BUDGET_DETAIL}" ]]; then
+    : >"${PUBLISH_SCRATCH}.uncertain" # with cleans up by acquisition identity
+    detail="could not publish the state root: ${GIT_BUDGET_DETAIL}; whether it published is unknown"
+    [[ -z "${2:-}" ]] || detail+="; attempted acquisition ID: ${2}"
+    store_write_error "${detail}"
+  fi
   TRANSACT_ERR=''
   IFS= read -r -d '' TRANSACT_ERR <"${PUBLISH_SCRATCH}"
   while [[ "${TRANSACT_ERR}" == *$'\n' ]]; do TRANSACT_ERR="${TRANSACT_ERR%$'\n'}"; done
@@ -1535,8 +1597,9 @@ publication_lock_busy() { # a files-backend ref lock may belong to an active pub
   [[ "${TRANSACT_ERR}" == *"cannot lock ref '${STATE_REF}': Unable to create "*"${STATE_REF}.lock': File exists."* ]]
 }
 
-transact() { # success, stale snapshot (return 1), or operational error (exit 2)
+transact() { # [attempted acquisition] -> success, stale snapshot (return 1), or operational error (exit 2)
   local next rc lock_try input
+  ((ADMISSION_CANCELLED == 0)) || return 1
   next="$(state_tree 2>&1)" || store_write_error "could not build the successor state tree: ${next}"
   valid_oid "${next}" || store_write_error 'invalid successor state object id'
   test_gate "${GIT_LOCKS_PAUSE_BEFORE_COMMIT:-}" # tests force an interleaving between planning and commit
@@ -1545,8 +1608,9 @@ transact() { # success, stale snapshot (return 1), or operational error (exit 2)
   # to allow an active publisher to finish; never delete its lock or keep
   # rebuilding records while a possibly abandoned lock remains in place.
   for ((lock_try = 0; lock_try < 6; lock_try++)); do
+    ((ADMISSION_CANCELLED == 0)) || return 1
     if [[ -n "${PUBLISH_SCRATCH}" ]]; then
-      publish_within_budget "${input}"
+      publish_within_budget "${input}" "${1:-}"
       rc=$?
     else
       TRANSACT_ERR="$(printf '%s' "${input}" | g -c core.filesRefLockTimeout=0 -c core.packedRefsTimeout=0 update-ref --no-deref --stdin 2>&1)"
@@ -1554,6 +1618,7 @@ transact() { # success, stale snapshot (return 1), or operational error (exit 2)
     fi
     SNAP_LOADED=0
     ((rc == 0)) && return 0
+    ((ADMISSION_CANCELLED == 0)) || return 1
     publication_conflict && return 1
     if publication_lock_busy && ((lock_try < 5)); then
       sleep 0.02
@@ -1646,6 +1711,7 @@ descendants() {   # job... -> DESC: every job whose parent chain reaches one of 
 plan_delete_job() { # job -> plans deletes for its job ref and the path refs still pointing at it; DELETED_PATHS = how many
   ensure_snapshot   # in this shell, so the $(…) reads below inherit one fresh snapshot instead of each taking their own
   local jref oid p ref have paths count=0
+  local -A counted_path_refs=()
   DELETED_PATHS=0
   jref="$(job_ref "$1")"
   oid="$(ref_oid "${jref}")"
@@ -1658,7 +1724,10 @@ plan_delete_job() { # job -> plans deletes for its job ref and the path refs sti
     have="$(ref_oid "${ref}")"
     if [[ "${have}" == "${oid}" ]]; then
       plan_set "${ref}" "${oid}" '' || return 1
-      count=$((count + 1))
+      if [[ -z "${counted_path_refs[${ref}]+x}" ]]; then
+        counted_path_refs["${ref}"]=1
+        count=$((count + 1))
+      fi
     fi
   done <<<"${paths}"
   DELETED_PATHS="${count}"
@@ -2781,6 +2850,7 @@ cmd_with() {
   resolve_store
 
   local work result rc verify_rc status=0 input_fd error_fd supervisor_body report_lost=1 uncertain=0
+  local pass_pid='' pass_interrupted=0
   work="$(mktemp -d "${TMPDIR:-/tmp}/git-locks-with.XXXXXXXX" 2>&1)" || store_write_error "cannot prepare wrapper scratch space: ${work}"
   W_ACQUISITION=''
   W_CHILD=''
@@ -2834,7 +2904,7 @@ cmd_with() {
         # the caller's group lets fg restore the terminal to that same group.
         trap - INT TERM TSTP
         exec env BASH_ENV=/dev/null "${BASH}" --noprofile --norc -c "${supervisor_body}; with_supervise \"\$@\"" \
-          git-locks-supervisor "$$" "${work}" "${input_fd}" "${error_fd}" "${command[@]}" 2>/dev/null
+          git-locks-supervisor "$$" "${work}" "${input_fd}" "${error_fd}" "${W_CALLER_SHELLOPTS}" "${command[@]}" 2>/dev/null
       ) &
       W_SUPERVISOR=$!
       exec {input_fd}<&-
@@ -2885,9 +2955,9 @@ cmd_with() {
   return "${status}"
 }
 
-with_supervise() { # wrapper-pid work input-fd error-fd command...; fresh Bash
-  local parent_pid="$1" work="$2" input_fd="$3" error_fd="$4"
-  shift 4
+with_supervise() { # wrapper-pid work input-fd error-fd caller-shellopts command...; fresh Bash
+  local parent_pid="$1" work="$2" input_fd="$3" error_fd="$4" caller_shellopts="$5"
+  shift 5
   exec 2>&"${error_fd}"
   exec {error_fd}>&-
   local command=("$@")
@@ -2905,7 +2975,8 @@ with_supervise() { # wrapper-pid work input-fd error-fd command...; fresh Bash
     set +m
     input_fd="$1"
     work="$2"
-    shift 2
+    caller_shellopts="$3"
+    shift 3
     exec {input_fd}<&-
     trap '\''result=$?; printf "%s\n" "${result}" >"${work}/status"'\'' EXIT
     trap '\''exit 130'\'' INT
@@ -2980,8 +3051,14 @@ with_supervise() { # wrapper-pid work input-fd error-fd command...; fresh Bash
       [[ "${_git_locks_reason}" == "command not found" ]] && exit 127
       exit 126
     fi
+    # Bash exports its current options. Restore the caller settings for the
+    # two options the wrapper enabled if SHELLOPTS is exported.
+    if [[ ${SHELLOPTS@a} == *x* ]]; then
+      [[ "${caller_shellopts}" == *:nounset:* ]] || set +u
+      [[ "${caller_shellopts}" == *:pipefail:* ]] || set +o pipefail
+    fi
     { "$@" 2>&"${command_error}" {command_error}>&-; } 2>/dev/null
-  ' git-locks-command "${input_fd}" "${work}" "${command[@]}" <&"${input_fd}" &
+  ' git-locks-command "${input_fd}" "${work}" "${caller_shellopts}" "${command[@]}" <&"${input_fd}" &
   local command_pid=$!
   exec {input_fd}<&-
   # The command cannot finish before fg: only foregrounding resumes this stop.
@@ -3052,7 +3129,11 @@ with_active_refusal() { # [semaphore] -> this job is already owned by a live inv
 
 with_acquire_once() { # one root publication owns every requested resource: 0 admitted, 1 refused, 3 past the wait deadline before a replan
   local attempt ref oid at name sem_lines=()
+  local GIT_ADMISSION_BUDGET=1 ADMISSION_CANCELLED=0
+  # Let budgeted Git finish before the wrapper starts cleanup by acquisition ID.
+  trap 'ADMISSION_CANCELLED=1' TERM
   for ((attempt = 0; attempt < RETRIES; attempt++)); do
+    ((ADMISSION_CANCELLED == 0)) || return 1
     if ((attempt > 0)); then
       replan_allowed || return
     fi
@@ -3089,6 +3170,7 @@ with_acquire_once() { # one root publication owns every requested resource: 0 ad
       ((${#W_PATHS[@]} == 0)) || printf '%s\n' "${CLAIM_LINE}"
       return 0
     fi
+    ((ADMISSION_CANCELLED == 0)) || return 1
     sleep 0.01
   done
   transaction_refusal
@@ -3097,11 +3179,26 @@ with_acquire_once() { # one root publication owns every requested resource: 0 ad
 
 with_wait() { # errfile -> complete admission or refusal, never a partial slot; waits from WAIT_START until WAIT_DEADLINE (wait_deadline)
   local errfile="$1" clock deadline="${WAIT_DEADLINE}" previous="${WAIT_START}" out rc last=''
-  PASS_DEADLINE='' # the first pass always runs to its end
+  PASS_DEADLINE='' # the first pass has no wait deadline
   while ((W_SIGNAL == 0)); do
     PASS_PREVIOUS="${previous}"
-    out="$(with_acquire_once 2>"${errfile}")"
-    rc=$?
+    with_acquire_once >"${work}/admitted" 2>"${errfile}" &
+    pass_pid=$!
+    # Cover a trap between starting the pass and recording its PID.
+    if ((W_SIGNAL)); then
+      kill -TERM "${pass_pid}" 2>/dev/null || true
+    fi
+    # Bash interrupts wait to run the wrapper's trap. Join the same pass
+    # afterwards so it cannot publish after cleanup starts.
+    while :; do
+      pass_interrupted=0
+      wait "${pass_pid}" 2>/dev/null
+      rc=$?
+      ((pass_interrupted)) || break
+    done
+    pass_pid=''
+    out=''
+    [[ ! -f "${work}/admitted" ]] || out="$(<"${work}/admitted")"
     # Bash 4.4 can report success after TERM interrupts an empty capture.
     if ((rc == 0)) && [[ "${W_SIGNAL}" == 0 || -n "${out}" ]]; then
       ACQUIRED_LINE="${out}"
@@ -3259,6 +3356,9 @@ with_cleanup() { # report-lost (0/1) -> one guarded release of all still-owned r
 }
 
 with_suspend() { # keep ownership while the foreground command is stopped
+  if [[ -n "${pass_pid}" ]]; then
+    pass_interrupted=1
+  fi
   if ((W_SIGNAL == 0)); then
     [[ -z "${W_CHILD}" ]] || kill -STOP -- "-${W_CHILD}" 2>/dev/null || true
     kill -STOP "$$"
@@ -3269,6 +3369,10 @@ with_suspend() { # keep ownership while the foreground command is stopped
 
 with_signal() { # signal exit-status: defer cleanup until any active Git publication finishes
   W_SIGNAL="$2"
+  if [[ -n "${pass_pid}" ]]; then
+    pass_interrupted=1
+    kill -TERM "${pass_pid}" 2>/dev/null || true
+  fi
   [[ -z "${W_CHILD}" ]] || kill -s "$1" -- "-${W_CHILD}" 2>/dev/null || true
 }
 
@@ -3426,6 +3530,7 @@ sem_show_line() { # name, after sem_read -> one JSON line or the text block
 
 sem_acquire_once() { # name job holder ttl -> 0 acquired (line printed), 1 refused, 2 usage/missing, 3 past the wait deadline before a replan
   local attempt rc
+  local GIT_ADMISSION_BUDGET=1
   for ((attempt = 0; attempt < RETRIES; attempt++)); do
     if ((attempt > 0)); then
       replan_allowed || return
@@ -3441,13 +3546,14 @@ sem_acquire_once() { # name job holder ttl -> 0 acquired (line printed), 1 refus
 }
 
 sem_acquire_attempt() { # one read-plan-transact; 0 acquired, 1 refused, 2 stale
+  local attempted_acquisition=''
   plan_reset
-  plan_sem_acquire "$1" "$2" "$3" "$4" '' || return 1
-  transact || return 2
+  plan_sem_acquire "$1" "$2" "$3" "$4" '' '' attempted_acquisition || return 1
+  transact "${attempted_acquisition}" || return 2
   printf '%s\n' "${SEM_ACQUIRED_LINE}"
 }
 
-plan_sem_acquire() { # name job holder ttl acquisition-or-empty [count] -> append to the plan
+plan_sem_acquire() { # name job holder ttl acquisition-or-empty [count [acquisition-var]] -> append to plan
   ensure_snapshot    # in this shell, so the $(…) reads below inherit one fresh snapshot instead of each taking their own
   local name="$1" job="$2" holder="$3" ttl="$4" i at expires record oid _j1 _j2 _j3 _j4 _j5 own_oid='' own_live=0 slot_ref live_after acq="$5"
   local count="${6:-}" schema="${SLOT_SCHEMA}" count_field='' count_json=''
@@ -3495,6 +3601,7 @@ plan_sem_acquire() { # name job holder ttl acquisition-or-empty [count] -> appen
   json_str _j5 "${acq}"
   printf -v SEM_ACQUIRED_LINE '{"event":"acquired","semaphore":%s,"job":%s,"holder":%s,"claimed":%s,"expires":%s,"live":%s,"capacity":%s,"record":%s,"acquisition":%s%s}' \
     "${_j1}" "${_j2}" "${_j3}" "${at}" "${expires}" "${live_after}" "${SEM_CAP}" "${_j4}" "${_j5}" "${count_json}"
+  [[ -z "${7:-}" ]] || printf -v "$7" '%s' "${acq}"
   return 0
 }
 
@@ -3761,8 +3868,6 @@ cmd_sem() {
 # opened, judged by age or removed, and no write is attempted.
 
 DOC_FINDINGS=0
-DOC_HOOKS=() # executable hooks doctor_hook_policy saw, for the operational pass
-DOC_HOOK_DIR=''
 DOC_CHECKS='"record-decodes","job-ref-name","path-ref-missing","path-ref-elsewhere","path-ref-orphan","path-ref-stray","path-overlap","parent-missing","parent-expired","parent-holder","family-cycle","sem-meta","sem-gen","sem-record","sem-capacity","unknown-ref"'
 
 finding() { # check subject detail -> one finding line on stdout
@@ -3858,8 +3963,14 @@ doctor_operational() { # VAR -> the JSON array of operational observations; read
       observation _do_out lock-file "${_do_rel}" 'a Git lock file is present: a writer may be updating the store now, or one stopped without finishing; while it exists, writers that need it fail. doctor does not judge its owner or its age' observed
     fi
   done
-  # Writers create files in these directories (objects, the root ref and its lock); a missing refs/locks is created under refs.
-  for _do_rel in . objects refs refs/locks; do
+  # Writers create objects in existing fan-out directories as well as under objects itself.
+  local -a _do_dirs=(. objects refs refs/locks)
+  for _do_path in "${STORE}"/objects/[0-9A-Fa-f][0-9A-Fa-f]; do
+    _do_rel="${_do_path##*/}"
+    [[ "${_do_rel}" == [0-9A-Fa-f][0-9A-Fa-f] ]] || continue
+    _do_dirs+=("objects/${_do_rel}")
+  done
+  for _do_rel in "${_do_dirs[@]}"; do
     _do_path="${STORE}/${_do_rel}"
     [[ "${_do_rel}" != . ]] || _do_path="${STORE}"
     [[ -d "${_do_path}" ]] || continue
@@ -3875,7 +3986,8 @@ doctor_operational() { # VAR -> the JSON array of operational observations; read
 
 cmd_doctor() {
   ensure_snapshot
-  local rows ref oid job name rest at refs_n=0 recs_n="${#BLOB[@]}" hook_policy
+  local rows ref oid job name rest at refs_n=0 recs_n="${#BLOB[@]}" hook_policy DOC_HOOK_DIR=''
+  local -a DOC_HOOKS=() # executable hooks this call reports in its operational findings
   doctor_hook_policy hook_policy
   local -A JOB_OID=() OID_JOBS=() PATHREF_OID=() EXPECTED_PATHREF=() JOB_OK=() LOCK_OK=()
   local -A SEM_META=() SEM_BARE_META=() SEM_GEN=() SEM_SLOT_OIDS=() SEM_SLOT_JOBS=() SEM_NAMES=()
@@ -4224,18 +4336,59 @@ recover_refused() { # print every refusal and exit 1
   exit 1
 }
 
+recover_legacy_store() {
+  store_error 'legacy per-ref state: stop all writers, then run git locks migrate --offline'
+}
+
+recover_nul_is_only_in_reservations() { # OID_TO_ENTRIES from the root listing
+  local -n _rv_entries="$1"
+  local oid detail path sem_entry found=0
+  # The failed batch only tells us that some blob held a NUL. Read the blobs
+  # individually on this refusal path to learn which entry roles name them.
+  for oid in "${!_rv_entries[@]}"; do
+    if detail="$(capture_text g cat-file blob "${oid}" 2>&1)"; then continue; fi
+    [[ "${detail}" == 'input contains a NUL byte' ]] || return 1
+    found=1
+    while IFS= read -r path; do
+      case "${path}" in
+        '' | jobs/* | paths/*) ;;
+        sem/*)
+          sem_entry="${path#sem/}"
+          [[ "${sem_entry#*/}" == slots/* ]] || return 1
+          ;;
+        *) return 1 ;;
+      esac
+    done <<<"${_rv_entries[${oid}]}"
+  done
+  ((found))
+}
+
 recover_unreadable() { # the store cannot be read: name the class from what Git can still see
-  local detail="$1" rows root='' others=0 ref oid mode kind path
+  local detail="$1" rows root='' others=0 complete=1 ref oid mode kind path
   rows="$(g for-each-ref --format='%(refname) %(objectname)' "${NS}/" 2>&1)" || store_error "for-each-ref failed: ${rows}"
   while IFS=' ' read -r ref oid; do
     [[ -n "${ref}" ]] || continue
+    if [[ "${ref}" != "${NS}/"* ]] || ! valid_oid "${oid}"; then
+      complete=0 # Git's warning may describe a ref omitted from the listing.
+      continue
+    fi
     if [[ "${ref}" == "${STATE_REF}" ]]; then root="${oid}"; else others=$((others + 1)); fi
   done <<<"${rows}"
   if [[ -n "${root}" ]] && ((others > 0)); then
     recover_refuse incomplete-migration "${NS}" "the state root and ${others} legacy refs coexist: restore the backup taken before migration and migrate again"
     return
   fi
-  if g symbolic-ref --quiet --no-recurse "${STATE_REF}" >/dev/null 2>&1 || [[ -z "${root}" ]]; then
+  local symbolic status
+  symbolic="$(g symbolic-ref --quiet --no-recurse "${STATE_REF}" 2>&1)"
+  status=$?
+  if [[ -z "${root}" ]]; then
+    if ((status == 1 && complete && others > 0)) && [[ -z "${symbolic}" ]]; then
+      recover_legacy_store
+    fi
+    recover_refuse other "${STATE_REF}" "${detail}"
+    return
+  fi
+  if ((status == 0)); then
     recover_refuse other "${STATE_REF}" "${detail}"
     return
   fi
@@ -4268,7 +4421,7 @@ recover_unreadable() { # the store cannot be read: name the class from what Git 
     done <<<"${rows}"
   fi
   ((${#RV_REFUSALS[@]} == 0)) || return
-  if [[ "${detail}" == *'NUL byte'* ]]; then
+  if [[ "${detail}" == *'NUL byte'* ]] && recover_nul_is_only_in_reservations where; then
     recover_refuse malformed-record "${STATE_REF}" "a record holds a NUL byte, so its expiry cannot be read: ${detail}"
   else
     recover_refuse other "${STATE_REF}" "${detail}"
@@ -4639,7 +4792,7 @@ cmd_recover() {
   RV_REFS="$(g for-each-ref --format='%(refname) %(objectname)' "${NS}/" 2>&1)" || store_error "for-each-ref failed: ${RV_REFS}"
   snapshot
   if [[ -z "${STATE_OID}" ]] && ((${#REF_OID[@]} > 0)); then
-    store_error 'legacy per-ref state: stop all writers, then run git locks migrate --offline'
+    recover_legacy_store
   fi
   SNAP_LEGACY_ALLOWED=0
   recover_doctor
@@ -4979,7 +5132,12 @@ main() {
   command_args "${cmd}" "$@"                             # every argument error comes before the store is discovered, created or read
   case "${cmd}" in recover | gc) no_init=1 ;; *) ;; esac # the offline assertion holds, and a missing store is never created
   [[ "${cmd}" == with ]] || resolve_store "${no_init}"
-  case "${cmd}" in store | migrate | with | recover | gc) ;; *) ensure_snapshot ;; esac # once, in this shell: subshells inherit it instead of re-reading
+  # The first read is in this shell, so subshells inherit it instead of re-reading.
+  if [[ "${cmd}" == sem && "${SA_VERB}" == acquire ]]; then
+    GIT_ADMISSION_BUDGET=1 ensure_snapshot
+  else
+    case "${cmd}" in store | migrate | with | recover | gc) ;; *) ensure_snapshot ;; esac
+  fi
   "cmd_${cmd}" "$@"
 }
 

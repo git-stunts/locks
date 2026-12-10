@@ -87,8 +87,9 @@ class Run:
             try:
                 with open(fifo, encoding='utf-8') as stream:
                     self.events.put(('ready', stream.read()))
-            except FileNotFoundError:  # the CLI exited first and the case removed its directory
+            except FileNotFoundError:  # the fixture removed the FIFO before this reader could open it
                 pass
+        # If the CLI exits first, a reader already in open() can stay blocked.
         threading.Thread(target=read, daemon=True).start()
         kind, line = self.events.get()
         return (kind, line) if kind == 'ready' else (kind, self.result)
@@ -149,6 +150,45 @@ def case(label, body):
                     pass
                 process.wait()
         started.clear()
+
+
+def fast_publication(base):
+    env, _ = fixture(base)
+    hold(env)
+    root = state(env).strip()
+    transaction = f'start\nupdate refs/locks/state {root} {root}\nprepare\ncommit\n'
+    script = r'''
+source lib/040-the-store.sh
+source lib/060-the-transition-plan.sh
+STORE="${GIT_LOCKS_STORE}"
+PUBLISH_SCRATCH="$1"
+test_clock_enabled() { return 0; }
+clock_file_v() { printf -v "$1" '%s' 1000; }
+# Simulate observing the child alive once and exited on the next check.
+# The helper still waits for the actual Git process and captures its output.
+kill() {
+  if [[ "$1" == -0 ]]; then
+    [[ -z "${checked:-}" ]] || return 1
+    checked=1
+    return 0
+  fi
+  builtin kill "$@"
+}
+sleep() { printf '%s\n' 'forked a publication poll' > "${POLL_MARKER}"; }
+publish_within_budget "$2" || exit "$?"
+printf '%s\n' "${TRANSACT_ERR}"
+'''
+    marker = base / 'forked-poll'
+    result = subprocess.run(['bash', '-c', script, 'publication-fixture', str(base / 'publication'),
+                             transaction], cwd=ROOT, env=dict(env, POLL_MARKER=str(marker)),
+                            text=True, capture_output=True, check=False)
+    assert result.returncode == 0 and not result.stderr, result
+    assert result.stdout.splitlines() == ['start: ok', 'prepare: ok', 'commit: ok'], result
+    assert state(env).strip() == root
+    assert not marker.exists(), 'a successful publication forked a fixed poll'
+
+
+case('a fast successful publication does not fork a poll', fast_publication)
 
 
 def lease_time(base):
@@ -429,12 +469,31 @@ def exclusive(base):
 case('GIT_LOCKS_CLOCK and GIT_LOCKS_NOW together exit 2', exclusive)
 
 
-# Stands in for git on the CLI's PATH; every call except a state-root publication is the real git.
-# handshake: each publication announces itself on publish.ready and waits for a line on publish.go,
-# so the test can move the root or the clock in between. before, after and competitor: the first
-# publication stalls (after running the real one, for after and after-competitor) until a signal ends it.
+# Stands in for Git on the CLI's PATH. Handshake mode gates each publication
+# before real Git runs. Admission mode stalls a selected read, hash or tree
+# operation. The remaining modes stall the first publication before Git,
+# after real Git commits, or after closing the completion descriptor.
+# Tests can also install a competitor's lock while a publication is stalled.
 STUB_GIT = """#!/usr/bin/env bash
-if [[ " $* " == *' update-ref --no-deref --stdin'* ]]; then
+stall_git() {
+  if [[ -n "${STUB_LAUNCH_EPOCH:-}" ]]; then
+    printf '%s\\n' "$$" >"${STUB_DIR}/stall.pid"
+    printf '%s\\n' "${STUB_LAUNCH_EPOCH}" >"${GIT_LOCKS_CLOCK}.next"
+    mv "${GIT_LOCKS_CLOCK}.next" "${GIT_LOCKS_CLOCK}"
+  else
+    printf '%s\\n' "$1" >"${STUB_DIR}/stall.ready"
+  fi
+  : <"${STUB_DIR}/never" # a FIFO that no writer opens: only a signal ends this wait
+}
+if [[ "${STUB_MODE}" == admission ]]; then
+  if [[ " $* " == *" ${STUB_ADMISSION_CALL} "* ]]; then
+    if [[ "${STUB_SKIP_FIRST}" == 1 && ! -e "${STUB_DIR}/first-read" ]]; then
+      : >"${STUB_DIR}/first-read"
+    else
+      stall_git "$$"
+    fi
+  fi
+elif [[ " $* " == *' update-ref --no-deref --stdin'* ]]; then
   case "${STUB_MODE}" in
     handshake)
       printf 'publishing\\n' >"${STUB_DIR}/publish.ready"
@@ -446,8 +505,10 @@ if [[ " $* " == *' update-ref --no-deref --stdin'* ]]; then
         if [[ "${STUB_MODE}" == after* ]]; then
           "${STUB_REAL_GIT}" "$@" || exit
         fi
-        printf 'stalled\\n' >"${STUB_DIR}/stall.ready"
-        : <"${STUB_DIR}/never" # a FIFO that no writer opens: only a signal ends this wait
+        if [[ "${STUB_MODE}" == close-completion ]]; then
+          exec 3>&-
+        fi
+        stall_git stalled
       fi
       ;;
   esac
@@ -531,6 +592,11 @@ def first_pass_attempts(base, command):
     roots = [state(env).strip()]
     assert run(env, 'release', '--job', 'other').returncode == 0
     roots.append(state(env).strip())  # the current root; the first move goes back to roots[0]
+    assert run(env, 'claim', '--job', 'last', '--holder', 'carol', 'last.md').returncode == 0
+    final_root = state(env).strip()
+    assert final_root not in roots
+    assert run(env, 'release', '--job', 'last').returncode == 0
+    assert state(env).strip() == roots[1]
     trace = base / 'trace'
     waiter = Run(dict(stub_git(base, env, 'handshake'), GIT_LOCKS_TRACE=str(trace)), *args)
     attempts = 0
@@ -539,8 +605,10 @@ def first_pass_attempts(base, command):
         if kind == 'exit':
             break
         attempts += 1
-        # Move the root to the other known state, so this attempt's root comparison fails.
-        subprocess.run(['git', '--git-dir=' + store, 'update-ref', 'refs/locks/state', roots[(attempts - 1) % 2]],
+        # Move the root before each comparison. Use a distinct final root so
+        # restoring either of the earlier roots cannot pass the exit check.
+        competitor_root = final_root if attempts == 200 else roots[(attempts - 1) % 2]
+        subprocess.run(['git', '--git-dir=' + store, 'update-ref', 'refs/locks/state', competitor_root],
                        check=True)
         proceed(base)
     assert attempts == 200, f'expected 200 publication attempts in the first pass, got {attempts}'
@@ -549,6 +617,7 @@ def first_pass_attempts(base, command):
     assert result.returncode == 1 and not result.stdout, result
     row = lines(result.stderr)[-1]
     assert row['event'] == 'refused' and row['reason'] == 'transaction', result.stderr
+    assert state(env).strip() == final_root, 'the refused waiter changed the last competitor root'
     assert not (base / 'ran').exists(), 'the command ran without admission'
 
 
@@ -561,7 +630,7 @@ BUDGET_DETAIL = ('could not publish the state root: the Git call exceeded its 10
                  'whether it published is unknown')
 
 
-def stalled_publication(base, command, mode, wait=()):
+def stalled_publication(base, command, mode, wait=(), advance_on_launch=False):
     """A publication that outlives the 10-second Git budget on the test clock is terminated and reported."""
     env, clock = fixture(base)
     store = Path(env['GIT_LOCKS_STORE'])
@@ -572,18 +641,31 @@ def stalled_publication(base, command, mode, wait=()):
         assert run(env, 'sem', 'create', 's', '--capacity', '1').returncode == 0
         args = ('sem', 'acquire', 's', '--job', 'w', '--holder', 'bob', *wait)
     before = state(env)
-    waiter = Run(stub_git(base, env, mode), *args)
-    assert waiter.ready(base / 'stall.ready') == 'stalled\n'
+    shim = stub_git(base, env, mode)
+    if advance_on_launch:
+        shim['STUB_LAUNCH_EPOCH'] = str(T + 10)
+    waiter = Run(shim, *args)
+    if not advance_on_launch:
+        assert waiter.ready(base / 'stall.ready') == 'stalled\n'
     lock = store / 'refs/locks/state.lock'
     if mode == 'competitor':
         lock.write_text('another publisher\n')  # a competitor's ref lock, which cleanup must never remove
-    set_clock(clock, T + 10)  # the Git budget is 10 seconds on the waiting clock
+    if not advance_on_launch:
+        set_clock(clock, T + 10)  # the Git budget is 10 seconds on the waiting clock
     result = waiter.finish()
+    if advance_on_launch:
+        assert clock.read_text() == f'{T + 10}\n'
     assert result.returncode == 2 and not result.stdout, result
     rows = lines(result.stderr)
     errors = [row for row in rows if row['event'] == 'error']
     assert len(errors) == 1 and errors[0]['reason'] == 'store-write', rows
-    assert errors[0]['detail'] == BUDGET_DETAIL, errors[0]
+    if command == 'sem':
+        prefix = f'{BUDGET_DETAIL}; attempted acquisition ID: '
+        assert errors[0]['detail'].startswith(prefix), errors[0]
+        acquisition = errors[0]['detail'][len(prefix):]
+        assert acquisition, errors[0]
+    else:
+        assert errors[0]['detail'] == BUDGET_DETAIL, errors[0]
     assert not any(row['event'] in ('claimed', 'acquired') for row in rows), rows
     assert not (base / 'ran').exists(), 'the command ran after an uncertain publication'
     if mode == 'after' and command == 'with':
@@ -594,7 +676,12 @@ def stalled_publication(base, command, mode, wait=()):
         assert run(env, 'show', '--job', 'w').returncode == 1, 'the uncertain admission was not released'
         assert run(env, 'show', '--job', 'other').returncode == 0, 'cleanup released another job'
     elif mode == 'after':
-        assert state(env) != before  # sem acquire has no cleanup: its committed slot expires at its TTL
+        assert state(env) != before
+        slot = json.loads(run(env, 'sem', 'show', 's').stdout)['slots'][0]
+        assert slot['job'] == 'w' and slot['acquisition'] == acquisition, slot
+        release = run(env, 'sem', 'release', 's', '--job', 'w', '--acquisition', acquisition)
+        assert release.returncode == 0 and lines(release.stdout)[0]['event'] == 'released', release
+        assert json.loads(run(env, 'sem', 'show', 's').stdout)['slots'] == []
     else:
         assert [row['event'] for row in rows] == ['error'], rows
         assert state(env) == before, 'a publication that never ran changed the root'
@@ -611,6 +698,67 @@ for command, mode in (('with', 'before'), ('with', 'after'), ('with', 'competito
 # the decision's bound of the first pass or D + 1, plus one attempt (#14).
 case('a sem acquire --wait 2 whose every publication stalls ends at the 10-second budget with exit 2',
      lambda base: stalled_publication(base, 'sem', 'before', ('--wait', '2')))
+
+
+# The shim advances the clock immediately after launch. The timeout may
+# kill it before it can announce readiness, so the clock update is the witness.
+case('a stalled publication times out when Git advances the clock at launch',
+     lambda base: stalled_publication(base, 'with', 'before', advance_on_launch=True))
+
+case('a stalled publication keeps its budget after closing the completion descriptor',
+     lambda base: stalled_publication(base, 'with', 'close-completion'))
+
+
+def stalled_admission_git(base, command, git_call, reason, skip_first, advance_on_launch=False):
+    env, clock = fixture(base)
+    hold(env, 'other', 'other.md')
+    if command == 'with':
+        args = ('with', '--job', 'w', '--holder', 'bob', 'x.md', '--', 'touch', str(base / 'ran'))
+    else:
+        assert run(env, 'sem', 'create', 's', '--capacity', '1').returncode == 0
+        args = ('sem', 'acquire', 's', '--job', 'w', '--holder', 'bob')
+    before = state(env)
+    shim = dict(stub_git(base, env, 'admission'), STUB_ADMISSION_CALL=git_call, STUB_SKIP_FIRST=str(int(skip_first)))
+    if advance_on_launch:
+        shim['STUB_LAUNCH_EPOCH'] = str(T + 10)
+    waiter = Run(shim, *args)
+    if not advance_on_launch:
+        pid = waiter.ready(base / 'stall.ready').strip()
+        set_clock(clock, T + 10)
+    result = waiter.finish()
+    if advance_on_launch:
+        assert clock.read_text() == f'{T + 10}\n'
+        pid = (base / 'stall.pid').read_text().strip()
+    assert pid.isdecimal(), pid
+    assert result.returncode == 2 and not result.stdout, result
+    rows = lines(result.stderr)
+    assert len(rows) == 1 and rows[0]['event'] == 'error' and rows[0]['reason'] == reason, rows
+    assert 'exceeded its 10-second budget and was terminated' in rows[0]['detail'], rows
+    assert 'whether it published is unknown' not in rows[0]['detail'], rows
+    assert not Path(f'/proc/{pid}').exists(), 'the stalled Git process was not reaped'
+    assert state(env) == before, 'the stalled call changed the state root'
+    assert not (base / 'ran').exists(), 'the command ran without admission'
+
+
+for command, git_call, reason, skip_first in (
+    ('with', 'ls-tree', 'store-read', False),
+    ('with', 'cat-file --batch', 'store-read', False),
+    ('with', 'hash-object --stdin', 'store-read', False),
+    ('with', 'hash-object -w', 'store-write', False),
+    ('with', 'read-tree', 'store-write', False),
+    ('with', 'update-index', 'store-write', False),
+    ('with', 'write-tree', 'store-write', False),
+    ('sem', 'ls-tree', 'store-read', False),
+    ('sem', 'ls-tree', 'store-read', True),
+    ('sem', 'hash-object -w', 'store-write', False),
+):
+    phase = 'after preflight' if skip_first else 'on the first call'
+    case(f'{command} bounds stalled {git_call} {phase}',
+         lambda base, c=command, g=git_call, r=reason, s=skip_first: stalled_admission_git(base, c, g, r, s))
+
+
+case('a stalled admission read times out when Git advances the clock at launch',
+     lambda base: stalled_admission_git(base, 'with', 'ls-tree', 'store-read', False, advance_on_launch=True))
 
 
 def uncertain_cleanup_blocked(base):

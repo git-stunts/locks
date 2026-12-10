@@ -5,6 +5,7 @@
 //! of `finding` lines, the same `doctor` line (basis, checks, hook policy,
 //! operational observations and verdict) and exit with the same status, and
 //! neither may change the `refs/locks/state` OID or the store's objects.
+//! Registered differences in `docs/contract.md` assert each report separately.
 //!
 //! The corruption fixtures are those of `test/store-integrity.py` and
 //! `test/doctor-findings.py`, the operational ones those of
@@ -144,6 +145,12 @@ impl Fixture {
 
     /// `program ARGS` in the subject at lease clock `now`.
     fn run(&self, program: Program, args: &[&str], now: u64) -> Output {
+        self.command(program, args, now)
+            .output()
+            .expect("run a CLI")
+    }
+
+    fn command(&self, program: Program, args: &[&str], now: u64) -> Command {
         let mut command = match program {
             Program::Preview => Command::new(PREVIEW),
             Program::Reference => {
@@ -160,9 +167,8 @@ impl Fixture {
             .env("GIT_LOCKS_STORE", self.store())
             .args(args)
             .current_dir(self.subject())
-            .stdin(Stdio::null())
-            .output()
-            .expect("run a CLI")
+            .stdin(Stdio::null());
+        command
     }
 
     /// The reference must succeed.
@@ -269,8 +275,12 @@ impl Fixture {
 
     /// One implementation's `doctor` at `now`, which must change nothing.
     fn doctor(&self, program: Program, now: u64) -> Doctor {
+        self.read_doctor(self.command(program, &["doctor"], now), program)
+    }
+
+    fn read_doctor(&self, mut command: Command, program: Program) -> Doctor {
         let before = self.authority();
-        let output = self.run(program, &["doctor"], now);
+        let output = command.output().expect("run doctor");
         assert_eq!(
             self.authority(),
             before,
@@ -312,17 +322,19 @@ impl Fixture {
     }
 }
 
+/// The fixture value of an unescaped string field on a finding line.
+fn finding_field<'a>(line: &'a str, field: &str) -> &'a str {
+    line.split_once(&format!("\"{field}\":\""))
+        .and_then(|(_, rest)| rest.split('"').next())
+        .expect("a finding field")
+}
+
 /// The checks of the finding lines in `doctor`, sorted.
 fn checks(doctor: &Doctor) -> Vec<&str> {
     let mut checks: Vec<&str> = doctor
         .findings
         .iter()
-        .map(|line| {
-            line.split("\"check\":\"")
-                .nth(1)
-                .and_then(|rest| rest.split('"').next())
-                .expect("a check")
-        })
+        .map(|line| finding_field(line, "check"))
         .collect();
     checks.sort_unstable();
     checks
@@ -567,41 +579,37 @@ fn mktree(fixture: &Fixture, rows: &[(&str, String)]) -> String {
 }
 
 /// A bare `sem/` case's name, its `(entry, record)` rows, the expected doctor
-/// checks and the reference detail for a semaphore relation refusal from `list`.
+/// (check, subject) pairs and the reference detail for a semaphore relation refusal from `list`.
 type BareCase = (
     &'static str,
     Vec<(&'static str, String)>,
-    &'static [&'static str],
+    &'static [(&'static str, &'static str)],
     Option<&'static str>,
 );
 
-/// The bare `sem/` roots of `bare_sem` in `test/doctor-findings.py` (#213), in
-/// both hash formats: metadata and generation come only from
-/// `sem/<name>/meta` and `sem/<name>/gen`, and a bare `sem/meta` is still
-/// decoded as a meta record.
-#[test]
-fn bare_semaphore_entries_report_the_same_findings() {
+/// Mirrors `BARE_SEM_CASES` in `test/doctor-findings.py`.
+fn bare_cases() -> [BareCase; 6] {
     let meta = |name: &str| {
         format!("schema: git-locks-sem/1\nsemaphore: {name}\ncapacity: 1\ncreated: 1\n")
     };
     let generation = || "generation 1 1 1\n".to_owned();
-    let cases: [BareCase; 5] = [
+    [
         (
             "bare-meta-beside-gen",
             vec![("sem/meta", meta("meta")), ("sem/meta/gen", generation())],
-            &["sem-meta"],
+            &[("sem-meta", "meta")],
             Some("semaphore meta: missing capacity metadata"),
         ),
         (
             "bare-gen-beside-meta",
             vec![("sem/gen", generation()), ("sem/gen/meta", meta("gen"))],
-            &["sem-gen"],
+            &[("sem-gen", "gen")],
             Some("semaphore gen: missing generation"),
         ),
         (
             "bare-meta-alone",
             vec![("sem/meta", meta("meta"))],
-            &["sem-gen", "sem-meta"],
+            &[("sem-gen", "meta"), ("sem-meta", "meta")],
             Some("semaphore meta: missing capacity metadata"),
         ),
         (
@@ -611,7 +619,17 @@ fn bare_semaphore_entries_report_the_same_findings() {
                 ("sem/meta/meta", meta("meta")),
                 ("sem/meta/gen", generation()),
             ],
-            &["sem-record"],
+            &[("sem-record", "meta")],
+            None,
+        ),
+        (
+            "bare-meta-misnamed",
+            vec![
+                ("sem/meta", meta("other")),
+                ("sem/meta/meta", meta("meta")),
+                ("sem/meta/gen", generation()),
+            ],
+            &[("sem-record", "meta")],
             None,
         ),
         (
@@ -623,10 +641,17 @@ fn bare_semaphore_entries_report_the_same_findings() {
             &[],
             None,
         ),
-    ];
+    ]
+}
+
+/// Metadata and generation come only from `sem/<name>/meta` and
+/// `sem/<name>/gen`. Doctor still decodes a bare `sem/meta` as a meta record.
+#[test]
+fn bare_semaphore_entries_report_the_same_findings() {
+    let cases = bare_cases();
     for format in ["sha1", "sha256"] {
-        for (case, rows, expected, list_detail) in &cases {
-            let case = format!("{format} {case}");
+        for (name, rows, expected, list_detail) in &cases {
+            let case = format!("{format} {name}");
             let fixture = Fixture::new();
             let store = fixture.store();
             let init = git(
@@ -649,20 +674,43 @@ fn bare_semaphore_entries_report_the_same_findings() {
             let tree = mktree(&fixture, &rows);
             fixture.store_git(&["update-ref", "refs/locks/state", &tree], None, None);
             let report = fixture.agree(&case, 1_000_000);
-            assert_eq!(checks(&report), *expected, "{case}: {report:?}");
+            let mut findings: Vec<_> = report
+                .findings
+                .iter()
+                .map(|line| (finding_field(line, "check"), finding_field(line, "subject")))
+                .collect();
+            findings.sort_unstable();
+            assert_eq!(findings, *expected, "{case}: {report:?}");
+            if *name == "bare-meta-misnamed" {
+                assert!(report.findings[0].contains("'other'"), "{case}: {report:?}");
+            }
             assert_eq!(report.exit, Some(i32::from(!expected.is_empty())), "{case}");
-            if let Some(detail) = list_detail {
-                let authority = fixture.authority();
-                let line = format!(
-                    "{{\"event\":\"error\",\"reason\":\"store-read\",\"detail\":\"{detail}\"}}\n"
+            let authority = fixture.authority();
+            let refused = !expected.is_empty();
+            for program in [Program::Reference, Program::Preview] {
+                let result = fixture.run(program, &["list"], 1_000_000);
+                assert_eq!(
+                    result.status.code(),
+                    Some(if refused { 2 } else { 0 }),
+                    "{case} {program:?}"
                 );
-                for program in [Program::Reference, Program::Preview] {
-                    let result = fixture.run(program, &["list"], 1_000_000);
-                    assert_eq!(result.status.code(), Some(2), "{case} {program:?}");
-                    assert!(result.stdout.is_empty(), "{case} {program:?}");
+                assert!(result.stdout.is_empty(), "{case} {program:?}");
+                if let Some(detail) = list_detail {
+                    let line = format!(
+                        "{{\"event\":\"error\",\"reason\":\"store-read\",\"detail\":\"{detail}\"}}\n"
+                    );
                     assert_eq!(result.stderr, line.as_bytes(), "{case} {program:?}");
-                    assert_eq!(fixture.authority(), authority, "{case} {program:?}");
+                } else if refused {
+                    let stderr = String::from_utf8(result.stderr).expect("UTF-8 stderr");
+                    assert_eq!(stderr.lines().count(), 1, "{case} {program:?}: {stderr}");
+                    assert!(
+                        stderr.starts_with("{\"event\":\"error\",\"reason\":\"store-read\","),
+                        "{case} {program:?}: {stderr}"
+                    );
+                } else {
+                    assert!(result.stderr.is_empty(), "{case} {program:?}");
                 }
+                assert_eq!(fixture.authority(), authority, "{case} {program:?}");
             }
         }
     }
@@ -739,9 +787,10 @@ fn read_only_directories_are_inferred_access_observations() {
     let uid = Command::new("id").arg("-u").output().expect("run id -u");
     assert!(uid.status.success(), "{uid:?}");
     let root = uid.stdout.trim_ascii() == b"0";
-    for subject in ["objects", "refs", "refs/locks", "."] {
+    for subject in ["objects", "objects/ab", "refs", "refs/locks", "."] {
         let fixture = operational_store();
         let directory = fixture.store().join(subject);
+        fs::create_dir_all(&directory).expect("create directory fixture");
         fs::set_permissions(&directory, fs::Permissions::from_mode(0o555)).expect("chmod");
         let report = fixture.agree(subject, OPERATIONAL_NOW);
         fs::set_permissions(&directory, fs::Permissions::from_mode(0o755)).expect("chmod");
@@ -802,6 +851,56 @@ fn executable_hooks_are_observed_and_not_run() {
         "{report:?}"
     );
     assert!(!marker.exists(), "doctor ran a hook");
+}
+
+#[test]
+fn hook_config_stderr_is_a_registered_difference() {
+    let fixture = operational_store();
+    fixture.store_git(
+        &["config", "core.hooksPath", "doctor-test-hooks"],
+        None,
+        None,
+    );
+    let shim = fixture.root.join("git-shim");
+    fs::create_dir(&shim).expect("create Git shim directory");
+    let git = shim.join("git");
+    fs::write(
+        &git,
+        r#"#!/bin/sh
+if [ "$#" -eq 5 ] && [ "$2" = config ] && [ "$3" = --path ] &&
+   [ "$4" = --get ] && [ "$5" = core.hooksPath ]; then
+    PATH="$DOCTOR_REAL_PATH" git "$@" || exit "$?"
+    printf '%s\n' 'doctor config warning' >&2
+    exit 0
+fi
+PATH="$DOCTOR_REAL_PATH" exec git "$@"
+"#,
+    )
+    .expect("write Git shim");
+    fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).expect("make Git shim executable");
+    let original_path = std::env::var_os("PATH").expect("PATH");
+    let path =
+        std::env::join_paths(std::iter::once(shim).chain(std::env::split_paths(&original_path)))
+            .expect("prepend Git shim");
+    for (program, configured) in [
+        (
+            Program::Reference,
+            r"doctor-test-hooks\ndoctor config warning",
+        ),
+        (Program::Preview, "doctor-test-hooks"),
+    ] {
+        let mut command = fixture.command(program, &["doctor"], OPERATIONAL_NOW);
+        command
+            .env("PATH", &path)
+            .env("DOCTOR_REAL_PATH", &original_path);
+        let report = fixture.read_doctor(command, program);
+        assert_eq!((report.exit, report.error.as_deref()), (Some(0), None));
+        assert!(report.findings.is_empty(), "{program:?}: {report:?}");
+        assert!(
+            report.summary[0].contains(&format!("\"configured_path\":\"{configured}\",")),
+            "{program:?} configured_path: {report:?}"
+        );
+    }
 }
 
 #[test]
@@ -882,6 +981,52 @@ fn findings_that_depend_on_an_undecodable_record_are_suppressed() {
         ],
         "{report:?}"
     );
+}
+
+#[test]
+fn cycles_through_undecodable_records_are_a_registered_difference() {
+    let (fixture, _) = integrity_store();
+    fixture.reference(
+        &[
+            "claim", "--job", "c", "--holder", "alice", "--parent", "b", "--ttl", "60", "src/c.md",
+        ],
+        INTEGRITY_NOW,
+    );
+    let mut entries = fixture.entries();
+    fixture.rewrite(
+        &mut entries,
+        "jobs/a",
+        ("holder: alice", "holder: alice\nparent: c"),
+    );
+    fixture.publish(&entries);
+    let decoded = fixture.agree("cycle through decoded records", INTEGRITY_NOW);
+    assert_eq!(checks(&decoded), ["family-cycle"; 3], "{decoded:?}");
+
+    fixture.rewrite(&mut entries, "jobs/c", ("holder: alice", "holder: "));
+    fixture.publish(&entries);
+    let reference = fixture.doctor(Program::Reference, INTEGRITY_NOW);
+    let preview = fixture.doctor(Program::Preview, INTEGRITY_NOW);
+    for report in [&reference, &preview] {
+        assert_eq!(
+            (report.exit, report.error.as_deref()),
+            (Some(1), None),
+            "{report:?}"
+        );
+        assert!(
+            report.summary[0].contains("\"healthy\":false"),
+            "{report:?}"
+        );
+    }
+    assert_eq!(
+        checks(&reference),
+        ["family-cycle", "record-decodes"],
+        "{reference:?}"
+    );
+    assert_eq!(checks(&preview), ["record-decodes"], "{preview:?}");
+    assert!(reference.findings[0].contains("\"check\":\"family-cycle\",\"subject\":\"b\""));
+    assert_eq!(reference.findings[1], preview.findings[0]);
+    assert!(preview.findings[0].contains("\"check\":\"record-decodes\",\"subject\":\"c\""));
+    assert!(preview.findings[0].contains("invalid holder"));
 }
 
 #[test]

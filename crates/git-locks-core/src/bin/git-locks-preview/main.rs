@@ -12,6 +12,7 @@
 //! by the guarded toolchain and is not installed by `make install`.
 
 mod batch;
+mod bootstrap;
 mod claim;
 mod decision;
 mod doctor;
@@ -36,7 +37,8 @@ use std::process::ExitCode;
 use decision::{Decision, Reason};
 use environment::{Clocks, Environment};
 use git_locks_core::{
-    SelectError, SelectedStore, Selection, Store, select_existing_store, select_store,
+    SelectError, SelectedStore, Selection, Store, select_existing_store,
+    select_store_with_bootstrap,
 };
 use grammar::{INTEGER_MAX, past_range};
 use parse::{Invocation, Request, Semaphore, Usage};
@@ -66,7 +68,7 @@ fn run(args: &[OsString], environment: &Environment, input: &mut dyn std::io::Re
             text::full_usage().map_or_else(missing, |text| Decision::usage_object(text, true))
         }
         Invocation::CommandHelp(command) => {
-            text::synopsis(command).map_or_else(missing, |text| Decision::usage_object(text, true))
+            text::synopsis(command).map_or_else(missing, |text| Decision::usage_object(&text, true))
         }
         Invocation::Version => text::version().map_or_else(missing, |version| {
             Decision::output(format!(
@@ -173,7 +175,15 @@ fn store_command(
 fn selected(environment: &Environment) -> Result<SelectedStore, Decision> {
     let cwd = std::env::current_dir()
         .map_err(|_| Decision::error(Reason::StoreRead, "cannot resolve the working directory"))?;
-    select_store(environment.variables(), &cwd).map_err(|error| selection_refusal(&error))
+    let bootstrap = bootstrap::Initialize::default();
+    let result = select_store_with_bootstrap(environment.variables(), &cwd, &bootstrap);
+    if let Some(signal) = bootstrap.received() {
+        return Err(Decision {
+            lines: Vec::new(),
+            exit: signal.status(),
+        });
+    }
+    result.map_err(|error| selection_refusal(&error))
 }
 
 /// Select and validate the inventory store without creating it.

@@ -733,6 +733,86 @@ fn release_guards_are_independent_and_per_job() {
     assert!(fixture.entries().is_empty());
 }
 
+#[test]
+fn release_counts_each_path_once_for_a_record_with_a_repeated_line() {
+    let mut results = Vec::new();
+    for format in ["sha1", "sha256"] {
+        for program in [Program::Reference, Program::Preview] {
+            let fixture = Fixture::new();
+            fixture.store_git(
+                &["init", "-q", "--bare", &format!("--object-format={format}")],
+                None,
+                None,
+            );
+            assert_eq!(
+                fixture.store_git(&["rev-parse", "--show-object-format"], None, None),
+                format
+            );
+            fixture.reference(
+                &[
+                    "claim", "--job", "repeated", "--holder", "alice", "a b.md", "c.md",
+                ],
+                NOW,
+            );
+            fixture.reference(
+                &["claim", "--job", "keep", "--holder", "bob", "keep.md"],
+                NOW,
+            );
+            let record = fixture.store_git(&["show", "refs/locks/state:jobs/repeated"], None, None);
+            let repeated = format!("{record}\na b.md\n");
+            fixture.replace_entry("jobs/repeated", repeated.as_bytes());
+            for path in ["a b.md", "c.md"] {
+                let hash =
+                    fixture.store_git(&["hash-object", "--stdin"], None, Some(path.as_bytes()));
+                fixture.replace_entry(&format!("paths/{hash}"), repeated.as_bytes());
+            }
+            let keep = fixture.store_git(
+                &["ls-tree", "-r", "refs/locks/state", "jobs/keep"],
+                None,
+                None,
+            );
+            let output = fixture.run(program, &["release", "--job", "repeated"], NOW);
+            assert!(
+                output.status.success() && output.stderr.is_empty(),
+                "{format} {program:?}: {output:?}"
+            );
+            let keep_hash = fixture.store_git(&["hash-object", "--stdin"], None, Some(b"keep.md"));
+            assert_eq!(
+                fixture.reservations(),
+                ["jobs/keep", &format!("paths/{keep_hash}")]
+            );
+            assert_eq!(
+                fixture.store_git(
+                    &["ls-tree", "-r", "refs/locks/state", "jobs/keep"],
+                    None,
+                    None
+                ),
+                keep
+            );
+            fixture.assert_healthy("release with a repeated path");
+            results.push((
+                format,
+                program,
+                String::from_utf8(output.stdout).expect("UTF-8"),
+            ));
+        }
+    }
+    let actual: Vec<_> = results
+        .iter()
+        .map(|(format, program, line)| (*format, *program, line.as_str()))
+        .collect();
+    let expected = "{\"event\":\"released\",\"job\":\"repeated\",\"paths\":2}\n";
+    assert_eq!(
+        actual,
+        [
+            ("sha1", Program::Reference, expected),
+            ("sha1", Program::Preview, expected),
+            ("sha256", Program::Reference, expected),
+            ("sha256", Program::Preview, expected),
+        ]
+    );
+}
+
 /// A family release and a sweep of an expired parent with live children
 /// each take one root update in the preview, with the reference's lines.
 #[test]
@@ -874,6 +954,86 @@ fn concurrent_renewals_and_releases_never_revive_a_release() {
         assert!(fixture.entries().is_empty(), "round {round}");
         fixture.assert_healthy("after the race");
     }
+}
+
+#[test]
+fn lifecycle_acquisition_guard_is_rechecked_after_a_lost_publication() {
+    for program in [Program::Reference, Program::Preview] {
+        for verb in ["extend", "release"] {
+            let fixture = Fixture::new();
+            let original = fixture.reference(CLAIM_A.args, NOW);
+            let original = field(&original, "acquisition");
+            let mut args = vec![verb, "--job", "a", "--acquisition", &original];
+            if verb == "extend" {
+                args.extend(["--ttl", "500"]);
+            }
+            let gate = fixture.root.join("before-commit");
+            let ready = fixture.root.join("before-commit.ready");
+            assert!(
+                Command::new("mkfifo")
+                    .arg(&ready)
+                    .status()
+                    .expect("mkfifo")
+                    .success()
+            );
+            let paused = fixture
+                .command(program, &args, NOW)
+                .env("GIT_LOCKS_PAUSE_BEFORE_COMMIT", &gate)
+                .spawn()
+                .expect("start guarded lifecycle command");
+            let announcement = fs::read_to_string(&ready).expect("read commit gate");
+            fs::remove_file(&ready).expect("remove commit announcement FIFO");
+            let replaced = fixture.reference(CLAIM_A.args, NOW + 1);
+            let replacement_root = fixture.root_oid();
+            fs::write(&gate, b"").expect("release commit gate");
+            let output = paused.wait_with_output().expect("collect lifecycle output");
+            assert_eq!(announcement, "ready\n");
+            assert_ne!(field(&replaced, "acquisition"), original);
+            let (status, stdout, stderr) = if verb == "extend" {
+                (
+                    1,
+                    "",
+                    "{\"event\":\"refused\",\"reason\":\"superseded\",\"job\":\"a\"}\n",
+                )
+            } else {
+                (
+                    0,
+                    "{\"event\":\"nothing\",\"job\":\"a\",\"reason\":\"superseded\"}\n",
+                    "",
+                )
+            };
+            assert_eq!(
+                output.status.code(),
+                Some(status),
+                "{program:?}: {output:?}"
+            );
+            assert_eq!(
+                (output.stdout.as_slice(), output.stderr.as_slice()),
+                (stdout.as_bytes(), stderr.as_bytes()),
+                "{program:?} {verb}"
+            );
+            assert_eq!(fixture.root_oid(), replacement_root, "{program:?} {verb}");
+            fixture.assert_healthy("after a guarded lifecycle replan");
+        }
+    }
+}
+
+#[test]
+fn extend_ttl_overflow_preserves_the_preview_store() {
+    let fixture = Fixture::new();
+    fixture.reference(CLAIM_A.args, NOW);
+    let original = fixture.root_oid();
+    let output = fixture.run(
+        Program::Preview,
+        &["extend", "--job", "a", "--ttl", "9223372036854775807"],
+        NOW,
+    );
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    let stderr = String::from_utf8(output.stderr).expect("UTF-8 diagnostic");
+    assert_eq!(stderr.lines().count(), 1, "{stderr}");
+    assert_eq!(field(&stderr, "reason"), "usage", "{stderr}");
+    assert_eq!(fixture.root_oid(), original);
 }
 
 /// A sweep whose expired reservation is replaced between its read and its

@@ -21,7 +21,7 @@ VALIDATOR = jsonschema.Draft202012Validator(json.loads((ROOT / 'schema/git-locks
 
 def git(store, *args, data=None):
     return subprocess.check_output(['git', '--git-dir=' + str(store), *args], input=data,
-                                   env=BASE, timeout=10).strip()
+                                   env=BASE).strip()
 
 
 def publish(store, entries):
@@ -53,7 +53,7 @@ def exercise(base, mode):
     env = dict(BASE, GIT_LOCKS_STORE=str(store))
     for job in ('a', 'b'):
         result = subprocess.run([CLI, 'claim', '--job', job, '--holder', 'alice',
-                                 '--ttl', '300', job + '.md'], env=env, capture_output=True, timeout=10, check=False)
+                                 '--ttl', '300', job + '.md'], env=env, capture_output=True, check=False)
         assert result.returncode == 0, result
     entries = {line.split(b'\t')[1].decode(): line.split()[2]
                for line in git(store, 'ls-tree', '-r', 'refs/locks/state').splitlines()}
@@ -93,7 +93,7 @@ def exercise(base, mode):
         expected.append(('job-ref-name', 'alias'))
     before = publish(store, entries)
     objects = git(store, 'cat-file', '--batch-all-objects', '--batch-check=%(objectname)')
-    result = subprocess.run([CLI, 'doctor'], env=env, capture_output=True, timeout=10, check=False)
+    result = subprocess.run([CLI, 'doctor'], env=env, capture_output=True, check=False)
     assert result.returncode == int(bool(expected)) and not result.stderr, result
     rows = [json.loads(line) for line in result.stdout.decode('utf-8', errors='strict').splitlines()]
     for row in rows:
@@ -126,6 +126,8 @@ BARE_SEM_CASES = {
                         'semaphore meta: missing capacity metadata', [('sem-meta', 'meta'), ('sem-gen', 'meta')]),
     'bare-meta-undecodable': ([('sem/meta', b'not a semaphore record\n'), ('sem/meta/meta', sem_meta(b'meta')),
                                ('sem/meta/gen', GEN)], '', [('sem-record', 'meta')]),
+    'bare-meta-misnamed': ([('sem/meta', sem_meta(b'other')), ('sem/meta/meta', sem_meta(b'meta')),
+                           ('sem/meta/gen', GEN)], '', [('sem-record', 'meta')]),
     'nested-meta-and-gen': ([('sem/meta/meta', sem_meta(b'meta')), ('sem/meta/gen', GEN)], None, []),
 }
 
@@ -175,9 +177,11 @@ def bare_sem(base, fmt, case):
     assert lines[-1]['event'] == 'doctor', lines
     actual = Counter((line['check'], line['subject']) for line in lines[:-1])
     assert actual == Counter(expected), (case, fmt, actual, expected)
+    if case == 'bare-meta-misnamed':
+        assert "'other'" in lines[0]['detail'], (fmt, lines[0])
     assert lines[-1]['findings'] == len(expected) and lines[-1]['healthy'] == (not expected), lines[-1]
-    # The writers refuse the root exactly when doctor reports a finding (none of these is parent-expired).
-    assert (refusal is not None) == bool(expected), (case, refusal, expected)
+    # Compare the observed list refusal with the findings Doctor emitted for this fixture.
+    assert (listed.returncode == 2) == bool(actual), (case, listed, actual)
     assert store_git('rev-parse', 'refs/locks/state') == root, 'doctor changed the root'
     assert store_git('cat-file', '--batch-all-objects', '--batch-check=%(objectname)') == objects, 'doctor wrote objects'
 

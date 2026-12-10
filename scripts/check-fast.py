@@ -17,6 +17,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -72,6 +73,33 @@ def load(path):
         return None
 
 
+def run_fast():
+    """Read only the invocation-owned evidence copied by the runner under its checkout lock."""
+    with tempfile.TemporaryFile(mode='w+t', encoding='utf-8', errors='replace') as evidence:
+        fd = evidence.fileno()
+        env = dict(os.environ, GIT_LOCKS_FAST_EVIDENCE_FD=str(fd))
+        began = time.monotonic()
+        status = subprocess.run([sys.executable, 'scripts/docker-run.py', *COMMAND], cwd=ROOT, check=False,
+                                env=env, pass_fds=(fd,)).returncode
+        wall = round(time.monotonic() - began, 1)
+        if status:
+            return status, wall, {}, []
+        evidence.seek(0)
+        try:
+            isolation = json.loads(evidence.readline())
+        except ValueError:
+            return status, wall, {}, []
+        return status, wall, isolation, evidence.read().splitlines()
+
+
+def write_receipt(path, receipt):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=path.parent, prefix='.check-fast-') as directory:
+        temporary = Path(directory) / 'receipt.json'
+        temporary.write_text(json.dumps(receipt, indent=2) + '\n', encoding='utf-8')
+        temporary.replace(path)
+
+
 def main(argv):
     if argv not in ([], ['--require-commit']):
         print(__doc__.strip(), file=sys.stderr)
@@ -84,40 +112,30 @@ def main(argv):
     receipt_path = RECEIPTS / f'{commit}.json'
     previous = load(receipt_path)
     if reusable(previous, commit, clean, suites):
-        print(f'check-fast: passed for {commit}: {previous.get("summary")} (receipt .test-results/check-fast/{commit}.json reused)')
+        print(f'check-fast: passed for {commit}: {previous.get("summary")} '
+              f'(receipt .test-results/check-fast/{commit}.json reused)')
         return 0
-    began = time.monotonic()
-    status = subprocess.run([sys.executable, 'scripts/docker-run.py', *COMMAND], cwd=ROOT, check=False).returncode
-    wall = round(time.monotonic() - began, 1)
+    status, wall, isolation, log = run_fast()
     if status:
         print(f'check-fast: FAILED (exit {status}); no receipt for {commit}', file=sys.stderr)
         return status
     after, still_clean = state()
     write, status = settle(bool(argv), commit, clean, after, still_clean)
     if not write:
-        print(f'check-fast: the suites passed, but the checkout was not exactly {commit} throughout; no receipt written',
-              file=sys.stderr if status else sys.stdout)
+        print(f'check-fast: the suites passed, but the checkout was not exactly {commit} throughout; '
+              'no receipt written', file=sys.stderr if status else sys.stdout)
         return status
-    # The runner has released its checkout lock, so confirm these receipts are this run's before binding them.
-    isolation = load(ROOT / '.test-results' / 'isolation.json') or {}
-    try:
-        log = (ROOT / '.test-results' / 'latest.log').read_text(errors='replace').splitlines()
-    except OSError:
-        log = []
     summary = [line for line in log if SUMMARY.match(line)]
-    if isolation.get('command') != COMMAND or len(summary) != 1:
-        print(f'check-fast: the suites passed, but this run\'s receipts are missing or belong to another run; no receipt for {commit}',
-              file=sys.stderr)
+    if not isinstance(isolation, dict) or isolation.get('command') != COMMAND or len(summary) != 1:
+        print("check-fast: the suites passed, but this run's receipts are missing or belong to another run; "
+              f'no receipt for {commit}', file=sys.stderr)
         return 1
     receipt = {
         'commit': commit, 'suites': suites, 'exit_code': 0, 'wall_seconds': wall, 'summary': summary[0],
         'image': isolation.get('image'), 'source_archive_sha256': isolation.get('source_archive_sha256'),
         'docker_slot': os.environ.get('GIT_LOCKS_DOCKER_SLOT'), 'results': [line for line in log if RESULT.match(line)],
     }
-    RECEIPTS.mkdir(parents=True, exist_ok=True)
-    temporary = receipt_path.with_suffix('.tmp')
-    temporary.write_text(json.dumps(receipt, indent=2) + '\n')
-    temporary.replace(receipt_path)
+    write_receipt(receipt_path, receipt)
     print(f'check-fast: passed for {commit} in {wall} s: {summary[0]} (receipt .test-results/check-fast/{commit}.json)')
     return 0
 

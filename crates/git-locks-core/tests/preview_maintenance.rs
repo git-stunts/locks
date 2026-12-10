@@ -524,6 +524,63 @@ fn migrate_of_an_empty_or_missing_store_publishes_an_empty_root() {
 }
 
 #[test]
+fn migrate_distinguishes_lost_publication_receipt_from_rejection() {
+    let fixture = Fixture::new(false);
+    fixture.ok(
+        &["claim", "--job", "live", "--holder", "alice", "src/a.md"],
+        NOW,
+    );
+    let legacy = fixture.entries();
+    fixture.to_legacy();
+    let authority = fixture.stored().refs;
+    let lock = fixture.store().join("refs/locks/state.lock");
+    fs::write(&lock, "competing writer\n").expect("create the held state lock");
+
+    let refused = fixture.run(Program::Preview, &["migrate", "--offline"], &[]);
+    eprintln!("definite Git refusal: {refused:?}");
+    assert_eq!(refused.exit, Some(2), "{refused:?}");
+    assert!(refused.stdout.is_empty(), "{refused:?}");
+    assert_eq!(refused.reason(), "store-write");
+    assert!(
+        refused.stderr.contains("offline migration failed:"),
+        "{refused:?}"
+    );
+    assert!(refused.stderr.contains("state.lock"), "{refused:?}");
+    assert_eq!(
+        fixture.stored().refs,
+        authority,
+        "Git changed the legacy refs"
+    );
+    fs::remove_file(lock).expect("release the fixture's state lock");
+
+    // Real Git receives and commits the CLI's transaction. The transport
+    // then dies without returning either the Git output or its exit status.
+    let path = fixture.shim(
+        "git",
+        &format!(
+            "#!/bin/sh\ncase \" $* \" in *\" update-ref \"*\" --stdin \"*) '{}' \"$@\" >/dev/null || exit \"$?\"; kill -KILL \"$$\";; esac\nexec '{}' \"$@\"\n",
+            real_git().display(),
+            real_git().display()
+        ),
+    );
+    let lost = fixture.run(
+        Program::Preview,
+        &["migrate", "--offline"],
+        &[("PATH", &path)],
+    );
+    eprintln!("lost receipt after Git committed: {lost:?}");
+    migrated(&fixture, &legacy);
+    assert_eq!(lost.exit, Some(2), "{lost:?}");
+    assert!(lost.stdout.is_empty(), "{lost:?}");
+    assert_eq!(lost.reason(), "store-write");
+    assert!(
+        lost.stderr
+            .contains("offline migration may have published; run git locks doctor"),
+        "a lost receipt must report uncertain publication: {lost:?}"
+    );
+}
+
+#[test]
 fn migrate_of_a_migrated_store_reports_its_root_and_changes_nothing() {
     let fixture = Fixture::new(false);
     populated(&fixture);
@@ -891,6 +948,145 @@ fn gc_fails_on_the_first_held_state_lock() {
     }
 }
 
+struct PrunedGc {
+    release: Option<fs::File>,
+    events: mpsc::Receiver<Event>,
+}
+
+impl PrunedGc {
+    fn finish(mut self) -> Run {
+        use std::io::Write as _;
+
+        self.release
+            .as_mut()
+            .expect("the fixture still owns the gate")
+            .write_all(b"go\n")
+            .expect("complete the Git GC call");
+        drop(self.release.take());
+        exited(&self.events)
+    }
+}
+
+impl Drop for PrunedGc {
+    fn drop(&mut self) {
+        if let Some(release) = self.release.take() {
+            // EOF lets the shim and CLI exit before the fixture removes the store.
+            drop(release);
+            while let Ok(Event::Ready) = self.events.recv() {}
+        }
+    }
+}
+
+fn gc_paused_after_pruning(fixture: &Fixture, program: Program) -> PrunedGc {
+    let ready = fixture.fifo("gc-pruned.ready");
+    let release = fixture.fifo("gc-pruned.release");
+    let gate = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&release)
+        .expect("hold the release FIFO open before starting GC");
+    let git = real_git();
+    let path = fixture.shim(
+        "git",
+        &format!(
+            r"#!/usr/bin/env python3
+import os, subprocess, sys
+from pathlib import Path
+if 'gc' not in sys.argv[1:]:
+    os.execv('{git}', ['{git}', *sys.argv[1:]])
+code = subprocess.call(['{git}', *sys.argv[1:]])
+if code:
+    sys.exit(code)
+release_fd = os.open('{release}', os.O_RDONLY | os.O_NONBLOCK)
+os.set_blocking(release_fd, True)
+with os.fdopen(release_fd) as gate:
+    Path('{ready}').write_text('pruned\n')
+    if not gate.readline():
+        Path('{abandoned}').write_text('released by fixture cleanup\n')
+        sys.exit(1)
+",
+            git = git.display(),
+            release = release.display(),
+            ready = ready.display(),
+            abandoned = fixture.root.join("gc-pruned.abandoned").display(),
+        ),
+    );
+    let (_, events) = until_ready(
+        fixture,
+        program,
+        &["gc", "--offline"],
+        &[("PATH", &path)],
+        &ready,
+    );
+    PrunedGc {
+        release: Some(gate),
+        events,
+    }
+}
+
+#[test]
+fn a_root_moved_after_pruning_is_refused_and_preserved() {
+    let mut runs = Vec::new();
+    for program in BOTH {
+        let fixture = Fixture::new(false);
+        churned(&fixture);
+        let garbage = fixture.git_input(&["hash-object", "-w", "--stdin"], "post-prune sentinel\n");
+        let gc = gc_paused_after_pruning(&fixture, program);
+        let pruned = !fixture.stored().objects.lines().any(|oid| oid == garbage);
+        let maintained = fixture.git(&["rev-parse", "refs/locks/state"]);
+        // Publish only after real Git finished pruning and before the final read.
+        fixture.ok(
+            &["claim", "--job", "late", "--holder", "lee", "late.md"],
+            NOW,
+        );
+        let moved = fixture.git(&["rev-parse", "refs/locks/state"]);
+        let published = fixture.stored();
+        let run = gc.finish();
+
+        assert!(pruned, "{program:?}: real Git did not prune the sentinel");
+        assert_ne!(
+            moved, maintained,
+            "{program:?}: the competing claim did not move the root"
+        );
+        assert_eq!(run.exit, Some(2), "{program:?}: {run:?}");
+        assert!(run.stdout.is_empty(), "{program:?}: {run:?}");
+        assert_eq!(run.reason(), "store-write", "{program:?}: {run:?}");
+        assert!(
+            run.stderr.contains("root moved during maintenance"),
+            "{program:?}: {run:?}"
+        );
+        assert_eq!(fixture.git(&["rev-parse", "refs/locks/state"]), moved);
+        assert_eq!(
+            fixture.stored(),
+            published,
+            "{program:?}: the verification modified the store"
+        );
+        healthy(&fixture);
+        runs.push(run);
+    }
+    assert_eq!(runs[0], runs[1]);
+}
+
+#[test]
+fn abandoning_the_post_prune_fixture_releases_gc() {
+    for program in BOTH {
+        let fixture = Fixture::new(false);
+        churned(&fixture);
+        let gc = gc_paused_after_pruning(&fixture, program);
+        let abandoned = std::panic::catch_unwind(|| {
+            let _gc = gc;
+            panic!("abandon the post-prune fixture after readiness");
+        });
+        assert!(abandoned.is_err());
+        assert_eq!(
+            fs::read_to_string(fixture.root.join("gc-pruned.abandoned")).expect("cleanup receipt"),
+            "released by fixture cleanup\n",
+            "{program:?}"
+        );
+        healthy(&fixture);
+    }
+}
+
 #[test]
 fn gc_maintains_a_churned_store_as_the_reference_does() {
     for format in ["sha1", "sha256"] {
@@ -1208,6 +1404,187 @@ fn sigterm_during_git_gc_is_store_write_and_keeps_a_healthy_store() {
         runs.push(run);
     }
     assert_eq!(runs[0], runs[1]);
+}
+
+struct GcDescendant {
+    release: Option<fs::File>,
+    observer: Option<std::process::Child>,
+}
+
+impl GcDescendant {
+    fn observe(&mut self, pid: &str) {
+        self.observer = Some(
+            Command::new("python3")
+                .args([
+                    "-c",
+                    r"import os, select, sys
+with os.fdopen(os.pidfd_open(int(sys.argv[1])), 'rb') as exited:
+    os.write(1, b'1')
+    select.select([exited], [], [])
+",
+                    pid,
+                ])
+                .stdout(Stdio::piped())
+                .spawn()
+                .expect("start the descendant observer"),
+        );
+        let mut ready = [0];
+        self.observer
+            .as_mut()
+            .expect("observer was started")
+            .stdout
+            .take()
+            .expect("observer stdout")
+            .read_exact(&mut ready)
+            .expect("the observer opened the descendant pidfd");
+        assert_eq!(ready, *b"1");
+    }
+
+    fn finish(mut self) {
+        use std::io::Write as _;
+
+        self.release
+            .as_mut()
+            .expect("the fixture still owns the gate")
+            .write_all(b"check for queued TERM\n")
+            .expect("release the descendant");
+        drop(self.release.take());
+        assert!(
+            self.observer
+                .as_mut()
+                .expect("descendant observer")
+                .wait()
+                .expect("wait for the descendant observer")
+                .success()
+        );
+    }
+}
+
+impl Drop for GcDescendant {
+    fn drop(&mut self) {
+        // EOF also releases the descendant when the test abandons the fixture.
+        drop(self.release.take());
+        if let Some(observer) = self.observer.as_mut() {
+            let _ = observer.wait();
+        }
+    }
+}
+
+fn gc_with_descendant(fixture: &Fixture) -> (GcDescendant, u32, mpsc::Receiver<Event>, PathBuf) {
+    let ready = fixture.fifo("descendant.ready");
+    let release = fixture.fifo("descendant.release");
+    let mut guard = GcDescendant {
+        release: Some(
+            fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&release)
+                .expect("hold the descendant release FIFO open"),
+        ),
+        observer: None,
+    };
+    let identity = fixture.root.join("descendant.identity");
+    let receipt = fixture.root.join("descendant.receipt");
+    let git = real_git();
+    let path = fixture.shim(
+        "git",
+        &format!(
+            r"#!/usr/bin/env python3
+import os, signal, sys
+from pathlib import Path
+if 'gc' not in sys.argv[1:]:
+    os.execv('{git}', ['{git}', *sys.argv[1:]])
+leader = os.getpid()
+descendant = os.fork()
+if descendant == 0:
+    # Hold TERM pending until the fixture has observed the CLI's exit.
+    signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    signal.pthread_sigmask(signal.SIG_BLOCK, {{signal.SIGTERM}})
+    release_fd = os.open('{release}', os.O_RDONLY | os.O_NONBLOCK)
+    os.set_blocking(release_fd, True)
+    with os.fdopen(release_fd) as release:
+        Path('{identity}').write_text('%s %s %s\n' % (leader, os.getpid(), os.getpgrp()))
+        Path('{ready}').write_text('descendant ready\n')
+        if not release.readline():
+            Path('{receipt}').write_text('released by fixture cleanup\n')
+            os._exit(1)
+    if signal.SIGTERM in signal.sigpending():
+        Path('{receipt}').write_text('TERM\n')
+    signal.pthread_sigmask(signal.SIG_UNBLOCK, {{signal.SIGTERM}})
+    Path('{receipt}').write_text('descendant was not terminated by TERM\n')
+    os._exit(1)
+os.waitpid(descendant, 0)
+os._exit(1)
+",
+            git = git.display(),
+            identity = identity.display(),
+            ready = ready.display(),
+            release = release.display(),
+            receipt = receipt.display(),
+        ),
+    );
+    let (pid, events) = until_ready(
+        fixture,
+        Program::Preview,
+        &["gc", "--offline"],
+        &[("PATH", &path)],
+        &ready,
+    );
+    let identity = fs::read_to_string(identity).expect("read the fixture process identity");
+    let [leader, descendant, group]: [&str; 3] = identity
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .try_into()
+        .expect("Git PID, descendant PID and process group");
+    guard.observe(descendant);
+    assert_eq!(group, leader, "the descendant was in the Git group");
+    assert_ne!(group, pid.to_string(), "Git had its own process group");
+    assert_ne!(leader, descendant, "Git spawned a separate descendant");
+    (guard, pid, events, receipt)
+}
+
+#[test]
+fn sigterm_during_git_gc_terminates_a_descendant_in_the_git_group() {
+    let fixture = Fixture::new(false);
+    churned(&fixture);
+    let (guard, pid, events, receipt) = gc_with_descendant(&fixture);
+    let published = fixture.stored();
+    signal("TERM", pid);
+    let run = exited(&events);
+    guard.finish();
+    assert_eq!(
+        fs::read_to_string(receipt).expect("signal receipt"),
+        "TERM\n"
+    );
+    assert_eq!((run.exit, run.stdout.as_str()), (Some(2), ""), "{run:?}");
+    assert_eq!(run.reason(), "store-write", "{run:?}");
+    assert!(run.stderr.contains("cancelled"), "{run:?}");
+    assert_eq!(
+        fixture.stored(),
+        published,
+        "cancelled GC changed authority"
+    );
+    healthy(&fixture);
+}
+
+#[test]
+fn abandoning_the_gc_fixture_releases_its_descendant() {
+    let fixture = Fixture::new(false);
+    churned(&fixture);
+    let (guard, _, events, receipt) = gc_with_descendant(&fixture);
+    let abandoned = std::panic::catch_unwind(|| {
+        let _guard = guard;
+        panic!("abandon the fixture after readiness");
+    });
+    assert!(abandoned.is_err());
+    let run = exited(&events);
+    assert_eq!(
+        fs::read_to_string(receipt).expect("cleanup receipt"),
+        "released by fixture cleanup\n"
+    );
+    assert_eq!(run.exit, Some(2), "{run:?}");
+    assert_eq!(run.reason(), "store-write", "{run:?}");
+    healthy(&fixture);
 }
 
 #[test]
