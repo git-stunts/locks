@@ -172,7 +172,7 @@ bind_existing_store() {
 bound_store_layout() {
   local entry
   for entry in ./HEAD ./config ./packed-refs ./refs ./refs/locks ./refs/locks/state \
-    ./objects ./objects/info ./objects/pack ./objects/[0-9a-f][0-9a-f] \
+    ./objects ./objects/info ./objects/pack ./objects/pack/* ./objects/[0-9a-f][0-9a-f] \
     ./logs ./logs/refs ./logs/refs/locks ./logs/refs/locks/state \
     ./reftable ./reftable/tables.list; do
     [[ ! -L "${entry}" ]] || store_error '--existing-store requires Git metadata without symbolic links'
