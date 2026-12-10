@@ -11,6 +11,7 @@ import os
 import select
 import signal
 import tempfile
+from contextlib import contextmanager
 
 import jsonschema
 from candidate import CLI  # bin/git-locks, or LOCKS_TEST_CANDIDATE
@@ -124,7 +125,8 @@ def race(base, mode):
                 child.wait()
 
 
-def weighted_slots(base):
+@contextmanager
+def weighted_wrapper(base, expected_status=0):
     env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
     env.update(GIT_LOCKS_STORE=str(base / 'store.git'), GIT_LOCKS_TEST_HOOKS='1', GIT_LOCKS_NOW='100')
     created = run(env, 'sem', 'create', 'cpu', '--capacity', '2')
@@ -135,21 +137,47 @@ def weighted_slots(base):
                           stderr=subprocess.PIPE, text=True) as wrapper:
         try:
             assert wrapper.stdout.readline() == 'ready\n'
-            original = record(env)
-            env['GIT_LOCKS_NOW'] = '105'
-            result = run(env, 'extend', '--job', 'j', '--ttl', '30', '--acquisition', original['acquisition'])
-            assert result.returncode == 0, result
-            slot = json.loads(run(env, 'sem', 'show', 'cpu').stdout)['slots'][0]
-            job = record(env)
-            assert job['expires'] == slot['expires'] == 135, (job, slot)
-            assert job['acquisition'] == slot['acquisition'] == original['acquisition']
-            assert slot['count'] == 2
-            assert json.loads(result.stdout)['semaphores'] == ['cpu']
+            yield env
         finally:
             _, diagnostics = wrapper.communicate()
-    assert wrapper.returncode == 0, diagnostics
+    assert wrapper.returncode == expected_status, diagnostics
+
+
+def weighted_slots(base):
+    with weighted_wrapper(base) as env:
+        original = record(env)
+        env['GIT_LOCKS_NOW'] = '105'
+        result = run(env, 'extend', '--job', 'j', '--ttl', '30', '--acquisition', original['acquisition'])
+        assert result.returncode == 0, result
+        slot = json.loads(run(env, 'sem', 'show', 'cpu').stdout)['slots'][0]
+        job = record(env)
+        assert job['expires'] == slot['expires'] == 135, (job, slot)
+        assert job['acquisition'] == slot['acquisition'] == original['acquisition']
+        assert slot['count'] == 2
+        assert json.loads(result.stdout)['semaphores'] == ['cpu']
     assert json.loads(run(env, 'sem', 'show', 'cpu').stdout)['slots'] == []
     assert run(env, 'show', '--job', 'j').returncode != 0
+
+
+def refused_slots(base, mode):
+    with weighted_wrapper(base, expected_status=125 if mode == 'superseded' else 0) as env:
+        acquisition = record(env)['acquisition']
+        env['GIT_LOCKS_NOW'] = '105'
+        if mode == 'superseded':
+            assert run(env, 'sem', 'release', 'cpu', '--job', 'j').returncode == 0
+            replacement = run(env, 'sem', 'acquire', 'cpu', '--job', 'j', '--holder', 'alice')
+            assert json.loads(replacement.stdout)['acquisition'] != acquisition
+        elif mode == 'expired':
+            refreshed = run(env, 'sem', 'acquire', 'cpu', '--job', 'j', '--holder', 'alice', '--ttl', '1')
+            slot = json.loads(refreshed.stdout)
+            assert slot['expires'] == 106 and slot['acquisition'] == acquisition
+            env['GIT_LOCKS_NOW'] = '106'
+        else:
+            acquisition = 'wrong-acquisition'
+        before = state(env)
+        result = run(env, 'extend', '--job', 'j', '--ttl', '30', '--acquisition', acquisition)
+        refusal(result, 'expired' if mode == 'expired' else 'superseded')
+        assert state(env) == before, 'refused renewal modified the authoritative root'
 
 
 failures = []
@@ -170,6 +198,8 @@ case('expired unguarded', lambda base: expired(base, False))
 case('expired guarded', lambda base: expired(base, True))
 case('live acquisition guard', guard)
 case('guarded renewal of weighted slots', weighted_slots)
+for slot_mode in ('superseded', 'expired', 'wrong-guard'):
+    case(f'refuse weighted renewal: {slot_mode}', lambda base, mode=slot_mode: refused_slots(base, mode))
 for value in ('', 'bad\nacquisition', 'bad\racquisition'):
     case(f'invalid guard {value!r}', lambda base, v=value: invalid_guard(base, v))
 for mode in ('expired', 'superseded'):
