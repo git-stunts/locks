@@ -452,6 +452,57 @@ class ReleaseVerification(unittest.TestCase):
                 self.assertEqual(json.loads((receipts / 'result.json').read_text())['exit_code'], 2 if failure else 0)
                 self.assertEqual(marker.read_bytes(), b'{}')
 
+    def test_arm_worker_retains_signed_identity_on_refusal(self):
+        import io
+        import sys
+        import tarfile
+        from unittest.mock import Mock, patch
+
+        finish = runpy.run_path(str(ROOT / 'scripts/docker-run.py'))['finish_export']
+        verify = runpy.run_path(str(ROOT / 'test/observation/verify-evidence.py'))['verify']
+        _, _, sha, trust, cosign = self.linux_bundle()
+        log = self.assets / 'verification.txt'
+        _, identity = runpy.run_path(str(ROOT / 'scripts/signed-parity-input.py'))['verify_signed_linux'](
+            self.assets, SOURCE, cosign, trust, log)
+        shutil.copyfile(trust, self.assets / 'trusted_root.json')
+        record = self.assets / 'verification.json'
+        record.write_text(json.dumps(identity))
+        with tempfile.TemporaryDirectory(dir='/work/artifacts') as temp:
+            output = Path(temp) / 'run'
+            argv = ['parity', '--signed-bundle', str(self.assets), '--signed-verification-sha256',
+                    hashlib.sha256(record.read_bytes()).hexdigest(), '--revision', SOURCE,
+                    '--git-profile', 'worker', '--output', str(output)]
+            arm_worker = """
+import platform, runpy, sys
+from unittest.mock import Mock, patch
+main = runpy.run_path('scripts/linux-parity.py')['main']
+with (patch.object(platform, 'machine', return_value='aarch64'),
+      patch.dict(main.__globals__, preview_startup=Mock(side_effect=AssertionError('candidate started')),
+                 run_cell=Mock(side_effect=AssertionError('fixture started')))):
+    sys.exit(main())
+"""
+            process_result = run(sys.executable, '-c', arm_worker, *argv[1:], cwd=ROOT)
+            self.assertEqual(process_result.returncode, 1)
+            self.assertIn('requires a Linux x86-64 worker', process_result.stderr)
+            stream = io.BytesIO()
+            with tarfile.open(fileobj=stream, mode='w') as tar:
+                tar.add(output, arcname='artifacts/run')
+            stream.seek(0)
+            process = Mock(stdout=stream)
+            process.wait.return_value = 0
+            receipts = self.home / 'receipts'
+            receipts.mkdir()
+            destination = receipts / 'artifacts/run'
+            with patch.object(subprocess, 'Popen', return_value=process):
+                finish(receipts, 'worker', destination, process_result.returncode, False)
+            self.assertEqual(json.loads((receipts / 'result.json').read_text())['exit_code'], 1)
+            self.assertEqual(verify(destination, 'receipt.json', '.')[1], [])
+            self.assertEqual(json.loads((destination / 'signed/identity.json').read_text())['sha256'], sha)
+            report = json.loads((destination / 'matrix.json').read_text())
+            self.assertEqual(report['rust_startup']['outcome'], 'unrun')
+            self.assertIn('aarch64', report['rust_startup']['reason'])
+            self.assertTrue(all(row['outcome'] == 'unrun' for row in report['cells']))
+
     def test_linux_parity_selects_only_the_verified_executable(self):
         parity = runpy.run_path(str(ROOT / "scripts/signed-parity-input.py"))
         verify = parity['verify_signed_linux']

@@ -343,6 +343,7 @@ def main():
     report = directory / 'matrix.json'
     input_dir = ROOT / 'parity-input'
     signed = None
+    refusal = None
     if args.signed_bundle is not None:
         if (not re.fullmatch(r'[0-9a-f]{64}', args.signed_verification_sha256 or '')
                 or args.implementation == 'bash'):
@@ -359,7 +360,8 @@ def main():
         signed['inventory_log'] = 'signed/inventory.log'
         write_json(evidence / 'identity.json', signed)
         if platform.system() != 'Linux' or platform.machine() != 'x86_64':
-            raise SystemExit(f'parity: signed {signed["target"]} candidate requires a Linux x86-64 worker; verified {signed["sha256"]}')
+            refusal = (f'signed {signed["target"]} candidate requires a Linux x86-64 worker; '
+                       f'observed {platform.system()} {platform.machine()}, verified {signed["sha256"]}')
         preview = None
     else:
         if args.signed_verification_sha256 is not None:
@@ -367,8 +369,12 @@ def main():
         preview = build_metadata(input_dir, args.revision)
         candidate = input_dir / 'git-locks-preview' if preview else None
     implementations = ('bash', 'rust') if args.implementation == 'both' else (args.implementation,)
-    startup = (preview_startup(candidate, directory) if 'rust' in implementations
-               else {'outcome': 'unrun', 'reason': 'this run selected the Bash executable', 'log': None})
+    if refusal:
+        startup = {'outcome': 'unrun', 'reason': refusal, 'log': None}
+    elif 'rust' in implementations:
+        startup = preview_startup(candidate, directory)
+    else:
+        startup = {'outcome': 'unrun', 'reason': 'this run selected the Bash executable', 'log': None}
     rust_ready = startup['outcome'] == 'passed'
     recipes = runpy.run_path(str(ROOT / 'scripts/test-tier.py'))['complete_tier']()
     shared = shared_recipes(recipes)
@@ -388,7 +394,7 @@ def main():
             'tools': tools,
             'executables_sha256': digests,
             'outcome': 'unrun',
-            'reason': (startup['reason'] if implementation == 'rust' and not rust_ready
+            'reason': refusal or (startup['reason'] if implementation == 'rust' and not rust_ready
                        else 'fixture has not yet completed'),
             'log': None,
         }
@@ -426,7 +432,7 @@ def main():
                 'executables_sha256': digests,
                 'witness': witness,
                 'outcome': 'unrun',
-                'reason': startup['reason'] if implementation == 'rust' and not rust_ready else 'schedule has not yet run',
+                'reason': refusal or (startup['reason'] if implementation == 'rust' and not rust_ready else 'schedule has not yet run'),
                 'expected_repeats': SCHEDULE_REPEATS,
                 'attempts': [],
             }
@@ -435,6 +441,9 @@ def main():
         ]
         body['schedules'] = schedule_rows
     write_json(report, body)
+    if refusal:
+        receipt(directory, args.revision, tools, recipes, report, input_dir, preview, args.implementation)
+        raise SystemExit(f'parity: {refusal}')
     catalogue = json.loads((ROOT / 'test/input-contract.json').read_text())['fixtures']
     differences = sorted({item for fixture in catalogue for item in fixture.get('bash', {}).get('differences', [])} - {'D7'})
     for row in cells:
