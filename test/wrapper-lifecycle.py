@@ -86,7 +86,9 @@ def kill_fixture_groups(*groups):
 
 
 def stop(process, base):
-    # The old wrapper shares its test session; the new wrapper also owns a separate child group.
+    # A late-starting fixture sees cancellation after it publishes its group.
+    if (base / 'command.py').exists():
+        (base / 'fixture-stopped').touch()
     if process.poll() is None:
         kill_fixture_groups(process.pid)
         process.wait()
@@ -171,15 +173,24 @@ base = Path(sys.argv[1])
 signal.signal(signal.SIGINT, signal.SIG_DFL)
 if sys.argv[3] == 'stubborn':
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
-child = subprocess.Popen([sys.executable, '-c', 'import signal; signal.pause()'])
+# Publish group ownership before creating a child. stop() marks cancellation
+# before looking for this record, so a late starter never enters the gate.
 ownership = base / 'identity.next'
-ownership.write_text(json.dumps({'pid': os.getpid(), 'child': child.pid, 'group': os.getpgrp(), 'supervisor': os.getppid()}))
+group = {'pid': os.getpid(), 'group': os.getpgrp(), 'supervisor': os.getppid()}
+ownership.write_text(json.dumps(group))
 ownership.replace(base / 'identity')
-with os.fdopen(os.open(base / 'gate', os.O_RDWR), 'rb') as release:
-    (base / 'ready').write_bytes(b'ready\\n')
-    release.readline()
-child.terminate()
-child.wait()
+if (base / 'fixture-stopped').exists():
+    sys.exit(1)
+child = subprocess.Popen([sys.executable, '-c', 'import signal; signal.pause()'])
+try:
+    ownership.write_text(json.dumps(dict(group, child=child.pid)))
+    ownership.replace(base / 'identity')
+    with os.fdopen(os.open(base / 'gate', os.O_RDWR), 'rb') as release:
+        (base / 'ready').write_bytes(b'ready\\n')
+        release.readline()
+finally:
+    child.kill()
+    child.wait()
 sys.exit(int(sys.argv[2]))
 ''')
     args = [CLI, 'with', '--job', 'w', '--holder', 'alice', '--ttl', '5']
@@ -200,6 +211,42 @@ sys.exit(int(sys.argv[2]))
         stop(process, base)
         raise
     return process, gate
+
+
+def interrupted_shared_command_setup(base):
+    # Generate the same command that start() launches, then inject a failed
+    # identity update. No real pausing child is needed at this boundary.
+    with patch.object(subprocess, 'Popen'):
+        start(base, {}, wait_ready=False)
+    script = base / 'command.py'
+    real_replace = Path.replace
+    def fail_full_identity(staged, target):
+        if 'child' in json.loads(staged.read_text()):
+            raise OSError('injected full identity failure')
+        return real_replace(staged, target)
+
+    child = Mock(pid=123)
+    with patch.object(sys, 'argv', [str(script), str(base), '0', 'normal']), \
+            patch.object(signal, 'signal'), patch.object(subprocess, 'Popen', return_value=child) as spawn:
+        with patch.object(Path, 'replace', fail_full_identity):
+            try:
+                runpy.run_path(str(script))
+            except OSError as error:
+                assert str(error) == 'injected full identity failure', error
+            else:
+                raise AssertionError('accepted failed identity publication')
+        spawn.assert_called_once()
+        child.kill.assert_called_once_with()
+        child.wait.assert_called_once_with()
+        (base / 'fixture-stopped').touch()
+        spawn.reset_mock()
+        try:
+            runpy.run_path(str(script))
+        except SystemExit as error:
+            assert error.code == 1, error
+        else:
+            raise AssertionError('a late command ignored fixture cancellation')
+        spawn.assert_not_called()
 
 
 def lost(base, kind, mode, code=0):
@@ -605,6 +652,11 @@ while True:
 
 
 def ps_denied_terminal(base):
+    with adopt_fixture_orphans():
+        run_ps_denied_terminal(base)
+
+
+def run_ps_denied_terminal(base):
     # Bash cannot verify ownership without ps. Rust can still hand off the terminal.
     env = setup(base)
     ps_shim(base, env, DENIED_PS)
@@ -627,8 +679,6 @@ with open(sys.argv[1]) as gate:
         os.execvpe(CLI, [CLI, 'with', '--job', 'w', '--holder', 'alice', 'x.md', '--',
                          'python3', str(script), str(release), str(identity)], env)
     output = b''
-    status = None
-    finished = False
     try:
         # Synchronize on the command's own output, not on time.
         while b'COMMAND READY' not in output:
@@ -649,18 +699,16 @@ with open(sys.argv[1]) as gate:
             if not chunk:
                 break
             output += chunk
-        _, status = os.waitpid(pid, 0)
-        assert os.waitstatus_to_exitcode(status) == 0, (status, output)
+        status = os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT)
+        assert (status.si_code, status.si_status) == (os.CLD_EXITED, 0), (status, output)
         assert b'with-failed' not in output, output
         assert not invoke(env, 'list').stdout
-        finished = True
     finally:
         try:
-            if not finished:
-                groups = (pid, int(identity.read_text())) if identity.exists() else (pid,)
-                kill_fixture_groups(*groups)
-                if status is None:
-                    os.waitpid(pid, 0)
+            try:
+                reap_background_session(pid)
+            finally:
+                os.waitpid(pid, 0)
         finally:
             os.close(fd)
 
@@ -1485,6 +1533,7 @@ def case(label, body):
 
 
 case('fixture cleanup after wrapper exit', cleanup_after_wrapper_exit)
+case('shared command setup failure before full identity', interrupted_shared_command_setup)
 case('probe readiness or wrapper exit', probe_ready_or_exit)
 for kind in ('path', 'sem'):
     for mode in ('expired', 'missing', 'superseded'):
