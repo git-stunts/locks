@@ -340,7 +340,8 @@ for retention in ('reflog', 'kept pack', 'store-local retention'):
             if retention == 'store-local retention':
                 git(fixture.store, 'config', 'gc.reflogExpire', 'never')
                 git(fixture.store, 'config', 'gc.reflogExpireUnreachable', 'never')
-                fixture.env['GIT_COMMITTER_DATE'] = '2001-01-01T00:00:00Z'
+                fixture.env = fixture.shimmed('git', '#!/bin/sh\nexport GIT_COMMITTER_DATE=2001-01-01T00:00:00Z\n'
+                                              f'exec "{REAL_GIT}" "$@"\n')
             fixture.ok('claim', '--job', 'old', '--holder', 'alice', 'a.md')
             old_root = git(fixture.store, 'rev-parse', 'refs/locks/state')
             if retention == 'kept pack':
