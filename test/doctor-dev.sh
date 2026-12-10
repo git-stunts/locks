@@ -14,13 +14,13 @@ stub() {
 }
 stub bash 'echo "GNU bash, version ${BASH_SAMPLE-4.4}.0(1)-release"'
 stub git 'echo "git version ${GIT_SAMPLE-2.39.0}"'
-stub python3 'case "$1" in --version) echo "Python ${PY_SAMPLE-3.7}";; -IB) test "${PY_CAPABLE-yes}" = yes;; *) exit 2;; esac'
+stub python3 'case "$1" in --version) echo "Python ${PY_SAMPLE-3.7}";; -IB) case "$3" in *disk_usage*) echo "${HOST_FREE-52428800}"; exit 0;; esac; test "${PY_CAPABLE-yes}" = yes;; *) exit 2;; esac'
 stub ps 'test "$1" = -o && echo "${PS_SAMPLE-1 -1}"'
-stub df 'echo "Filesystem 1024-blocks Used Available Capacity Mounted on"; echo "//server/Team Share 99999999 1 ${HOST_FREE-52428800} 1% /Volumes/Team Share"'
+stub df 'echo "Filesystem 1024-blocks Used Available Capacity Mounted on"; echo "//server/Team Share 99999999 1 ${HOST_FREE-52428800} 1% /Volumes/Team 1 2 52428800 1% /Archive"'
 stub docker 'case "$*" in
   "info --format {{.ServerVersion}}") test "${DAEMON-up}" = up && echo 27.0;;
   "container inspect "*) echo "${OWNER_SAMPLE-1} aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";;
-  "exec aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa df -Pk /") test "${BACKEND-known}" = known && echo "disk 99999999 1 ${VM_FREE-52428800} 1% /";;
+  "exec aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa python3 -IB -c "*disk_usage*" /") test "${BACKEND-known}" = known && echo "${VM_FREE-52428800}";;
   *) exit 2;;
 esac'
 stub shellcheck 'echo "version: 0.10.0"'
@@ -57,6 +57,13 @@ row python3 fail
 make_bin=$(command -v make)
 report=$(cd "${root}" && PATH="${scratch}/bin:/bin" "${make_bin}" PREFIX= doctor-dev)
 row prefix-bin '/bin[[:space:]]+on PATH[[:space:]]+ok'
+spaced_prefix="${scratch}/Git Locks"
+(cd "${root}" && make PREFIX="${spaced_prefix}" install)
+[[ -x "${spaced_prefix}/bin/git-locks" ]]
+report=$(DOCTOR_PREFIX="${spaced_prefix}" BIN_PATH="${spaced_prefix}/bin" doctor)
+row prefix-bin ok
+(cd "${root}" && make PREFIX="${spaced_prefix}" uninstall)
+[[ ! -e "${spaced_prefix}/bin/git-locks" ]]
 mv "${scratch}/bin/docker" "${scratch}/docker"
 if report=$(doctor); then exit 1; fi
 row docker '.*missing.*fail'

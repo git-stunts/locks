@@ -172,10 +172,11 @@ study-observation:
 test-observation-calibration:
 	python3 scripts/docker-run.py python3 test/observation/study.py --calibrate-only --output "$(OBSERVATION_OUT)-calibration"
 
+install uninstall: export PREFIX := $(PREFIX)
 install:
-	mkdir -p $(PREFIX)/bin
-	rm -f $(PREFIX)/bin/git-locks
-	install -m 0755 bin/git-locks $(PREFIX)/bin/git-locks
+	mkdir -p "$$PREFIX/bin"
+	rm -f "$$PREFIX/bin/git-locks"
+	install -m 0755 bin/git-locks "$$PREFIX/bin/git-locks"
 
 uninstall:
-	rm -f $(PREFIX)/bin/git-locks
+	rm -f "$$PREFIX/bin/git-locks"

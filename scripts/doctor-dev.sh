@@ -29,17 +29,13 @@ version() {
   fi
   row "${name}" "${output}" "${floor}" "${status}"
 }
-# POSIX df -Pk reports available KiB in field four on GNU and BSD.
+# Query available bytes directly so device and mount names never enter the calculation.
 space() {
-  local name=$1 output available status=fail found=unknown
-  local fields='^.+[[:space:]]+[0-9]+[[:space:]]+[0-9]+[[:space:]]+([0-9]{1,18})[[:space:]]+[0-9]+%[[:space:]]+/'
-  shift
-  if output=$("$@" 2>/dev/null); then
-    if [[ ${output##*$'\n'} =~ ${fields} ]]; then
-      available=${BASH_REMATCH[1]}
-      found="${available} KiB"
-      if ((10#${available} >= 50 * 1024 * 1024)); then status=ok; fi
-    fi
+  local name=$1 path=$2 available status=fail found=unknown
+  shift 2
+  if available=$("$@" python3 -IB -c 'import shutil, sys; print(shutil.disk_usage(sys.argv[1]).free // 1024)' "${path}" 2>/dev/null) && [[ ${available} =~ ^[0-9]{1,18}$ ]]; then
+    found="${available} KiB"
+    if ((10#${available} >= 50 * 1024 * 1024)); then status=ok; fi
   fi
   row "${name}" "${found}" '50 GiB' "${status}"
 }
@@ -63,13 +59,13 @@ else
   daemon=unavailable
 fi
 row docker "${daemon}" daemon "${docker_status}"
-space host-space df -Pk "${BASH_SOURCE[0]}"
+space host-space "${BASH_SOURCE[0]}"
 worker=git-locks-tests
 if [[ -n ${GIT_LOCKS_DOCKER_SLOT+x} ]]; then worker+=-${GIT_LOCKS_DOCKER_SLOT}; fi
 if [[ ${docker_status} == ok && ${worker} =~ ^git-locks-tests(-[1-9])?$ ]] \
   && identity=$(docker container inspect --format '{{index .Config.Labels "git-stunts.locks.tests"}} {{.Id}}' "${worker}" 2>/dev/null) \
   && [[ ${identity} =~ ^1[[:space:]]([0-9a-f]{64})$ ]]; then
-  space docker-space docker exec "${BASH_REMATCH[1]}" df -Pk /
+  space docker-space / docker exec "${BASH_REMATCH[1]}"
 else
   row docker-space unknown '50 GiB' fail
 fi
