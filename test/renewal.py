@@ -144,6 +144,24 @@ def weighted_wrapper(base, expected_status=0):
     assert wrapper.returncode == expected_status, diagnostics
 
 
+def reorder_slot_expiry(base, env):
+    # Build a valid weighted record with expires last in a private fixture index.
+    git = ['git', '--git-dir=' + env['GIT_LOCKS_STORE']]
+    index_env = dict(env, GIT_INDEX_FILE=str(base / 'fixture-index'))
+    root = state(env).strip()
+    path = 'sem/cpu/slots/j'
+    data = subprocess.check_output([*git, 'cat-file', 'blob', root + ':' + path])
+    lines = data.splitlines(keepends=True)
+    expiry, = [line for line in lines if line.startswith(b'expires: ')]
+    lines.remove(expiry)
+    reordered = b'\n'.join(line.rstrip(b'\n') for line in [*lines, expiry]) + b'\n'
+    oid = subprocess.check_output([*git, 'hash-object', '-w', '--stdin'], input=reordered).decode().strip()
+    subprocess.run([*git, 'read-tree', root], env=index_env, check=True)
+    subprocess.run([*git, 'update-index', '--cacheinfo', f'100644,{oid},{path}'], env=index_env, check=True)
+    tree = subprocess.check_output([*git, 'write-tree'], env=index_env, text=True).strip()
+    subprocess.run([*git, 'update-ref', 'refs/locks/state', tree, root], check=True)
+
+
 def generation(env, name):
     return subprocess.check_output(['git', '--git-dir=' + env['GIT_LOCKS_STORE'], 'rev-parse',
                                     f'refs/locks/state:sem/{name}/gen'])
@@ -151,6 +169,7 @@ def generation(env, name):
 
 def weighted_slots(base):
     with weighted_wrapper(base) as env:
+        reorder_slot_expiry(base, env)
         generations = {name: generation(env, name) for name in ('cpu', 'gpu')}
         original = record(env)
         env['GIT_LOCKS_NOW'] = '105'
