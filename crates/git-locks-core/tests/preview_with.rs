@@ -746,7 +746,7 @@ fn shell_builtins_and_exported_functions_need_an_explicit_shell_in_the_preview()
             "h",
             "x.md",
             "--",
-            "/bin/bash",
+            "bash",
             "-c",
             "locks_cutover_fixture_function",
         ])
