@@ -869,7 +869,7 @@ fn the_semaphore_planner_module_names_only_pure_items() {
 /// helpers, because `claim.rs` meets it too.
 #[test]
 fn the_lifecycle_planner_module_names_only_pure_items() {
-    assert_names_only_pure_items_or("lifecycle.rs", &["crate::claim::"]);
+    assert_names_only_pure_items_or("lifecycle.rs", &["crate::claim::", "crate::semaphore::"]);
 }
 
 /// The admission planners (git-stunts/locks#14) meet the same allow-list,
