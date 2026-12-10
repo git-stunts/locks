@@ -341,13 +341,14 @@ pub(crate) fn subject(environment: &Environment) -> Option<PathBuf> {
     fs::canonicalize(std::ffi::OsStr::from_bytes(common)).ok()
 }
 
-const CANCELLATION_ADVICE: &str = "the store keeps its published root and may still hold unreachable objects: run git locks doctor, then git locks gc --offline again";
+fn cancellation_detail(observation: &str) -> String {
+    format!(
+        "maintenance was cancelled by a signal; {observation}the store keeps its published root and may still hold unreachable objects: run git locks doctor, then git locks gc --offline again"
+    )
+}
 
 fn cancelled() -> Decision {
-    Decision::error(
-        Reason::StoreWrite,
-        &format!("maintenance was cancelled by a signal; {CANCELLATION_ADVICE}"),
-    )
+    Decision::error(Reason::StoreWrite, &cancellation_detail(""))
 }
 
 /// Run `gc --offline` for the caller's store.
@@ -653,8 +654,8 @@ fn prune(
             return Err(if observed.is_ok() {
                 cancelled()
             } else {
-                failed(&format!(
-                    "maintenance was cancelled by a signal; could not inspect the remaining GC group; requested SIGKILL; {CANCELLATION_ADVICE}"
+                failed(&cancellation_detail(
+                    "could not inspect the remaining GC group; requested SIGKILL; ",
                 ))
             });
         }
@@ -745,7 +746,7 @@ impl Backend for Cancellable<'_> {
         deadline: Option<Instant>,
     ) -> Publication {
         if self.channel.received().is_some() {
-            return Publication::Failed(CANCELLED.to_owned());
+            return Publication::Failed(cancellation_detail(""));
         }
         self.backend.publish(expected, edits, deadline)
     }
