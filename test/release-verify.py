@@ -134,6 +134,7 @@ class ReleaseVerification(unittest.TestCase):
         cosign.write_text(
             '#!/bin/sh\n'
             '[ "$1" = verify-blob ] && [ "$2" = --trusted-root ] && [ "$3" = "$PARITY_SIGSTORE_ROOT" ] || exit 1\n'
+            'if [ -n "$PARITY_TEST_VERIFY_MARKER" ]; then touch "$PARITY_TEST_VERIFY_MARKER"; fi\n'
             'if [ -n "$PARITY_TEST_ROTATE_ROOT" ]; then\n'
             '  printf changed > "$PARITY_TEST_ROTATE_ROOT"\n'
             '  grep -qx "{}" "$3" || exit 1\n'
@@ -217,6 +218,14 @@ class ReleaseVerification(unittest.TestCase):
             self.assertEqual(rejected.returncode, 2, rejected.stderr)
             self.assertIn("already exists" if invalid == output else "inside /work/artifacts", rejected.stderr)
         self.assertEqual(binary.stat().st_mode & 0o777, 0o644)
+        marker = self.home / 'verifier-called'
+        for name in ('git-locks-preview-x86_64-unknown-linux-gnu', 'git-locks-preview-aarch64-apple-darwin'):
+            with (self.assets / name).open('ab') as candidate:
+                candidate.truncate(33 * 1024 * 1024)
+        oversized = run(*launch, cwd=checkout, env=os.environ | {'PARITY_TEST_VERIFY_MARKER': str(marker)})
+        self.assertEqual(oversized.returncode, 1, oversized.stderr)
+        self.assertIn('64 MiB worker limit', oversized.stderr)
+        self.assertFalse(marker.exists())
         (checkout / "extra-fixture").write_text("untracked\n")
         result = run(*launch, cwd=checkout)
         self.assertEqual(result.returncode, 2, result.stderr)
@@ -235,6 +244,20 @@ class ReleaseVerification(unittest.TestCase):
         result = run(*launch, cwd=checkout, env=env)
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertIn("requires a clean checkout", result.stderr)
+
+    def test_signed_staging_accepts_exact_input_limit(self):
+        parity = runpy.run_path(str(ROOT / 'scripts/signed-parity-input.py'))
+        runner = runpy.run_path(str(ROOT / 'scripts/docker-run.py'))
+        self.assertEqual(parity['SOURCE_LIMIT'], runner['SOURCE_LIMIT'])
+        first, second = self.home / 'one', self.home / 'two'
+        first.write_bytes(b'ab')
+        second.write_bytes(b'cde')
+        files = [(first, self.home / 'copy1'), (second, self.home / 'copy2')]
+        with self.assertRaisesRegex(ValueError, '64 MiB'):
+            parity['stage_inputs'](files, 4)
+        self.assertFalse(any(dest.exists() for _, dest in files))
+        parity['stage_inputs'](files, 5)
+        self.assertEqual([dest.read_bytes() for _, dest in files], [b'ab', b'cde'])
 
     def test_worker_evidence_stays_within_host_artifact_directory(self):
         import io

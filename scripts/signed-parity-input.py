@@ -20,6 +20,7 @@ INVENTORY = ('release-manifest.json', 'SHA256SUMS', 'SHA256SUMS.sigstore.json')
 ASSETS = (*INVENTORY, 'git-locks', 'git-locks.schema.json', f'git-locks-preview-{LINUX_TARGET}',
           'git-locks-preview-aarch64-apple-darwin')
 HOST_LOG = 'verification.txt'
+SOURCE_LIMIT = 64 * 1024 * 1024
 
 
 def digest(path):
@@ -121,6 +122,20 @@ def verify_guarded_linux(bundle, revision, expected, evidence):
     return candidate, verified
 
 
+def stage_inputs(files, remaining):
+    """Bound both the advertised sizes and the bytes actually read before verification."""
+    message = 'signed source inputs exceed the 64 MiB worker limit'
+    if sum(source.stat().st_size for source, _ in files) > remaining:
+        raise ValueError(message)
+    for source, destination in files:
+        with source.open('rb') as incoming, destination.open('xb') as outgoing:
+            while data := incoming.read(min(remaining + 1, 1024 * 1024)):
+                if len(data) > remaining:
+                    raise ValueError(message)
+                outgoing.write(data)
+                remaining -= len(data)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--bundle', type=Path, required=True)
@@ -157,9 +172,12 @@ def main():
             if os.path.lexists(retained):
                 parser.error(f'evidence destination already exists: {retained}')
             print(f'Signed parity evidence destination: {retained}', flush=True)
-            for name in ASSETS:
-                if (bundle / name).is_file():
-                    shutil.copy(bundle / name, stage / name)
+            listing = subprocess.check_output(['git', 'ls-tree', '-rlz', revision], cwd=ROOT, env=git_environment)
+            committed_bytes = sum(int(row.split(b'\t', 1)[0].split()[-1]) for row in listing.split(b'\0') if row)
+            frozen_root = controls / 'trusted_root.json'
+            inputs = [(bundle / name, stage / name) for name in ASSETS if (bundle / name).is_file()]
+            inputs.append((trust, frozen_root))
+            stage_inputs(inputs, SOURCE_LIMIT - committed_bytes)
             for name in ('README.md', 'bin/git-locks', 'schema/git-locks.schema.json', 'Cargo.lock', 'scripts/docker-run.py'):
                 path = controls / name
                 path.parent.mkdir(parents=True, exist_ok=True)
@@ -167,9 +185,7 @@ def main():
                                                          cwd=ROOT, env=git_environment))
             runner = controls / 'scripts/docker-run.py'
             verifier = controls / 'cosign'
-            frozen_root = controls / 'trusted_root.json'
             shutil.copy(cosign, verifier)
-            shutil.copyfile(trust, frozen_root)
             shutil.copyfile(frozen_root, stage / 'trusted_root.json')
             log = stage / HOST_LOG
             try:
