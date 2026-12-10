@@ -3055,6 +3055,11 @@ with_supervise() { # wrapper-pid work input-fd error-fd caller-shellopts command
           return 0
         fi
         [[ "${interpreter}" == /* ]] || interpreter="./${interpreter}"
+        # Linux follows nested script interpreters up to its recursion limit.
+        if [[ "${BASH_VERSINFO[5]}" == *linux* && -f "${interpreter}" && -x "${interpreter}" && -r "${interpreter}" ]] && ((${2:-0} < 4)); then
+          _git_locks_missing_interpreter "${interpreter}" "$((${2:-0} + 1))"
+          return "$?"
+        fi
         if error="$(CDPATH="" LC_ALL=C builtin cd -P -- "${interpreter}" 2>&1)" ||
           [[ "${error}" != *": No such file or directory" || -e "${interpreter}" || ! -e "$1" ]]; then
           return 0
