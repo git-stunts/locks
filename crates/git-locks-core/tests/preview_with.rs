@@ -1665,9 +1665,13 @@ fn a_store_that_refuses_the_renewal_stops_the_command_and_reports_renewal() {
     assert_eq!(fixture.root(), admitted, "a renewal published");
     fs::remove_file(&lock).expect("remove the lock");
     gate.send("go");
-    let output = running.output();
+    assert_failed_renewal(&running.output());
+    fixture.assert_empty();
+}
+
+fn assert_failed_renewal(output: &Output) {
     assert_eq!(output.status.code(), Some(125), "{output:?}");
-    let lines = stderr_lines(&output);
+    let lines = stderr_lines(output);
     assert!(
         lines
             .first()
@@ -1684,15 +1688,14 @@ fn a_store_that_refuses_the_renewal_stops_the_command_and_reports_renewal() {
         "{lines:?}"
     );
     assert_eq!(
-        lines_with(&output, r#"{"event":"released""#).len(),
+        lines_with(output, r#"{"event":"released""#).len(),
         2,
         "{lines:?}"
     );
     assert!(
-        lines_with(&output, r#"{"event":"lost""#).is_empty(),
+        lines_with(output, r#"{"event":"lost""#).is_empty(),
         "{lines:?}"
     );
-    fixture.assert_empty();
 }
 
 /// The first `git` on the inherited `PATH`.
