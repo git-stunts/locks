@@ -551,12 +551,12 @@ fn foreign_refs(store: &Store) -> Result<(), Decision> {
 
 enum GcGroup {
     Settled,
-    GraceExpired,
+    Pending,
 }
 
 /// Keep the Git leader unreaped while inspecting its group. This reserves
 /// the group ID until the last broadcast, even when only zombies remain.
-fn settle_gc_group(group: Group, leader: u32) -> std::io::Result<GcGroup> {
+fn observe_gc_group(group: Group, leader: u32, send_term: bool) -> std::io::Result<GcGroup> {
     let id = leader.to_string();
     let members = || {
         let output = Command::new("pgrep").args(["-g", &id, ".*"]).output()?;
@@ -578,51 +578,58 @@ fn settle_gc_group(group: Group, leader: u32) -> std::io::Result<GcGroup> {
             _ => Err(std::io::Error::other("cannot read GC group membership")),
         }
     };
-    // Match the Bash limit on cooperative group observations.
-    for observation in 0..50 {
-        let current = members()?;
-        if current.is_empty() {
-            return Ok(GcGroup::Settled);
+
+    let current = members()?;
+    if current.is_empty() || (!send_term && current.as_slice() == [leader]) {
+        return Ok(GcGroup::Settled);
+    }
+    // A group snapshot cannot identify every recipient of a broadcast.
+    if send_term {
+        group.signal(GroupSignal::Forward(Signal::Terminate))?;
+    }
+    let list = current
+        .iter()
+        .map(u32::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+    let ps = Command::new("ps")
+        .args(["-p", &list, "-o", "pgid=", "-o", "stat="])
+        .output()?;
+    let mut running = false;
+    if ps.status.success() {
+        let states = std::str::from_utf8(&ps.stdout).map_err(std::io::Error::other)?;
+        if states.trim().is_empty() {
+            return Err(std::io::Error::other("ps reported no process states"));
         }
-        // A group snapshot cannot identify every recipient of a broadcast.
-        if observation == 0 {
-            group.signal(GroupSignal::Forward(Signal::Terminate))?;
-        }
-        let list = current
-            .iter()
-            .map(u32::to_string)
-            .collect::<Vec<_>>()
-            .join(",");
-        let ps = Command::new("ps")
-            .args(["-p", &list, "-o", "pgid=", "-o", "stat="])
-            .output()?;
-        let mut running = false;
-        if ps.status.success() {
-            let states = std::str::from_utf8(&ps.stdout).map_err(std::io::Error::other)?;
-            if states.trim().is_empty() {
-                return Err(std::io::Error::other("ps reported no process states"));
-            }
-            for row in states.lines() {
-                let mut fields = row.split_whitespace();
-                let process_group = fields.next().and_then(|value| value.parse::<u32>().ok());
-                let state = fields.next();
-                let (Some(process_group), Some(state)) = (process_group, state) else {
-                    return Err(std::io::Error::other("cannot read GC group state"));
-                };
-                running |= process_group == leader && !state.starts_with('Z');
-            }
-        }
-        if running {
-            std::thread::sleep(Duration::from_millis(20));
-        } else if current == members()? {
-            return if ps.status.success() {
-                Ok(GcGroup::Settled)
-            } else {
-                Err(std::io::Error::other("cannot read GC group state"))
+        for row in states.lines() {
+            let mut fields = row.split_whitespace();
+            let process_group = fields.next().and_then(|value| value.parse::<u32>().ok());
+            let state = fields.next();
+            let (Some(process_group), Some(state)) = (process_group, state) else {
+                return Err(std::io::Error::other("cannot read GC group state"));
             };
+            running |= process_group == leader && !state.starts_with('Z');
         }
     }
-    Ok(GcGroup::GraceExpired)
+    if running {
+        std::thread::sleep(Duration::from_millis(20));
+    } else if current == members()? {
+        return if ps.status.success() {
+            Ok(GcGroup::Settled)
+        } else {
+            Err(std::io::Error::other("cannot read GC group state"))
+        };
+    }
+    Ok(GcGroup::Pending)
+}
+
+fn settle_gc_group(group: Group, leader: u32) -> std::io::Result<GcGroup> {
+    for observation in 0..50 {
+        if let GcGroup::Settled = observe_gc_group(group, leader, observation == 0)? {
+            return Ok(GcGroup::Settled);
+        }
+    }
+    Ok(GcGroup::Pending)
 }
 
 enum PruneOutcome {
@@ -669,13 +676,12 @@ fn prune(
     // orders an independent exit and TERM between the first pair.
     let mut exited = group.leader_exited();
     test_gate(environment, "GIT_LOCKS_PAUSE_BEFORE_GC_WAIT");
+    let mut handoff_started = false;
     let status = loop {
         if channel.received().is_some() {
             let observation = match settle_gc_group(group, child.id()) {
                 Ok(GcGroup::Settled) => "",
-                Ok(GcGroup::GraceExpired) => {
-                    "GC group did not exit after TERM; requested SIGKILL; "
-                }
+                Ok(GcGroup::Pending) => "GC group did not exit after TERM; requested SIGKILL; ",
                 Err(_) => "could not inspect the remaining GC group; requested SIGKILL; ",
             };
             if !observation.is_empty() {
@@ -688,6 +694,23 @@ fn prune(
         }
         match exited {
             Ok(true) => {
+                if !handoff_started {
+                    test_gate(environment, "GIT_LOCKS_PAUSE_AT_GC_HANDOFF");
+                    handoff_started = true;
+                }
+                // No live group member can outlast the reserved identity,
+                // including when cancellation races the final wait.
+                match observe_gc_group(group, child.id(), false) {
+                    Ok(GcGroup::Settled) => {}
+                    Ok(GcGroup::Pending) => continue,
+                    Err(_) => {
+                        let _ = group.signal(GroupSignal::Kill);
+                        let _ = child.wait();
+                        return Err(failed(
+                            "cannot inspect the remaining GC group; requested SIGKILL",
+                        ));
+                    }
+                }
                 break child
                     .wait()
                     .map_err(|error| failed(&format!("cannot wait for git gc: {error}")))?;

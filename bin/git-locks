@@ -4968,18 +4968,20 @@ gc_group_members() { # PGID: pgrep status 1 means the group has no visible membe
 }
 
 gc_wait_group() { # PGID: the Git leader may exit while a repack still handles TERM
-  local group="$1" members current processes pid_group state readable first=1 remaining=50
+  local group="$1" mode="${2:-cancel}" members current processes pid_group state readable first=1 remaining=50
   while kill -0 -- "-${group}" 2>/dev/null; do
     # Bound cooperative TERM processing even if helpers keep replacing themselves.
-    ((remaining > 0)) || return 2
-    remaining=$((remaining - 1))
+    if [[ "${mode}" == cancel ]]; then
+      ((remaining > 0)) || return 2
+      remaining=$((remaining - 1))
+    fi
     # Both BSD and procps pgrep select a process group. Query ps only for
     # the selected PIDs, checking their group in case a PID was reused.
     members="$(gc_group_members "${group}")" || return 1
     [[ -n "${members}" ]] || return 0
     # Process inventories cannot identify exactly which helpers received a
     # group broadcast. Give every recipient one uninterrupted cleanup interval.
-    if ((first)); then
+    if [[ "${mode}" == cancel ]] && ((first)); then
       kill -TERM -- "-${group}" 2>/dev/null || true
       first=0
     fi
@@ -5066,6 +5068,15 @@ gc_run() { # a private group leader holds its identity until all cancellation si
   rc=1
   if [[ "${started}" == ready ]]; then
     IFS= read -r -u "${anchor_output}" rc || rc=1
+  fi
+  # Keep the anchor and the cancellation trap until even orphaned helpers
+  # have exited. A later signal cannot strand a worker after this proof.
+  test_gate "${GIT_LOCKS_PAUSE_AT_GC_HANDOFF:-}"
+  if ! gc_wait_group "${GC_PID}" finish; then
+    kill -KILL -- "-${GC_PID}" 2>/dev/null || true
+    gc_release_anchor
+    rm -f -- "${scratch}"
+    store_write_error 'cannot inspect the remaining GC group; requested SIGKILL'
   fi
   trap 'cancel_requested=1' INT TERM
   gc_release_anchor

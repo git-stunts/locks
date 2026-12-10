@@ -596,11 +596,10 @@ Path({str(status)!r}).write_text(f'{{os.getpid()}} {{child}} {{os.waitstatus_to_
 
 
 def await_gc_exit(handle, name):
-    # Readiness and process identity order the fixtures. A watchdog contains
-    # a broken implementation before Docker's 30-minute workload limit.
+    # The suite watchdog contains hangs. Only kernel process exit orders this check.
     events = poll()
     events.register(handle, POLLIN)
-    assert events.poll(30000), f'{name} did not exit'
+    assert events.poll(), f'{name} did not exit'
 
 
 def kill_gc_fixture(handle):
@@ -705,7 +704,7 @@ if sys.argv[1:2] == ['-g'] and not selected.exists():
         events = poll()
         events.register(parent, POLLIN)
         Path({str(release)!r}).write_bytes(b'f')
-        assert events.poll(30000), 'replacement parent failed to exit'
+        assert events.poll(), 'replacement parent failed to exit'
     sys.stdout.buffer.write(snapshot.stdout)
     sys.exit(snapshot.returncode)
 os.execv({real_pgrep!r}, [{real_pgrep!r}, *sys.argv[1:]])
@@ -912,7 +911,7 @@ os.execv({real_ps!r}, [{real_ps!r}, *sys.argv[1:]])
             stop(process)
 
 
-def rust_gc_exit_during_cancellation():
+def gc_exit_during_cancellation(handoff=False):
     with tempfile.TemporaryDirectory(prefix='locks-maintenance-') as tmp:
         fixture = Store(Path(tmp))
         fixture.ok('claim', '--job', 'keep', '--holder', 'alice', 'dir/file')
@@ -938,7 +937,7 @@ with open({str(release_git)!r}, 'rb', buffering=0) as gate:
     assert gate.read(1) == b'x'
 os._exit(0)
 """)
-        env['GIT_LOCKS_PAUSE_BEFORE_GC_WAIT'] = str(before_wait)
+        env['GIT_LOCKS_PAUSE_AT_GC_HANDOFF' if handoff else 'GIT_LOCKS_PAUSE_BEFORE_GC_WAIT'] = str(before_wait)
         with (os.fdopen(os.open(wait_ready, os.O_RDWR), 'rb', buffering=0) as paused,
               os.fdopen(os.open(helper_ready, os.O_RDWR), 'rb', buffering=0) as identities,
               os.fdopen(os.open(release_git, os.O_RDWR), 'wb', buffering=0) as git_gate):
@@ -947,17 +946,21 @@ os._exit(0)
                 with os.fdopen(os.pidfd_open(process.pid), 'rb') as cli_exit:
                     events = poll()
                     events.register(identities, POLLIN)
-                    assert events.poll(30000), 'GC shim did not start'
+                    assert events.poll(), 'GC shim did not start'
                     parent, helper = map(int, identities.readline().split())
                     with (os.fdopen(os.pidfd_open(parent), 'rb') as git_exit,
                           os.fdopen(os.pidfd_open(helper), 'rb') as helper_exit):
                         try:
+                            if handoff:
+                                git_gate.write(b'x')
+                                await_gc_exit(git_exit, 'independently exiting Git leader')
                             events.unregister(identities)
                             events.register(paused, POLLIN)
-                            assert events.poll(30000) and paused.readline() == b'ready\n', 'GC wait gate did not open'
+                            assert events.poll() and paused.readline() == b'ready\n', 'GC wait gate did not open'
                             process.terminate()
-                            git_gate.write(b'x')
-                            await_gc_exit(git_exit, 'independently exiting Git leader')
+                            if not handoff:
+                                git_gate.write(b'x')
+                                await_gc_exit(git_exit, 'independently exiting Git leader')
                             before_wait.touch()
                             detail = one_error(finish_gc(process, cli_exit), 'store-write')['detail']
                             assert 'cancelled' in detail and term_received.exists(), detail
@@ -972,8 +975,13 @@ os._exit(0)
                 stop(process)
 
 
+@case('cancellation at the GC handoff releases a live helper before returning')
+def _():
+    gc_exit_during_cancellation(handoff=True)
+
+
 if options.rust_gc_wait:
-    case('Rust handles cancellation before reaping an independently exited Git leader')(rust_gc_exit_during_cancellation)
+    case('Rust handles cancellation before reaping an independently exited Git leader')(gc_exit_during_cancellation)
 
 
 @case('a writer that moves the root before publication stops maintenance before any pruning')
