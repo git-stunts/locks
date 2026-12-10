@@ -13,9 +13,9 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use git_locks_core::{
-    After, Backend, Claimant, Clock, CommitError, Committed, Edit, Gate, Lease, Pass, Plan,
-    Planner, Publication, ReadError, Renewed, RetryPolicy, Snapshot, Source, SplitMix64, State,
-    WriteError, commit, renew,
+    AdmissionRequest, Admitted, After, Backend, Claimant, Clock, ClockFault, CommitError,
+    Committed, Edit, Gate, Lease, Pass, Plan, Planner, Publication, ReadError, Renewed,
+    RetryPolicy, Snapshot, Source, SplitMix64, State, WaitClock, WriteError, admit, commit, renew,
 };
 
 mod support {
@@ -550,6 +550,72 @@ fn stored_paths_hash_in_one_batch_per_invocation_before_the_read_gate() {
 }
 
 #[test]
+fn admission_batches_requested_paths_and_prefixes_with_stored_paths() {
+    struct Fixed;
+
+    impl WaitClock for Fixed {
+        fn sample(&mut self) -> Result<u64, ClockFault> {
+            Ok(100)
+        }
+
+        fn pause(&mut self, _from: u64, _target: u64) -> Result<(), ClockFault> {
+            panic!("immediate admission should not pause")
+        }
+    }
+
+    impl Lease for Fixed {
+        fn now(&mut self) -> Result<u64, String> {
+            Ok(100)
+        }
+
+        fn generation(&mut self, _now: u64) -> String {
+            "admission-token".into()
+        }
+    }
+
+    let mut source = FakeSource::empty();
+    source.snapshot = Ok(one_lock());
+    let backend = FakeBackend::answering(&[Publication::Published("r".into())]);
+    let request = AdmissionRequest {
+        job: "wrapper".into(),
+        holder: "alice".into(),
+        ttl: 60,
+        parent: None,
+        note: None,
+        acquisition: "wrapper-acquisition".into(),
+        paths: vec!["new/a.md".into(), "new/b.md".into()],
+        semaphores: Vec::new(),
+    };
+    let result = admit(
+        &source,
+        &backend,
+        &mut Fixed,
+        &FakeClock::new(),
+        &mut Fixed,
+        &request,
+        0,
+    );
+    assert!(
+        matches!(result, Ok(Admitted::Published { .. })),
+        "{result:?}"
+    );
+    assert_eq!(
+        *source.batches.borrow(),
+        [vec!["x", "y/", "new/", "new/a.md", "new/b.md"]]
+    );
+    for key in ["new/", "new/a.md", "new/b.md"] {
+        assert!(
+            !source
+                .singles
+                .borrow()
+                .iter()
+                .any(|bytes| bytes == key.as_bytes()),
+            "{key}"
+        );
+    }
+}
+
+#[test]
 fn a_path_batch_git_cannot_hash_is_store_read_before_the_read_gate() {
     let mut source = FakeSource::empty();
     source.snapshot = Ok(one_lock());
@@ -812,3 +878,51 @@ fn a_writer_without_a_deadline_publishes_without_one() {
 
 #[path = "support/parity_commit.rs"]
 mod parity;
+
+#[test]
+fn supervised_renewal_reports_the_last_of_two_hundred_lost_comparisons() {
+    use git_locks_core::{AdmitError, Claimant, Lease, renew};
+
+    struct FixedLease;
+    impl Lease for FixedLease {
+        fn now(&mut self) -> Result<u64, String> {
+            Ok(1_999_999) // one second before the stored lease expires
+        }
+
+        fn generation(&mut self, _: u64) -> String {
+            unreachable!("renewing a path needs no semaphore generation")
+        }
+    }
+
+    let source = FakeSource {
+        snapshot: Ok(one_lock()),
+        ..FakeSource::empty()
+    };
+    let answers: Vec<_> = (1..=200)
+        .map(|attempt| Publication::RootMismatch(format!("root moved on attempt {attempt}")))
+        .collect();
+    let backend = FakeBackend::answering(&answers);
+    let clock = FakeClock::new();
+    let claimant = Claimant {
+        job: "a".into(),
+        acquisition: "a-a".into(),
+        paths: true,
+        semaphores: Vec::new(),
+    };
+    let result = renew(
+        &source,
+        &backend,
+        &clock,
+        &mut FixedLease,
+        &claimant,
+        60,
+        clock.now() + Duration::from_mins(1),
+    );
+    assert_eq!(
+        result,
+        Err(AdmitError::Transaction("root moved on attempt 200".into()))
+    );
+    assert_eq!(backend.publications.borrow().len(), 200);
+    assert_eq!(*source.reads.borrow(), 200);
+    assert_eq!(clock.pauses().len(), 199);
+}

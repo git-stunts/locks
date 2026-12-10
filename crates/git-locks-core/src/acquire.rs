@@ -222,6 +222,10 @@ impl Planner for Admission<'_, '_> {
         })
     }
 
+    fn paths(&self) -> Vec<String> {
+        self.request.paths.clone()
+    }
+
     fn gate(&mut self, gate: Gate) {
         self.lease.gate(gate);
     }

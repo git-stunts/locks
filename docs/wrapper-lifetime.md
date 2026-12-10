@@ -95,22 +95,7 @@ On a terminal, renewal's stop works as it does without one: native macOS evidenc
 
 ## TTL remains a cooperative obligation
 
-The [reservation lifecycle decision](decisions/reservation-lifecycle.md) keeps
-this the default. Without `--renew` there is no automatic renewal or termination
-at TTL expiry, and the Bash reference has no `--renew`: it refuses the option as
-unknown, with exit 2. The Rust preview implements `with --renew`
-([#78](https://github.com/git-stunts/locks/issues/78), [above](#renewal-with---renew)): it renews every
-acquisition of the invocation in one publication and stops the command when one
-is lost. Even then, stopping and renewal cannot fence a paused writer or retract
-effects outside the store. A command that keeps
-writing after expiry may overlap a later owner; reporting that loss cannot undo
-its writes. Keep work that holds semaphore slots within its TTL. The
-`extend --acquisition` operation renews path reservations. Clock changes,
-scheduling pauses, and the gap between verifying
-ownership and executing code cannot be made atomic with a Git ref publication.
-External writes require a resource that can enforce fencing if that guarantee is
-needed. An administrative release or replacement can also revoke ownership while
-the command runs. `check` is an observation, never launch authorization.
+The [reservation lifecycle decision](decisions/reservation-lifecycle.md) keeps this the default. Without `--renew` there is no automatic renewal or termination at TTL expiry, and the Bash reference has no `--renew`: it refuses the option as unknown, with exit 2. The Rust preview implements `with --renew` ([#78](https://github.com/git-stunts/locks/issues/78), [above](#renewal-with---renew)): it renews every acquisition of the invocation in one publication and stops the command when one is lost. Even then, stopping and renewal cannot fence a paused writer or retract effects outside the store. A command that keeps writing after expiry may overlap a later owner; reporting that loss cannot undo its writes. Keep work that holds semaphore slots within its TTL. The `extend --acquisition` operation renews path reservations. Clock changes, scheduling pauses, and the gap between verifying ownership and executing code cannot be made atomic with a Git ref publication. External writes require a resource that can enforce fencing if that guarantee is needed. An administrative release or replacement can also revoke ownership while the command runs. `check` is an observation, never launch authorization.
 
 ## Evidence
 
