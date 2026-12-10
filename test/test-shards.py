@@ -398,16 +398,33 @@ def ruff_policy_errors(source):
                     reasons.add(subject.strip())
                 break
 
-    exclusions = {key for key in ('include', 'extend', 'select') if key in config}
+    required = {}
+    def require(subject, setting):
+        required.setdefault(subject, set()).add(setting)
+
+    for key in ('include', 'extend', 'select'):
+        if key in config:
+            require(key, key)
     if 'select' in config.get('lint', {}):
-        exclusions.add('lint.select')
-    for settings in (config, config.get('lint', {})):
+        require('lint.select', 'lint.select')
+    for prefix, settings in (('', config), ('lint.', config.get('lint', {}))):
         for key in ('ignore', 'extend-ignore', 'exclude', 'extend-exclude'):
-            exclusions.update(settings.get(key, []))
+            for value in settings.get(key, []):
+                require(value, prefix + key)
         for key in ('per-file-ignores', 'extend-per-file-ignores'):
             for pattern, rules in settings.get(key, {}).items():
-                exclusions.update(f'{pattern} {rule}' for rule in rules)
-    return [f'ruff.toml needs a comment: # {item}: reason' for item in sorted(exclusions - reasons)]
+                for rule in rules:
+                    require(f'{pattern} {rule}', prefix + key)
+    missing = []
+    for subject, settings in sorted(required.items()):
+        if len(settings) == 1 and subject in reasons:
+            continue
+        for setting in sorted(settings):
+            qualified = f'[{setting}] {subject}'
+            if qualified not in reasons:
+                label = qualified if len(settings) > 1 else subject
+                missing.append(f'ruff.toml needs a comment: # {label}: reason')
+    return missing
 
 
 def cli_suite_errors(aggregate, complete):
@@ -458,6 +475,11 @@ with tempfile.TemporaryDirectory(prefix='git-locks-test-shards-') as tmp:
     indented = 'line-length = 88\n  force-exclude = true\n exclude = ["third#party"] # third#party: vendored files\n'
     assert not ruff_policy_errors(indented)
     expect(ruff_policy_errors(indented.split(' # ')[0]), 'third#party')
+    collision = 'exclude = ["F401"] # F401: generated fixture path\n[lint]\nignore = ["F401"]\n'
+    expect(ruff_policy_errors(collision), '[lint.ignore] F401')
+    qualified = collision.replace('# F401:', '# [exclude] F401:')
+    assert len(ruff_policy_errors(qualified)) == 1
+    assert not ruff_policy_errors(qualified + '# [lint.ignore] F401: imports register fixtures\n')
     scoped = policy + '\n[lint.per-file-ignores]\n"test/*.py" = ["E402"] # test/*.py E402: Guard runs before test imports\n'
     assert not ruff_policy_errors(scoped)
     expect(ruff_policy_errors(scoped.replace('"test/*.py"', '"*.py"')), '*.py E402')
