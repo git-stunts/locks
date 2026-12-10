@@ -201,6 +201,12 @@ sys.exit(int(sys.argv[2]))
     return process, gate
 
 
+def advance_clock(clock, value):
+    staged = clock.with_name(clock.name + '.next')
+    staged.write_text(str(value))
+    staged.replace(clock)
+
+
 def lost(base, kind, mode, code=0):
     env = setup(base)
     # The test clock file exercises expiry inside the wrapper's own process.
@@ -211,7 +217,7 @@ def lost(base, kind, mode, code=0):
     process, gate = start(base, env, kind, code=code)
     try:
         if mode == 'expired':
-            clock.write_text('105')
+            advance_clock(clock, 105)
         elif mode == 'missing':
             args = ('release', '--job', 'w') if kind == 'path' else ('sem', 'release', 'gpu', '--job', 'w')
             assert invoke(env, *args).returncode == 0
@@ -314,9 +320,7 @@ def atomic_wait(base):
             await_ready(events, process.pid, b'101\n')
             assert json.loads(invoke(env, 'sem', 'show', 'gpu').stdout)['live'] == 0, 'path wait acquired a slot early'
             assert invoke(env, 'release', '--job', 'blocker').returncode == 0
-            next_clock = base / 'clock.next'
-            next_clock.write_text('101')
-            next_clock.replace(clock)
+            advance_clock(clock, 101)
             out, err = process.communicate()
         assert process.returncode == 0 and not out, (process.returncode, out, err)
         acquired = [row for row in rows(err) if row['event'] in ('claimed', 'acquired')]
@@ -1263,7 +1267,7 @@ sys.exit(result.returncode)
         if mode == 'expired':
             # A reader opened before publication still owns the complete earlier sample.
             with clock.open() as earlier:
-                clock.write_text('105')
+                advance_clock(clock, 105)
                 assert earlier.read() == '100', 'updating the test clock changed an already-open sample'
             assert clock.read_text() == '105', 'a new reader did not see the complete next clock sample'
         elif mode in ('superseded', 'cleanup'):
