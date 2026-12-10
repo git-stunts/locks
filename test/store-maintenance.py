@@ -26,7 +26,7 @@ import tempfile
 import threading
 
 import jsonschema
-from candidate import CLI  # bin/git-locks, or LOCKS_TEST_CANDIDATE
+from candidate import CLI, REFERENCE  # bin/git-locks, or LOCKS_TEST_CANDIDATE
 
 VALIDATOR = jsonschema.Draft202012Validator(json.loads((ROOT / 'schema/git-locks.schema.json').read_text()))
 ENV = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
@@ -535,6 +535,8 @@ def leader_first_cancellation(mode):
         late_identity = fixture.base / 'late.pid'
         git_identity = fixture.base / 'git.group'
         missing_anchor = fixture.base / 'missing.anchor'
+        git_exited = fixture.base / 'git.exited'
+        os.mkfifo(git_exited)
         os.mkfifo(release)
         # The child keeps only its release pipe. Its parent's exit and the
         # closing of stdout/stderr cannot stand in for finishing cancellation.
@@ -577,28 +579,23 @@ from select import POLLIN, poll
 if sys.argv[-4:] == ['-o', 'pgid=', '-o', 'stat=']:
     # Wait for Git's exit before checking that the group leader's ID is
     # still reserved throughout cancellation. No PID reuse is necessary.
-    git_pid, group = map(int, Path({str(git_identity)!r}).read_text().split())
-    try:
-        handle = os.pidfd_open(git_pid)
-    except ProcessLookupError:
-        pass
-    else:
-        with os.fdopen(handle, 'rb') as git_exit:
-            events = poll()
-            events.register(git_exit, POLLIN)
-            events.poll()
+    _, group = map(int, Path({str(git_identity)!r}).read_text().split())
+    first = not Path({str(observed)!r}).exists()
+    if first:
+        with open({str(git_exited)!r}, 'rb', buffering=0) as ack:
+            assert ack.read(1) == b'x'
+        Path({str(observed)!r}).touch()
     try:
         anchored = os.getpgid(group) == group
     except ProcessLookupError:
         anchored = False
     if not anchored:
         Path({str(missing_anchor)!r}).touch()
-    if Path({str(observed)!r}).exists():
+    if {mode!r} == 'unreadable':
+        sys.exit(2)
+    if not first:
         Path({str(release)!r}).write_bytes(b'r')
     else:
-        Path({str(observed)!r}).touch()
-        if {mode!r} == 'unreadable':
-            sys.exit(2)
         if {mode!r} == 'late fork':
             # pgrep already selected the child. Order its fork and exit
             # before returning its exited state for that snapshot.
@@ -613,14 +610,21 @@ if sys.argv[-4:] == ['-o', 'pgid=', '-o', 'stat=']:
             sys.exit(0)
 os.execv({real_ps!r}, [{real_ps!r}, *sys.argv[1:]])
 """)
-        with os.fdopen(os.open(release, os.O_RDWR), 'wb', buffering=0) as gate:
+        with (os.fdopen(os.open(release, os.O_RDWR), 'wb', buffering=0) as gate,
+              os.fdopen(os.open(git_exited, os.O_RDWR), 'wb', buffering=0) as exit_ack):
             process = start(fixture, ['gc', '--offline'], env)
             try:
                 until_ready(process, ready)
                 with os.fdopen(os.pidfd_open(int(identity.read_text())), 'rb') as child_exit:
                     try:
                         scratch, = fixture.base.glob('git-locks-gc.*')
-                        process.terminate()
+                        git_pid, group = map(int, git_identity.read_text().split())
+                        with os.fdopen(os.pidfd_open(git_pid), 'rb') as git_exit:
+                            events = poll()
+                            events.register(git_exit, POLLIN)
+                            process.terminate()
+                            events.poll()
+                            exit_ack.write(b'x')
                         detail = one_error(finish(process), 'store-write')['detail']
                         assert 'cancelled' in detail and not scratch.exists(), detail
                         if mode == 'unreadable':
@@ -647,6 +651,8 @@ os.execv({real_ps!r}, [{real_ps!r}, *sys.argv[1:]])
                     process.communicate()
         # Releasing an unsignalled child would let it finish its handler.
         assert exited.exists() == (mode != 'unreadable')
+        if CLI == REFERENCE:
+            assert git_pid != group, 'Bash must keep a separate GC group anchor'
         assert not missing_anchor.exists(), 'GC group lost its ownership anchor during cancellation'
 
 
