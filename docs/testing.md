@@ -117,6 +117,22 @@ Linux parity for pull requests and main pushes. Staging dispatches verify
 their candidate artifacts separately. The Linux report feeds the cross-platform
 verdict (#153).
 
+Set `PARITY_SCHEDULES=1` on either Linux parity target to add the deterministic
+schedule section. Each selected executable runs 50 repeats of each event-gated
+case, with a new fixture store on every invocation. The `schedules` section
+records the expected repeat count and the outcome, exit status, and retained log
+for every attempt. Each attempt must exit successfully and emit exactly one
+matching result. The runner checkpoints each completed attempt before starting the next. A failed attempt stops that schedule and fails the run. A timeout stops all remaining schedules in the worker so container teardown can reap any surviving candidate. Use
+the build receipt and the executable digests in the report to attribute every
+repeat to the tested source and binary.
+
+To retain hosted evidence, run the Linux parity workflow manually with
+`gh workflow run linux-parity.yml --ref main -f schedules=true`. The workflow
+uploads the per-profile reports and a separate `schedule-calibration`
+artifact. The calibration compares the Bash reference with two disposable
+executables and requires the affected schedules to fail when the expected
+root comparison or the stale-owner release guard is removed.
+
 ### Fast tier measurement
 
 The reference runner is one slot of the maintainer's `mac-node` Docker host (Apple silicon, 18 CPUs). Recorded 2026-12-04 from the maintainer workstation, with that daemon reached over SSH, through `scripts/docker-run.py` with `GIT_LOCKS_DOCKER_SLOT=1`. The worker had its standard limits, two CPUs and 2 GiB of memory including swap, and ran the toolchain image `sha256:e0afd87227692b22ba52532ffd07bb838e69af01a98477ecc61053c9fbdbcf84` built from this `scripts/docker/Dockerfile`. The fast tier (`scripts/docker-run.py make check-fast-container`) took 67.7 seconds of wall time from the host, of which the suites took 49.5 seconds and the worker's start-up, input copy and receipt export the rest. A second run on another slot took 50.8 seconds of suites. The fast tier runs these 28 suites, in this order:

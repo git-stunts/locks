@@ -2,6 +2,11 @@ name: Linux parity matrix
 
 on:
   workflow_dispatch:
+    inputs:
+      schedules:
+        description: Retain deterministic schedule repeats and calibration
+        type: boolean
+        default: false
   workflow_call:
 
 permissions:
@@ -80,6 +85,7 @@ jobs:
           GIT_PROFILE: ${{ matrix.git }}
           PARITY_FIXED_OUTPUT: "1"
           PARITY_IMPLEMENTATION: ${{ matrix.implementation }}
+          PARITY_SCHEDULES: ${{ inputs.schedules && '1' || '0' }}
         run: |
           set -euo pipefail
           chmod u+x parity-input/git-locks-preview
@@ -96,6 +102,28 @@ jobs:
             .test-results/artifacts/parity-${{ matrix.git }}/
             .test-results/isolation.json
             .test-results/resources.json
+            .test-results/result.json
+            .test-results/latest.log
+          include-hidden-files: true
+          if-no-files-found: error
+
+  schedule-calibration:
+    if: github.event_name == 'workflow_dispatch' && inputs.schedules
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Verify that weakening each guard fails the schedule
+        run: python3 scripts/docker-run.py python3 test/calibration/schedule-calibration.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        if: always()
+        with:
+          name: schedule-calibration
+          path: |
+            .test-results/artifacts/schedule-calibration-*/
+            .test-results/isolation.json
             .test-results/result.json
             .test-results/latest.log
           include-hidden-files: true

@@ -5,6 +5,9 @@ All notable changes to this project are recorded here. The format follows Keep a
 ## [Unreleased]
 
 - Preserve the evidence from each local Linux parity run in its own directory on both worker Git and the supported floor (#514).
+- Retain repeated publication, cancellation, and stale-owner schedule results in the guarded Linux parity report (#173).
+- On Unix the Rust preview terminates the owned Git process group when a bounded call times out, before waiting for its pipes (#294).
+- Advance the wrapper lifecycle fixtures’ test clock atomically so readers always see a complete sample (#518).
 
 - Wake a budgeted Bash publication when Git closes its completion pipe, avoiding a forked sleep between polls on the normal publication path (#229).
 - Report the attempted acquisition ID when a Bash semaphore admission times out during publication, so a caller can release a possibly committed slot using its acquisition guard (#228).
@@ -20,6 +23,7 @@ All notable changes to this project are recorded here. The format follows Keep a
 
 - Prepare a signed, offline-installable Rust PublicationGuard source package for cooperative Git ref publishers on Linux x86-64 with the files backend (#360). The package includes the vendored locked dependency, a source-and-target manifest, and checksums for the GitHub Actions OIDC signing rehearsal. A main-branch manual workflow stages the four signed files after an isolated offline consumer passes. Public guard publication has a separate approval gate. The Bash CLI and its release files remain available.
 - Ship a source-stamped executable, release manifest, SHA256SUMS, and a GitHub Actions OIDC signature bundle with new Git Locks releases (#86).
+- Git Locks CI reports release eligibility for the exact main-push commit before qualification finishes and checks the tag again before publication (#449).
 
 - Add the initial Rust `PublicationGuard` for validation and cooperative publication under one repository resource claim, with explicit recovery and an indeterminate publication outcome (#358).
 

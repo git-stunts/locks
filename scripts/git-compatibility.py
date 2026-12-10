@@ -51,6 +51,7 @@ parser.add_argument('--suite-target', default='test-container',
 parser.add_argument('--revision', help='source commit for the parity receipt')
 parser.add_argument('--output', help='directory for parity evidence inside the guarded worker')
 parser.add_argument('--implementation', choices=('bash', 'rust', 'both'), default='both')
+parser.add_argument('--schedules', action='store_true', help='retain deterministic schedules in the parity receipt')
 args = parser.parse_args()
 if args.output is not None and args.operation != 'parity':
     parser.error('--output applies only to parity')
@@ -221,19 +222,23 @@ def parity():
     with tempfile.TemporaryDirectory(prefix='locks-git-parity-') as scratch:
         selected = build(Path(scratch))
         env = dict(os.environ, PATH=str(selected) + os.pathsep + os.environ['PATH'])
-        result = subprocess.run([sys.executable, 'scripts/linux-parity.py', '--revision', args.revision,
-                                 '--git-profile', 'floor', '--output', args.output or '/work/artifacts/parity-floor',
-                                 '--implementation', args.implementation],
-                                cwd=ROOT, env=env, check=False)
+        command = [sys.executable, 'scripts/linux-parity.py', '--revision', args.revision,
+                   '--git-profile', 'floor', '--output', args.output or '/work/artifacts/parity-floor',
+                   '--implementation', args.implementation]
+        if args.schedules:
+            command.append('--schedules')
+        result = subprocess.run(command, cwd=ROOT, env=env, check=False)
         return result.returncode
 
 
 if args.operation == 'fetch':
     require(args.revision is None, '--revision applies only to parity')
+    require(not args.schedules, '--schedules applies only to parity')
     require(args.suite_target == 'test-container', '--suite-target does not apply to fetch')
     fetch()
 elif args.operation == 'parity':
     sys.exit(parity())
 else:
     require(args.revision is None, '--revision applies only to parity')
+    require(not args.schedules, '--schedules applies only to parity')
     test()

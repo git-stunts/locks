@@ -7,6 +7,9 @@ import shlex
 import subprocess
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
+
+import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 runner = runpy.run_path(str(ROOT / 'scripts/linux-parity.py'))
@@ -85,19 +88,100 @@ with tempfile.TemporaryDirectory() as scratch:
     else:
         raise AssertionError('accepted preview evidence from a different commit')
 
+# Schedule evidence requires one exact result, even when a fixture exits successfully.
+witness = 'publication boundary cleanup-cancel'
+schedule_case = {'witness': witness, 'configuration': {'case': 'schedule=cancel-cleanup', 'schedule': 'cancel-cleanup'}}
+assert configuration_outcome(schedule_case, f'PASS {witness}\n', 'passed') == ('passed', None)
+assert configuration_outcome(schedule_case, f'PASS {witness}\nPASS {witness}\n', 'passed')[0] == 'failed'
+assert configuration_outcome(schedule_case, f'FAIL wrapper ({witness}): cleanup incomplete\n', 'passed')[0] == 'failed'
+assert configuration_outcome(schedule_case, f'PASS {witness}\n', 'failed')[0] == 'failed'
+assert configuration_outcome(schedule_case, '', 'passed')[0] == 'failed'
+
+with tempfile.TemporaryDirectory() as scratch:
+    directory = Path(scratch)
+    fixture = directory / 'witness.py'
+    fixture.write_text(f'print({f"PASS {witness}"!r})\n')
+    schedule = {**schedule_case, 'implementation': 'bash', 'fixture': str(fixture), 'attempts': []}
+    report = directory / 'matrix.json'
+
+    def checkpoint():
+        runner['write_json'](report, {'schedules': [schedule]})
+
+    runner['run_schedule'](schedule, (), None, directory, checkpoint, repeats=2)
+    assert schedule['outcome'] == 'passed'
+    assert [attempt['iteration'] for attempt in schedule['attempts']] == [1, 2]
+    assert all((directory / attempt['log']).is_file() for attempt in schedule['attempts'])
+
+    fixture.write_text(f'print({f"PASS {witness}"!r})\nraise SystemExit(1)\n')
+    schedule['attempts'] = []
+    runner['run_schedule'](schedule, (), None, directory, checkpoint, repeats=2)
+    assert schedule['outcome'] == 'failed'
+    assert len(schedule['attempts']) == 1
+    assert schedule['attempts'][0]['exit_code'] == 1
+
+    # The second invocation observes what was committed before it started.
+    schedule.update(outcome='unrun', attempts=[])
+    calls = []
+
+    def interrupted(command, binary, log):
+        if calls:
+            retained = json.loads(report.read_text())['schedules'][0]
+            assert [a['exit_code'] for a in retained['attempts']] == [0]
+            raise KeyboardInterrupt
+        calls.append(log)
+        log.write_text(f'PASS {witness}\n')
+        return 0
+
+    with patch.dict(runner['run_schedule'].__globals__, run_fixture=interrupted):
+        try:
+            runner['run_schedule'](schedule, (), None, directory, checkpoint, repeats=2)
+        except KeyboardInterrupt:
+            pass
+        else:
+            raise AssertionError('interruption did not propagate')
+
+    # A timeout ends the entire guarded worker run before any later schedule.
+    rows = [{**schedule, 'outcome': 'unrun', 'attempts': []} for _ in range(2)]
+    name = schedule['configuration']['schedule']
+    body = {'schedules': rows}
+    with patch.dict(runner['run_schedule'].__globals__, run_fixture=lambda *args: None,
+                    SCHEDULES={name: (str(fixture), (), witness)}):
+        runner['run_schedules'](body, None, False, directory, report)
+    saved = json.loads(report.read_text())['schedules']
+    assert saved[0]['outcome'] == 'failed' and saved[0]['attempts'][0]['exit_code'] is None
+    assert saved[1]['outcome'] == 'unrun' and saved[1]['attempts'] == []
+
+# A manual workflow retains the schedule artifacts without enabling repeats in ordinary CI.
+workflow_path = ROOT / '.github/workflows/linux-parity.yml'
+workflow = yaml.load(workflow_path.read_text(), Loader=yaml.BaseLoader)
+manual = workflow['on'].get('workflow_dispatch') or {}
+schedules = manual.get('inputs', {}).get('schedules') or {}
+assert (schedules.get('type'), schedules.get('default')) == ('boolean', 'false'), 'missing explicit schedule opt-in'
+assert not workflow['on']['workflow_call'], 'ordinary CI does not request schedule repetition'
+parity = workflow['jobs']['parity']
+assert any(step.get('env', {}).get('PARITY_SCHEDULES') == "${{ inputs.schedules && '1' || '0' }}"
+           for step in parity['steps'])
+calibration = workflow['jobs']['schedule-calibration']
+assert calibration['if'] == "github.event_name == 'workflow_dispatch' && inputs.schedules"
+assert any('test/calibration/schedule-calibration.py' in step.get('run', '') for step in calibration['steps'])
+assert any(step.get('with', {}).get('name') == 'schedule-calibration' for step in calibration['steps'])
+
+
 # Exercise both public Make entry points. Model the exporter's exclusive
 # file creation in a temporary retained tree, without nesting a Docker worker.
-def target_output(target, fixed):
+def target_output(target, fixed, schedules=False):
     mode = f"PARITY_FIXED_OUTPUT={1 if fixed else ''}"
-    commands = subprocess.check_output(['make', '-s', '-n', target, mode], cwd=ROOT, text=True)
+    commands = subprocess.check_output(['make', '-s', '-n', target, mode, f'PARITY_SCHEDULES={int(schedules)}'], cwd=ROOT, text=True)
     argv = shlex.split(next(line for line in commands.splitlines() if 'scripts/docker-run.py' in line))
+    assert ('--schedules' in argv) == schedules, argv
     return Path(argv[argv.index('--output') + 1])
 
 
 with tempfile.TemporaryDirectory() as scratch:
     retained = Path(scratch)
     for target, profile in [('parity-linux', 'worker'), ('parity-linux-floor', 'floor')]:
-        assert target_output(target, fixed=True) == Path(f'/work/artifacts/parity-{profile}')
+        for schedules_enabled in (False, True):
+            assert target_output(target, fixed=True, schedules=schedules_enabled) == Path(f'/work/artifacts/parity-{profile}')
         snapshots = {}
         for attempt in (1, 2):
             destination = target_output(target, fixed=False)
