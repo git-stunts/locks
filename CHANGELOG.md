@@ -54,7 +54,7 @@ All notable changes to this project are recorded here. The format follows Keep a
 
 ### Added
 
-- Add `with --existing-store <path>` to bind reservations to the bare repository already open as the current directory. The wrapper skips initialization, refuses to launch when it detects a pathname mismatch, and attempts exact cleanup in the originally opened directory (#200).
+- Add the Bash-only `with --existing-store <path>` to bind reservations to the bare repository already open as the current directory. The wrapper skips initialization, refuses to launch when it detects a pathname mismatch, and attempts exact cleanup in the originally opened directory (#200).
 
 - Run the shared CLI fixtures against the Bash executable and Rust preview on Linux (#167). The complete validation targets retain per-cell results and evidence, with Rust-only renewal reported separately.
 - The Rust preview runs `recover --offline --backup <dir>` (#297). It selects an existing store, applies the offline recovery classification, verifies a backup before a repair, and publishes any repaired root only over the authority it read.

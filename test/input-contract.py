@@ -326,6 +326,9 @@ def document_checks(fixtures, register, synopses):
         check(f'version policy classifies {change}', bool(re.search(r'\b(Additive|Breaking)\b', row)))
     block = re.search(r'```text\n(.*?)```', bodies['Synopses'], flags=re.DOTALL)
     listed = [line for line in (block.group(1).splitlines() if block else []) if line.strip()]
+    if CANDIDATE:
+        listed = [line.replace(' [--existing-store <path>]', '', 1) if line.startswith('git locks with ')
+                  else line for line in listed]
     check('contract lists synopses', bool(listed))
     for line in listed:
         check(f'synopsis equals sub_usage_text: {line[:60]}', line in synopses)

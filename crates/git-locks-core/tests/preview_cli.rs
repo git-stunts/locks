@@ -323,6 +323,59 @@ const ARGUMENT_ERRORS: &[(&[&str], &str)] = &[
 ];
 
 #[test]
+fn existing_store_is_only_a_value_position_in_preview_help_scanning() {
+    let scratch = Scratch::new();
+    for value in ["--help", "-h", "/store"] {
+        let output = run(
+            Program::Preview,
+            &scratch,
+            &[
+                "with",
+                "--job",
+                "j",
+                "--holder",
+                "h",
+                "--existing-store",
+                value,
+                "p",
+                "--",
+                "true",
+            ],
+            &[],
+            b"",
+        );
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+        assert_eq!(lines(&output.stderr).len(), 1);
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("unknown option '--existing-store'")
+        );
+    }
+    let actual = run(
+        Program::Preview,
+        &scratch,
+        &["with", "--existing-store", "/store", "--help"],
+        &[],
+        b"",
+    );
+    let help = run(Program::Preview, &scratch, &["with", "--help"], &[], b"");
+    assert!(actual.status.success() && actual.stderr.is_empty());
+    assert_eq!(actual.stdout, help.stdout);
+    assert_eq!(scratch.contents(), ["subject"]);
+}
+
+fn preview_help(reference: Vec<u8>) -> Vec<u8> {
+    String::from_utf8(reference)
+        .expect("UTF-8 help")
+        .replace(" [--existing-store <path>]", "")
+        .replace(
+            " --existing-store binds to the named bare repository at the current directory.",
+            "",
+        )
+        .into_bytes()
+}
+
+#[test]
 fn help_version_and_schema_match_the_reference() {
     let scratch = Scratch::new();
     let mut cases: Vec<Vec<&str>> = vec![
@@ -348,11 +401,13 @@ fn help_version_and_schema_match_the_reference() {
         assert!(preview.stderr.is_empty(), "{args:?}: {preview:?}");
         assert_eq!(lines(&preview.stdout).len(), 1, "{args:?}: {preview:?}");
         let expected = if args[0] == "with" {
-            let usage = String::from_utf8(reference.stdout).expect("UTF-8 help");
+            let usage = String::from_utf8(preview_help(reference.stdout)).expect("UTF-8 help");
             assert!(usage.contains(" [--sem "), "{usage}");
             usage
                 .replacen(" [--sem ", " [--renew] [--sem ", 1)
                 .into_bytes()
+        } else if matches!(args[0], "help" | "--help" | "-h") {
+            preview_help(reference.stdout)
         } else {
             reference.stdout
         };
@@ -362,7 +417,7 @@ fn help_version_and_schema_match_the_reference() {
         for help in ["--help", "-h"] {
             let preview = run(Program::Preview, &scratch, &[command, help], &[], b"");
             let expected = if command == "help" {
-                run(Program::Reference, &scratch, &["help"], &[], b"").stdout
+                preview_help(run(Program::Reference, &scratch, &["help"], &[], b"").stdout)
             } else {
                 format!("{{\"event\":\"usage\",\"usage\":\"usage: git locks {command}\"}}\n")
                     .into_bytes()

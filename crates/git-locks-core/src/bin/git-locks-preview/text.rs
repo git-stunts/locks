@@ -19,9 +19,17 @@ fn heredoc(function: &str) -> Option<&'static str> {
     Some(&body[..body.find("\nEOF\n")?])
 }
 
-/// The full usage text, as `usage_text` prints it.
-pub(crate) fn full_usage() -> Option<&'static str> {
-    heredoc("\nusage_text() {\n")
+const BASH_STORE_ARG: &str = " [--existing-store <path>]";
+const BASH_STORE_DESCRIPTION: &str =
+    " --existing-store binds to the named bare repository at the current directory.";
+
+/// Shared usage with the Bash-only store binding omitted.
+pub(crate) fn full_usage() -> Option<String> {
+    Some(
+        heredoc("\nusage_text() {\n")?
+            .replace(BASH_STORE_ARG, "")
+            .replace(BASH_STORE_DESCRIPTION, ""),
+    )
 }
 
 /// The public output schema on one line, as `git locks schema` prints it.
@@ -44,7 +52,11 @@ pub(crate) fn synopsis(command: &str) -> Option<Cow<'static, str>> {
     text.starts_with(&format!("usage: git locks {command}"))
         .then(|| {
             if command == "with" {
-                Cow::Owned(text.replacen(" [--sem ", " [--renew] [--sem ", 1))
+                Cow::Owned(text.replace(BASH_STORE_ARG, "").replacen(
+                    " [--sem ",
+                    " [--renew] [--sem ",
+                    1,
+                ))
             } else {
                 Cow::Borrowed(text)
             }

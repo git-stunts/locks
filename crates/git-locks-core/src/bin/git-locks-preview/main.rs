@@ -62,10 +62,10 @@ fn run(args: &[OsString], environment: &Environment, input: &mut dyn std::io::Re
     };
     match invocation {
         Invocation::UsageObject => {
-            text::full_usage().map_or_else(missing, |text| Decision::usage_object(text, false))
+            text::full_usage().map_or_else(missing, |text| Decision::usage_object(&text, false))
         }
         Invocation::FullHelp => {
-            text::full_usage().map_or_else(missing, |text| Decision::usage_object(text, true))
+            text::full_usage().map_or_else(missing, |text| Decision::usage_object(&text, true))
         }
         Invocation::CommandHelp(command) => {
             text::synopsis(command).map_or_else(missing, |text| Decision::usage_object(&text, true))

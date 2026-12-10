@@ -38,21 +38,29 @@ full_lines = [normalize(line.removeprefix('usage: ')) for line in full.split('\n
 header_lines = [normalize(line[4:]) for line in (ROOT / 'bin/git-locks').read_text().splitlines()
                 if line.startswith('#   git locks ')]
 with_reference, = (line for line in header_lines if line.startswith('git locks with '))
-with_renew = with_reference.replace(' [--sem ', ' [--renew] [--sem ', 1)
+with_full = with_reference.replace(' [--existing-store <path>]', '') if CANDIDATE else with_reference
+with_renew = with_full.replace(' [--sem ', ' [--renew] [--sem ', 1)
 extra = with_renew + ' [--unexpected]'
 check('the with help exception recognizes one renewal flag',
-      with_renew != with_reference and common_with_help(with_renew, with_reference, candidate=True) == with_reference)
+      with_renew != with_full and common_with_help(with_renew, with_full, candidate=True) == with_full)
 check('the with help exception rejects an additional difference',
-      common_with_help(extra, with_reference, candidate=True) != with_reference)
+      common_with_help(extra, with_full, candidate=True) != with_full)
 check('the Bash synopsis does not get the with help exception',
-      common_with_help(with_renew, with_reference, candidate=False) != with_reference)
+      common_with_help(with_renew, with_full, candidate=False) != with_full)
 synopses = {}
 for command in commands:
     short = normalize(help_text(command, '--help').removeprefix('usage: '))
     if command == 'with':
-        short = common_with_help(short, with_reference, candidate=bool(CANDIDATE))
-    synopses[command] = short
+        if CANDIDATE:
+            check('preview short help lists renewal', short == with_renew)
+        short = common_with_help(short, with_full, candidate=bool(CANDIDATE))
     check(command + ' full help equals command help', short in full_lines)
+    if CANDIDATE and command == 'with':
+        check('preview full help omits the Bash-only store option', '--existing-store' not in full)
+        check('preview with synopsis matches its supported options', short == with_full)
+        if short == with_full:
+            short = with_reference
+    synopses[command] = short
     check(command + ' header equals command help', short in header_lines)
 check('with documents parent', '[--parent <id>]' in synopses['with'])
 check('release permits both guards', '[--record <oid>] [--acquisition <id>]' in synopses['release'])

@@ -207,6 +207,7 @@ Rust callers can use [PublicationGuard](docs/development.md#repository-publicati
 
 - [Commands, release guards, paths, output, and examples](docs/usage.md)
 - [Public input contract: names, arguments, diagnostics, and version policy](docs/contract.md)
+- The released Bash CLI supports `with --existing-store <path>`. The preview rejects this option. See [store move restrictions](docs/usage.md).
 - [Rust preview build and parity tests](docs/development.md#rust-preview-binary)
 - [Rust cutover migration guide: what changes when the Rust implementation replaces the Bash reference](docs/rust-cutover-migration.md)
 - [Wrapper lifetime and failure handling](docs/wrapper-lifetime.md)
