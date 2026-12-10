@@ -75,7 +75,7 @@ pub use wait::{
 
 pub use claim::{
     ClaimRequest, Decision, Grant, ParentDetail, PlanError, Planned, Refusal, plan_batch,
-    plan_claim,
+    plan_batch_deferred, plan_claim,
 };
 pub use commit::{CommitError, Committed, Gate, Pass, Planner, Source, commit};
 pub use decode::{

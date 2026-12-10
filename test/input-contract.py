@@ -28,7 +28,7 @@ import re
 import tempfile
 
 import jsonschema
-from candidate import CANDIDATE, CLI, REFERENCE  # bin/git-locks, or LOCKS_TEST_CANDIDATE
+from candidate import CANDIDATE, CLI, REFERENCE, common_with_help
 
 CATALOGUE = json.loads((ROOT / 'test/input-contract.json').read_text())
 CONTRACT_DOC = ROOT / 'docs/contract.md'
@@ -357,9 +357,13 @@ full_usage = help_line('help')
 # The full usage opens with every synopsis from sub_usage_text, one per line (scripts/generate-help.py).
 synopses = [line.strip().removeprefix('usage: ') for line in full_usage.split('\n\n', 1)[0].splitlines()]
 check('full usage lists one synopsis per command', len(synopses) == len(COMMANDS))
+with_reference, = (line for line in synopses if line.startswith('git locks with '))
 # version and schema have no command help in the Bash reference (D5); a candidate meets the contract.
 for command in COMMANDS[:-1] if CANDIDATE else COMMANDS[:-3]:
-    check(f'{command} --help prints its synopsis', help_line(command, '--help').removeprefix('usage: ') in synopses)
+    short = help_line(command, '--help').removeprefix('usage: ')
+    if command == 'with':
+        short = common_with_help(short, with_reference, candidate=bool(CANDIDATE))
+    check(f'{command} --help prints its synopsis', short in synopses)
 if CANDIDATE:
     # `git locks schema` is byte for byte the repository schema on one line, as `jq -c .` prints it.
     schema_line = subprocess.run([CLI, 'schema'], capture_output=True, stdin=subprocess.DEVNULL, env=BASE, check=False).stdout
