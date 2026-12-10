@@ -347,6 +347,27 @@ def _():
         assert not missing.exists(), 'gc created a store'
 
 
+for layout in ('symlink', 'alternates'):
+    @case(f'gc refuses a non-dedicated object directory: {layout}')
+    def _(layout=layout):
+        with tempfile.TemporaryDirectory(prefix='locks-maintenance-') as tmp:
+            fixture = Store(Path(tmp))
+            objects = fixture.store / 'objects'
+            external = fixture.base / 'external'
+            if layout == 'symlink':
+                objects.rename(external)
+                objects.symlink_to(external, target_is_directory=True)
+            else:
+                external.mkdir()
+                (objects / 'info' / 'alternates').write_text(str(external) + '\n')
+            called = fixture.base / 'gc-called'
+            env = fixture.shimmed('git', '#!/bin/sh\ncase " $* " in *" gc "*) '
+                                  f'touch "{called}"; exit 0;; esac\nexec "{REAL_GIT}" "$@"\n')
+            result = fixture.gc(env=env)
+            assert not called.exists(), 'Git GC ran on a non-dedicated object directory'
+            assert 'dedicated object directory' in one_error(result, 'usage')['detail']
+
+
 @case('self mode is refused, and the project keeps its refs and dangling objects')
 def _():
     with tempfile.TemporaryDirectory(prefix='locks-maintenance-') as tmp:
