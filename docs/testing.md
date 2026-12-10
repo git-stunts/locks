@@ -100,6 +100,10 @@ the guarded source copy. Without those files the Bash cells run and the Rust cel
 are recorded as `unrun`. A startup failure records its own result and log and
 leaves untouched Rust fixture cells `unrun`.
 
+Each local invocation retains a fresh directory under
+`.test-results/artifacts/parity-worker/run-<id>/` or
+`.test-results/artifacts/parity-floor/run-<id>/`. Hosted matrix artifacts
+retain the report directly in the corresponding profile directory.
 Each result directory contains `matrix.json`, one log per attempted cell, and
 `receipt.json` for the [evidence verifier](../test/observation/verify-evidence.py).
 Each row identifies a shared suite or one of its separately witnessed cases on
