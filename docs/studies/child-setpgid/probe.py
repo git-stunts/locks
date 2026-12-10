@@ -249,7 +249,9 @@ def failed_launch(run, report, term, shell, fd, line):
         ready = os.open(readiness, os.O_RDWR)  # keep the wait selectable even before a writer arrives
         GATES.append(ready)
         line = f'GIT_LOCKS_TEST_HOOKS=1 GIT_LOCKS_PAUSE_IN_LAUNCH={gate} {line}'
-    term.send('bash --norc --noprofile -c ' + shlex.quote(f'{line}; echo RC-$?; {OWNER}') + '\n')
+    # A failed exec may leave its last diagnostic without a line ending.
+    status = r'''printf '\nRC-%s\n' "$?"'''
+    term.send('bash --norc --noprofile -c ' + shlex.quote(f'{line}; {status}; {OWNER}') + '\n')
     if gated:
         term.await_launch_ready(ready)
         rows = descendants(shell)
