@@ -3052,6 +3052,7 @@ with_supervise() { # wrapper-pid work input-fd error-fd caller-shellopts command
           ((status <= 128)) || kill -TERM "${probe_pid}" 2>/dev/null || :
           return 0
         fi
+        [[ "${interpreter}" == /* ]] || interpreter="./${interpreter}"
         if error="$(CDPATH="" LC_ALL=C builtin cd -P -- "${interpreter}" 2>&1)" ||
           [[ "${error}" != *": No such file or directory" || -e "${interpreter}" || ! -e "$1" ]]; then
           return 0

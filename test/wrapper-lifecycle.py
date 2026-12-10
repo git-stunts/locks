@@ -462,6 +462,9 @@ def launch_diagnostic(base, label):
     comparison_bash = os.environ.get('GIT_LOCKS_TEST_WRAPPER_BASH', 'bash')
     (base / 'interpreted').write_text('#!/nonexistent/interpreter\n')
     (base / 'interpreted').chmod(0o755)
+    env['OLDPWD'] = str(base)
+    (base / 'dash-interpreter').write_text('#!-\n')
+    (base / 'dash-interpreter').chmod(0o755)
     (base / 'long-shebang-arg').write_text('#!/nonexistent/interpreter\t' + 'arg' * 100 + '\n')
     (base / 'long-shebang-arg').chmod(0o755)
     (base / 'loop1').symlink_to('loop2')
@@ -477,6 +480,7 @@ def launch_diagnostic(base, label):
         'symlink loop': ('./loop1', 'Too many levels of symbolic links'),
         'symlink loop in parent': ('./loop1/tool', 'Too many levels of symbolic links'),
         'dangling chain': ('./broken1', 'command not found'),
+        'missing interpreter named dash': ('./dash-interpreter', 'No such file or directory'),
         'missing interpreter': ('./interpreted', 'No such file or directory'),
         'missing interpreter on PATH': ('interpreted', 'No such file or directory'),
         'missing interpreter with long argument': ('./long-shebang-arg', 'No such file or directory'),
@@ -1653,7 +1657,7 @@ for kind in UNSTARTABLE:
     case(f'unstartable command {kind}', lambda base, k=kind: unstartable(base, k))
 for kind in ('long missing path', 'overlong component', 'symlink loop', 'symlink loop in parent',
              'dangling chain', 'missing interpreter', 'missing interpreter on PATH',
-             'missing interpreter with long argument', 'unsearchable parent'):
+             'missing interpreter with long argument', 'missing interpreter named dash', 'unsearchable parent'):
     case(f'launcher diagnostic {kind}', lambda base, k=kind: launch_diagnostic(base, k))
 if Path(CLI).samefile(REFERENCE):
     case('application command names on PATH', application_names_on_path)
