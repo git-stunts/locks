@@ -750,6 +750,10 @@ def stalled_wrapper_read(base, phase, operation="for-each-ref"):
                 path = Path(f'/proc/{pid}/fd/{fd}')
                 if path.is_file():
                     captured.append(held.enter_context(path.open('rb' if fd == 0 else 'ab')))
+        else:
+            # Keep a writer outside Git's process group until the Rust wrapper
+            # returns. Group termination alone cannot produce stderr EOF.
+            held.enter_context(Path(f'/proc/{pid}/fd/2').open('wb', buffering=0))
         set_clock(clock, T + 10)
         result = waiter.finish()
         if Path(CLI) == ROOT / 'bin/git-locks':
