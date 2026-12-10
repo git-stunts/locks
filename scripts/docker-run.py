@@ -12,7 +12,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -152,8 +152,8 @@ def retained_usage(receipts):
 
 
 @contextmanager
-def evidence_directory(receipts, components, charge):
-    """Open each directory relative to its verified parent without following links."""
+def evidence_directory(receipts, components, charge=None):
+    """Walk without following links. With a budget, create and charge missing directories."""
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     current = os.open(receipts, flags)
     try:
@@ -161,6 +161,9 @@ def evidence_directory(receipts, components, charge):
             try:
                 child = os.open(name, flags, dir_fd=current)
             except FileNotFoundError:
+                if charge is None:
+                    yield None
+                    return
                 charge(4096)
                 os.mkdir(name, dir_fd=current)
                 child = os.open(name, flags, dir_fd=current)
@@ -233,7 +236,7 @@ def main():
     # flock serializes all checkouts using this project worker (one per slot).
     # It is held through setup, execution, receipt export, and teardown.
     lock_path = Path(tempfile.gettempdir()) / lock_name
-    with lock_path.open("a") as lock:
+    with lock_path.open("a") as lock, ExitStack() as checkout_resources:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
@@ -243,7 +246,7 @@ def main():
         # Receipts and the evidence budget belong to the checkout, so a
         # checkout runs one Docker job at a time whichever slot it uses. The
         # lock is released when this process exits.
-        checkout_lock = (receipts / ".run.lock").open("a")
+        checkout_lock = checkout_resources.enter_context((receipts / ".run.lock").open("a"))
         try:
             fcntl.flock(checkout_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
@@ -259,8 +262,17 @@ def main():
             if root not in output.parents or '..' in output.parts:
                 raise RuntimeError("signed parity evidence must be inside /work/artifacts")
             destination = receipts / 'artifacts' / output.relative_to(root)
-            if os.path.lexists(destination):
-                raise RuntimeError(f"evidence destination already exists: {destination}")
+            try:
+                with evidence_directory(receipts, destination.parent.relative_to(receipts).parts) as parent:
+                    if parent is not None:
+                        try:
+                            os.stat(destination.name, dir_fd=parent, follow_symlinks=False)
+                        except FileNotFoundError:
+                            pass
+                        else:
+                            raise RuntimeError(f"evidence destination already exists: {destination}")
+            except OSError as exc:
+                raise RuntimeError(f"cannot inspect evidence destination parent for {destination}: {exc}") from exc
         retained = retained_usage(receipts)
         if retained > ARTIFACT_LIMIT - 16 * 1024**2:
             raise RuntimeError("retained evidence leaves less than 16 MiB export reserve; archive owned evidence before running")

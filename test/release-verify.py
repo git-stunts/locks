@@ -301,6 +301,29 @@ class ReleaseVerification(unittest.TestCase):
         self.assertFalse((receipts / 'result.json').exists())
         self.assertEqual([(p.name, p.read_text()) for p in destination.iterdir()], [('winner', 'first run')])
 
+    def test_signed_driver_refuses_invalid_output_parents_before_start(self):
+        import sys
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        driver = runpy.run_path(str(ROOT / 'scripts/docker-run.py'))['main']
+        receipts = self.home / '.test-results'
+        previous = receipts / 'artifacts/previous'
+        previous.mkdir(parents=True)
+        (previous / 'matrix.json').write_text('previous evidence')
+        (previous / 'alias').symlink_to(previous, target_is_directory=True)
+        for parent in ('matrix.json', 'alias'):
+            args = ['driver', '--signed-source', SOURCE, 'stage', 'runner', '--output',
+                    f'/work/artifacts/previous/{parent}/rerun']
+            with (self.subTest(parent=parent), patch.dict(driver.__globals__, ROOT=self.home),
+                  patch.object(sys, 'argv', args), patch.object(tempfile, 'tempdir', str(self.home)),
+                  patch.object(shutil, 'disk_usage', return_value=SimpleNamespace(free=2**45)),
+                  self.assertRaisesRegex(RuntimeError, 'evidence destination parent')):
+                driver()
+            self.assertFalse((receipts / 'result.json').exists())
+        self.assertEqual((previous / 'matrix.json').read_text(), 'previous evidence')
+        self.assertFalse((previous / 'rerun').exists())
+
     def test_signed_staging_accepts_exact_input_limit(self):
         parity = runpy.run_path(str(ROOT / 'scripts/signed-parity-input.py'))
         runner = runpy.run_path(str(ROOT / 'scripts/docker-run.py'))
