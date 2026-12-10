@@ -355,6 +355,31 @@ for retention in ('reflog', 'kept pack', 'store-local retention'):
             doctor_reads(fixture)
 
 
+for residue in ('duplicate live pack', 'empty garbage file'):
+    @case(f'gc refuses a compact live store with a remaining {residue}')
+    def _(residue=residue):
+        with tempfile.TemporaryDirectory(prefix='locks-maintenance-') as tmp:
+            fixture = Store(Path(tmp))
+            fixture.ok('claim', '--job', 'live', '--holder', 'alice', 'a.md')
+            root = maintained(fixture, 'compact live store')['root']
+            pack_dir = fixture.store / 'objects/pack'
+            if residue == 'duplicate live pack':
+                original, = pack_dir.glob('*.pack')
+                original.with_suffix('.keep').touch()
+                suffix = git(fixture.store, 'pack-objects', str(pack_dir / 'pack'), data=root + '\n')
+                assert original.stem != 'pack-' + suffix
+                (pack_dir / f'pack-{suffix}.keep').touch()
+            else:
+                (pack_dir / 'unused-file').touch()
+            result = fixture.gc()
+            counts = fixture.count_objects()
+            reachable = len(fixture.reachable())
+            assert int(counts['in-pack']) == reachable + int(residue == 'duplicate live pack'), counts
+            assert int(counts['garbage']) == int(residue == 'empty garbage file'), counts
+            assert counts['size-garbage'] == counts['count'] == '0', counts
+            assert 'growth bound' in one_error(result, 'store-write')['detail']
+
+
 @case('gc refuses remaining loose objects even when all are reachable')
 def _():
     with tempfile.TemporaryDirectory(prefix='locks-maintenance-') as tmp:
