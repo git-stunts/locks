@@ -128,6 +128,8 @@ def verify(root, manifest, target):
         return 0, [f"not a regular file: {manifest}"]
     except FileNotFoundError:
         return 0, [f"missing manifest: {manifest}"]
+    except NotADirectoryError:
+        return 0, [f"not a directory in path: {manifest}"]
     except (OSError, ValueError) as error:
         return 0, [f"unreadable manifest: {manifest}: {error}"]
     if not os.path.lexists(target_path):
@@ -154,8 +156,11 @@ def verify(root, manifest, target):
         algorithm = hashlib.sha1 if len(expected) == 40 else hashlib.sha256
         try:
             digest = algorithm(read_regular(path)).hexdigest()
-        except (FileNotFoundError, NotADirectoryError):
+        except FileNotFoundError:
             failures.append(f"missing: {prefix / name}")
+            continue
+        except NotADirectoryError:
+            failures.append(f"not a directory in path: {prefix / name}")
             continue
         except NotRegularFile:
             failures.append(f"not a regular file: {prefix / name}")
