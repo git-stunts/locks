@@ -406,6 +406,8 @@ pub fn commit<P: Planner>(
             late = true;
             continue;
         }
+        // The gate can tighten the budget after sampling the lease clock again.
+        let deadline = planner.deadline();
         let detail = match backend.publish(plan.observed_root(), &edits(&plan, &resolved), deadline)
         {
             Publication::Published(root) => return Ok(Committed::Published { root, value }),

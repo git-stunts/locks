@@ -736,18 +736,24 @@ fn a_publication_gate_reached_after_the_deadline_publishes_nothing_and_rereads()
 
 #[test]
 fn renewal_cannot_publish_after_a_shortened_lease_expires() {
-    renewal_at_expiry(true);
+    renewal_at_expiry(true, 2);
 }
 
 #[test]
 fn renewal_cannot_publish_after_the_lease_clock_steps_past_expiry() {
-    renewal_at_expiry(false);
+    renewal_at_expiry(false, 2);
 }
 
-fn renewal_at_expiry(advance_monotonic: bool) {
+#[test]
+fn renewal_cannot_start_with_only_the_fractional_lease_second_remaining() {
+    renewal_at_expiry(false, 1);
+}
+
+fn renewal_at_expiry(advance_monotonic: bool, step: u64) {
     struct LeaseAtGate<'a> {
         clock: &'a FakeClock,
         wall: u64,
+        step: u64,
         advance_monotonic: bool,
     }
 
@@ -762,9 +768,9 @@ fn renewal_at_expiry(advance_monotonic: bool) {
 
         fn gate(&mut self, gate: Gate) {
             if gate == Gate::BeforeCommit {
-                self.wall += 2;
+                self.wall += self.step;
                 if self.advance_monotonic {
-                    self.clock.sleep(Duration::from_secs(2));
+                    self.clock.sleep(Duration::from_secs(self.step));
                 }
             }
         }
@@ -792,6 +798,7 @@ fn renewal_at_expiry(advance_monotonic: bool) {
             clock: &clock,
             wall: 1_999_998,
             advance_monotonic,
+            step,
         },
         &claimant,
         9,
@@ -802,7 +809,11 @@ fn renewal_at_expiry(advance_monotonic: bool) {
         backend.publications.borrow().is_empty(),
         "published after the stored expiry: {result:?}"
     );
-    assert!(matches!(result, Ok(Renewed::Lost(losses)) if losses.len() == 1));
+    if step == 1 {
+        assert!(matches!(result, Ok(Renewed::Late)));
+    } else {
+        assert!(matches!(result, Ok(Renewed::Lost(losses)) if losses.len() == 1));
+    }
     assert_eq!(*source.reads.borrow(), 2);
 }
 

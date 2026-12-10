@@ -467,8 +467,15 @@ impl Planner for Renewal<'_, '_> {
         if !self.missed_gate
             && let Some((planned_at, seconds_left)) = self.observed_lease
         {
+            let sampled = self.monotonic.now();
             let at_gate = self.lease.publication_now().map_err(Fault::Lease)?;
-            self.missed_gate = at_gate.saturating_sub(planned_at) >= seconds_left;
+            let remaining = seconds_left.saturating_sub(at_gate.saturating_sub(planned_at));
+            if let Some(bound) =
+                sampled.checked_add(Duration::from_secs(remaining.saturating_sub(1)))
+            {
+                self.publication_deadline = self.publication_deadline.min(bound);
+            }
+            self.missed_gate = self.monotonic.now() >= self.publication_deadline;
         }
         Ok(self.missed_gate)
     }
