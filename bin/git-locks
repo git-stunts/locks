@@ -2612,8 +2612,11 @@ plan_guarded_slot_renewal() { # job acquisition observation-time expiry -> EXTEN
     field_v old_exp "${oid}" expires
     ((old_exp > at)) || renewal_refusal "${job}" expired
     record="$(g cat-file blob "${oid}")"
+    # Sentinel newlines also delimit the first and last decoded header.
+    record=$'\n'"${record}"$'\n'
     record="${record/$'\n'expires: "${old_exp}"$'\n'/$'\n'expires: "${expires}"$'\n'}"
-    write_blob new_oid "${record}"
+    record="${record#$'\n'}"
+    write_blob new_oid "${record%$'\n'}"
     plan_set "${ref}" "${oid}" "${new_oid}" || fail "${PLAN_CONFLICT}" 1
     mref="$(sem_meta_ref "${name}")"
     SEM_META_OID="$(ref_oid "${mref}")"
