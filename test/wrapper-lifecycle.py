@@ -1373,17 +1373,21 @@ def exported_monitor(base):
     SHELLOPTS. Measure the launched Bash's monitor option for the reference or when the caller selects
     LOCKS_TEST_EXPECT_MONITOR=on or off. Other candidates run the original terminal and release probe.
     """
+    with adopt_fixture_orphans():
+        run_exported_monitor(base)
+
+
+def run_exported_monitor(base):
     env = setup(base)
     env.update(TERM='dumb')
     script = base / 'terminal.py'
     script.write_text("""import json, os, subprocess, sys
 from pathlib import Path
 child = subprocess.Popen([sys.executable, '-c', 'import signal; signal.pause()'])
-# The parent is the command shell; its parent, the supervisor, shares the wrapper's group.
-supervisor = int(Path(f'/proc/{os.getppid()}/stat').read_text().rsplit(')', 1)[1].split()[1])
-Path(sys.argv[1]).write_text(json.dumps({'pid': os.getpid(), 'child': child.pid, 'group': os.getpgrp(),
-                                         'shell_group': os.getpgid(os.getppid()),
-                                         'wrapper_group': os.getpgid(supervisor)}))
+identity = Path(sys.argv[1])
+staged = identity.with_suffix('.next')
+staged.write_text(json.dumps({'pid': os.getpid(), 'child': child.pid, 'group': os.getpgrp()}))
+staged.replace(identity)
 print('TERMINAL READY', flush=True)
 print('TERMINAL INPUT:' + input(), flush=True)
 sys.exit(17)
@@ -1400,9 +1404,14 @@ sys.exit(17)
                        'command', str(options)]
     pid, fd = pty.fork()
     if pid == 0:
-        os.execvpe('bash', ['bash', '--norc', '--noprofile', '-c',
-                            'set -m; export SHELLOPTS; "$@"; echo "RC-$?"; read -r line; echo "CALLER-INPUT:$line"',
-                            'caller', CLI, 'with', '--job', 'w', '--holder', 'alice', 'x.md', '--', *command], env)
+        try:
+            os.execvpe('bash', ['bash', '--norc', '--noprofile', '-c',
+                                'set -m; export SHELLOPTS; "$@"; echo "RC-$?"; read -r line; echo "CALLER-INPUT:$line"',
+                                'caller', CLI, 'with', '--job', 'w', '--holder', 'alice', 'x.md', '--', *command], env)
+        except (OSError, ValueError) as error:
+            print(f'PTY caller setup failed: {error}', file=sys.stderr, flush=True)
+        finally:
+            os._exit(1)
     output = b''
 
     def expect(marker):
@@ -1430,10 +1439,9 @@ sys.exit(17)
         assert os.tcgetpgrp(fd) == pid, 'the wrapper did not return the terminal to its caller'
         os.write(fd, b'caller\n')
         expect(b'CALLER-INPUT:caller')
-        # Reap the caller without draining the terminal to end-of-file: a surviving descendant would hold it open.
-        _, value = os.waitpid(pid, 0)
-        pid = None
-        assert os.waitstatus_to_exitcode(value) == 0, value
+        # Observe exit without releasing the session ID or draining the terminal.
+        status = os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT)
+        assert (status.si_code, status.si_status) == (os.CLD_EXITED, 0), status
         listing = invoke(env, 'list')
         assert listing.returncode == 0 and not listing.stdout, ('the reservation outlived the command', listing)
         path = Path(f'/proc/{identity["child"]}/stat')
@@ -1443,18 +1451,127 @@ sys.exit(17)
             assert ('m' in flags) == (expected_monitor == 'on'), (
                 'unexpected monitor option in the command Bash', expected_monitor, flags, CLI)
     finally:
-        if pid is not None:
-            groups = {pid}
-            if (base / 'identity').exists():
-                data = json.loads((base / 'identity').read_text())
-                groups.update((data['group'], data['shell_group'], data['wrapper_group']))
-            for group in groups - {os.getpgrp()}:
-                try:
-                    os.killpg(group, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-            os.waitpid(pid, 0)
-        os.close(fd)
+        try:
+            reap_background_session(pid)
+        finally:
+            try:
+                os.waitpid(pid, 0)
+            finally:
+                os.close(fd)
+
+
+def exported_monitor_cleanup(base):
+    from unittest.mock import Mock, patch
+
+    caller, descriptor = 4101, 90
+    command_group, wrapper_group = 4102, 4103
+    (base / 'identity').write_text(json.dumps({
+        'child': 4105, 'group': command_group, 'shell_group': command_group, 'wrapper_group': wrapper_group,
+    }))
+
+    for caller_exited in (True, False):
+        status = b'17' if caller_exited else b'99'
+        transcript = b'TERMINAL READY\nTERMINAL INPUT:typed\nRC-' + status + b'\nCALLER-INPUT:caller\n'
+        lookup = Mock(return_value=subprocess.CompletedProcess(['list'], 0, 'unexpected reservation', ''))
+        fixture_cleanup = Mock()
+        with (
+            patch.dict(globals(), {'setup': lambda _: {}, 'invoke': lookup}),
+            patch.dict(os.environ, {'LOCKS_TEST_EXPECT_MONITOR': 'off'}),
+            patch.object(pty, 'fork', return_value=(caller, descriptor)),
+            patch.object(os, 'read', side_effect=(transcript, b'')),
+            patch.object(os, 'write'),
+            patch.object(os, 'tcgetpgrp', side_effect=(command_group, caller)),
+            patch.object(os, 'killpg') as stale_group_signal,
+            patch.dict(globals(), reap_background_session=fixture_cleanup),
+            patch.object(os, 'waitid', return_value=Mock(si_code=os.CLD_EXITED, si_status=0)) as observe,
+            patch.object(os, 'waitpid', return_value=(caller, 0)) as reap,
+            patch.object(os, 'close') as close,
+        ):
+            try:
+                run_exported_monitor(base)
+            except AssertionError as failure:
+                expected = 'the reservation outlived the command' if caller_exited else 'wrapper exit status'
+                assert expected in str(failure), failure
+            else:
+                raise AssertionError('the injected fixture failure went undetected')
+        stale_group_signal.assert_not_called()
+        fixture_cleanup.assert_called_once_with(caller)
+        assert observe.call_count == int(caller_exited)
+        reap.assert_called_once_with(caller, 0)
+        close.assert_called_once_with(descriptor)
+
+
+def exported_monitor_surviving_child(base):
+    # An extra fixture child survives the caller and holds no terminal fds.
+    # The recorded command identity does not name this child.
+    execute, run = os.execvpe, invoke
+    identity = base / 'survivor.pid'
+    survivor = None
+    failure = AssertionError('injected after monitor caller exit')
+
+    def exec_with_survivor(file, args, env):
+        # The PTY caller starts the survivor before exec. Its parent already
+        # owns the caller and terminal through the regular fixture cleanup.
+        reader, writer = os.pipe()
+        child = os.fork()
+        if child == 0:
+            os.setpgid(0, 0)
+            os.close(reader)
+            signal.signal(signal.SIGHUP, signal.SIG_IGN)
+            for stream in (0, 1, 2):
+                os.close(stream)
+            os.write(writer, b'r')
+            os.close(writer)
+            signal.pause()
+            os._exit(1)
+        os.close(writer)
+        with os.fdopen(reader, 'rb') as ready:
+            if ready.read(1) != b'r':
+                os._exit(1)
+        assert os.getpgid(child) == child and child != os.getpgrp()
+        identity.write_text(str(child))
+        execute(file, args, env)
+
+    def interrupt_after_exit(env, *args):
+        nonlocal survivor
+        if args == ('list',):
+            survivor = os.pidfd_open(int(identity.read_text()))
+            raise failure
+        return run(env, *args)
+
+    try:
+        with patch.object(os, 'execvpe', exec_with_survivor), patch.dict(globals(), invoke=interrupt_after_exit):
+            try:
+                exported_monitor(base)
+            except AssertionError as error:
+                assert error is failure, error
+            else:
+                raise AssertionError('expected interruption after caller exit')
+        assert survivor is not None and select.select([survivor], [], [], 0)[0], 'fixture child outlived cleanup'
+        try:
+            signal.pidfd_send_signal(survivor, 0)
+        except ProcessLookupError:
+            pass
+        else:
+            raise AssertionError('fixture child exited without being reaped')
+    finally:
+        if survivor is not None:
+            try:
+                signal.pidfd_send_signal(survivor, signal.SIGKILL)
+                os.waitid(os.P_PIDFD, survivor, os.WEXITED)
+            except (ProcessLookupError, ChildProcessError):
+                pass
+            os.close(survivor)
+
+
+def exported_monitor_setup_failure(base):
+    with patch.object(os, 'execvpe', side_effect=OSError('injected setup failure')):
+        try:
+            exported_monitor(base)
+        except AssertionError as error:
+            assert b'PTY caller setup failed: injected setup failure' in error.args[0][2], error
+        else:
+            raise AssertionError('the parent accepted a failed PTY launch')
 
 
 def check_cleanup_generation(baseline, admitted, released):
@@ -1780,6 +1897,9 @@ case('interactive ctrl-z then fg', lambda base: interactive_job(base, 'suspend')
 case('interactive background then fg', lambda base: interactive_job(base, 'background'))
 case('child setpgid warning: ctrl-z and fg keep the shell terminal', suspended_shell_keeps_terminal)
 case('exported SHELLOPTS monitor keeps the command in the foreground', exported_monitor)
+case('exported monitor cleans up its session after caller exit', exported_monitor_cleanup)
+case('exported monitor detects forked caller setup failure', exported_monitor_setup_failure)
+case('exported monitor reaps a surviving fixture child', exported_monitor_surviving_child)
 for mode in ('expired', 'superseded', 'cancel', 'group-cancel', 'cleanup', 'cleanup-cancel'):
     case(f'publication boundary {mode}', lambda base, m=mode: publication_boundary(base, m))
 case('publication boundary cancelled with an empty receipt', lambda base: publication_boundary(base, 'empty-receipt-cancel'))
