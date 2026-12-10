@@ -4961,16 +4961,13 @@ gc_cancel() { # INT or TERM: end a running git gc, then fail closed
     kill -TERM -- "-${gc_pid}" 2>/dev/null
     wait "${gc_pid}" 2>/dev/null
   fi
-  [[ -z "${gc_scratch}" ]] || rm -f -- "${gc_scratch}"
+  [[ -z "${scratch}" ]] || rm -f -- "${scratch}"
   store_write_error 'maintenance was cancelled by a signal; the store keeps its published root and may still hold unreachable objects: run git locks doctor, then git locks gc --offline again'
 }
 
 gc_run() { # git gc with a prune horizon of now, in the background so a signal ends it
-  local rc detail='' cancel_requested=0
-  # Defer cancellation until the scratch path and the new job's group ID
-  # are both known. A trap may run between launching a job and assigning $!.
-  trap 'cancel_requested=1' INT TERM
-  gc_scratch="$(mktemp "${TMPDIR:-/tmp}/git-locks-gc.XXXXXX")" || store_write_error 'cannot create a temporary file'
+  local scratch rc detail=''
+  scratch="$(mktemp "${TMPDIR:-/tmp}/git-locks-gc.XXXXXX")" || store_write_error 'cannot create a temporary file'
   ((cancel_requested == 0)) || gc_cancel
   # Job control gives the background Git leader a private process group.
   set -m
@@ -4978,7 +4975,7 @@ gc_run() { # git gc with a prune horizon of now, in the background so a signal e
     set +m
     store_git_exec -c core.hooksPath=/dev/null -c core.fsmonitor=false -c gc.keepLargestPack=false \
       -c gc.bigPackThreshold=0 --git-dir="${STORE}" gc --prune=now --quiet
-  ) </dev/null >"${gc_scratch}" 2>&1 &
+  ) </dev/null >"${scratch}" 2>&1 &
   gc_pid=$!
   set +m
   trap gc_cancel INT TERM
@@ -4986,16 +4983,16 @@ gc_run() { # git gc with a prune horizon of now, in the background so a signal e
   wait "${gc_pid}"
   rc=$?
   gc_pid=''
-  IFS= read -r -d '' detail <"${gc_scratch}"
-  rm -f -- "${gc_scratch}"
-  gc_scratch=''
+  IFS= read -r -d '' detail <"${scratch}"
+  rm -f -- "${scratch}"
+  scratch=''
   while [[ "${detail}" == *$'\n' ]]; do detail="${detail%$'\n'}"; done
   ((rc == 0)) || store_write_error "git gc exited ${rc}; the store keeps its published root: ${detail}"
 }
 
 cmd_gc() {
   local locks first before after retired next input _j1 root=null need avail
-  local gc_pid='' gc_scratch=''
+  local gc_pid='' scratch='' cancel_requested=0
   trap gc_cancel INT TERM
   store_physical
   if ((RV_SELF)); then # self, or any other name of the subject's own Git directory
@@ -5035,6 +5032,8 @@ cmd_gc() {
       store_write_error "could not publish the maintained root; nothing was pruned: ${TRANSACT_ERR}"
     fi
   fi
+  # A trap can run before mktemp returns its path or before $! is assigned.
+  trap 'cancel_requested=1' INT TERM
   gc_run
   SNAP_LOADED=0
   snapshot
