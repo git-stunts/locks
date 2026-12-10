@@ -136,6 +136,7 @@ git locks doctor
 ```
 
 `with` acquires the paths, starts the command, and attempts release after it exits.
+Bash option restoration preserves the application’s exported `caller_shellopts` and `W_CALLER_SHELLOPTS` values.
 A trailing `/` reserves a directory prefix.
 `--wait 10` waits up to ten seconds for the locks.
 Without `--wait`, a conflict returns immediately.
