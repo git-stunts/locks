@@ -1086,7 +1086,7 @@ os.execv({REAL_GIT!r}, [{REAL_GIT!r}, *sys.argv[1:]])
 
 
 def stopped_starting_anchor():
-    for phase, stopped in (('BEFORE_LAUNCH', True), ('BEFORE_READY', True), ('BEFORE_LAUNCH', False)):
+    for phase, stopped in (('BEFORE_LAUNCH', True), ('BEFORE_READY', True), ('BEFORE_LAUNCH', False), ('BEFORE_READY', False)):
         with tempfile.TemporaryDirectory(prefix='locks-maintenance-') as tmp:
             fixture = Store(Path(tmp))
             fixture.ok('claim', '--job', 'keep', '--holder', 'alice', 'dir/file')
@@ -1101,7 +1101,7 @@ signal.pause()
 """)
             env['GIT_LOCKS_GC_' + phase] = str(gate)
             sent = fixture.base / 'coordinator-signals'
-            if not stopped:
+            if not stopped and phase == 'BEFORE_LAUNCH':
                 # Record the builtin dispatch without allocating or reusing a
                 # process ID. Real signals still go to this isolated fixture.
                 trace = fixture.base / 'trace-kill.sh'
@@ -1129,10 +1129,19 @@ signal.pause()
                         stat = Path('/proc', str(pid), 'stat')
                         while stat.read_text().rsplit(')', 1)[1].split()[0] != 'T':
                             os.sched_yield()
-                process.terminate()
+                # Keep the test gate accessible even if a broken coordinator
+                # kills its reader. Git exit allows the runnable anchor to
+                # acknowledge startup while cancellation is still settling.
+                with os.fdopen(os.open(gate, os.O_RDWR), 'wb', buffering=0) as release:
+                    process.terminate()
+                    if not stopped and git_pid:
+                        await_gc_exit(handles[1], 'TERM-cooperative Git during startup')
+                        release.write(b'continue\n')
                 result = one_error(finish(process), 'store-write')
                 assert 'cancelled' in result['detail'] and not list(fixture.base.glob('git-locks-gc.*')), result
-                if not stopped:
+                if not stopped and git_pid:
+                    assert 'SIGKILL' not in result['detail'], result
+                elif not stopped:
                     assert sent.read_text().splitlines() == ['-KILL %?GC_ANCHOR'], sent.read_text()
                 for handle in handles:
                     events = poll()

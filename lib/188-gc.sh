@@ -110,9 +110,21 @@ gc_group_members() { # PGID: pgrep status 1 means the group has no visible membe
   done <<<"${members}"
 }
 
+gc_start_confirmed() { # the trap may have interrupted immediately after the main read completed
+  [[ "${started:-}" != ready ]] || return 0
+  IFS= read -r -t 0 -u "${anchor_output}" || return 1
+  IFS= read -r -u "${anchor_output}" started && [[ "${started}" == ready ]]
+}
+
 gc_wait_group() { # PGID: the Git leader may exit while a repack still handles TERM
   local group="$1" mode="${2:-cancel}" members current processes pid_group state readable first=1 remaining=50
   while kill -0 -- "-${group}" 2>/dev/null; do
+    # A healthy startup anchor eventually acknowledges that Git was forked.
+    # From then on it only holds the group alive and waits for our EOF.
+    if [[ "${mode}" == startup ]] && gc_start_confirmed; then
+      mode=cancel
+      anchor_ready=1
+    fi
     # Bound cooperative TERM processing even if helpers keep replacing themselves.
     if [[ "${mode}" != finish ]]; then
       ((remaining > 0)) || return 2
@@ -164,7 +176,7 @@ gc_cancel_error() { # completed shutdown detail, including its trailing separato
 }
 
 gc_cancel() { # INT or TERM: end a running git gc, then fail closed
-  local observation='' status=0
+  local observation='' status=0 anchor_ready=0
   trap '' INT TERM
   if [[ -n "${GC_PID}" ]]; then
     gc_wait_group "${GC_PID}" "${1:-cancel}" || status=$?
@@ -176,7 +188,7 @@ gc_cancel() { # INT or TERM: end a running git gc, then fail closed
       fi
       gc_force_group "${GC_PID}" || observation+='could not confirm GC group exit; '
       gc_release_anchor
-    elif [[ "${1:-}" == startup ]]; then
+    elif [[ "${1:-}" == startup ]] && ((anchor_ready == 0)); then
       gc_release_anchor
     else
       gc_release_anchor resume
@@ -257,8 +269,11 @@ gc_run() { # a private group leader holds its identity until all cancellation si
     rm -f -- "${scratch}"
     store_write_error 'the GC anchor exited before launch authorization'
   fi
-  trap 'gc_cancel startup' INT TERM
+  trap 'cancel_requested=1' INT TERM
+  ((cancel_requested == 0)) || gc_cancel_before_launch
   printf 'launch\n' >&"${anchor_input}"
+  trap 'gc_cancel startup' INT TERM
+  ((cancel_requested == 0)) || gc_cancel startup
   while ! IFS= read -r -u "${anchor_output}" started; do
     # A deferred signal can interrupt read before the ready record arrives.
     if [[ -z "${GC_ANCHOR_PID:-}" ]]; then
