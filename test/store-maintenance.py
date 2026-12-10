@@ -1282,7 +1282,8 @@ os._exit(0)
                 with os.fdopen(os.pidfd_open(process.pid), 'rb') as cli_exit:
                     events = poll()
                     events.register(identities, POLLIN)
-                    assert events.poll(), 'GC shim did not start'
+                    events.register(cli_exit, POLLIN)
+                    assert identities.fileno() in dict(events.poll()), 'CLI exited before GC shim started'
                     parent, helper = map(int, identities.readline().split())
                     with (os.fdopen(os.pidfd_open(parent), 'rb') as git_exit,
                           os.fdopen(os.pidfd_open(helper), 'rb') as helper_exit):
@@ -1292,7 +1293,8 @@ os._exit(0)
                                 await_gc_exit(git_exit, 'independently exiting Git leader')
                             events.unregister(identities)
                             events.register(paused, POLLIN)
-                            assert events.poll() and paused.readline() == b'ready\n', 'GC wait gate did not open'
+                            assert paused.fileno() in dict(events.poll()), 'CLI exited before GC wait gate opened'
+                            assert paused.readline() == b'ready\n', 'GC wait gate did not open'
                             process.terminate()
                             if not handoff:
                                 git_gate.write(b'x')
