@@ -124,6 +124,34 @@ def race(base, mode):
                 child.wait()
 
 
+def weighted_slots(base):
+    env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
+    env.update(GIT_LOCKS_STORE=str(base / 'store.git'), GIT_LOCKS_TEST_HOOKS='1', GIT_LOCKS_NOW='100')
+    created = run(env, 'sem', 'create', 'cpu', '--capacity', '2')
+    assert created.returncode == 0, created
+    args = [CLI, 'with', '--job', 'j', '--holder', 'alice', '--ttl', '20', '--sem', 'cpu*2', 'x.md',
+            '--', 'sh', '-c', 'echo ready; cat >/dev/null']
+    with subprocess.Popen(args, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, text=True) as wrapper:
+        try:
+            assert wrapper.stdout.readline() == 'ready\n'
+            original = record(env)
+            env['GIT_LOCKS_NOW'] = '105'
+            result = run(env, 'extend', '--job', 'j', '--ttl', '30', '--acquisition', original['acquisition'])
+            assert result.returncode == 0, result
+            slot = json.loads(run(env, 'sem', 'show', 'cpu').stdout)['slots'][0]
+            job = record(env)
+            assert job['expires'] == slot['expires'] == 135, (job, slot)
+            assert job['acquisition'] == slot['acquisition'] == original['acquisition']
+            assert slot['count'] == 2
+            assert json.loads(result.stdout)['semaphores'] == ['cpu']
+        finally:
+            _, diagnostics = wrapper.communicate()
+    assert wrapper.returncode == 0, diagnostics
+    assert json.loads(run(env, 'sem', 'show', 'cpu').stdout)['slots'] == []
+    assert run(env, 'show', '--job', 'j').returncode != 0
+
+
 failures = []
 checks = 0
 
@@ -141,6 +169,7 @@ def case(label, body):
 case('expired unguarded', lambda base: expired(base, False))
 case('expired guarded', lambda base: expired(base, True))
 case('live acquisition guard', guard)
+case('guarded renewal of weighted slots', weighted_slots)
 for value in ('', 'bad\nacquisition', 'bad\racquisition'):
     case(f'invalid guard {value!r}', lambda base, v=value: invalid_guard(base, v))
 for mode in ('expired', 'superseded'):
