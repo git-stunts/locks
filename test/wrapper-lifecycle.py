@@ -676,8 +676,13 @@ with open(sys.argv[1]) as gate:
 ''')
     pid, fd = pty.fork()
     if pid == 0:
-        os.execvpe(CLI, [CLI, 'with', '--job', 'w', '--holder', 'alice', 'x.md', '--',
-                         'python3', str(script), str(release), str(identity)], env)
+        try:
+            os.execvpe(CLI, [CLI, 'with', '--job', 'w', '--holder', 'alice', 'x.md', '--',
+                             'python3', str(script), str(release), str(identity)], env)
+        except (OSError, ValueError) as error:
+            print(f'PTY wrapper setup failed: {error}', file=sys.stderr, flush=True)
+        finally:
+            os._exit(1)
     output = b''
     try:
         # Synchronize on the command's own output, not on time.
@@ -712,6 +717,29 @@ with open(sys.argv[1]) as gate:
         finally:
             os.close(fd)
 
+
+
+def denied_terminal_exec_failure(base):
+    parent = os.getpid()
+    waitpid = os.waitpid
+    statuses = []
+
+    def observe(pid, flags):
+        result = waitpid(pid, flags)
+        statuses.append(os.waitstatus_to_exitcode(result[1]))
+        return result
+
+    with patch.object(os, 'execvpe', side_effect=OSError('injected exec failure')), \
+            patch.object(os, 'waitpid', side_effect=observe):
+        try:
+            ps_denied_terminal(base)
+        except (AssertionError, OSError):
+            pass  # A closed PTY returns EOF or EIO.
+        finally:
+            if os.getpid() != parent:
+                # Bound the negative control if the child reaches the harness.
+                os._exit(90)
+    assert statuses == [1], ('PTY child must exit inside its failed exec branch', statuses)
 
 
 def interrupted_terminal_before_identity(base):
@@ -1568,6 +1596,7 @@ case('denied ps still runs the command', ps_denied_runs)
 case('missing ps still runs the command', lambda base: ps_denied_runs(base, 'exit 127\n'))
 case('denied ps preserves the terminal ownership contract', ps_denied_terminal)
 case('denied ps cleanup before group publication', interrupted_terminal_before_identity)
+case('denied ps terminal child exits on exec failure', denied_terminal_exec_failure)
 case('denied ps preserves command status', ps_denied_status)
 case('denied ps still forwards INT', ps_denied_interrupt)
 case('terminal background ownership', terminal_background)
