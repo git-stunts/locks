@@ -1,0 +1,121 @@
+{
+  "header": {
+    "platform": "macOS-26.7.3-arm64-arm-64bit-Mach-O",
+    "system": "Darwin",
+    "kernel": "25.6.0",
+    "bash_on_path": "GNU bash, version 5.3.20(1)-release (aarch64-apple-darwin25.6.0)",
+    "env_bash": "GNU bash, version 5.3.20(1)-release (aarch64-apple-darwin25.6.0)",
+    "executable": "<repo>/.test-results/289-candidate/git-locks",
+    "executable_sha256": "76e87ec67beedcadcfd4df01f2a49a58ccc778986fff98dbb2312d39f37618bf",
+    "version": "{\"name\":\"git-locks\",\"version\":\"0.9.0\"}",
+    "has_supervisor": true,
+    "macos": "26.7.3 25G342",
+    "layout": "preview",
+    "beside_executable_sha256": {
+      "git-locks": "76e87ec67beedcadcfd4df01f2a49a58ccc778986fff98dbb2312d39f37618bf"
+    },
+    "git_locks_on_path": "<repo>/.test-results/289-candidate/git-locks",
+    "candidate_source_commit": "46ebdadfdddd2a11af5421136eae822b8317f5fe",
+    "candidate_source_change": null,
+    "candidate_unix_rs_sha256": "bee675879b2cbca002d11c4168010f5513efbe6d2bc4fb1af46bbcaa4d51d590"
+  },
+  "results": [
+    {
+      "condition": "failed launch ungated",
+      "snapshots": [],
+      "exit_status": 127,
+      "caller_owns_terminal_after": true,
+      "shell_owns_terminal_after": true,
+      "warning_lines": [],
+      "job_control_lines": [],
+      "events": [
+        {
+          "event": "claimed",
+          "job": "w",
+          "holder": "alice",
+          "claimed": 1796868099,
+          "expires": 1796882499,
+          "paths": [
+            "x.md"
+          ],
+          "record": "c874092de10b18095aa50bb68235054fce018ceb",
+          "acquisition": "1796868099-41194-3195202255"
+        },
+        {
+          "event": "released",
+          "job": "w",
+          "paths": 1
+        }
+      ],
+      "command_status": [],
+      "reservation_released": true,
+      "signals_seen_by_command": [],
+      "transcript": "@@P@@ set -b\r\n@@P@@ bash --norc --noprofile -c '<repo>/.test-results/289-candidate/git-locks with --job w --holder alice x.md -- <run>/no-such-command; echo RC-$?; python3 -c '\"'\"'import os; print(\"OWNER\" + \"-\" + (\"FG\" if os.tcgetpgrp(0) == os.getpgrp() else \"BG\"))'\"'\"''\r\n{\"event\":\"claimed\",\"job\":\"w\",\"holder\":\"alice\",\"claimed\":1796868099,\"expires\":1796882499,\"paths\":[\"x.md\"],\"record\":\"c874092de10b18095aa50bb68235054fce018ceb\",\"acquisition\":\"1796868099-41194-3195202255\"}\r\ngit-locks: <run>/no-such-command: command not found\r\n{\"event\":\"released\",\"job\":\"w\",\"paths\":1}\r\nRC-127\r\nOWNER-FG\r\n@@P@@ echo OWN-$((6*7))\r\nOWN-42\r\n@@P@@ exit\r\nexit\r\n",
+      "attempt": 0
+    },
+    {
+      "condition": "failed launch ungated",
+      "snapshots": [],
+      "exit_status": 127,
+      "caller_owns_terminal_after": true,
+      "shell_owns_terminal_after": true,
+      "warning_lines": [],
+      "job_control_lines": [],
+      "events": [
+        {
+          "event": "claimed",
+          "job": "w",
+          "holder": "alice",
+          "claimed": 1796868100,
+          "expires": 1796882500,
+          "paths": [
+            "x.md"
+          ],
+          "record": "d97b8cfabd83c777fbed664ae18b010be25b5607",
+          "acquisition": "1796868100-41605-0330809617"
+        },
+        {
+          "event": "released",
+          "job": "w",
+          "paths": 1
+        }
+      ],
+      "command_status": [],
+      "reservation_released": true,
+      "signals_seen_by_command": [],
+      "attempt": 1
+    },
+    {
+      "condition": "failed launch ungated",
+      "snapshots": [],
+      "exit_status": 127,
+      "caller_owns_terminal_after": true,
+      "shell_owns_terminal_after": true,
+      "warning_lines": [],
+      "job_control_lines": [],
+      "events": [
+        {
+          "event": "claimed",
+          "job": "w",
+          "holder": "alice",
+          "claimed": 1796868101,
+          "expires": 1796882501,
+          "paths": [
+            "x.md"
+          ],
+          "record": "dde640ae538f3089682e38b51975897d289cf19f",
+          "acquisition": "1796868101-42033-2921230811"
+        },
+        {
+          "event": "released",
+          "job": "w",
+          "paths": 1
+        }
+      ],
+      "command_status": [],
+      "reservation_released": true,
+      "signals_seen_by_command": [],
+      "attempt": 2
+    }
+  ]
+}

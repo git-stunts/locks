@@ -229,7 +229,7 @@ class Run:
 OWNER = 'python3 -c ' + shlex.quote('import os; print("OWNER" + "-" + ("FG" if os.tcgetpgrp(0) == os.getpgrp() else "BG"))')
 
 
-def failed_launch(run, report, term, shell, fd, line):
+def failed_launch(run, report, term, shell, fd, line, *, pause=True):
     """The launch hands the terminal to a child whose exec then fails (git-stunts/locks#266).
 
     The wrapper runs inside `bash -c`, a caller without job control, so nothing but the wrapper can give the terminal
@@ -238,7 +238,7 @@ def failed_launch(run, report, term, shell, fd, line):
     handoff, so a snapshot shows that child leading the foreground group before its exec fails.
     """
     line = line.split(' -- ', 1)[0] + f' -- {run.base}/no-such-command'
-    gated = LAYOUT['roles'] == ('command', 'wrapper')
+    gated = pause and LAYOUT['roles'] == ('command', 'wrapper')
     if gated:
         gate = run.base / 'launch'
         readiness = run.base / 'launch.ready'
@@ -294,8 +294,8 @@ def interactive(run, condition):
             line += f' < {run.base}/input'
         if condition == 'background then fg':
             line += ' &'
-        if condition == 'failed launch':
-            failed_launch(run, report, term, pid, fd, line)
+        if condition in ('failed launch', 'failed launch ungated'):
+            failed_launch(run, report, term, pid, fd, line, pause=condition == 'failed launch')
             term.send('exit\n')
             term.drain()
             os.waitpid(pid, 0)
@@ -412,6 +412,7 @@ CONDITIONS = {
     'redirected stdin': interactive,
     'ctrl-z then fg': interactive,
     'failed launch': interactive,
+    'failed launch ungated': interactive,
     'no controlling terminal': no_terminal,
     'job-control script': job_control_script,
     'job-control script exporting SHELLOPTS': job_control_script,
@@ -474,6 +475,8 @@ def main():
     print(json.dumps(header), flush=True)
     results = []
     for condition in args.conditions or list(CONDITIONS):
+        if not args.conditions and condition == 'failed launch ungated' and args.layout == 'bash':
+            continue  # The Bash layout already runs 'failed launch' without a launch gate.
         if condition.endswith('via git') and (resolved is None or os.path.realpath(resolved) != os.path.realpath(executable)):
             results.append({'condition': condition, 'skipped': 'git locks would not run this executable; name it git-locks'})
             print(condition, 'skipped: git locks would not run this executable', flush=True)
