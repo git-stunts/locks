@@ -27,15 +27,15 @@ def digest(path):
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
-def verification_block():
+def verification_block(source=ROOT):
     block = re.search(r'<!-- begin release verification -->\n\x60\x60\x60sh\n(.*?)\x60\x60\x60\n<!-- end release verification -->',
-                      (ROOT / 'README.md').read_text(), re.DOTALL)
+                      (source / 'README.md').read_text(), re.DOTALL)
     if block is None:
         raise ValueError('README release verification block is missing')
     return block[1]
 
 
-def verify_signed_linux(bundle, revision, cosign, trusted_root, log):
+def verify_signed_linux(bundle, revision, cosign, trusted_root, log, source=ROOT):
     bundle, cosign, trusted_root = (path.resolve() for path in (bundle, cosign, trusted_root))
     if any(path.is_relative_to(bundle) for path in (cosign, trusted_root)):
         raise ValueError('Cosign and the trusted Sigstore root must come from outside the release bundle')
@@ -50,11 +50,11 @@ def verify_signed_linux(bundle, revision, cosign, trusted_root, log):
     '''
     environment = dict(os.environ, PARITY_COSIGN=str(cosign), PARITY_SIGSTORE_ROOT=str(trusted_root))
     with log.open('w') as stream:
-        result = subprocess.run(['sh', '-c', offline + verification_block(), 'verify-git-locks.sh', WORKFLOW], cwd=bundle,
+        result = subprocess.run(['sh', '-c', offline + verification_block(source), 'verify-git-locks.sh', WORKFLOW], cwd=bundle,
                                 env=environment, stdout=stream, stderr=subprocess.STDOUT, check=False)
     if result.returncode:
         raise ValueError(f'release verification failed (exit {result.returncode})')
-    candidate, identity = identify_linux(bundle, revision)
+    candidate, identity = identify_linux(bundle, revision, source)
     identity['signature'] = {
         'method': 'host README verifier', 'workflow': WORKFLOW, 'issuer': ISSUER, 'cosign_sha256': digest(cosign),
         'trusted_root_sha256': digest(trusted_root), 'verification_log_sha256': digest(log),
@@ -63,7 +63,7 @@ def verify_signed_linux(bundle, revision, cosign, trusted_root, log):
     return candidate, identity
 
 
-def identify_linux(bundle, revision):
+def identify_linux(bundle, revision, source=ROOT):
     manifest = json.loads((bundle / 'release-manifest.json').read_text())
     if manifest['source_commit'] != revision:
         raise ValueError('signed release source commit mismatch')
@@ -71,9 +71,9 @@ def identify_linux(bundle, revision):
     if entry is None:
         raise ValueError(f'signed Linux target is missing: {LINUX_TARGET}')
     stamped = f'# git-locks-release-source: {revision}\n'.encode()
-    if ((bundle / 'git-locks').read_bytes() != (ROOT / 'bin/git-locks').read_bytes() + stamped
-            or (bundle / 'git-locks.schema.json').read_bytes() != (ROOT / 'schema/git-locks.schema.json').read_bytes()
-            or entry['cargo_lock_sha256'] != digest(ROOT / 'Cargo.lock')):
+    if ((bundle / 'git-locks').read_bytes() != (source / 'bin/git-locks').read_bytes() + stamped
+            or (bundle / 'git-locks.schema.json').read_bytes() != (source / 'schema/git-locks.schema.json').read_bytes()
+            or entry['cargo_lock_sha256'] != digest(source / 'Cargo.lock')):
         raise ValueError('signed release inputs do not match the parity checkout')
     candidate = bundle / entry['filename']
     if not candidate.is_file():
@@ -134,7 +134,7 @@ def main():
         parser.error('Cosign and the trusted Sigstore root must come from outside the release bundle')
     git_environment = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
     # Match the source inventory environment used by docker-run.py.
-    git_environment.update(GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull)
+    git_environment.update(GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull, GIT_NO_REPLACE_OBJECTS='1')
     status = subprocess.run(['git', 'status', '--porcelain=v1', '--untracked-files=all'], cwd=ROOT,
                             env=git_environment, stdout=subprocess.PIPE, check=False)
     if status.returncode or status.stdout:
@@ -142,8 +142,9 @@ def main():
     revision = subprocess.check_output(['git', 'rev-parse', '--verify', 'HEAD^{commit}'], cwd=ROOT,
                                        env=git_environment, text=True).strip()
     try:
-        with tempfile.TemporaryDirectory(prefix='parity-signed.', dir=ROOT) as scratch:
-            stage = Path(scratch)
+        with (tempfile.TemporaryDirectory(prefix='parity-signed.', dir=ROOT) as scratch,
+              tempfile.TemporaryDirectory(prefix='parity-host.', dir=ROOT) as host):
+            stage, controls = Path(scratch), Path(host)
             export_root = Path('/work/artifacts')
             output = args.output if args.output is not None else export_root / stage.name
             if export_root not in output.parents or '..' in output.parts:
@@ -155,10 +156,22 @@ def main():
             for name in ASSETS:
                 if (bundle / name).is_file():
                     shutil.copy(bundle / name, stage / name)
-            shutil.copyfile(trust, stage / 'trusted_root.json')
+            for name in ('README.md', 'bin/git-locks', 'schema/git-locks.schema.json', 'Cargo.lock', 'scripts/docker-run.py'):
+                path = controls / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(subprocess.check_output(['git', 'cat-file', 'blob', f'{revision}:{name}'],
+                                                         cwd=ROOT, env=git_environment))
+            # Running the committed driver one level below ROOT keeps its checkout and receipts in place.
+            runner = controls / 'docker-run.py'
+            (controls / 'scripts/docker-run.py').rename(runner)
+            verifier = controls / 'cosign'
+            frozen_root = controls / 'trusted_root.json'
+            shutil.copy(cosign, verifier)
+            shutil.copyfile(trust, frozen_root)
+            shutil.copyfile(frozen_root, stage / 'trusted_root.json')
             log = stage / HOST_LOG
             try:
-                candidate, identity = verify_signed_linux(stage, revision, cosign, trust, log)
+                candidate, identity = verify_signed_linux(stage, revision, verifier, frozen_root, log, controls)
             finally:
                 if log.is_file():
                     print(log.read_text(), end='', flush=True)
@@ -166,7 +179,7 @@ def main():
             record = stage / 'verification.json'
             record.write_text(json.dumps(identity, indent=2) + '\n')
             return subprocess.run([
-                sys.executable, 'scripts/docker-run.py', '--signed-source', revision, stage.name,
+                sys.executable, str(runner), '--signed-source', revision, stage.name,
                 'python3', 'scripts/linux-parity.py', '--revision', revision,
                 '--git-profile', 'worker', '--output', str(output), '--implementation', args.implementation,
                 '--signed-bundle', str(stage.relative_to(ROOT)), '--signed-verification-sha256', digest(record),

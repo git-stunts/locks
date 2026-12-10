@@ -134,8 +134,12 @@ class ReleaseVerification(unittest.TestCase):
         cosign.write_text(
             '#!/bin/sh\n'
             '[ "$1" = verify-blob ] && [ "$2" = --trusted-root ] && [ "$3" = "$PARITY_SIGSTORE_ROOT" ] || exit 1\n'
+            'if [ -n "$PARITY_TEST_ROTATE_ROOT" ]; then\n'
+            '  printf changed > "$PARITY_TEST_ROTATE_ROOT"\n'
+            '  grep -qx "{}" "$3" || exit 1\n'
+            'fi\n'
             'shift 3\n'
-            'exec "${PARITY_COSIGN%/*}/cosign" verify-blob "$@"\n',
+            f'exec "{self.tools / "cosign"}" verify-blob "$@"\n',
         )
         cosign.chmod(0o755)
         return binary, linux, sha, trust, cosign
@@ -147,6 +151,9 @@ class ReleaseVerification(unittest.TestCase):
             dest = checkout / name
             dest.parent.mkdir(exist_ok=True, parents=True)
             shutil.copyfile(ROOT / name, dest)
+        recipe = checkout / 'scripts/docker/Dockerfile'
+        recipe.parent.mkdir()
+        recipe.write_text('FROM scratch\n')
         fixture = checkout / 'fixture.py'
         fixture.write_text('committed fixture\n')
         shutil.copyfile(ROOT / 'scripts/docker-run.py', checkout / 'scripts/archive.py')
@@ -156,13 +163,18 @@ class ReleaseVerification(unittest.TestCase):
             "_, rev, stage = sys.argv[1:4]\n"
             "assert sys.argv[1] == '--signed-source'\n"
             "fixture = pathlib.Path('fixture.py')\n"
+            "recipe = pathlib.Path('scripts/docker/Dockerfile')\n"
+            "recipe.write_text('changed recipe\\n')\n"
             "fixture.write_text('later edit\\n')\n"
             "try:\n"
-            "    payload = runpy.run_path('scripts/archive.py')['signed_source_archive'](rev, stage)\n"
+            "    runner = runpy.run_path('scripts/archive.py')\n"
+            "    payload = runner['signed_source_archive'](rev, stage)\n"
+            "    assert runner['worker_recipe'](payload) == b'FROM scratch\\n'\n"
             "    with tarfile.open(fileobj=io.BytesIO(payload)) as archive:\n"
             "        assert archive.extractfile('source/fixture.py').read() == b'committed fixture\\n'\n"
             "        assert archive.extractfile(f'source/{stage}/verification.json').read()\n"
             "finally:\n"
+            "    recipe.write_text('FROM scratch\\n')\n"
             "    fixture.write_text('committed fixture\\n')\n"
             "bundle = pathlib.Path(sys.argv[sys.argv.index('--signed-bundle') + 1])\n"
             "candidate = bundle / 'git-locks-preview-x86_64-unknown-linux-gnu'\n"
@@ -182,8 +194,10 @@ class ReleaseVerification(unittest.TestCase):
         binary.chmod(0o644)
         launch = ("python3", "scripts/signed-parity-input.py", "--bundle", str(self.assets), "--cosign", str(cosign),
                   "--sigstore-root", str(trust))
-        result = run(*launch, cwd=checkout)
+        result = run(*launch, cwd=checkout, env=os.environ | {'PARITY_TEST_ROTATE_ROOT': str(trust)})
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(trust.read_text(), 'changed')
+        trust.write_text('{}\n')
         executable, digest, output = json.loads(result.stdout.splitlines()[-1])
         self.assertEqual((executable, digest), (True, sha))
         self.assertEqual(Path(output).parent, Path("/work/artifacts"))

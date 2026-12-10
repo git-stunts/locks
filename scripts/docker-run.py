@@ -119,6 +119,11 @@ def signed_source_archive(revision, stage):
     return archive.getvalue()
 
 
+def worker_recipe(payload):
+    with tarfile.open(fileobj=io.BytesIO(payload)) as source:
+        return source.extractfile('source/scripts/docker/Dockerfile').read()
+
+
 def slot_names(environ):
     """Worker container and lock file names for GIT_LOCKS_DOCKER_SLOT.
 
@@ -239,11 +244,11 @@ def main():
             payload = signed_source_archive(revision, stage)
         else:
             payload = source_archive()
-        recipe = ROOT / "scripts/docker/Dockerfile"
-        fingerprint = hashlib.sha256(recipe.read_bytes()).hexdigest()
+        recipe = worker_recipe(payload)
+        fingerprint = hashlib.sha256(recipe).hexdigest()
         image = inspect("image", IMAGE)
         if not image or (image["Config"].get("Labels") or {}).get(OWNER) != fingerprint:
-            run("docker", "build", "--label", f"{OWNER}={fingerprint}", "--tag", IMAGE, str(recipe.parent))
+            run("docker", "build", "--label", f"{OWNER}={fingerprint}", "--tag", IMAGE, "-", input=recipe)
             image = inspect("image", IMAGE)
         # Slots share the image tag: another run may retag it at any moment, so
         # this run pins the image by ID from here on.
