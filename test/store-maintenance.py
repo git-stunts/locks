@@ -330,6 +330,45 @@ def _():
                                                                         'kib': 0}, line
 
 
+for retention in ('reflog', 'kept pack', 'store-local retention'):
+    @case(f'gc reports a broken growth bound with {retention}')
+    def _(retention=retention):
+        with tempfile.TemporaryDirectory(prefix='locks-maintenance-') as tmp:
+            fixture = Store(Path(tmp))
+            if retention != 'kept pack':
+                git(fixture.store, 'config', 'core.logAllRefUpdates', 'always')
+            if retention == 'store-local retention':
+                git(fixture.store, 'config', 'gc.reflogExpire', 'never')
+                git(fixture.store, 'config', 'gc.reflogExpireUnreachable', 'never')
+                fixture.env['GIT_COMMITTER_DATE'] = '2001-01-01T00:00:00Z'
+            fixture.ok('claim', '--job', 'old', '--holder', 'alice', 'a.md')
+            old_root = git(fixture.store, 'rev-parse', 'refs/locks/state')
+            if retention == 'kept pack':
+                git(fixture.store, 'repack', '-ad')
+                pack, = (fixture.store / 'objects/pack').glob('*.pack')
+                pack.with_suffix('.keep').touch()
+            fixture.ok('release', '--job', 'old')
+            detail = one_error(fixture.gc(), 'store-write')['detail']
+            assert 'growth bound' in detail, detail
+            assert git(fixture.store, 'cat-file', '-t', old_root) == 'tree'
+            doctor_reads(fixture)
+
+
+@case('gc refuses remaining loose objects even when all are reachable')
+def _():
+    with tempfile.TemporaryDirectory(prefix='locks-maintenance-') as tmp:
+        fixture = Store(Path(tmp))
+        fixture.ok('claim', '--job', 'live', '--holder', 'alice', 'a.md')
+        root = git(fixture.store, 'rev-parse', 'refs/locks/state')
+        git(fixture.store, 'prune', '--expire=now')
+        before = rows(fixture.ok('store', '--objects').stdout)[0]['objects']
+        assert before['loose'] > 0 and before['unreachable'] == 0, before
+        env = fixture.shimmed('git', '#!/bin/sh\ncase " $* " in *" gc "*) exit 0;; esac\n'
+                              f'exec "{REAL_GIT}" "$@"\n')
+        detail = one_error(fixture.gc(env=env), 'store-write')['detail']
+        assert 'growth bound' in detail and git(fixture.store, 'rev-parse', 'refs/locks/state') == root
+
+
 @case('without the offline assertion nothing is read or written')
 def _():
     with tempfile.TemporaryDirectory(prefix='locks-maintenance-') as tmp:
