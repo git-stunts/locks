@@ -3037,11 +3037,9 @@ cmd_with() {
 }
 
 with_supervise() { # wrapper-pid work input-fd error-fd expected-store caller-shellopts command...; fresh Bash
-  local parent_pid="$1" work="$2" input_fd="$3" error_fd="$4" expected_store="$5" caller_shellopts="$6"
-  shift 6
+  local parent_pid="$1" work="$2" input_fd="$3" error_fd="$4" caller_shellopts="$6"
   exec 2>&"${error_fd}"
   exec {error_fd}>&-
-  local command=("$@")
   trap : INT TERM
   trap - TSTP
   # Keep Bash's initial terminal-group cache empty until the first foreground
@@ -3056,19 +3054,18 @@ with_supervise() { # wrapper-pid work input-fd error-fd expected-store caller-sh
     set +m
     input_fd="$1"
     work="$2"
-    expected_store="$3"
     caller_shellopts="$4"
-    shift 4
     exec {input_fd}<&-
     trap '\''result=$?; printf "%s\n" "${result}" >"${work}/status"'\'' EXIT
     trap '\''exit 130'\'' INT
     trap '\''exit 143'\'' TERM
     kill -STOP "${BASHPID}"
     while [[ ! -e "${work}/run" ]]; do sleep 0.01; done
-    if [[ -n "${expected_store}" && ! "${expected_store}" -ef . ]]; then
+    if [[ -n "$3" && ! "$3" -ef . ]]; then
       : >"${work}/store-moved"
       exit 125
     fi
+    shift 4
     exec {command_error}>&2
     # Bash would prefix a command that cannot start with this shell'\''s name
     # and a line in this script (#210). Report it as the tool instead, with
@@ -3144,7 +3141,7 @@ with_supervise() { # wrapper-pid work input-fd error-fd expected-store caller-sh
       [[ "${caller_shellopts}" == *:pipefail:* ]] || set +o pipefail
     fi
     { "$@" 2>&"${command_error}" {command_error}>&-; } 2>/dev/null
-  ' git-locks-command "${input_fd}" "${work}" "${expected_store}" "${caller_shellopts}" "${command[@]}" <&"${input_fd}" &
+  ' git-locks-command "${input_fd}" "${work}" "$5" "${caller_shellopts}" "${@:7}" <&"${input_fd}" &
   local command_pid=$!
   exec {input_fd}<&-
   # The command cannot finish before fg: only foregrounding resumes this stop.

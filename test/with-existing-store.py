@@ -52,6 +52,16 @@ def successful_wrapper(base):
     assert events == ['acquired', 'claimed', 'released', 'released'], result
 
 
+def caller_environment_survives(base):
+    store, env = setup(base)
+    env['expected_store'] = 'production'
+    command = [sys.executable, '-c', 'import os; print(os.environ["expected_store"])']
+    ordinary = subprocess.run([CLI, 'with', '--job', 'ordinary', '--holder', 'fixture', 'artifact', '--', *command],
+                              cwd=store, env=env, text=True, capture_output=True)
+    for result in (ordinary, wrap(store, env, *command)):
+        assert result.returncode == 0 and result.stdout == 'production\n', result
+
+
 def refused_path_never_initializes_a_store(base):
     store, env = setup(base)
     missing = base / 'missing.git'
@@ -192,6 +202,7 @@ subprocess.run([sys.argv[3], 'init', '--bare', '-q', str(store)], cwd=store.pare
 def main():
     for name, case in (
         ('healthy', successful_wrapper),
+        ('caller-environment', caller_environment_survives),
         ('packed-store', packed_store_checks),
         ('linked-worktree-config', linked_worktree_config),
         ('refused-initial-path', refused_path_never_initializes_a_store),
