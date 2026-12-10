@@ -517,6 +517,11 @@ def application_names_on_path(base):
         tool.chmod(0o755)
         result = invoke(env, 'with', '--job', 'w', '--holder', 'alice', 'x.md', '--', name)
         assert (result.returncode, result.stdout.strip()) == (7, 'dispatched'), result
+    script = base / 'task.sh'
+    script.write_text('command_not_found_handle\n')
+    result = invoke(env, 'with', '--job', 'w', '--holder', 'alice', 'x.md', '--', 'source', str(script))
+    assert (result.returncode, result.stdout.strip()) == (7, 'dispatched'), result
+
 
 
 def missing_interpreter_with_noexec_scratch(base):

@@ -300,22 +300,13 @@ with_supervise() { # wrapper-pid work input-fd error-fd caller-shellopts command
     # Bash prefixes a command-lookup error with this launcher and its line
     # number. Report known lookup failures before running the command. The
     # command keeps its own stderr, including text that resembles a shell error.
-    if [[ "$1" == command_not_found_handle ]]; then
-      if ! builtin type -t -- "$1" >/dev/null; then
-        printf "git-locks: %s: command not found\n" "$1" >&2
-        exit 127
-      fi
-    else
-      command_not_found_handle() {
-        printf "git-locks: %s: command not found\n" "$1" >&2
-        return 127
-      }
-    fi
     (
       _git_locks_path="$1" _git_locks_reason="" _git_locks_status=126
       if [[ "$1" != */* ]]; then
         _git_locks_path=""
-        if [[ "$(builtin type -t -- "$1")" == file ]] &&
+        if ! _git_locks_kind="$(builtin type -t -- "$1")"; then
+          _git_locks_reason="command not found"
+        elif [[ "${_git_locks_kind}" == file ]] &&
           _git_locks_path="$(builtin type -P -- "$1" && printf x)"; then
           # Remove the type output delimiter and sentinel, preserving newlines in the name.
           _git_locks_path="${_git_locks_path%??}"
