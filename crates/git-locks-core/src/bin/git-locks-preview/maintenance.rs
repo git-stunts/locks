@@ -37,7 +37,7 @@ use git_locks_core::{
     validate_relations,
 };
 
-use crate::claim::{Traced, test_gate_until};
+use crate::claim::{Traced, test_gate, test_gate_until};
 use crate::decision::{Decision, Reason, Stream};
 use crate::doctor::{self, Access, access};
 use crate::environment::{self, Environment};
@@ -341,10 +341,14 @@ pub(crate) fn subject(environment: &Environment) -> Option<PathBuf> {
     fs::canonicalize(std::ffi::OsStr::from_bytes(common)).ok()
 }
 
-const CANCELLED: &str = "maintenance was cancelled by a signal; the store keeps its published root and may still hold unreachable objects: run git locks doctor, then git locks gc --offline again";
+fn cancellation_detail(observation: &str) -> String {
+    format!(
+        "maintenance was cancelled by a signal; {observation}the store keeps its published root and may still hold unreachable objects: run git locks doctor, then git locks gc --offline again"
+    )
+}
 
 fn cancelled() -> Decision {
-    Decision::error(Reason::StoreWrite, CANCELLED)
+    Decision::error(Reason::StoreWrite, &cancellation_detail(""))
 }
 
 /// Run `gc --offline` for the caller's store.
@@ -378,6 +382,12 @@ fn maintain(environment: &Environment) -> Result<Decision, Decision> {
     let store = Store::with_environment(&physical, environment.variables().iter().cloned());
     foreign_refs(&store)?;
     no_lock_files(&physical)?;
+    ps_group_members(std::process::id(), true).map_err(|_| {
+        Decision::error(
+            Reason::StoreWrite,
+            "cannot inspect GC process groups with ps; nothing was written",
+        )
+    })?;
     stop()?;
     let source = Traced::new(&store, environment);
     let mut planner = Maintenance {
@@ -410,8 +420,7 @@ fn maintain(environment: &Environment) -> Result<Decision, Decision> {
     stop()?;
     let next = published(outcome, planner.root.clone())?;
     let pruned = prune(environment, &store, &channel);
-    stop()?;
-    pruned?;
+    finish_prune(pruned, stop)?;
     let verified = (|| {
         let snapshot = source
             .read_state()
@@ -546,13 +555,186 @@ fn foreign_refs(store: &Store) -> Result<(), Decision> {
     Ok(())
 }
 
+enum GcGroup {
+    Settled,
+    Pending,
+}
+
+fn gc_ps(inspect_threads: bool) -> Command {
+    let mut ps = Command::new("ps");
+    // A Linux thread-group leader can be a zombie while a worker still runs.
+    if inspect_threads && cfg!(target_os = "linux") {
+        ps.arg("-L");
+    }
+    ps
+}
+
+/// POSIX ps supplies group membership on hosts without pgrep.
+fn ps_group_members(leader: u32, live_only: bool) -> std::io::Result<Vec<u32>> {
+    let output = gc_ps(live_only)
+        .args(["-A", "-o", "pid=", "-o", "stat=", "-o", "pgid="])
+        .output()?;
+    if !output.status.success() || output.stdout.is_empty() {
+        return Err(std::io::Error::other("cannot read GC group membership"));
+    }
+    let mut members = Vec::new();
+    for row in std::str::from_utf8(&output.stdout)
+        .map_err(std::io::Error::other)?
+        .lines()
+    {
+        let mut fields = row.split_whitespace();
+        let pid = fields.next().and_then(|field| field.parse::<u32>().ok());
+        let state = fields.next();
+        let process_group = fields.next().and_then(|field| field.parse::<u32>().ok());
+        let (Some(pid), Some(state), Some(process_group), None) =
+            (pid, state, process_group, fields.next())
+        else {
+            return Err(std::io::Error::other("cannot read GC group membership"));
+        };
+        if process_group == leader && (!live_only || !state.starts_with('Z')) {
+            members.push(pid);
+        }
+    }
+    members.sort_unstable();
+    Ok(members)
+}
+
+/// Keep the Git leader unreaped while inspecting its group. This reserves
+/// the group ID until the last broadcast, even when only zombies remain.
+fn observe_gc_group(group: Group, leader: u32, send_term: bool) -> std::io::Result<GcGroup> {
+    let id = leader.to_string();
+    let members = || {
+        let output = match Command::new("pgrep").args(["-g", &id, ".*"]).output() {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return ps_group_members(leader, false);
+            }
+            result => result?,
+        };
+        match output.status.code() {
+            Some(0) => {
+                let mut pids = std::str::from_utf8(&output.stdout)
+                    .map_err(std::io::Error::other)?
+                    .split_whitespace()
+                    .map(str::parse::<u32>)
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(std::io::Error::other)?;
+                if pids.is_empty() {
+                    return Err(std::io::Error::other("pgrep reported no process IDs"));
+                }
+                pids.sort_unstable();
+                Ok(pids)
+            }
+            Some(1) => ps_group_members(leader, false),
+            _ => Err(std::io::Error::other("cannot read GC group membership")),
+        }
+    };
+
+    let current = members()?;
+    if current.is_empty() {
+        return Ok(GcGroup::Settled);
+    }
+    // A group snapshot cannot identify every recipient of a broadcast.
+    if send_term {
+        group.signal(GroupSignal::Forward(Signal::Terminate))?;
+    }
+    let list = current
+        .iter()
+        .map(u32::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+    let ps = gc_ps(true)
+        .args(["-p", &list, "-o", "pgid=", "-o", "stat="])
+        .output()?;
+    let mut running = false;
+    if ps.status.success() {
+        let states = std::str::from_utf8(&ps.stdout).map_err(std::io::Error::other)?;
+        if states.trim().is_empty() {
+            return Err(std::io::Error::other("ps reported no process states"));
+        }
+        for row in states.lines() {
+            let mut fields = row.split_whitespace();
+            let process_group = fields.next().and_then(|value| value.parse::<u32>().ok());
+            let state = fields.next();
+            let (Some(process_group), Some(state)) = (process_group, state) else {
+                return Err(std::io::Error::other("cannot read GC group state"));
+            };
+            running |= process_group == leader && !state.starts_with('Z');
+        }
+    }
+    if running {
+        std::thread::sleep(Duration::from_millis(20));
+    } else if current == members()? {
+        return if ps.status.success() {
+            Ok(GcGroup::Settled)
+        } else {
+            Err(std::io::Error::other("cannot read GC group state"))
+        };
+    }
+    Ok(GcGroup::Pending)
+}
+
+fn settle_gc_group(group: Group, leader: u32) -> std::io::Result<GcGroup> {
+    for observation in 0..50 {
+        if let GcGroup::Settled = observe_gc_group(group, leader, observation == 0)? {
+            return Ok(GcGroup::Settled);
+        }
+    }
+    Ok(GcGroup::Pending)
+}
+
+/// After the final group broadcast, inspect only. Keep the direct child
+/// waitable until every remaining member has exited or observation fails.
+fn force_gc_group(group: Group, leader: u32) -> std::io::Result<()> {
+    group.signal(GroupSignal::Kill)?;
+    while !ps_group_members(leader, true)?.is_empty() {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    Ok(())
+}
+
+enum PruneOutcome {
+    Finished,
+    Cancelled(Decision),
+    Forced(String),
+}
+
+fn forced_handoff(group: Group, child: &mut std::process::Child, reason: &str) -> PruneOutcome {
+    let mut detail = format!("{reason}; requested SIGKILL");
+    if force_gc_group(group, child.id()).is_err() {
+        detail.push_str("; could not confirm GC group exit");
+    }
+    let _ = child.wait();
+    PruneOutcome::Forced(detail)
+}
+
+fn finish_prune(
+    result: Result<PruneOutcome, Decision>,
+    stop: impl FnOnce() -> Result<(), Decision>,
+) -> Result<(), Decision> {
+    match result {
+        Ok(PruneOutcome::Cancelled(detail)) => Err(detail),
+        Ok(PruneOutcome::Forced(detail)) => {
+            let detail = if stop().is_err() {
+                cancellation_detail(&format!("{detail}; "))
+            } else {
+                detail
+            };
+            Err(Decision::error(Reason::StoreWrite, &detail))
+        }
+        other => {
+            stop()?;
+            other.map(|_| ())
+        }
+    }
+}
+
 /// `gc_run`: `git gc --prune=now` with no kept or largest pack, in a process
 /// group of its own, so INT or TERM ends it before maintenance fails closed.
 fn prune(
     environment: &Environment,
     store: &Store,
     channel: &SignalChannel,
-) -> Result<(), Decision> {
+) -> Result<PruneOutcome, Decision> {
     let failed = |detail: &str| Decision::error(Reason::StoreWrite, detail);
     let scratch =
         Scratch::create(environment).map_err(|()| failed("cannot create a temporary file"))?;
@@ -570,24 +752,62 @@ fn prune(
                 "git gc exited 127; the store keeps its published root: {error}"
             )),
         })?;
+    // Keep Git waitable through both observations. The one-time test gate
+    // orders an independent exit and TERM between the first pair.
+    let mut exited = group.leader_exited();
+    test_gate(environment, "GIT_LOCKS_PAUSE_BEFORE_GC_WAIT");
+    let mut handoff_started = false;
     let status = loop {
         if channel.received().is_some() {
-            let _ = group.signal(GroupSignal::Forward(Signal::Terminate));
+            let mut observation = String::from(match settle_gc_group(group, child.id()) {
+                Ok(GcGroup::Settled) => "",
+                Ok(GcGroup::Pending) => "GC group did not exit after TERM; requested SIGKILL; ",
+                Err(_) => "could not inspect the remaining GC group; requested SIGKILL; ",
+            });
+            if !observation.is_empty() && force_gc_group(group, child.id()).is_err() {
+                observation.push_str("could not confirm GC group exit; ");
+            }
             let _ = child.wait();
-            return Err(cancelled());
+            return Ok(PruneOutcome::Cancelled(failed(&cancellation_detail(
+                &observation,
+            ))));
         }
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) => {}
+        match exited {
+            Ok(true) => {
+                if !handoff_started {
+                    test_gate(environment, "GIT_LOCKS_PAUSE_AT_GC_HANDOFF");
+                    handoff_started = true;
+                }
+                // No live group member can outlast the reserved identity,
+                // including when cancellation races the final wait.
+                match observe_gc_group(group, child.id(), false) {
+                    Ok(GcGroup::Settled) => {}
+                    Ok(GcGroup::Pending) => continue,
+                    Err(_) => {
+                        return Ok(forced_handoff(
+                            group,
+                            &mut child,
+                            "cannot inspect the remaining GC group",
+                        ));
+                    }
+                }
+                break child
+                    .wait()
+                    .map_err(|error| failed(&format!("cannot wait for git gc: {error}")))?;
+            }
+            Ok(false) => {}
             Err(error) => {
-                let _ = group.signal(GroupSignal::Kill);
-                let _ = child.wait();
-                return Err(failed(&format!("cannot wait for git gc: {error}")));
+                return Ok(forced_handoff(
+                    group,
+                    &mut child,
+                    &format!("cannot wait for git gc: {error}"),
+                ));
             }
         }
         // A CHLD or a signal wakes the wait; the bound only guards a lost
         // wake-up.
         let _ = channel.wait(Some(Duration::from_secs(1)));
+        exited = group.leader_exited();
     };
     let detail = scratch.read();
     let code = status
@@ -600,7 +820,7 @@ fn prune(
             detail.trim_end_matches('\n')
         )));
     }
-    Ok(())
+    Ok(PruneOutcome::Finished)
 }
 
 /// A private file for `git gc`'s output, removed when dropped.
@@ -663,7 +883,7 @@ impl Backend for Cancellable<'_> {
         deadline: Option<Instant>,
     ) -> Publication {
         if self.channel.received().is_some() {
-            return Publication::Failed(CANCELLED.to_owned());
+            return Publication::Failed(cancellation_detail(""));
         }
         self.backend.publish(expected, edits, deadline)
     }
@@ -769,5 +989,19 @@ impl Planner for Maintenance<'_> {
         };
         let channel = self.channel;
         test_gate_until(self.environment, name, &|| channel.received().is_some());
+    }
+}
+
+#[cfg(test)]
+mod cancellation_ordering {
+    use super::*;
+
+    #[test]
+    fn pending_signal_precedes_an_ordinary_prune_error() {
+        let failed = Decision::error(Reason::StoreWrite, "git gc exited 1");
+        assert_eq!(
+            finish_prune(Err(failed), || Err(cancelled())),
+            Err(cancelled())
+        );
     }
 }

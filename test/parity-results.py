@@ -36,6 +36,10 @@ for suite in ('test/cli-suite-claims.sh', 'test/cli-suite-smoke.sh'):
 
 store_failures = 'test/store-failures.py'
 store_recipe = f'python3 {store_failures}'
+maintenance = 'test/store-maintenance.py'
+maintenance_recipe = f'python3 {maintenance}'
+assert shared_recipe(maintenance, maintenance_recipe, 'bash') == maintenance_recipe
+assert shared_recipe(maintenance, maintenance_recipe, 'rust') == f'{maintenance_recipe} --rust-gc-wait'
 assert shared_recipe(store_failures, store_recipe, 'bash') == store_recipe
 assert shared_recipe(store_failures, store_recipe, 'rust') == f'{store_recipe} --retry-clock in-process'
 for fixture in (input_contract, 'test/output-contract.py'):

@@ -4,6 +4,7 @@ All notable changes to this project are recorded here. The format follows Keep a
 
 ## [Unreleased]
 
+- Cancelling offline Bash GC sends TERM to Git and its repack process group, waits for Git and removes its diagnostic scratch file (#262).
 - Replace the installed Bash executable atomically after staging a complete copy. A failed copy leaves the previous executable in place (#357).
 - Preserve the evidence from each local Linux parity run in its own directory on both worker Git and the supported floor (#514).
 - Retain repeated publication, cancellation, and stale-owner schedule results in the guarded Linux parity report (#173).

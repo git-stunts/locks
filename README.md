@@ -30,6 +30,7 @@ Bash and Git provide the store. No daemon is required. **Locks are advisory:** e
 ## Install
 
 Requirements: **Bash 4.4+** (older Bash is refused at startup; see [Bash compatibility](docs/bash-compatibility.md)), **Git 2.39+** (every store read needs `symbolic-ref --no-recurse`; see [Git compatibility](docs/git-compatibility.md) for the tested releases and the supported `files` ref backend), and, for the terminal foreground handoff in `git locks with`, `ps` with `pgid` and `tpgid` support (Linux and macOS). Where the shell cannot execute `ps` (status 126 or 127), for example in a sandbox that forbids setuid binaries, `with` still runs and supervises its command, without handing it the terminal's foreground (see [Wrapper lifetime](docs/wrapper-lifetime.md#cancellation)).
+Offline GC requires `ps` with process ID, group ID, and state fields so cancellation can verify helper exit. It checks this before changing the store.
 On macOS, put a newer Bash on `PATH`; `/bin/bash` 3.2 is insufficient.
 
 From a release or reviewed checkout:
@@ -210,7 +211,7 @@ Rust callers can use [PublicationGuard](docs/development.md#repository-publicati
 - [Rust preview build and parity tests](docs/development.md#rust-preview-binary) and [local parity evidence directories](docs/testing.md#linux-cli-parity)
 - [Rust cutover migration guide: what changes when the Rust implementation replaces the Bash reference](docs/rust-cutover-migration.md)
 - [Wrapper lifetime and failure handling](docs/wrapper-lifetime.md)
-- [Store setup](docs/store-initialization.md), [trust](docs/store-trust.md), and [recovery](docs/state-integrity.md)
+- [Store setup](docs/store-initialization.md), [trust](docs/store-trust.md), [offline maintenance](docs/usage.md#maintenance), and [recovery](docs/state-integrity.md)
 - [State protocol and offline upgrade](docs/state-protocol.md)
 - [Git-backed design options: libraries, indexing, notifications, and fencing](docs/design-options.md)
 - [Development and releases](docs/development.md), [test isolation](docs/testing.md), and [changelog](CHANGELOG.md)

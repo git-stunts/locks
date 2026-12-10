@@ -11,20 +11,30 @@ gate's readiness FIFO, a shim's FIFO and process exit. Nothing here sleeps or bo
 """
 import subprocess
 from pathlib import Path
+from select import POLLIN, poll
 
 ROOT = Path(__file__).resolve().parents[1]
 subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
 
+import argparse
+import array
+import fcntl
 import json
 import os
 import select
 import shutil
 import signal
+import socket
 import stat
 import tempfile
+import termios
 
 import jsonschema
-from candidate import CLI  # bin/git-locks, or LOCKS_TEST_CANDIDATE
+from candidate import CLI, REFERENCE  # bin/git-locks, or LOCKS_TEST_CANDIDATE
+
+arguments = argparse.ArgumentParser()
+arguments.add_argument('--rust-gc-wait', action='store_true', help='exercise the Rust preview GC completion gate')
+options = arguments.parse_args()
 
 VALIDATOR = jsonschema.Draft202012Validator(json.loads((ROOT / 'schema/git-locks.schema.json').read_text()))
 ENV = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
@@ -153,7 +163,9 @@ def until_ready(process, ready):
         os.fdopen(os.pidfd_open(process.pid), 'rb') as exited,
     ):
         readable, _, _ = select.select([fifo, exited], [], [])
-        assert fifo in readable and fifo.readline().endswith(b'\n'), f'exited before {ready.name}'
+        record = fifo.readline() if fifo in readable else b''
+        assert record.endswith(b'\n'), f'exited before {ready.name}'
+        return record.decode()
 
 
 @case('a completed fixture can leave a readiness notification or exit without one')
@@ -169,7 +181,7 @@ def _():
                 with subprocess.Popen(['sh', '-c', script, 'fixture', str(ready)]) as process:
                     os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOWAIT)
                     if notify:
-                        until_ready(process, ready)
+                        assert until_ready(process, ready) == 'ready\n'
                     else:
                         try:
                             until_ready(process, ready)
@@ -565,6 +577,799 @@ def _():
         assert 'cancelled' in one_error(result, 'store-write')['detail']
         doctor_reads(fixture)
         assert fixture.ok('list').stdout == listed
+
+
+def cancel_gc_tree(reject_group_lookup=False):
+    with tempfile.TemporaryDirectory(prefix='locks-maintenance-') as tmp:
+        fixture = Store(Path(tmp))
+        fixture.ok('claim', '--job', 'keep', '--holder', 'alice', 'dir/file')
+        ready = fixture.base / 'gc.ready'
+        status = fixture.base / 'gc.status'
+        os.mkfifo(ready)
+        # The Git stand-in records whether its child received TERM directly.
+        # USR1 lets the child report a missing TERM and exit even on the old CLI.
+        shim = f"""#!/usr/bin/env python3
+import os, signal, sys
+from pathlib import Path
+if 'gc' not in sys.argv[1:]:
+    os.execv({REAL_GIT!r}, [{REAL_GIT!r}, *sys.argv[1:]])
+signals = {{signal.SIGTERM, signal.SIGUSR1}}
+signal.pthread_sigmask(signal.SIG_BLOCK, signals)
+child = os.fork()
+if child == 0:
+    Path({str(ready)!r}).write_text('ready\\n')
+    received = signal.sigwait(signals)
+    delivered = received == signal.SIGTERM or signal.SIGTERM in signal.sigpending()
+    os._exit(0 if delivered else 1)
+signal.sigwait({{signal.SIGTERM}})
+os.kill(child, signal.SIGUSR1)
+_, outcome = os.waitpid(child, 0)
+Path({str(status)!r}).write_text(f'{{os.getpid()}} {{child}} {{os.waitstatus_to_exitcode(outcome)}}')
+"""
+        if reject_group_lookup:
+            fixture.shimmed('pgrep', '#!/bin/sh\necho "unsupported group selection" >&2\nexit 1\n')
+        process = start(fixture, ['gc', '--offline'], fixture.shimmed('git', shim))
+        try:
+            until_ready(process, ready)
+            scratch, = fixture.base.glob('git-locks-gc.*')
+            os.kill(process.pid, signal.SIGTERM)
+            result = finish(process)
+        finally:
+            if process.poll() is None:
+                process.terminate()
+                process.communicate()
+        assert 'cancelled' in one_error(result, 'store-write')['detail']
+        leader, child, child_status = map(int, status.read_text().split())
+        assert (child_status, scratch.exists()) == (0, False), (child_status, scratch)
+        assert all(not Path('/proc', str(pid)).exists() for pid in (leader, child))
+        doctor_reads(fixture)
+
+
+case('cancelling GC signals and reaps Git and its child and removes its scratch file')(cancel_gc_tree)
+case('cancelling GC confirms group membership when pgrep rejects its group option')(
+    lambda: cancel_gc_tree(reject_group_lookup=True))
+
+
+def await_gc_exit(handle, name):
+    # The suite watchdog contains hangs. Only kernel process exit orders this check.
+    events = poll()
+    events.register(handle, POLLIN)
+    assert events.poll(), f'{name} did not exit'
+
+
+def assert_gc_exited(handle, name):
+    events = poll()
+    events.register(handle, POLLIN)
+    assert events.poll(0), f'{name} still running after CLI exit'
+
+
+def kill_gc_fixture(handle):
+    try:
+        signal.pidfd_send_signal(handle.fileno(), signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    await_gc_exit(handle, 'fixture process after teardown')
+
+
+def finish_gc(process, handle):
+    await_gc_exit(handle, 'cancelled GC CLI')
+    return finish(process)
+
+
+def leader_first_cancellation(mode):
+    with tempfile.TemporaryDirectory(prefix='locks-maintenance-') as tmp:
+        fixture = Store(Path(tmp))
+        fixture.ok('claim', '--job', 'keep', '--holder', 'alice', 'dir/file')
+        ready, release = fixture.base / 'ready', fixture.base / 'release'
+        exited, observed = fixture.base / 'exited', fixture.base / 'observed'
+        os.mkfifo(ready)
+        identity = fixture.base / 'child.pid'
+        late_address = str(fixture.base / 'replacement.sock')
+        git_identity = fixture.base / 'git.group'
+        missing_anchor = fixture.base / 'missing.anchor'
+        git_exited = fixture.base / 'git.exited'
+        os.mkfifo(git_exited)
+        os.mkfifo(release)
+        cleanup_ready = fixture.base / 'cleanup.ready'
+        os.mkfifo(cleanup_ready)
+        # The child's release pipe separates its lifetime from its parent's. The
+        # closing of stdout/stderr cannot stand in for finishing cancellation.
+        shim = f"""#!/usr/bin/env python3
+import os, signal, socket, sys
+from pathlib import Path
+if 'gc' not in sys.argv[1:]:
+    os.execv({REAL_GIT!r}, [{REAL_GIT!r}, *sys.argv[1:]])
+Path({str(git_identity)!r}).write_text(f'{{os.getpid()}} {{os.getpgrp()}}')
+signal.pthread_sigmask(signal.SIG_BLOCK, {{signal.SIGTERM}})
+if os.fork():
+    signal.sigwait({{signal.SIGTERM}})
+    os._exit(0)
+os.close(1)
+os.close(2)
+if {mode!r} == 'cooperative':
+    read_end, write_end = os.pipe()
+    sibling = os.fork()
+    if not sibling:
+        os.close(write_end)
+        os.read(read_end, 1)
+        os._exit(0)
+    os.close(read_end)
+with open({str(release)!r}, 'rb', buffering=0) as gate:
+    Path({str(identity)!r}).write_text(str(os.getpid()))
+    Path({str(ready)!r}).write_text('ready\\n')
+    if {mode!r} != 'fork before TERM':
+        signal.sigwait({{signal.SIGTERM}})
+    command = gate.read(1)
+    if command == b'd':
+        # The inventory shrinks before the next poll. Keep this helper alive
+        # with the default disposition, just as a one-shot handler can do.
+        os.close(write_end)
+        os.waitpid(sibling, 0)
+        while signal.sigtimedwait({{signal.SIGTERM}}, 0) is not None:
+            pass
+        signal.signal(signal.SIGTERM, signal.SIG_DFL)
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, {{signal.SIGTERM}})
+        Path({str(cleanup_ready)!r}).write_bytes(b'a')
+        gate.read(1)
+    if command == b'f':
+        registered, confirm = os.pipe()
+        child = os.fork()
+        if child:
+            os.close(registered)
+            # This parent owns the child and has never reaped it. The socket
+            # retains its kernel handle even if the replacement later exits.
+            with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as report, os.fdopen(os.pidfd_open(child), 'rb') as owned:
+                report.connect({late_address!r})
+                socket.send_fds(report, [b'R'], [owned.fileno()])
+            os.write(confirm, b'r')
+            os._exit(0)
+        os.close(confirm)
+        if os.read(registered, 1) != b'r':
+            os._exit(0)
+        os.close(registered)
+        signal.sigwait({{signal.SIGTERM}})
+        if {mode!r} == 'fork before TERM':
+            signal.signal(signal.SIGTERM, signal.SIG_DFL)
+            signal.pthread_sigmask(signal.SIG_UNBLOCK, {{signal.SIGTERM}})
+            Path({str(cleanup_ready)!r}).write_bytes(b'a')
+            gate.read(1)
+Path({str(exited)!r}).write_text('finished TERM')
+os._exit(0)
+"""
+        fixture.shimmed('git', shim)
+        if mode == 'fork before TERM':
+            real_pgrep = shutil.which('pgrep')
+            fixture.shimmed('pgrep', f"""#!/usr/bin/env python3
+import os, subprocess, sys
+from pathlib import Path
+from select import POLLIN, poll
+selected = Path({str(fixture.base / 'first.selection')!r})
+if sys.argv[1:2] == ['-g'] and not selected.exists():
+    snapshot = subprocess.run([{real_pgrep!r}, *sys.argv[1:]], capture_output=True)
+    selected.touch()
+    # Hold the observed parent at its gate while acquiring its identity.
+    with os.fdopen(os.pidfd_open(int(Path({str(identity)!r}).read_text())), 'rb') as parent:
+        events = poll()
+        events.register(parent, POLLIN)
+        Path({str(release)!r}).write_bytes(b'f')
+        assert events.poll(), 'replacement parent failed to exit'
+    sys.stdout.buffer.write(snapshot.stdout)
+    sys.exit(snapshot.returncode)
+os.execv({real_pgrep!r}, [{real_pgrep!r}, *sys.argv[1:]])
+""")
+        real_ps = shutil.which('ps')
+        # The first group snapshot observes the live child; the second
+        # releases it. A CLI that returns early leaves no completion record.
+        env = fixture.shimmed('ps', f"""#!/usr/bin/env python3
+import os, sys
+from pathlib import Path
+from select import POLLIN, poll
+if sys.argv[-4:] == ['-o', 'pgid=', '-o', 'stat=']:
+    # Wait for Git's exit before checking that the group leader's ID is
+    # still reserved throughout cancellation. No PID reuse is necessary.
+    _, group = map(int, Path({str(git_identity)!r}).read_text().split())
+    first = not Path({str(observed)!r}).exists()
+    if first:
+        with open({str(git_exited)!r}, 'rb', buffering=0) as ack:
+            assert ack.read(1) == b'x'
+        Path({str(observed)!r}).touch()
+    try:
+        anchored = os.getpgid(group) == group
+    except ProcessLookupError:
+        anchored = False
+    if not anchored:
+        Path({str(missing_anchor)!r}).touch()
+    if {mode!r} == 'unreadable':
+        sys.exit(2)
+    if not first:
+        if {mode!r} == 'fork before TERM':
+            second = Path({str(fixture.base / 'second.observation')!r})
+            if second.exists():
+                Path({str(release)!r}).write_bytes(b'r')
+            second.touch()
+        elif {mode!r} != 'late fork':
+            Path({str(release)!r}).write_bytes(b'r')
+    else:
+        if {mode!r} == 'fork before TERM':
+            assert Path({str(cleanup_ready)!r}).read_bytes() == b'a'
+        if {mode!r} == 'cooperative':
+            Path({str(release)!r}).write_bytes(b'd')
+            assert Path({str(cleanup_ready)!r}).read_bytes() == b'a'
+        if {mode!r} == 'late fork':
+            # pgrep already selected the child. Order its fork and exit
+            # before returning its exited state for that snapshot.
+            pid = int(Path({str(identity)!r}).read_text())
+            group = os.getpgid(pid)
+            with os.fdopen(os.pidfd_open(pid), 'rb') as original:
+                events = poll()
+                events.register(original, POLLIN)
+                Path({str(release)!r}).write_bytes(b'f')
+                events.poll()
+            print(group, 'Z')
+            sys.exit(0)
+os.execv({real_ps!r}, [{real_ps!r}, *sys.argv[1:]])
+""")
+        def receive_replacement(replacements):
+            try:
+                _, handles, _, _ = socket.recv_fds(replacements, 1, 1)
+            except BlockingIOError:
+                return None
+            handle, = handles
+            return os.fdopen(handle, 'rb')
+
+        with (socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as replacements,
+              os.fdopen(os.open(release, os.O_RDWR), 'wb', buffering=0) as gate,
+              os.fdopen(os.open(git_exited, os.O_RDWR), 'wb', buffering=0) as exit_ack):
+            replacements.bind(late_address)
+            replacements.setblocking(False)
+            process = start(fixture, ['gc', '--offline'], env)
+            try:
+                until_ready(process, ready)
+                with (os.fdopen(os.pidfd_open(int(identity.read_text())), 'rb') as child_exit,
+                      os.fdopen(os.pidfd_open(process.pid), 'rb') as cli_exit):
+                    late = None
+                    try:
+                        scratch, = fixture.base.glob('git-locks-gc.*')
+                        git_pid, group = map(int, git_identity.read_text().split())
+                        with os.fdopen(os.pidfd_open(git_pid), 'rb') as git_exit:
+                            process.terminate()
+                            await_gc_exit(git_exit, 'Git leader')
+                            exit_ack.write(b'x')
+                        detail = one_error(finish_gc(process, cli_exit), 'store-write')['detail']
+                        assert 'cancelled' in detail and not scratch.exists(), detail
+                        if mode in ('late fork', 'fork before TERM'):
+                            late = receive_replacement(replacements)
+                            assert late is not None, 'replacement never transferred its pidfd'
+                            assert_gc_exited(late, 'replacement after cancellation')
+                        if mode == 'late fork':
+                            assert 'did not exit after TERM; requested SIGKILL' in detail, detail
+                        elif mode == 'unreadable':
+                            assert 'could not inspect' in detail and 'SIGKILL' in detail, detail
+                            assert_gc_exited(child_exit, 'child after group inspection failed')
+                        else:
+                            assert exited.exists(), 'CLI returned while a group member was still running'
+                            assert 'SIGKILL' not in detail, detail
+                    finally:
+                        # Functional checks above already consumed their evidence.
+                        # A broken CLI may leave a helper in sigwait; a FIFO byte
+                        # cannot wake that helper. Signal only the owned identities.
+                        kill_gc_fixture(child_exit)
+                        # The original has now exited and can publish no more
+                        # handles. Release a replacement even if the original
+                        # was interrupted between its fork and send_fds.
+                        gate.write(b'x')
+                        if late is None:
+                            late = receive_replacement(replacements)
+                        if late is not None:
+                            with late:
+                                kill_gc_fixture(late)
+            finally:
+                stop(process)
+        # Releasing an unsignalled child would let it finish its handler.
+        assert exited.exists() == (mode not in ('unreadable', 'late fork'))
+        if CLI == REFERENCE:
+            assert git_pid != group, 'Bash must keep a separate GC group anchor'
+        assert not missing_anchor.exists(), 'GC group lost its ownership anchor during cancellation'
+
+
+@case('GC cancellation waits for a child that handles TERM after Git exits')
+def _():
+    leader_first_cancellation('wait')
+
+
+@case('GC cancellation sends KILL and reports an unreadable process group')
+def _():
+    leader_first_cancellation('unreadable')
+
+
+@case('GC cancellation observes a replacement child after a zombie-only snapshot')
+def _():
+    leader_first_cancellation('late fork')
+
+
+@case('GC lets an existing TERM handler finish when another member exits')
+def _():
+    leader_first_cancellation('cooperative')
+
+
+
+@case('a GC helper forked before the broadcast finishes its first TERM handler')
+def _():
+    leader_first_cancellation('fork before TERM')
+
+
+@case('GC cancellation kills a stopped repack and removes scratch')
+def _():
+    with tempfile.TemporaryDirectory(prefix='locks-maintenance-') as tmp:
+        fixture = Store(Path(tmp))
+        fixture.ok('claim', '--job', 'keep', '--holder', 'alice', 'dir/file')
+        ready = fixture.base / 'stopped'
+        os.mkfifo(ready)
+        env = fixture.shimmed('git', f"""#!/usr/bin/env python3
+import os, signal, sys
+from pathlib import Path
+if 'gc' not in sys.argv[1:]:
+    os.execv({REAL_GIT!r}, [{REAL_GIT!r}, *sys.argv[1:]])
+child = os.fork()
+if child == 0:
+    os.kill(os.getpid(), signal.SIGSTOP)
+    os._exit(1)
+_, status = os.waitpid(child, os.WUNTRACED)
+assert os.WIFSTOPPED(status) and os.WSTOPSIG(status) == signal.SIGSTOP
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+Path({str(ready)!r}).write_text(f'{{os.getpid()}} {{child}}' + '\\n')
+signal.pause()
+""")
+        # A broken poller reaches the 51st observation, where an inspection
+        # error lets it complete its existing fail-closed path. This separates
+        # a genuine TERM grace expiry from the test's containment control.
+        observations = fixture.base / 'observations'
+        group_id = fixture.base / 'group-id'
+        after_kill = fixture.base / 'after-kill'
+        real_ps = shutil.which('ps')
+        env = fixture.shimmed('ps', f"""#!/usr/bin/env python3
+import os, sys
+from pathlib import Path
+group = Path({str(group_id)!r})
+post = Path({str(after_kill)!r})
+if '-A' in sys.argv and sys.argv[-6:] == ['-o', 'pid=', '-o', 'stat=', '-o', 'pgid='] and group.exists():
+    # Hold one observation in the running state after escalation, then
+    # return the real kernel table. CLI exit must follow both observations.
+    with post.open('ab') as stream:
+        stream.write(b'x')
+    if post.stat().st_size == 1:
+        leader = group.read_text()
+        # A process-only snapshot contains just the exited thread-group leader.
+        print(leader, 'Z', leader)
+        if '-L' in sys.argv:
+            print(leader, 'R', leader)
+        sys.exit(0)
+if sys.argv[-4:] == ['-o', 'pgid=', '-o', 'stat=']:
+    if not group.exists():
+        group.write_text(str(os.getpgid(int(sys.argv[sys.argv.index('-p') + 1].split(',')[0]))))
+    if '-L' in sys.argv:
+        Path({str(fixture.base / 'thread-observation')!r}).touch()
+    count = Path({str(observations)!r})
+    with count.open('ab') as stream:
+        stream.write(b'x')
+    if count.stat().st_size > 50:
+        sys.exit(2)
+os.execv({real_ps!r}, [{real_ps!r}, *sys.argv[1:]])
+""")
+        process = start(fixture, ['gc', '--offline'], env)
+        try:
+            parent, child = map(int, until_ready(process, ready).split())
+            with (os.fdopen(os.pidfd_open(parent), 'rb') as parent_exit,
+                  os.fdopen(os.pidfd_open(child), 'rb') as child_exit,
+                  os.fdopen(os.pidfd_open(process.pid), 'rb') as cli_exit):
+                try:
+                    scratch, = fixture.base.glob('git-locks-gc.*')
+                    process.terminate()
+                    detail = one_error(finish_gc(process, cli_exit), 'store-write')['detail']
+                    assert 'did not exit after TERM; requested SIGKILL' in detail and not scratch.exists(), detail
+                    assert after_kill.exists() and after_kill.stat().st_size >= 2, 'CLI skipped live state after SIGKILL'
+                    assert observations.stat().st_size <= 50
+                    assert (fixture.base / 'thread-observation').exists(), 'GC polled only process leaders'
+                    events = poll()
+                    events.register(child_exit, POLLIN)
+                    assert events.poll(0), 'CLI exited before the stopped child'
+                finally:
+                    try:
+                        kill_gc_fixture(child_exit)
+                    finally:
+                        kill_gc_fixture(parent_exit)
+        finally:
+            stop(process)
+
+
+def omit_tools(fixture, excluded):
+    tools = fixture.base / 'tools'
+    tools.mkdir()
+    for directory in map(Path, fixture.env['PATH'].split(os.pathsep)):
+        if directory.is_dir():
+            for tool in directory.iterdir():
+                entry = tools / tool.name
+                if tool.name not in excluded and tool.is_file() and not entry.is_symlink():
+                    entry.symlink_to(tool.resolve())
+    fixture.env['PATH'] = str(tools)
+    assert all(shutil.which(name, path=str(tools)) is None for name in excluded)
+
+
+@case('ordinary offline GC succeeds with pgrep absent from PATH')
+def _():
+    with tempfile.TemporaryDirectory(prefix='locks-maintenance-') as tmp:
+        fixture = Store(Path(tmp))
+        fixture.ok('claim', '--job', 'keep', '--holder', 'alice', 'dir/file')
+        omit_tools(fixture, {'pgrep'})
+        maintained(fixture, 'no pgrep')
+
+
+@case('GC refuses before store mutation when process inspection is unavailable')
+def _():
+    with tempfile.TemporaryDirectory(prefix='locks-maintenance-') as tmp:
+        fixture = Store(Path(tmp))
+        churn(fixture, 1, races=False)
+        before = tree_state(fixture.store)
+        omit_tools(fixture, {'ps', 'pgrep'})
+        result = subprocess.run([CLI, 'gc', '--offline'], env=fixture.env, cwd=fixture.cwd,
+                                capture_output=True, text=True, check=False)
+        assert tree_state(fixture.store) == before, 'refused after modifying the store'
+        detail = one_error(result, 'store-write')['detail']
+        assert 'nothing was written' in detail, detail
+
+
+@case('forced GC handoff preserves escalation and failed exit confirmation')
+def _():
+    for cancel in (False, True):
+        with tempfile.TemporaryDirectory(prefix='locks-maintenance-') as tmp:
+            fixture = Store(Path(tmp))
+            fixture.ok('claim', '--job', 'keep', '--holder', 'alice', 'dir/file')
+            selected = fixture.base / 'handoff-inspection'
+            ready, release = fixture.base / 'forcing', fixture.base / 'release'
+            os.mkfifo(ready)
+            os.mkfifo(release)
+            fixture.shimmed('pgrep', f"""#!/bin/sh
+: > '{selected}'
+exit 2
+""")
+            real_ps = shutil.which('ps')
+            env = fixture.shimmed('ps', f"""#!/bin/sh
+if [ -e '{selected}' ]; then
+    echo ready > '{ready}'
+    read -r ack < '{release}'
+    exit 2
+fi
+exec '{real_ps}' "$@"
+""")
+            process = start(fixture, ['gc', '--offline'], env)
+            try:
+                until_ready(process, ready)
+                if cancel:
+                    process.terminate()
+                release.write_text('continue\n')
+                detail = one_error(finish(process), 'store-write')['detail']
+                assert ('cancelled' in detail) == cancel, detail
+                assert 'requested SIGKILL' in detail and 'could not confirm GC group exit' in detail, detail
+                assert not list(fixture.base.glob('git-locks-gc.*'))
+            finally:
+                stop(process)
+
+
+@case('cancelling a stopped GC leader with no children escalates and removes scratch')
+def _():
+    with tempfile.TemporaryDirectory(prefix='locks-maintenance-') as tmp:
+        fixture = Store(Path(tmp))
+        fixture.ok('claim', '--job', 'keep', '--holder', 'alice', 'dir/file')
+        ready = fixture.base / 'leader-ready'
+        os.mkfifo(ready)
+        env = fixture.shimmed('git', f"""#!/usr/bin/env python3
+import os, signal, sys
+from pathlib import Path
+if 'gc' not in sys.argv[1:]:
+    os.execv({REAL_GIT!r}, [{REAL_GIT!r}, *sys.argv[1:]])
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+Path({str(ready)!r}).write_text(str(os.getpid()) + '\\n')
+os.kill(os.getpid(), signal.SIGSTOP)
+signal.pause()
+""")
+        process = start(fixture, ['gc', '--offline'], env)
+        try:
+            leader = int(until_ready(process, ready))
+            with (os.fdopen(os.pidfd_open(leader), 'rb') as leader_exit,
+                  os.fdopen(os.pidfd_open(process.pid), 'rb') as cli_exit):
+                try:
+                    scratch, = fixture.base.glob('git-locks-gc.*')
+                    # The shim has no children and cannot resume itself.
+                    # Wait for the kernel's stop state before sending TERM.
+                    stat = Path('/proc', str(leader), 'stat')
+                    while stat.read_text().rsplit(')', 1)[1].split()[0] != 'T':
+                        os.sched_yield()
+                    process.terminate()
+                    detail = one_error(finish_gc(process, cli_exit), 'store-write')['detail']
+                    assert 'did not exit after TERM; requested SIGKILL' in detail and not scratch.exists(), detail
+                    assert_gc_exited(leader_exit, 'stopped GC leader')
+                finally:
+                    kill_gc_fixture(leader_exit)
+        finally:
+            stop(process)
+
+
+def stopped_bash_anchor():
+    with tempfile.TemporaryDirectory(prefix='locks-maintenance-') as tmp:
+        fixture = Store(Path(tmp))
+        fixture.ok('claim', '--job', 'keep', '--holder', 'alice', 'dir/file')
+        gate = fixture.base / 'handoff'
+        ready = fixture.base / 'handoff.ready'
+        group = fixture.base / 'group'
+        os.mkfifo(ready)
+        env = fixture.shimmed('git', f"""#!/usr/bin/env python3
+import os, sys
+from pathlib import Path
+if 'gc' in sys.argv[1:]:
+    Path({str(group)!r}).write_text(str(os.getpgrp()))
+os.execv({REAL_GIT!r}, [{REAL_GIT!r}, *sys.argv[1:]])
+""")
+        env['GIT_LOCKS_PAUSE_AT_GC_HANDOFF'] = str(gate)
+        process = start(fixture, ['gc', '--offline'], env)
+        try:
+            until_ready(process, ready)
+            leader = int(group.read_text())
+            with os.fdopen(os.pidfd_open(leader), 'rb') as anchor:
+                try:
+                    # Git has exited; the handoff gate holds the anchor's pipe.
+                    assert os.getpgid(leader) == leader
+                    os.killpg(leader, signal.SIGSTOP)
+                    stat = Path('/proc', str(leader), 'stat')
+                    while stat.read_text().rsplit(')', 1)[1].split()[0] != 'T':
+                        os.sched_yield()
+                    process.terminate()
+                    gate.touch()
+                    detail = one_error(finish(process), 'store-write')['detail']
+                    assert 'cancelled' in detail and not list(fixture.base.glob('git-locks-gc.*')), detail
+                    events = poll()
+                    events.register(anchor, POLLIN)
+                    assert events.poll(0), 'CLI returned while the anchor remained stopped'
+                finally:
+                    gate.touch()
+                    kill_gc_fixture(anchor)
+        finally:
+            stop(process)
+
+
+def stopped_starting_anchor():
+    for phase, stopped in (('BEFORE_LAUNCH', True), ('BEFORE_READY', True), ('BEFORE_LAUNCH', False), ('BEFORE_READY', False)):
+        with tempfile.TemporaryDirectory(prefix='locks-maintenance-') as tmp:
+            fixture = Store(Path(tmp))
+            fixture.ok('claim', '--job', 'keep', '--holder', 'alice', 'dir/file')
+            gate, ready = fixture.base / 'starting', fixture.base / 'starting.ready'
+            os.mkfifo(gate)
+            os.mkfifo(ready)
+            env = fixture.shimmed('git', f"""#!/usr/bin/env python3
+import os, signal, sys
+if 'gc' not in sys.argv[1:]:
+    os.execv({REAL_GIT!r}, [{REAL_GIT!r}, *sys.argv[1:]])
+signal.pause()
+""")
+            env['GIT_LOCKS_GC_' + phase] = str(gate)
+            sent = fixture.base / 'coordinator-signals'
+            if not stopped and phase == 'BEFORE_LAUNCH':
+                # Record the builtin dispatch without allocating or reusing a
+                # process ID. Real signals still go to this isolated fixture.
+                trace = fixture.base / 'trace-kill.sh'
+                trace.write_text(f"""kill() {{
+  local IFS=' '
+  printf '%s\\n' "$*" >> '{sent}'
+  builtin kill "$@"
+}}
+""")
+                env['BASH_ENV'] = str(trace)
+            process = start(fixture, ['gc', '--offline'], env)
+            handles = []
+            try:
+                anchor, git_pid = map(int, until_ready(process, ready).split())
+                assert (git_pid == 0) == (phase == 'BEFORE_LAUNCH')
+                for pid in (anchor, git_pid):
+                    if pid:
+                        handles.append(os.fdopen(os.pidfd_open(pid), 'rb'))
+                # This gate uses only Bash builtins. Before launch the stopped
+                # group is exactly the anchor, and before ready it also owns Git.
+                assert os.getpgid(anchor) == anchor
+                if stopped:
+                    os.killpg(anchor, signal.SIGSTOP)
+                    for pid in filter(None, (anchor, git_pid)):
+                        stat = Path('/proc', str(pid), 'stat')
+                        while stat.read_text().rsplit(')', 1)[1].split()[0] != 'T':
+                            os.sched_yield()
+                # Keep the test gate accessible even if a broken coordinator
+                # kills its reader. Git exit allows the runnable anchor to
+                # acknowledge startup while cancellation is still settling.
+                with os.fdopen(os.open(gate, os.O_RDWR), 'wb', buffering=0) as release:
+                    process.terminate()
+                    if not stopped and git_pid:
+                        await_gc_exit(handles[1], 'TERM-cooperative Git during startup')
+                        release.write(b'continue\n')
+                result = one_error(finish(process), 'store-write')
+                assert 'cancelled' in result['detail'] and not list(fixture.base.glob('git-locks-gc.*')), result
+                if not stopped and git_pid:
+                    assert 'SIGKILL' not in result['detail'], result
+                elif not stopped:
+                    assert sent.read_text().splitlines() == ['-KILL %?GC_ANCHOR'], sent.read_text()
+                for handle in handles:
+                    events = poll()
+                    events.register(handle, POLLIN)
+                    assert events.poll(0), f'{phase} left a group member alive'
+            finally:
+                for handle in handles:
+                    with handle:
+                        kill_gc_fixture(handle)
+                stop(process)
+
+
+def partial_start_acknowledgement():
+    with tempfile.TemporaryDirectory(prefix='locks-maintenance-') as tmp:
+        fixture = Store(Path(tmp))
+        fixture.ok('claim', '--job', 'keep', '--holder', 'alice', 'dir/file')
+        ready, release = fixture.base / 'prefix-written', fixture.base / 'continue'
+        os.mkfifo(ready)
+        os.mkfifo(release)
+        env = fixture.shimmed('git', f"""#!/usr/bin/env python3
+import os, signal, sys
+if 'gc' not in sys.argv[1:]:
+    os.execv({REAL_GIT!r}, [{REAL_GIT!r}, *sys.argv[1:]])
+signal.pause()
+""")
+        split = fixture.base / 'split-ready.sh'
+        split.write_text(f"""printf() {{
+  if [[ $1 == 'ready\\n' && -n ${{git_pid:-}} ]]; then
+    builtin printf r
+    builtin printf '%s %s\\n' "$BASHPID" "$git_pid" > '{ready}'
+    IFS= read -r _ < '{release}'
+    builtin printf 'eady\\n'
+  else
+    builtin printf "$@"
+  fi
+}}
+""")
+        env['BASH_ENV'] = str(split)
+        process = start(fixture, ['gc', '--offline'], env)
+        handles = []
+        try:
+            anchor, git_pid = map(int, until_ready(process, ready).split())
+            for pid in (anchor, git_pid):
+                handles.append(os.fdopen(os.pidfd_open(pid), 'rb'))
+            # The writer sent exactly one byte before publishing the fixture
+            # record. FIONREAD reaching zero proves the CLI consumed it.
+            with (os.fdopen(os.open(f'/proc/{anchor}/fd/1', os.O_RDONLY | os.O_NONBLOCK), 'rb') as pipe,
+                  os.fdopen(os.open(release, os.O_RDWR), 'wb', buffering=0) as gate):
+                available = array.array('i', [0])
+                while True:
+                    fcntl.ioctl(pipe, termios.FIONREAD, available)
+                    if available[0] == 0:
+                        break
+                    os.sched_yield()
+                process.terminate()
+                await_gc_exit(handles[1], 'TERM-cooperative Git after acknowledgement prefix')
+                gate.write(b'continue\n')
+            detail = one_error(finish(process), 'store-write')['detail']
+            assert 'cancelled' in detail and 'SIGKILL' not in detail, detail
+            assert not list(fixture.base.glob('git-locks-gc.*'))
+        finally:
+            for handle in handles:
+                with handle:
+                    kill_gc_fixture(handle)
+            stop(process)
+
+
+if CLI == REFERENCE:
+    case('Bash cancellation reaps a stopped anchor after Git exits')(stopped_bash_anchor)
+    case('Bash cancels the owned job or group before startup acknowledgement')(stopped_starting_anchor)
+    case('Bash cancellation accepts a partially consumed startup acknowledgement')(partial_start_acknowledgement)
+
+
+def gc_exit_during_cancellation(handoff=False):
+    with tempfile.TemporaryDirectory(prefix='locks-maintenance-') as tmp:
+        fixture = Store(Path(tmp))
+        fixture.ok('claim', '--job', 'keep', '--holder', 'alice', 'dir/file')
+        before_wait = fixture.base / 'before-wait'
+        wait_ready = fixture.base / 'before-wait.ready'
+        helper_ready = fixture.base / 'helper-ready'
+        release_git = fixture.base / 'release-git'
+        term_received = fixture.base / 'helper-term'
+        helper_pid = fixture.base / 'helper-pid'
+        inspected = fixture.base / 'live-inspection'
+        released = fixture.base / 'released-after-inspection'
+        helper_done = fixture.base / 'helper-completed'
+        for path in (wait_ready, helper_ready, release_git):
+            os.mkfifo(path)
+        env = fixture.shimmed('git', f"""#!/usr/bin/env python3
+import os, signal, sys
+from pathlib import Path
+if 'gc' not in sys.argv[1:]:
+    os.execv({REAL_GIT!r}, [{REAL_GIT!r}, *sys.argv[1:]])
+signal.pthread_sigmask(signal.SIG_BLOCK, {{signal.SIGTERM, signal.SIGUSR1}})
+if os.fork() == 0:
+    Path({str(helper_ready)!r}).write_text(f'{{os.getppid()}} {{os.getpid()}}\\n')
+    signal.sigwait({{signal.SIGTERM}})
+    Path({str(term_received)!r}).touch()
+    signal.sigwait({{signal.SIGUSR1}})
+    Path({str(helper_done)!r}).touch()
+    os._exit(0)
+with open({str(release_git)!r}, 'rb', buffering=0) as gate:
+    assert gate.read(1) == b'x'
+os._exit(0)
+""")
+        # Only the second liveness inspection can release the helper. An early
+        # CLI return therefore leaves a live helper regardless of scheduling.
+        real_ps = shutil.which('ps')
+        env = fixture.shimmed('ps', f"""#!/usr/bin/env python3
+import os, signal, sys
+from pathlib import Path
+target = Path({str(helper_pid)!r})
+term_seen = Path({str(term_received)!r})
+if term_seen.exists() and '-p' in sys.argv and sys.argv[-4:] == ['-o', 'pgid=', '-o', 'stat=']:
+    pid = int(target.read_text())
+    if str(pid) in sys.argv[sys.argv.index('-p') + 1].split(','):
+        seen = Path({str(inspected)!r})
+        released = Path({str(released)!r})
+        if not seen.exists():
+            seen.touch()
+        elif not released.exists():
+            os.kill(pid, signal.SIGUSR1)
+            released.touch()
+os.execv({real_ps!r}, [{real_ps!r}, *sys.argv[1:]])
+""")
+        env['GIT_LOCKS_PAUSE_AT_GC_HANDOFF' if handoff else 'GIT_LOCKS_PAUSE_BEFORE_GC_WAIT'] = str(before_wait)
+        with (os.fdopen(os.open(wait_ready, os.O_RDWR), 'rb', buffering=0) as paused,
+              os.fdopen(os.open(helper_ready, os.O_RDWR), 'rb', buffering=0) as identities,
+              os.fdopen(os.open(release_git, os.O_RDWR), 'wb', buffering=0) as git_gate):
+            process = start(fixture, ['gc', '--offline'], env)
+            try:
+                with os.fdopen(os.pidfd_open(process.pid), 'rb') as cli_exit:
+                    events = poll()
+                    events.register(identities, POLLIN)
+                    events.register(cli_exit, POLLIN)
+                    assert identities.fileno() in dict(events.poll()), 'CLI exited before GC shim started'
+                    parent, helper = map(int, identities.readline().split())
+                    helper_pid.write_text(str(helper))
+                    with (os.fdopen(os.pidfd_open(parent), 'rb') as git_exit,
+                          os.fdopen(os.pidfd_open(helper), 'rb') as helper_exit):
+                        try:
+                            if handoff:
+                                git_gate.write(b'x')
+                                await_gc_exit(git_exit, 'independently exiting Git leader')
+                            events.unregister(identities)
+                            events.register(paused, POLLIN)
+                            assert paused.fileno() in dict(events.poll()), 'CLI exited before GC wait gate opened'
+                            assert paused.readline() == b'ready\n', 'GC wait gate did not open'
+                            process.terminate()
+                            if not handoff:
+                                git_gate.write(b'x')
+                                await_gc_exit(git_exit, 'independently exiting Git leader')
+                            before_wait.touch()
+                            await_gc_exit(cli_exit, 'cancelled GC CLI')
+                            helper_state = poll()
+                            helper_state.register(helper_exit, POLLIN)
+                            assert helper_state.poll(0), 'CLI returned with the GC helper still alive'
+                            detail = one_error(finish(process), 'store-write')['detail']
+                            assert 'cancelled' in detail and 'SIGKILL' not in detail, detail
+                            assert helper_done.exists(), 'helper did not finish cooperative cancellation'
+                        finally:
+                            before_wait.touch()
+                            try:
+                                kill_gc_fixture(helper_exit)
+                            finally:
+                                kill_gc_fixture(git_exit)
+            finally:
+                stop(process)
+
+
+@case('cancellation at the GC handoff releases a live helper before returning')
+def _():
+    gc_exit_during_cancellation(handoff=True)
+
+
+if options.rust_gc_wait:
+    case('Rust handles cancellation before reaping an independently exited Git leader')(gc_exit_during_cancellation)
 
 
 @case('a writer that moves the root before publication stops maintenance before any pruning')
