@@ -666,13 +666,11 @@ fn prune(
                 "git gc exited 127; the store keeps its published root: {error}"
             )),
         })?;
-    if channel.received().is_none() {
-        test_gate(environment, "GIT_LOCKS_PAUSE_BEFORE_GC_WAIT");
-    }
+    // Keep Git waitable through both observations. The one-time test gate
+    // orders an independent exit and TERM between the first pair.
+    let mut exited = group.leader_exited();
+    test_gate(environment, "GIT_LOCKS_PAUSE_BEFORE_GC_WAIT");
     let status = loop {
-        // Observe exit first and sample cancellation while Git is still
-        // waitable. Reap only after deciding which path owns the group.
-        let exited = group.leader_exited();
         if channel.received().is_some() {
             let _ = group.signal(GroupSignal::Forward(Signal::Terminate));
             let observation = match settle_gc_group(group, child.id()) {
@@ -706,6 +704,7 @@ fn prune(
         // A CHLD or a signal wakes the wait; the bound only guards a lost
         // wake-up.
         let _ = channel.wait(Some(Duration::from_secs(1)));
+        exited = group.leader_exited();
     };
     let detail = scratch.read();
     let code = status
