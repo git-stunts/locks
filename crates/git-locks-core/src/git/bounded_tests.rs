@@ -1,4 +1,4 @@
-//! The helper has no Git pipes and exits on a release byte or socket EOF.
+//! The helper exits on release, control socket EOF, or its independent safety timeout.
 //! Timeouts on fixture sockets are setup guards. Only `FixedClock` expires Git.
 use super::{Bounded, Capture, Clock, Runner};
 use std::fs;
@@ -30,7 +30,17 @@ impl Clock for FixedClock {
 
 #[test]
 fn deadline_terminates_owned_helper() {
-    let dir = std::env::temp_dir().join(format!("locks-bounded-git-{}", std::process::id()));
+    check_owned_helper("leader-waits");
+}
+
+#[test]
+fn deadline_drains_inherited_stdout_after_leader_exit() {
+    check_owned_helper("leader-exits");
+}
+
+fn check_owned_helper(order: &str) {
+    let dir =
+        std::env::temp_dir().join(format!("locks-bounded-git-{order}-{}", std::process::id()));
     fs::create_dir(&dir).unwrap();
     let git = dir.join("git");
     fs::write(
@@ -38,14 +48,28 @@ fn deadline_terminates_owned_helper() {
         r#"#!/usr/bin/env python3
 import os, socket
 with socket.create_connection(("127.0.0.1", int(os.environ["PORT"])), timeout=10) as control:
-    control.settimeout(None)  # Only release or EOF ends the helper.
+    leader_exits = os.environ["ORDER"] == "leader-exits"
+    leader_done, leader_lifetime = os.pipe()
     if os.fork() == 0:
-        for fd in (0, 1, 2):
-            os.close(fd)
+        os.close(leader_lifetime)
+        if leader_exits:
+            # The leader keeps the sole writer until _exit closes it.
+            assert os.read(leader_done, 1) == b""
+            os.write(1, b"fixture output")
+        else:
+            os.close(1)
+        os.close(leader_done)
+        os.close(0)
+        os.close(2)
         control.sendall(b"R")
-        if control.recv(1):
-            control.sendall(b"S")
+        try:
+            control.recv(1)
+        except socket.timeout:
+            pass
+        control.sendall(b"S")  # Normal exit, including safety teardown, fails the witness.
         os._exit(0)
+    if leader_exits:
+        os._exit(7)
     os.wait()
 "#,
     )
@@ -86,7 +110,7 @@ with socket.create_connection(("127.0.0.1", int(os.environ["PORT"])), timeout=10
     };
     let result = runner.run_bounded(
         &["fixture"],
-        &[("PORT", port.as_ref())],
+        &[("PORT", port.as_ref()), ("ORDER", order.as_ref())],
         b"",
         Some((clock.deadline, &clock)),
         Capture::Combined,
