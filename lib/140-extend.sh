@@ -38,9 +38,38 @@ extend_args() { # parses extend arguments into JOB_ARG EA_TTL EA_ACQ; runs befor
   EA_ACQ="${expected_acq}"
 }
 
+plan_guarded_slot_renewal() { # job acquisition observation-time expiry -> EXTENDED_SEMAPHORES
+  local job="$1" acquisition="$2" at="$3" expires="$4" rows ref oid name slot_acq old_exp
+  local record new_oid quoted mref gref names=''
+  rows="$(refs_under "${NS}/sem/")"
+  while IFS=' ' read -r ref oid; do
+    [[ "${ref}" == "${NS}/sem/"*"/slots/${job}" ]] || continue
+    name="${ref#"${NS}/sem/"}"
+    name="${name%"/slots/${job}"}"
+    field_v slot_acq "${oid}" acquisition
+    [[ "${slot_acq}" == "${acquisition}" ]] || renewal_refusal "${job}" superseded
+    field_v old_exp "${oid}" expires
+    ((old_exp > at)) || renewal_refusal "${job}" expired
+    record="$(g cat-file blob "${oid}")"
+    record="${record/$'\n'expires: "${old_exp}"$'\n'/$'\n'expires: "${expires}"$'\n'}"
+    write_blob new_oid "${record}"
+    plan_set "${ref}" "${oid}" "${new_oid}" || fail "${PLAN_CONFLICT}" 1
+    mref="$(sem_meta_ref "${name}")"
+    SEM_META_OID="$(ref_oid "${mref}")"
+    gref="$(sem_gen_ref "${name}")"
+    SEM_GEN_OID="$(ref_oid "${gref}")"
+    sem_plan_generation "${name}"
+    json_str quoted "${name}"
+    names+="${names:+,}${quoted}"
+  done <<<"${rows}"
+  EXTENDED_SEMAPHORES=''
+  [[ -z "${names}" ]] || EXTENDED_SEMAPHORES=',"semaphores":['"${names}"']'
+}
+
 cmd_extend() {
   local _j1 oid jref at expires record new_oid paths p ref have claimed parent family attempt acq note
   local ttl="${EA_TTL}" expected_acq="${EA_ACQ}"
+  local EXTENDED_SEMAPHORES=''
   jref="$(job_ref "${JOB_ARG}")"
   for ((attempt = 0; attempt < RETRIES; attempt++)); do
     snapshot
@@ -67,6 +96,9 @@ cmd_extend() {
       have="$(ref_oid "${ref}")"
       [[ "${have}" == "${oid}" ]] && { plan_set "${ref}" "${oid}" "${new_oid}" || fail "${PLAN_CONFLICT}" 1; }
     done <<<"${paths}"
+    if [[ -n "${expected_acq}" ]]; then
+      plan_guarded_slot_renewal "${JOB_ARG}" "${acq}" "${at}" "${expires}"
+    fi
     transact && break
     sleep 0.01
   done
@@ -75,5 +107,5 @@ cmd_extend() {
     exit 1
   }
   json_str _j1 "${JOB_ARG}"
-  printf '{"event":"extended","job":%s,"expires":%s}\n' "${_j1}" "${expires}"
+  printf '{"event":"extended","job":%s,"expires":%s%s}\n' "${_j1}" "${expires}" "${EXTENDED_SEMAPHORES}"
 }
