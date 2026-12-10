@@ -44,14 +44,15 @@ candidate verdict and native macOS cases belong to [#153](https://github.com/git
 | X52 | Preserve the narrow pre-exec Ctrl-Z behavior. A signal during the handoff must not strand launch before `exec`. The dedicated preview test pins that interval. |
 | Recovery addendum | Accept refusal wording and ordering, test-hook timing, and distinct new opaque generation values. Both implementations must agree on stable refusal fields and resulting authority, and both must replace the old generation when required. [#329 recovery evidence](https://github.com/git-stunts/locks/actions/runs/47506351138/artifacts/15927360839) records 79 cases per implementation and 24 paired comparisons. |
 
-## Required repairs and evidence
+## Landed repairs and remaining evidence
 
-- **X33.** Clean up the interrupted Rust initializer's own private preparation.
-  Keep a concurrent winner's store intact. [#393](https://github.com/git-stunts/locks/issues/393)
-  is a direct #155 prerequisite.
-- **X49.** A direct TSTP to the wrapper must stop the command group before
-  the wrapper stops. [#276](https://github.com/git-stunts/locks/issues/276)
-  is a direct #155 prerequisite.
+- **X33.** The Rust initializer removes its private preparation after interruption.
+  The [concurrent initialization test](../../crates/git-locks-core/tests/preview_store.rs)
+  interrupts it after a competing claim publishes and verifies that the winner’s
+  store survives. [#393](https://github.com/git-stunts/locks/issues/393)
+- **X49.** The Rust supervisor sends SIGSTOP to the command group before
+  stopping the wrapper. The [wrapper contract](../wrapper-lifetime.md) records
+  the guarded Linux coverage. [#276](https://github.com/git-stunts/locks/issues/276)
 - **X53.** Test stop and resume without caller job control in the native
   parity work. The prior report did not compare Bash or prove the failure
   natively. If a paired witness establishes a stranded command or
