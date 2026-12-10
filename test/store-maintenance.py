@@ -939,8 +939,7 @@ os.execv({real_ps!r}, [{real_ps!r}, *sys.argv[1:]])
 """)
         process = start(fixture, ['gc', '--offline'], env)
         try:
-            with ready.open() as message:
-                parent, child = map(int, message.readline().split())
+            parent, child = map(int, until_ready(process, ready).split())
             with (os.fdopen(os.pidfd_open(parent), 'rb') as parent_exit,
                   os.fdopen(os.pidfd_open(child), 'rb') as child_exit,
                   os.fdopen(os.pidfd_open(process.pid), 'rb') as cli_exit):
@@ -1056,8 +1055,7 @@ signal.pause()
 """)
         process = start(fixture, ['gc', '--offline'], env)
         try:
-            with ready.open() as message:
-                leader = int(message.readline())
+            leader = int(until_ready(process, ready))
             with (os.fdopen(os.pidfd_open(leader), 'rb') as leader_exit,
                   os.fdopen(os.pidfd_open(process.pid), 'rb') as cli_exit):
                 try:
