@@ -457,16 +457,16 @@ fn maintain(environment: &Environment) -> Result<Decision, Decision> {
 /// that selected the store cannot make `gc` check one store and prune
 /// another. The subject's own Git directory is refused under any name.
 fn physical(environment: &Environment, selected: &SelectedStore) -> Result<PathBuf, Decision> {
-    let physical = fs::canonicalize(&selected.path).map_err(|_| {
+    let physical = fs::canonicalize(selected.path()).map_err(|_| {
         Decision::error(
             Reason::StoreRead,
             &format!(
                 "cannot resolve the store directory: {}",
-                selected.path.display()
+                selected.path().display()
             ),
         )
     })?;
-    if selected.is_self || subject(environment).is_some_and(|common| common == physical) {
+    if selected.is_self() || subject(environment).is_some_and(|common| common == physical) {
         return Err(Decision::error(
             Reason::Usage,
             "gc refuses self mode: the store is the project's own Git directory, whose other refs and objects it must not prune; maintain a dedicated store",

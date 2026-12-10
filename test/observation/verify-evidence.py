@@ -97,7 +97,7 @@ def verify(root, manifest, target):
         return 0, [f"missing target: {target}"]
     single = not target_path.is_dir() or target_path.is_symlink()
     base, prefix = (target_path.parent, PurePosixPath(target).parent) if single else (target_path, PurePosixPath(target))
-    if (manifest, target) == (HISTORICAL_MANIFEST, HISTORICAL_SOURCE):
+    if (PurePosixPath(manifest), PurePosixPath(target)) == (PurePosixPath(HISTORICAL_MANIFEST), PurePosixPath(HISTORICAL_SOURCE)):
         # The study predates shared receipts and names the scripts as they were run.
         tested_files = document.get("tested_files") if isinstance(document, dict) else None
         if not isinstance(tested_files, dict) or set(tested_files) != set(HISTORICAL_FILES):
