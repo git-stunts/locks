@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """Check that the Linux parity runner preserves the evidence for skipped and failing cells."""
+import os
 import runpy
+import select
 import shlex
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 runner = runpy.run_path(str(ROOT / 'scripts/linux-parity.py'))
@@ -89,18 +92,32 @@ with tempfile.TemporaryDirectory() as tmp, subprocess.Popen([sys.executable, '-c
     try:
         directory = Path(tmp)
         pid_file = directory / 'child.pid'
+        ready = directory / 'ready'
+        os.mkfifo(ready)
         fixture = directory / 'fixture.py'
         fixture.write_text(
             "import pathlib, subprocess, sys\n"
             "child = subprocess.Popen([sys.executable, '-c', 'import signal; signal.pause()'], start_new_session=True)\n"
             "pathlib.Path(sys.argv[1]).write_text(str(child.pid))\n"
+            "pathlib.Path(sys.argv[2]).write_bytes(b'R')\n"
             "child.wait()\n"
         )
         row = {'implementation': 'bash', 'fixture': 'test/synthetic.py'}
-        recipe = shlex.join([sys.executable, str(fixture), str(pid_file)])
+        recipe = shlex.join([sys.executable, str(fixture), str(pid_file), str(ready)])
         run_cell = runner['run_cell']
-        run_cell.__globals__['CELL_TIMEOUT'] = 2
-        run_cell(row, recipe, None, directory, [])
+        original_wait = subprocess.Popen.wait
+        with os.fdopen(os.open(ready, os.O_RDWR | os.O_NONBLOCK), 'rb') as readiness:
+            def wait_after_ready(process, *args, **kwargs):
+                if kwargs.get('timeout') is not None:
+                    # The wall-clock limit diagnoses a broken fixture. The byte
+                    # from the live fixture determines when the deadline expires.
+                    assert select.select([readiness], [], [], 30)[0], 'fixture never became ready'
+                    assert readiness.read(1) == b'R'
+                    return original_wait(process, 0)
+                return original_wait(process, *args, **kwargs)
+
+            with patch.object(subprocess.Popen, 'wait', wait_after_ready):
+                run_cell(row, recipe, None, directory, [])
         assert row['outcome'] == 'failed' and 'runner bound' in row['reason'], row
         assert not Path('/proc', pid_file.read_text()).exists(), 'cell child still exists'
         assert sentinel.poll() is None, 'unrelated process was terminated'
