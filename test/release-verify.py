@@ -175,6 +175,8 @@ class ReleaseVerification(unittest.TestCase):
             "    with tarfile.open(fileobj=io.BytesIO(runner['source_archive']())) as ordinary:\n"
             "        assert 'source/fixture.py' in ordinary.getnames()\n"
             "        assert not any(stage in name or controls.name in name for name in ordinary.getnames())\n"
+            "    if os.environ.get('PARITY_TEST_WORKER_LIMIT'):\n"
+            "        runner['signed_source_archive'].__globals__['SOURCE_LIMIT'] = int(os.environ['PARITY_TEST_WORKER_LIMIT'])\n"
             "    payload = runner['signed_source_archive'](rev, stage)\n"
             "    assert runner['worker_recipe'](payload) == b'FROM scratch\\n'\n"
             "    with tarfile.open(fileobj=io.BytesIO(payload)) as archive:\n"
@@ -224,14 +226,28 @@ class ReleaseVerification(unittest.TestCase):
         committed = sum(int(row.split('\t', 1)[0].split()[-1]) for row in listing.stdout.split('\0') if row)
         signed = runpy.run_path(str(checkout / 'scripts/signed-parity-input.py'))
         assets = sum((self.assets / name).stat().st_size for name in signed['ASSETS'] if (self.assets / name).is_file())
-        limit = committed + assets + trust.stat().st_size - 1
-        invoke = ("import runpy,sys; main=runpy.run_path('scripts/signed-parity-input.py')['main']; "
-                  f"main.__globals__['SOURCE_LIMIT']={limit}; sys.exit(main())")
-        oversized = run('python3', '-c', invoke, *launch[2:], cwd=checkout,
-                        env=os.environ | {'PARITY_TEST_VERIFY_MARKER': str(marker)})
+        limit = committed + assets + trust.stat().st_size + signed['LOG_LIMIT'] + signed['RECORD_LIMIT']
+
+        def at_limit(amount):
+            invoke = ("import runpy,sys; main=runpy.run_path('scripts/signed-parity-input.py')['main']; "
+                      f"main.__globals__['SOURCE_LIMIT']={amount}; sys.exit(main())")
+            return run('python3', '-c', invoke, *launch[2:], cwd=checkout,
+                       env=os.environ | {'PARITY_TEST_VERIFY_MARKER': str(marker), 'PARITY_TEST_WORKER_LIMIT': str(amount)})
+
+        admitted = at_limit(limit)
+        self.assertEqual(admitted.returncode, 0, admitted.stderr)
+        self.assertTrue(marker.is_file())
+        marker.unlink()
+        oversized = at_limit(limit - 1)
         self.assertEqual(oversized.returncode, 1, oversized.stderr)
         self.assertIn('64 MiB worker limit', oversized.stderr)
         self.assertFalse(marker.exists())
+        for setting, diagnostic in (('LOG_LIMIT', 'verification log'), ('RECORD_LIMIT', 'verification record')):
+            invoke = ("import runpy,sys; main=runpy.run_path('scripts/signed-parity-input.py')['main']; "
+                      f"main.__globals__['{setting}']=1; sys.exit(main())")
+            overflow = run('python3', '-c', invoke, *launch[2:], cwd=checkout)
+            self.assertEqual(overflow.returncode, 1, overflow.stderr)
+            self.assertIn(diagnostic + ' exceeds its reserved allowance', overflow.stderr)
         (checkout / "extra-fixture").write_text("untracked\n")
         result = run(*launch, cwd=checkout)
         self.assertEqual(result.returncode, 2, result.stderr)

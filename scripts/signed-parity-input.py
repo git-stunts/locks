@@ -6,6 +6,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -21,6 +22,8 @@ ASSETS = (*INVENTORY, 'git-locks', 'git-locks.schema.json', f'git-locks-preview-
           'git-locks-preview-aarch64-apple-darwin')
 HOST_LOG = 'verification.txt'
 SOURCE_LIMIT = 64 * 1024 * 1024
+LOG_LIMIT = 1024 * 1024
+RECORD_LIMIT = 64 * 1024
 
 
 def digest(path):
@@ -50,11 +53,21 @@ def verify_signed_linux(bundle, revision, cosign, trusted_root, log, source=ROOT
     }
     '''
     environment = dict(os.environ, PARITY_COSIGN=str(cosign), PARITY_SIGSTORE_ROOT=str(trusted_root))
-    with log.open('w') as stream:
-        result = subprocess.run(['sh', '-c', offline + verification_block(source), 'verify-git-locks.sh', WORKFLOW], cwd=bundle,
-                                env=environment, stdout=stream, stderr=subprocess.STDOUT, check=False)
-    if result.returncode:
-        raise ValueError(f'release verification failed (exit {result.returncode})')
+    command = ['sh', '-c', offline + verification_block(source), 'verify-git-locks.sh', WORKFLOW]
+    with log.open('wb') as stream, subprocess.Popen(command, cwd=bundle, env=environment, stdout=subprocess.PIPE,
+                                                   stderr=subprocess.STDOUT, start_new_session=True) as process:
+        with process.stdout as output:
+            while block := output.read(65536):
+                if stream.tell() + len(block) > LOG_LIMIT:
+                    try:
+                        os.killpg(process.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    raise ValueError('release verification log exceeds its reserved allowance')
+                stream.write(block)
+        code = process.wait()
+    if code:
+        raise ValueError(f'release verification failed (exit {code})')
     candidate, identity = identify_linux(bundle, revision, source)
     identity['signature'] = {
         'method': 'host README verifier', 'workflow': WORKFLOW, 'issuer': ISSUER, 'cosign_sha256': digest(cosign),
@@ -177,7 +190,7 @@ def main():
             frozen_root = controls / 'trusted_root.json'
             inputs = [(bundle / name, stage / name) for name in ASSETS if (bundle / name).is_file()]
             inputs.append((trust, frozen_root))
-            stage_inputs(inputs, SOURCE_LIMIT - committed_bytes)
+            stage_inputs(inputs, SOURCE_LIMIT - committed_bytes - LOG_LIMIT - RECORD_LIMIT)
             for name in ('README.md', 'bin/git-locks', 'schema/git-locks.schema.json', 'Cargo.lock', 'scripts/docker-run.py'):
                 path = controls / name
                 path.parent.mkdir(parents=True, exist_ok=True)
@@ -192,10 +205,13 @@ def main():
                 candidate, identity = verify_signed_linux(stage, revision, verifier, frozen_root, log, controls)
             finally:
                 if log.is_file():
-                    print(log.read_text(), end='', flush=True)
+                    print(log.read_text(errors='replace'), end='', flush=True)
             candidate.chmod(candidate.stat().st_mode | stat.S_IXUSR)
             record = stage / 'verification.json'
-            record.write_text(json.dumps(identity, indent=2) + '\n')
+            encoded = (json.dumps(identity, indent=2) + '\n').encode()
+            if len(encoded) > RECORD_LIMIT:
+                raise ValueError('verification record exceeds its reserved allowance')
+            record.write_bytes(encoded)
             return subprocess.run([
                 sys.executable, str(runner), '--signed-source', revision, stage.name,
                 'python3', 'scripts/linux-parity.py', '--revision', revision,
