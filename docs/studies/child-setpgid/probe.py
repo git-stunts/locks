@@ -263,7 +263,7 @@ def failed_launch(run, report, term, shell, fd, line, *, pause=True):
         report['launching_child_held_terminal'] = bool(
             leader and parent and leader['pgid'] == holder and parent['pgid'] != holder and ' with ' in parent['args'])
         os.write(writer, b'g')
-    report['exit_status'] = int(term.expect(rb'RC-(\d+)').group(1))
+    report['exit_status'] = int(term.expect(rb'RC-(\d+)\r?\n').group(1))
     report['caller_owns_terminal_after'] = term.expect(rb'OWNER-(FG|BG)').group(1) == b'FG'
     term.expect(PROMPT)
     term.send('echo OWN-$((6*7))\n')

@@ -185,12 +185,13 @@ def probe_ungated_launch(base):
     probe = runpy.run_path(str(ROOT / 'docs/studies/child-setpgid/probe.py'))
     probe['LAYOUT']['roles'] = ('command', 'wrapper')
     run = Mock(base=base)
-    terminal = Mock()
-    terminal.expect.side_effect = [re.match(rb'RC-(\d+)', b'RC-127'),
-                                   re.match(rb'OWNER-(FG|BG)', b'OWNER-FG'), None, None]
+    terminal = probe['Term'](0)
+    terminal.send = Mock()
     report = {}
     # Fail synchronously if the ungated path tries to create or wait on a FIFO.
-    with patch.object(os, 'mkfifo', side_effect=AssertionError('unexpected test gate')), \
+    chunks = [b'RC-12', b'7\r\nOWNER-FG\r\n', probe['PROMPT'], b'OWN-42']
+    with patch.object(os, 'read', side_effect=chunks), \
+            patch.object(os, 'mkfifo', side_effect=AssertionError('unexpected test gate')), \
             patch.dict(probe['failed_launch'].__globals__, foreground=lambda fd: 17):
         probe['failed_launch'](run, report, terminal, 17, 0, 'preview -- command', pause=False)
     line = terminal.send.call_args_list[0].args[0]
