@@ -12,6 +12,7 @@ import os
 import pty
 import runpy
 import select
+import shlex
 import signal
 import sys
 import tempfile
@@ -21,6 +22,7 @@ from unittest.mock import Mock, patch
 
 import jsonschema
 from candidate import CLI, REFERENCE  # bin/git-locks, or LOCKS_TEST_CANDIDATE
+from fixture_session import adopt_fixture_orphans, reap_background_session
 
 VALIDATOR = jsonschema.Draft202012Validator(json.loads((ROOT / 'schema/git-locks.schema.json').read_text()))
 checks = 0
@@ -86,7 +88,9 @@ def kill_fixture_groups(*groups):
 
 
 def stop(process, base):
-    # The old wrapper shares its test session; the new wrapper also owns a separate child group.
+    # A late-starting fixture sees cancellation after it publishes its group.
+    if (base / 'command.py').exists():
+        (base / 'fixture-stopped').touch()
     if process.poll() is None:
         kill_fixture_groups(process.pid)
         process.wait()
@@ -141,15 +145,30 @@ def probe_ready_or_exit(base):
         # Exercise the actual failed-launch coordination using a pipe as the transcript.
         descriptor, writer = os.pipe()
         owned.callback(os.close, descriptor)
-        with os.fdopen(writer, 'wb') as transcript:
-            transcript.write(b'RC-127\r\n')
+        owned.callback(os.close, writer)
         terminal = probe['Term'](descriptor)
-        terminal.send = Mock()
+        # Run the actual caller command. Keep our transcript writer open, as
+        # the interactive shell would after it has reported the wrapper exit.
+        def send(command):
+            subprocess.run(['bash', '-c', command], stdout=writer, stderr=writer, check=True)
+
+        terminal.send = Mock(side_effect=send)
+        system_select = select.select
+
+        def readable(inputs, outputs, errors):
+            result = system_select(inputs, outputs, errors, 0)
+            assert result[0], 'caller exited but the probe still wants to wait for input'
+            return result
+
         run = Mock(base=base / 'failed-launch')
         run.base.mkdir()
+        diagnostic = run.base / 'diagnostic with space.py'
+        diagnostic.write_text('import sys; sys.stderr.write("unterminated"); sys.exit(127)')
         probe['LAYOUT']['roles'] = ('command', 'wrapper')
         try:
-            probe['failed_launch'](run, {}, terminal, 0, descriptor, 'reference -- nonexistent')
+            with patch.object(select, 'select', side_effect=readable), \
+                    patch.dict(probe['failed_launch'].__globals__, OWNER=':'):
+                probe['failed_launch'](run, {}, terminal, 0, descriptor, shlex.join([sys.executable, str(diagnostic)]) + ' -- missing')
         except AssertionError as error:
             assert 'wrapper exited before the launch gate' in str(error), error
         else:
@@ -158,6 +177,7 @@ def probe_ready_or_exit(base):
             while probe['GATES']:
                 os.close(probe['GATES'].pop())
         terminal.send.assert_called_once()
+        assert terminal.data == b'unterminated\nRC-127\n', terminal.data
 
 
 def start(base, env, kind='path', code=0, stubborn=False, wait_ready=True, background=False):
@@ -171,15 +191,24 @@ base = Path(sys.argv[1])
 signal.signal(signal.SIGINT, signal.SIG_DFL)
 if sys.argv[3] == 'stubborn':
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
-child = subprocess.Popen([sys.executable, '-c', 'import signal; signal.pause()'])
+# Publish group ownership before creating a child. stop() marks cancellation
+# before looking for this record, so a late starter never enters the gate.
 ownership = base / 'identity.next'
-ownership.write_text(json.dumps({'pid': os.getpid(), 'child': child.pid, 'group': os.getpgrp(), 'supervisor': os.getppid()}))
+group = {'pid': os.getpid(), 'group': os.getpgrp(), 'supervisor': os.getppid()}
+ownership.write_text(json.dumps(group))
 ownership.replace(base / 'identity')
-with os.fdopen(os.open(base / 'gate', os.O_RDWR), 'rb') as release:
-    (base / 'ready').write_bytes(b'ready\\n')
-    release.readline()
-child.terminate()
-child.wait()
+if (base / 'fixture-stopped').exists():
+    sys.exit(1)
+child = subprocess.Popen([sys.executable, '-c', 'import signal; signal.pause()'])
+try:
+    ownership.write_text(json.dumps(dict(group, child=child.pid)))
+    ownership.replace(base / 'identity')
+    with os.fdopen(os.open(base / 'gate', os.O_RDWR), 'rb') as release:
+        (base / 'ready').write_bytes(b'ready\\n')
+        release.readline()
+finally:
+    child.kill()
+    child.wait()
 sys.exit(int(sys.argv[2]))
 ''')
     args = [CLI, 'with', '--job', 'w', '--holder', 'alice', '--ttl', '5']
@@ -200,6 +229,42 @@ sys.exit(int(sys.argv[2]))
         stop(process, base)
         raise
     return process, gate
+
+
+def interrupted_shared_command_setup(base):
+    # Generate the same command that start() launches, then inject a failed
+    # identity update. No real pausing child is needed at this boundary.
+    with patch.object(subprocess, 'Popen'):
+        start(base, {}, wait_ready=False)
+    script = base / 'command.py'
+    real_replace = Path.replace
+    def fail_full_identity(staged, target):
+        if 'child' in json.loads(staged.read_text()):
+            raise OSError('injected full identity failure')
+        return real_replace(staged, target)
+
+    child = Mock(pid=123)
+    with patch.object(sys, 'argv', [str(script), str(base), '0', 'normal']), \
+            patch.object(signal, 'signal'), patch.object(subprocess, 'Popen', return_value=child) as spawn:
+        with patch.object(Path, 'replace', fail_full_identity):
+            try:
+                runpy.run_path(str(script))
+            except OSError as error:
+                assert str(error) == 'injected full identity failure', error
+            else:
+                raise AssertionError('accepted failed identity publication')
+        spawn.assert_called_once()
+        child.kill.assert_called_once_with()
+        child.wait.assert_called_once_with()
+        (base / 'fixture-stopped').touch()
+        spawn.reset_mock()
+        try:
+            runpy.run_path(str(script))
+        except SystemExit as error:
+            assert error.code == 1, error
+        else:
+            raise AssertionError('a late command ignored fixture cancellation')
+        spawn.assert_not_called()
 
 
 def advance_clock(clock, value):
@@ -609,6 +674,11 @@ while True:
 
 
 def ps_denied_terminal(base):
+    with adopt_fixture_orphans():
+        run_ps_denied_terminal(base)
+
+
+def run_ps_denied_terminal(base):
     # Bash cannot verify ownership without ps. Rust can still hand off the terminal.
     env = setup(base)
     ps_shim(base, env, DENIED_PS)
@@ -628,11 +698,14 @@ with open(sys.argv[1]) as gate:
 ''')
     pid, fd = pty.fork()
     if pid == 0:
-        os.execvpe(CLI, [CLI, 'with', '--job', 'w', '--holder', 'alice', 'x.md', '--',
-                         'python3', str(script), str(release), str(identity)], env)
+        try:
+            os.execvpe(CLI, [CLI, 'with', '--job', 'w', '--holder', 'alice', 'x.md', '--',
+                             'python3', str(script), str(release), str(identity)], env)
+        except (OSError, ValueError) as error:
+            print(f'PTY wrapper setup failed: {error}', file=sys.stderr, flush=True)
+        finally:
+            os._exit(1)
     output = b''
-    status = None
-    finished = False
     try:
         # Synchronize on the command's own output, not on time.
         while b'COMMAND READY' not in output:
@@ -653,21 +726,113 @@ with open(sys.argv[1]) as gate:
             if not chunk:
                 break
             output += chunk
-        _, status = os.waitpid(pid, 0)
-        assert os.waitstatus_to_exitcode(status) == 0, (status, output)
+        status = os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT)
+        assert (status.si_code, status.si_status) == (os.CLD_EXITED, 0), (status, output)
         assert b'with-failed' not in output, output
         assert not invoke(env, 'list').stdout
-        finished = True
     finally:
         try:
-            if not finished:
-                groups = (pid, int(identity.read_text())) if identity.exists() else (pid,)
-                kill_fixture_groups(*groups)
-                if status is None:
-                    os.waitpid(pid, 0)
+            try:
+                reap_background_session(pid)
+            finally:
+                os.waitpid(pid, 0)
         finally:
             os.close(fd)
 
+
+
+def denied_terminal_exec_failure(base):
+    parent = os.getpid()
+    waitpid, forkpty = os.waitpid, pty.fork
+    leader = None
+    statuses = []
+
+    def fork():
+        nonlocal leader
+        leader, fd = forkpty()
+        return leader, fd
+
+    def observe(pid, flags):
+        result = waitpid(pid, flags)
+        if pid == leader:
+            statuses.append(os.waitstatus_to_exitcode(result[1]))
+        return result
+
+    with patch.object(pty, 'fork', side_effect=fork), \
+            patch.object(os, 'execvpe', side_effect=OSError('injected exec failure')), \
+            patch.object(os, 'waitpid', side_effect=observe):
+        try:
+            ps_denied_terminal(base)
+        except (AssertionError, OSError):
+            pass  # A closed PTY returns EOF or EIO.
+        finally:
+            if os.getpid() != parent:
+                # Bound the negative control if the child reaches the harness.
+                os._exit(90)
+    assert statuses == [1], ('PTY child must exit inside its failed exec branch', statuses)
+
+
+def interrupted_terminal_before_identity(base):
+    # The replacement wrapper's child explicitly moves to a separate group.
+    # The PTY announces its PID while no identity file exists.
+    def launch(*_args):
+        try:
+            if os.fork() == 0:
+                os.setpgid(0, 0)
+                signal.signal(signal.SIGHUP, signal.SIG_IGN)
+                print(os.getpid(), flush=True)
+            while True:
+                signal.pause()
+        finally:
+            os._exit(1)
+
+    original_fork, original_read = pty.fork, os.read
+    terminal = survivor = None
+
+    def fork():
+        nonlocal terminal
+        pid, terminal = original_fork()
+        return pid, terminal
+
+    class Interrupted(Exception):
+        pass
+
+    def interrupt(fd, count):
+        nonlocal survivor
+        if fd != terminal:
+            return original_read(fd, count)
+        line = b''
+        while not line.endswith(b'\n'):
+            chunk = original_read(fd, count)
+            assert chunk, 'fixture exited before its separated child was ready'
+            line += chunk
+        survivor = os.pidfd_open(int(line.strip()))
+        raise Interrupted()
+
+    with adopt_fixture_orphans():
+        try:
+            with patch.object(pty, 'fork', side_effect=fork), patch.object(os, 'execvpe', side_effect=launch), \
+                    patch.object(os, 'read', side_effect=interrupt):
+                try:
+                    ps_denied_terminal(base)
+                except Interrupted:
+                    pass
+            assert survivor is not None and not (base / 'command-group').exists()
+            try:
+                signal.pidfd_send_signal(survivor, 0)
+            except ProcessLookupError:
+                pass
+            else:
+                raise AssertionError('unpublished separated command was not reaped')
+        finally:
+            if survivor is not None:
+                try:
+                    signal.pidfd_send_signal(survivor, signal.SIGKILL)
+                    os.waitid(os.P_PIDFD, survivor, os.WEXITED)
+                except ProcessLookupError:
+                    pass
+                finally:
+                    os.close(survivor)
 
 
 def terminal(base, mode):
@@ -1041,36 +1206,128 @@ sys.exit(17)
 def terminal_background(base):
     env = setup(base)
     command_fifos(base)
+    with adopt_fixture_orphans():
+        run_background_terminal(base, env)
+
+
+def run_background_terminal(base, env):
     pid, fd = pty.fork()
     if pid == 0:
         process, _ = start(base, env, background=True, wait_ready=False)
-        (base / 'wrapper.pid').write_text(str(process.pid))
         process.communicate()
         os._exit(process.returncode)
-    status = None
     try:
         with open_ready(base / 'ready') as events:
             await_ready(events, pid)
         assert os.tcgetpgrp(fd) == pid, 'background wrapper stole the controlling terminal'
         release_command(base / 'gate')
-        _, status = os.waitpid(pid, 0)
-        assert os.waitstatus_to_exitcode(status) == 0, status
+        status = os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT)
+        assert (status.si_code, status.si_status) == (os.CLD_EXITED, 0), status
         assert not invoke(env, 'list').stdout
     finally:
-        groups = {pid}
-        if (base / 'wrapper.pid').exists():
-            groups.add(int((base / 'wrapper.pid').read_text()))
-        if (base / 'identity').exists():
-            identity = json.loads((base / 'identity').read_text())
-            groups.update((identity['group'], identity['supervisor']))
-        for group in groups:
+        try:
             try:
-                os.killpg(group, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-        if status is None:
-            os.waitpid(pid, 0)
-        os.close(fd)
+                reap_background_session(pid)
+            finally:
+                os.waitpid(pid, 0)
+        finally:
+            os.close(fd)
+
+
+def terminal_background_late_fork(_base):
+    # The first adopted parent exits during cleanup, leaving a child that
+    # wasn't present when the reaper discovered that parent.
+    with ExitStack() as stack:
+        stack.enter_context(adopt_fixture_orphans())
+        release, writer = os.pipe()
+        events, publish = os.pipe()
+        for fd in (writer, events):
+            stack.callback(os.close, fd)
+        session = os.fork()
+        if session == 0:
+            os.close(writer)
+            os.close(events)
+            os.setsid()
+            if os.fork() == 0:
+                os.write(publish, b'ready')
+                os.read(release, 1)
+                child = os.fork()
+                if child == 0:
+                    os.close(publish)
+                    signal.pause()
+                else:
+                    os.write(publish, child.to_bytes(4, 'big'))
+                os._exit(0)
+            os._exit(0)
+
+        os.close(release)
+        os.close(publish)
+        late_child = None
+        kill = os.kill
+
+        def fork_during_cleanup(pid, sig):
+            nonlocal late_child
+            if pid != session and late_child is None:
+                os.write(writer, b'!')
+                child = int.from_bytes(os.read(events, 4), 'big')
+                late_child = os.pidfd_open(child)
+                stack.callback(os.close, late_child)
+                os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT)
+            kill(pid, sig)
+
+        try:
+            assert os.read(events, 5) == b'ready'
+            with patch.object(os, 'kill', side_effect=fork_during_cleanup):
+                reap_background_session(session)
+            assert late_child is not None and select.select([late_child], [], [], 0)[0]
+        finally:
+            reap_background_session(session)
+            os.waitpid(session, 0)
+
+
+def terminal_background_incomplete_records(base):
+    original_wait = await_ready
+    primary = AssertionError('injected after command readiness')
+    with ExitStack() as handles:
+        owned = {}
+        session_pid = None
+
+        def interrupt(ready, session):
+            nonlocal session_pid
+            session_pid = session
+            original_wait(ready, session)
+            identity = json.loads((base / 'identity').read_text())
+            wrapper = int(Path(f'/proc/{session}/task/{session}/children').read_text())
+            for name, pid in {'session': session, 'wrapper': wrapper, 'command': identity['pid'],
+                              'child': identity['child'], 'supervisor': identity['supervisor']}.items():
+                handle = os.pidfd_open(pid)
+                handles.callback(os.close, handle)
+                owned[name] = handle
+            (base / 'identity').write_text('{"group":')
+            (base / 'wrapper.pid').write_text('')
+            raise primary
+
+        try:
+            with patch.dict(globals(), await_ready=interrupt):
+                try:
+                    terminal_background(base)
+                except AssertionError as error:
+                    assert error is primary
+                else:
+                    raise AssertionError('expected fixture interruption')
+            for name, handle in owned.items():
+                assert select.select([handle], [], [], 0)[0], f'{name} survived fixture cleanup'
+        finally:
+            for handle in owned.values():
+                try:
+                    signal.pidfd_send_signal(handle, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            if session_pid is not None:
+                try:
+                    os.waitpid(session_pid, 0)
+                except ChildProcessError:
+                    pass
 
 
 def exported_monitor(base):
@@ -1438,6 +1695,7 @@ def case(label, body):
 
 
 case('fixture cleanup after wrapper exit', cleanup_after_wrapper_exit)
+case('shared command setup failure before full identity', interrupted_shared_command_setup)
 case('probe readiness or wrapper exit', probe_ready_or_exit)
 for kind in ('path', 'sem'):
     for mode in ('expired', 'missing', 'superseded'):
@@ -1471,8 +1729,12 @@ case('failing ps preserves the terminal ownership contract', ps_fails)
 case('denied ps still runs the command', ps_denied_runs)
 case('missing ps still runs the command', lambda base: ps_denied_runs(base, 'exit 127\n'))
 case('denied ps preserves the terminal ownership contract', ps_denied_terminal)
+case('denied ps cleanup before group publication', interrupted_terminal_before_identity)
+case('denied ps terminal child exits on exec failure', denied_terminal_exec_failure)
 case('denied ps preserves command status', ps_denied_status)
 case('denied ps still forwards INT', ps_denied_interrupt)
+case('terminal background late fork', terminal_background_late_fork)
+case('terminal background incomplete records', terminal_background_incomplete_records)
 case('terminal background ownership', terminal_background)
 for mode in ('input', 'interrupt', 'terminate', 'suspend', 'caller', 'redirected'):
     case(f'terminal {mode}', lambda base, m=mode: terminal(base, m))

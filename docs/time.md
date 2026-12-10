@@ -7,7 +7,7 @@ the same parser. Output and newly written records use canonical decimal.
 
 | Input | Minimum | Additional condition |
 | --- | ---: | --- |
-| TTL | 1 | `now + ttl` must fit the signed 64-bit range |
+| TTL | 1 | `now + ttl` must fit the signed 64-bit range. The Rust preview’s [supervised renewal](wrapper-lifetime.md#renewal-with---renew) requires at least 3 seconds. With `with --renew`, a TTL of 1 or 2 exits with a usage error (2) before store selection. |
 | Wait duration | 0 | `system clock + wait` must fit that range |
 | Semaphore capacity | 1 | Fits that range |
 | Test clock override | 0 | Fits that range; an explicitly empty value is invalid |
