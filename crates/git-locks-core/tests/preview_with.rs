@@ -13,6 +13,7 @@ use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, BufRead as _, BufReader, Write as _};
 use std::os::unix::fs::PermissionsExt as _;
+use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -2339,4 +2340,133 @@ fn an_abandoned_launch_handshake_fails_closed() {
     drop(gate);
     let lines = gated.finish(&fixture, "status=125", &child);
     assert!(lines.iter().any(|line| line == LAUNCH_FAILED), "{lines:?}");
+}
+
+/// The disposable store must be removable even if a read-only assertion unwinds.
+struct ReadOnlyStore(PathBuf);
+
+impl ReadOnlyStore {
+    fn new(store: PathBuf) -> Self {
+        let guard = Self(store);
+        let status = guard.chmod("a-w").expect("protect the disposable store");
+        assert!(status.success(), "chmod a-w: {status}");
+        guard
+    }
+
+    fn chmod(&self, mode: &str) -> io::Result<std::process::ExitStatus> {
+        Command::new("chmod")
+            .args(["-R", mode])
+            .arg(&self.0)
+            .status()
+    }
+}
+
+impl Drop for ReadOnlyStore {
+    fn drop(&mut self) {
+        let result = self.chmod("u+w");
+        if !result.as_ref().is_ok_and(std::process::ExitStatus::success) {
+            if std::thread::panicking() {
+                eprintln!("restoring disposable store permissions failed: {result:?}");
+            } else {
+                panic!("restoring disposable store permissions failed: {result:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_read_only_store_stops_supervised_renewal() {
+    let name = "a_read_only_store_stops_supervised_renewal";
+    let marker = "verified non-root read-only store";
+    let account = |args: &[&str]| -> u32 {
+        let result = Command::new("id").args(args).output().expect("run id");
+        assert!(result.status.success(), "{result:?}");
+        String::from_utf8(result.stdout)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap()
+    };
+    if account(&["-u"]) == 0 {
+        let uid = account(&["-u", "nobody"]);
+        assert_ne!(uid, 0);
+        let output = Command::new(std::env::current_exe().expect("test binary"))
+            .args(["--exact", name, "--nocapture"])
+            .gid(account(&["-g", "nobody"]))
+            .uid(uid)
+            .output()
+            .expect("run the fixture as nobody");
+        assert!(output.status.success(), "{output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(marker),
+            "{output:?}"
+        );
+        return;
+    }
+
+    let fixture = Fixture::new().with_clock_file();
+    fixture.ok(&["sem", "create", "gpu", "--capacity", "1"]);
+    let mut announced = fixture.fifo("clock.ready");
+    let mut ready = fixture.fifo("ready");
+    let gate = fixture.fifo("gate");
+    let hold = fixture.fifo("hold");
+    let script = format!(
+        "trap 'echo term > \"{term}\"; read -r _ < \"{gate}\"; exit 143' TERM; \
+         echo ready > '{ready}'; read -r _ < '{hold}'",
+        hold = hold.path.display(),
+        term = announced.path.display(),
+        gate = gate.path.display(),
+        ready = ready.path.display()
+    );
+    let running = Fixture::watch(
+        &mut fixture.with(&renewal_args(true, &["--sem", "gpu", "x.md"], &script)),
+        &[&ready, &announced],
+    );
+    assert_eq!(ready.line(), "ready");
+    assert_eq!(announced.line(), (START + 1).to_string());
+    let probe = fixture.path("store/objects/renewal-write-probe");
+    fs::write(&probe, b"").expect("writable before the fault");
+    fs::remove_file(&probe).expect("remove probe");
+    let read_only = ReadOnlyStore::new(fixture.path("store"));
+    let denied = fs::write(&probe, b"").expect_err("read-only store must reject a write");
+    assert_eq!(denied.kind(), io::ErrorKind::PermissionDenied);
+
+    let admitted = fixture.root();
+    fixture.set_clock(START + 1);
+    // A successful renewal announces its next cycle on this same FIFO.
+    let event = announced.line();
+    let after = fixture.root();
+    drop(read_only);
+    assert_eq!(event, "term");
+    assert_eq!(after, admitted, "a renewal published");
+    gate.send("go");
+    let output = running.output();
+    assert_eq!(output.status.code(), Some(125), "{output:?}");
+    let lines = stderr_lines(&output);
+    let events: Vec<_> = lines
+        .iter()
+        .map(|line| line.split(',').next().unwrap_or(""))
+        .collect();
+    assert_eq!(
+        events,
+        [
+            r#"{"event":"acquired""#,
+            r#"{"event":"claimed""#,
+            r#"{"event":"error""#,
+            r#"{"event":"released""#,
+            r#"{"event":"released""#,
+            r#"{"event":"with-failed""#
+        ],
+        "{lines:?}"
+    );
+    assert!(
+        lines[2].starts_with(r#"{"event":"error","reason":"store-write""#),
+        "{lines:?}"
+    );
+    assert_eq!(
+        lines[5],
+        r#"{"event":"with-failed","reason":"renewal","job":"w","command_status":143}"#
+    );
+    fixture.assert_empty();
+    eprintln!("{marker}");
 }
