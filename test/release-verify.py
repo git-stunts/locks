@@ -312,7 +312,13 @@ class ReleaseVerification(unittest.TestCase):
         previous.mkdir(parents=True)
         (previous / 'matrix.json').write_text('previous evidence')
         (previous / 'alias').symlink_to(previous, target_is_directory=True)
-        for parent in ('matrix.json', 'alias'):
+        first = previous / 'first'
+        first.mkdir()
+        (first / 'matrix.json').write_bytes(b'first matrix')
+        (first / 'receipt.json').write_text(json.dumps({'matrix.json': hashlib.sha256(b'first matrix').hexdigest()}))
+        verify = runpy.run_path(str(ROOT / 'test/observation/verify-evidence.py'))['verify']
+        self.assertEqual(verify(first, 'receipt.json', '.'), (1, []))
+        for parent in ('matrix.json', 'alias', 'first'):
             args = ['driver', '--signed-source', SOURCE, 'stage', 'runner', '--output',
                     f'/work/artifacts/previous/{parent}/rerun']
             with (self.subTest(parent=parent), patch.dict(driver.__globals__, ROOT=self.home),
@@ -323,6 +329,7 @@ class ReleaseVerification(unittest.TestCase):
             self.assertFalse((receipts / 'result.json').exists())
         self.assertEqual((previous / 'matrix.json').read_text(), 'previous evidence')
         self.assertFalse((previous / 'rerun').exists())
+        self.assertEqual(verify(first, 'receipt.json', '.'), (1, []))
 
     def test_signed_staging_accepts_exact_input_limit(self):
         parity = runpy.run_path(str(ROOT / 'scripts/signed-parity-input.py'))

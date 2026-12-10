@@ -169,6 +169,13 @@ def evidence_directory(receipts, components, charge=None):
                 child = os.open(name, flags, dir_fd=current)
             os.close(current)
             current = child
+            if charge is None:
+                try:
+                    os.stat("receipt.json", dir_fd=current, follow_symlinks=False)
+                except FileNotFoundError:
+                    pass
+                else:
+                    raise RuntimeError("evidence destination parent contains a retained receipt")
         yield current
     finally:
         os.close(current)
