@@ -111,8 +111,8 @@ impl SelectedStore {
         }
     }
 
-    /// Open the physical path used by offline recovery. A different spelling
-    /// requires separate validation under the original selection environment.
+    /// Validate the physical path used by offline recovery under the original
+    /// selection environment, including when the selected spelling matches.
     ///
     /// # Errors
     ///
@@ -122,11 +122,9 @@ impl SelectedStore {
         if !physical.is_absolute() {
             return Err(read("the physical store path must be absolute"));
         }
-        if physical.as_os_str() != self.path.as_os_str() {
-            let is_self = self.self_directory.as_deref() == Some(physical);
-            validate(physical, is_self, &self.environment)?;
-            self.path = physical.to_path_buf();
-        }
+        let is_self = self.self_directory.as_deref() == Some(physical);
+        validate(physical, is_self, &self.environment)?;
+        self.path = physical.to_path_buf();
         Ok(self.into_store())
     }
 }
@@ -408,6 +406,9 @@ fn select(
     cwd: &Path,
     bootstrap: Option<&dyn BootstrapControl>,
 ) -> Result<Selection, SelectError> {
+    let absolute_cwd = std::path::absolute(cwd)
+        .map_err(|error| read(format!("cannot resolve the working directory: {error}")))?;
+    let cwd = absolute_cwd.as_path();
     let discovery = caller(
         "git",
         &["rev-parse", "--path-format=absolute", "--git-common-dir"],
