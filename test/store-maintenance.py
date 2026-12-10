@@ -1081,7 +1081,7 @@ signal.pause()
                     process.terminate()
                     detail = one_error(finish_gc(process, cli_exit), 'store-write')['detail']
                     assert 'did not exit after TERM; requested SIGKILL' in detail and not scratch.exists(), detail
-                    await_gc_exit(leader_exit, 'stopped GC leader')
+                    assert_gc_exited(leader_exit, 'stopped GC leader')
                 finally:
                     kill_gc_fixture(leader_exit)
         finally:
