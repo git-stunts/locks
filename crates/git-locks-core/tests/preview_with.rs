@@ -2129,43 +2129,71 @@ fn a_stalled_git_read_in_a_renewal_ends_at_its_budget_and_stops_the_command() {
 
 #[test]
 fn after_kill_9_of_the_wrapper_the_root_stays_for_two_intervals() {
+    use std::os::unix::process::ExitStatusExt as _;
+
     let fixture = Fixture::new().with_clock_file();
     let mut announced = fixture.fifo("clock.ready");
     let mut ready = fixture.fifo("ready");
     let gate = fixture.fifo("gate");
-    let pidfile = fixture.path("pid");
-    // The command lets go of the wrapper's stdout and stderr first, so the
-    // wrapper's output ends when the wrapper does.
-    let script = format!(
-        "exec >/dev/null 2>&1; echo $$ > '{}'; echo ready > '{}'; read -r _ < '{}'",
-        pidfile.display(),
-        ready.path.display(),
-        gate.path.display()
-    );
-    let running = Fixture::watch(
-        &mut fixture.with(&renewal_args(true, &["x.md"], &script)),
-        &[&ready, &announced],
-    );
+    let responses = fixture.fifo("observed");
+    // Keep the command alive independently of the wrapper's output pipes.
+    // Each request reports the clock and authoritative root it actually read.
+    let script = r#"
+        exec >/dev/null 2>&1
+        exec 3<"$OBSERVE_GATE" 4>"$OBSERVE_RESPONSES"
+        echo ready > "$OBSERVE_READY"
+        while IFS= read -r request <&3; do
+            now=$(cat "$OBSERVE_CLOCK") || exit 1
+            root=$(git --git-dir="$OBSERVE_STORE" rev-parse refs/locks/state) || exit 1
+            printf '%s %s\n' "$now" "$root" >&4 || exit 1
+        done
+    "#;
+    let mut wrapper = fixture.with(&renewal_args(true, &["x.md"], script));
+    wrapper
+        .env("OBSERVE_GATE", &gate.path)
+        .env("OBSERVE_RESPONSES", &responses.path)
+        .env("OBSERVE_READY", &ready.path)
+        .env("OBSERVE_CLOCK", fixture.path("clock"))
+        .env("OBSERVE_STORE", fixture.path("store"));
+    let running = Fixture::watch(&mut wrapper, &[&ready, &announced]);
     assert_eq!(ready.line(), "ready");
     assert_eq!(announced.line(), (START + 1).to_string());
+    let mut replies = BufReader::new(File::open(&responses.path).expect("open responses"));
+    // Only the command now owns a response writer: its exit gives us EOF.
+    drop(responses);
+    let mut observe = |at: u64| {
+        gate.send("observe");
+        let mut reply = String::new();
+        replies.read_line(&mut reply).expect("read observation");
+        let (observed_at, root) = reply.trim_end().split_once(' ').expect("clock and root");
+        assert_eq!(
+            observed_at,
+            at.to_string(),
+            "command observed a stale clock"
+        );
+        root.to_owned()
+    };
+    let admitted = observe(START);
+    fixture.set_clock(START + 1);
+    assert_eq!(announced.line(), (START + 2).to_string());
+    let renewed = observe(START + 1);
+    assert_ne!(
+        renewed, admitted,
+        "live renewal must change the observed root"
+    );
+
     running.signal("KILL");
     let output = running.output();
-    assert_eq!(output.status.code(), None, "{output:?}");
-    let root = fixture.root();
-    fixture.set_clock(START + 1);
-    fixture.set_clock(START + 2);
+    assert_eq!(output.status.signal(), Some(libc::SIGKILL), "{output:?}");
+    for at in [START + 2, START + 3] {
+        fixture.set_clock(at);
+        assert_eq!(observe(at), renewed, "renewal after wrapper exit");
+    }
+    drop(gate);
     assert_eq!(
-        fixture.root(),
-        root,
-        "something renewed after the wrapper died"
+        replies.read_line(&mut String::new()).expect("command EOF"),
+        0
     );
-    // The command led its own group, which kill -9 of the wrapper leaves.
-    let pid = fs::read_to_string(&pidfile).expect("read the pid");
-    let killed = Command::new("kill")
-        .args(["-KILL", "--", &format!("-{}", pid.trim())])
-        .status()
-        .expect("run kill");
-    assert!(killed.success());
 }
 
 #[test]
