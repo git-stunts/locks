@@ -630,7 +630,9 @@ def leader_first_cancellation(mode):
         git_exited = fixture.base / 'git.exited'
         os.mkfifo(git_exited)
         os.mkfifo(release)
-        # The child keeps only its release pipe. Its parent's exit and the
+        cleanup_ready = fixture.base / 'cleanup.ready'
+        os.mkfifo(cleanup_ready)
+        # The child's release pipe separates its lifetime from its parent's. The
         # closing of stdout/stderr cannot stand in for finishing cancellation.
         shim = f"""#!/usr/bin/env python3
 import os, signal, socket, sys
@@ -644,11 +646,30 @@ if os.fork():
     os._exit(0)
 os.close(1)
 os.close(2)
+if {mode!r} == 'cooperative':
+    read_end, write_end = os.pipe()
+    sibling = os.fork()
+    if not sibling:
+        os.close(write_end)
+        os.read(read_end, 1)
+        os._exit(0)
+    os.close(read_end)
 with open({str(release)!r}, 'rb', buffering=0) as gate:
     Path({str(identity)!r}).write_text(str(os.getpid()))
     Path({str(ready)!r}).write_text('ready\\n')
     signal.sigwait({{signal.SIGTERM}})
     command = gate.read(1)
+    if command == b'd':
+        # The inventory shrinks before the next poll. Keep this helper alive
+        # with the default disposition, just as a one-shot handler can do.
+        os.close(write_end)
+        os.waitpid(sibling, 0)
+        while signal.sigtimedwait({{signal.SIGTERM}}, 0) is not None:
+            pass
+        signal.signal(signal.SIGTERM, signal.SIG_DFL)
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, {{signal.SIGTERM}})
+        Path({str(cleanup_ready)!r}).write_bytes(b'a')
+        gate.read(1)
     if command == b'f':
         child = os.fork()
         if child:
@@ -658,9 +679,7 @@ with open({str(release)!r}, 'rb', buffering=0) as gate:
                 report.connect({late_address!r})
                 socket.send_fds(report, [b'R'], [owned.fileno()])
             os._exit(0)
-        gate.read(1)
-        if signal.SIGTERM not in signal.sigpending():
-            os._exit(1)
+        signal.sigwait({{signal.SIGTERM}})
 Path({str(exited)!r}).write_text('finished TERM')
 os._exit(0)
 """
@@ -690,8 +709,12 @@ if sys.argv[-4:] == ['-o', 'pgid=', '-o', 'stat=']:
     if {mode!r} == 'unreadable':
         sys.exit(2)
     if not first:
-        Path({str(release)!r}).write_bytes(b'r')
+        if {mode!r} != 'late fork':
+            Path({str(release)!r}).write_bytes(b'r')
     else:
+        if {mode!r} == 'cooperative':
+            Path({str(release)!r}).write_bytes(b'd')
+            assert Path({str(cleanup_ready)!r}).read_bytes() == b'a'
         if {mode!r} == 'late fork':
             # pgrep already selected the child. Order its fork and exit
             # before returning its exited state for that snapshot.
@@ -702,7 +725,7 @@ if sys.argv[-4:] == ['-o', 'pgid=', '-o', 'stat=']:
                 events.register(original, POLLIN)
                 Path({str(release)!r}).write_bytes(b'f')
                 events.poll()
-            print(group, 'Z')
+            print(pid, group, 'Z')
             sys.exit(0)
 os.execv({real_ps!r}, [{real_ps!r}, *sys.argv[1:]])
 """)
@@ -771,6 +794,11 @@ def _():
 @case('GC cancellation observes a replacement child after a zombie-only snapshot')
 def _():
     leader_first_cancellation('late fork')
+
+
+@case('GC lets an existing TERM handler finish when another member exits')
+def _():
+    leader_first_cancellation('cooperative')
 
 
 @case('GC cancellation kills a stopped repack and removes scratch')
