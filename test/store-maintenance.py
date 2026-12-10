@@ -448,9 +448,28 @@ def _():
         listed = fixture.ok('list').stdout
         env = fixture.shimmed('git', '#!/bin/sh\ncase " $* " in *" gc "*) echo "fatal: gc failed" >&2; exit 128;; esac\n'
                               f'exec {REAL_GIT} "$@"\n')
-        assert 'gc failed' in one_error(fixture.gc(env=env), 'store-write')['detail']
+        assert one_error(fixture.gc(env=env), 'store-write')['detail'] == (
+            'git gc exited 128; the store keeps its published root: fatal: gc failed')
         doctor_reads(fixture)
         assert fixture.ok('list').stdout == listed
+
+
+@case('a long git gc diagnostic stays bounded and valid UTF-8')
+def _():
+    with tempfile.TemporaryDirectory(prefix='locks-maintenance-') as tmp:
+        fixture = Store(Path(tmp))
+        fixture.ok('claim', '--job', 'j', '--holder', 'h', 'x')
+        diagnostic = fixture.base / 'diagnostic'
+        env = fixture.shimmed('git', '#!/bin/sh\ncase " $* " in *" gc "*) cat "$GC_DIAGNOSTIC" >&2; '
+                              f'exit 79;; esac\nexec {REAL_GIT} "$@"\n')
+        env['GC_DIAGNOSTIC'] = str(diagnostic)
+        prefix = 'fatal: "pack"\n' + 'x' * (1023 - len('fatal: "pack"\n'))
+        for payload, expected in (
+                (prefix.encode() + b'!', prefix + '!'),
+                (prefix.encode() + '€'.encode() + b'x' * 4096, prefix + '� [truncated]')):
+            diagnostic.write_bytes(payload)
+            detail = one_error(fixture.gc(env=env), 'store-write')['detail']
+            assert detail == 'git gc exited 79; the store keeps its published root: ' + expected
 
 
 @case('SIGTERM during git gc exits 2 and leaves a healthy store')
