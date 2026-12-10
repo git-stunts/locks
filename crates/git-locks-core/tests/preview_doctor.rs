@@ -644,6 +644,56 @@ fn bare_cases() -> [BareCase; 6] {
     ]
 }
 
+fn diagnostic_matches(kind: &str, line: &str) -> bool {
+    let output = Command::new("python3")
+        .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test"))
+        .args(["-c", "import sys; from doctor_diagnostic import matches; sys.exit(0 if matches(*sys.argv[1:]) else 3)"])
+        .args([kind, line])
+        .output()
+        .expect("run Doctor diagnostic check");
+    match output.status.code() {
+        Some(0) => true,
+        Some(3) => false,
+        _ => panic!("Doctor diagnostic check failed: {output:?}"),
+    }
+}
+
+#[test]
+fn store_read_record_controls() {
+    for (line, expected) in [
+        (
+            r#"{"reason":"store-read","detail":"fixture","event":"error"}"#,
+            true,
+        ),
+        (r#"{"event":"error","reason":"store-read","#, false),
+        (
+            r#"{"event":"error","reason":"store-read","detail":"fixture"} extra"#,
+            false,
+        ),
+        (
+            r#"{"event":"error","reason":"other","detail":"fixture"}"#,
+            false,
+        ),
+    ] {
+        assert_eq!(diagnostic_matches("store-read", line), expected, "{line}");
+    }
+}
+
+#[test]
+fn misnamed_detail_controls() {
+    for (line, expected) in [
+        (r#"{"detail":"meta record names semaphore other"}"#, true),
+        (r#"{"detail":"meta record names semaphore [other]"}"#, true),
+        (
+            r#"{"detail":"another other_2 other-two other.name"}"#,
+            false,
+        ),
+        (r#"{"detail":"unreadable","unrelated":"'other'"}"#, false),
+    ] {
+        assert_eq!(diagnostic_matches("misnamed", line), expected, "{line}");
+    }
+}
+
 /// Metadata and generation come only from `sem/<name>/meta` and
 /// `sem/<name>/gen`. Doctor still decodes a bare `sem/meta` as a meta record.
 #[test]
@@ -682,7 +732,10 @@ fn bare_semaphore_entries_report_the_same_findings() {
             findings.sort_unstable();
             assert_eq!(findings, *expected, "{case}: {report:?}");
             if *name == "bare-meta-misnamed" {
-                assert!(report.findings[0].contains("'other'"), "{case}: {report:?}");
+                assert!(
+                    diagnostic_matches("misnamed", &report.findings[0]),
+                    "{case}: {report:?}"
+                );
             }
             assert_eq!(report.exit, Some(i32::from(!expected.is_empty())), "{case}");
             let authority = fixture.authority();
@@ -704,7 +757,7 @@ fn bare_semaphore_entries_report_the_same_findings() {
                     let stderr = String::from_utf8(result.stderr).expect("UTF-8 stderr");
                     assert_eq!(stderr.lines().count(), 1, "{case} {program:?}: {stderr}");
                     assert!(
-                        stderr.starts_with("{\"event\":\"error\",\"reason\":\"store-read\","),
+                        diagnostic_matches("store-read", &stderr),
                         "{case} {program:?}: {stderr}"
                     );
                 } else {
