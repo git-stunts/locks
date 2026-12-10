@@ -1,5 +1,5 @@
 //! The helper has no Git pipes and exits on a release byte or socket EOF.
-//! Timeouts on fixture sockets are setup guards. Only FixedClock expires Git.
+//! Timeouts on fixture sockets are setup guards. Only `FixedClock` expires Git.
 use super::{Bounded, Capture, Clock, Runner};
 use std::fs;
 use std::io::{Read, Write};
@@ -38,6 +38,7 @@ fn deadline_terminates_owned_helper() {
         r#"#!/usr/bin/env python3
 import os, socket
 with socket.create_connection(("127.0.0.1", int(os.environ["PORT"])), timeout=10) as control:
+    control.settimeout(None)  # Only release or EOF ends the helper.
     if os.fork() == 0:
         for fd in (0, 1, 2):
             os.close(fd)

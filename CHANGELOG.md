@@ -4,6 +4,8 @@ All notable changes to this project are recorded here. The format follows Keep a
 
 ## [Unreleased]
 
+- On Unix the Rust preview terminates the owned Git process group when a bounded call times out, before waiting for its pipes (#294).
+
 - Wake a budgeted Bash publication when Git closes its completion pipe, avoiding a forked sleep between polls on the normal publication path (#229).
 - Report the attempted acquisition ID when a Bash semaphore admission times out during publication, so a caller can release a possibly committed slot using its acquisition guard (#228).
 - Compare authoritative Rust claim and batch record bytes, verify exactly one refusal per racing claimant, and cover a failed root update and read-only object store in Rust CI (#236). Ignore local `preview-candidate/` exports.

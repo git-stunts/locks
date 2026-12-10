@@ -267,6 +267,11 @@ impl Runner {
                 Some(reader)
             }
         };
+        #[cfg(unix)]
+        if bound.is_some() {
+            use std::os::unix::process::CommandExt as _;
+            command.process_group(0);
+        }
         let mut child = command.spawn().map_err(Bounded::Spawn)?;
         // Closing the command's copy lets the reader observe EOF after Git exits.
         drop(command);
@@ -312,9 +317,14 @@ impl Runner {
                 }
                 let now = clock.now();
                 if now >= deadline {
-                    // The child is ours: kill it and reap it so that none remains.
-                    let _ = child.kill();
-                    let _ = child.wait();
+                    // try_wait just returned None. The unreaped leader still
+                    // owns its PID, which spawn made the private group's ID.
+                    if let Err(error) = kill_bounded_group(&mut child) {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        return Err(Bounded::Io(error));
+                    }
+                    child.wait().map_err(Bounded::Io)?;
                     let _ = (
                         writer.join(),
                         stdout.join(),
@@ -367,6 +377,29 @@ impl Runner {
             )),
         })
     }
+}
+
+#[cfg(unix)]
+fn kill_bounded_group(child: &mut std::process::Child) -> io::Result<()> {
+    use nix::sys::signal::{Signal, killpg};
+    use nix::unistd::{Pid, getpgrp};
+
+    let id = i32::try_from(child.id()).map_err(io::Error::other)?;
+    let group = Pid::from_raw(id);
+    if id <= 1 || group == getpgrp() {
+        return Err(io::Error::other(
+            "Git does not own a separate process group",
+        ));
+    }
+    match killpg(group, Signal::SIGKILL) {
+        Ok(()) | Err(nix::errno::Errno::ESRCH) => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+#[cfg(not(unix))]
+fn kill_bounded_group(child: &mut std::process::Child) -> io::Result<()> {
+    child.kill()
 }
 
 /// How long a bounded run waits between checks of its child and its deadline.
