@@ -1259,6 +1259,7 @@ def gc_exit_during_cancellation(handoff=False):
         helper_pid = fixture.base / 'helper-pid'
         inspected = fixture.base / 'live-inspection'
         released = fixture.base / 'released-after-inspection'
+        helper_done = fixture.base / 'helper-completed'
         for path in (wait_ready, helper_ready, release_git):
             os.mkfifo(path)
         env = fixture.shimmed('git', f"""#!/usr/bin/env python3
@@ -1272,6 +1273,7 @@ if os.fork() == 0:
     signal.sigwait({{signal.SIGTERM}})
     Path({str(term_received)!r}).touch()
     signal.sigwait({{signal.SIGUSR1}})
+    Path({str(helper_done)!r}).touch()
     os._exit(0)
 with open({str(release_git)!r}, 'rb', buffering=0) as gate:
     assert gate.read(1) == b'x'
@@ -1330,7 +1332,8 @@ os.execv({real_ps!r}, [{real_ps!r}, *sys.argv[1:]])
                             helper_state.register(helper_exit, POLLIN)
                             assert helper_state.poll(0), 'CLI returned with the GC helper still alive'
                             detail = one_error(finish(process), 'store-write')['detail']
-                            assert 'cancelled' in detail and term_received.exists() and released.exists(), detail
+                            assert 'cancelled' in detail and 'SIGKILL' not in detail, detail
+                            assert helper_done.exists(), 'helper did not finish cooperative cancellation'
                         finally:
                             before_wait.touch()
                             try:
