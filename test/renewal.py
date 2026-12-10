@@ -129,9 +129,10 @@ def race(base, mode):
 def weighted_wrapper(base, expected_status=0):
     env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
     env.update(GIT_LOCKS_STORE=str(base / 'store.git'), GIT_LOCKS_TEST_HOOKS='1', GIT_LOCKS_NOW='100')
-    created = run(env, 'sem', 'create', 'cpu', '--capacity', '2')
-    assert created.returncode == 0, created
-    args = [CLI, 'with', '--job', 'j', '--holder', 'alice', '--ttl', '20', '--sem', 'cpu*2', 'x.md',
+    for name in ('cpu', 'gpu'):
+        created = run(env, 'sem', 'create', name, '--capacity', '2')
+        assert created.returncode == 0, created
+    args = [CLI, 'with', '--job', 'j', '--holder', 'alice', '--ttl', '20', '--sem', 'cpu*2', '--sem', 'gpu', 'x.md',
             '--', 'sh', '-c', 'echo ready; cat >/dev/null']
     with subprocess.Popen(args, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE, text=True) as wrapper:
@@ -143,19 +144,28 @@ def weighted_wrapper(base, expected_status=0):
     assert wrapper.returncode == expected_status, diagnostics
 
 
+def generation(env, name):
+    return subprocess.check_output(['git', '--git-dir=' + env['GIT_LOCKS_STORE'], 'rev-parse',
+                                    f'refs/locks/state:sem/{name}/gen'])
+
+
 def weighted_slots(base):
     with weighted_wrapper(base) as env:
+        generations = {name: generation(env, name) for name in ('cpu', 'gpu')}
         original = record(env)
         env['GIT_LOCKS_NOW'] = '105'
         result = run(env, 'extend', '--job', 'j', '--ttl', '30', '--acquisition', original['acquisition'])
         assert result.returncode == 0, result
-        slot = json.loads(run(env, 'sem', 'show', 'cpu').stdout)['slots'][0]
         job = record(env)
-        assert job['expires'] == slot['expires'] == 135, (job, slot)
-        assert job['acquisition'] == slot['acquisition'] == original['acquisition']
-        assert slot['count'] == 2
-        assert json.loads(result.stdout)['semaphores'] == ['cpu']
-    assert json.loads(run(env, 'sem', 'show', 'cpu').stdout)['slots'] == []
+        for name, count in (('cpu', 2), ('gpu', 1)):
+            slot = json.loads(run(env, 'sem', 'show', name).stdout)['slots'][0]
+            assert job['expires'] == slot['expires'] == 135, (job, slot)
+            assert job['acquisition'] == slot['acquisition'] == original['acquisition']
+            assert slot.get('count', 1) == count
+            assert generation(env, name) != generations[name]
+        assert json.loads(result.stdout)['semaphores'] == ['cpu', 'gpu']
+    for name in ('cpu', 'gpu'):
+        assert json.loads(run(env, 'sem', 'show', name).stdout)['slots'] == []
     assert run(env, 'show', '--job', 'j').returncode != 0
 
 
@@ -164,11 +174,11 @@ def refused_slots(base, mode):
         acquisition = record(env)['acquisition']
         env['GIT_LOCKS_NOW'] = '105'
         if mode == 'superseded':
-            assert run(env, 'sem', 'release', 'cpu', '--job', 'j').returncode == 0
-            replacement = run(env, 'sem', 'acquire', 'cpu', '--job', 'j', '--holder', 'alice')
+            assert run(env, 'sem', 'release', 'gpu', '--job', 'j').returncode == 0
+            replacement = run(env, 'sem', 'acquire', 'gpu', '--job', 'j', '--holder', 'alice')
             assert json.loads(replacement.stdout)['acquisition'] != acquisition
         elif mode == 'expired':
-            refreshed = run(env, 'sem', 'acquire', 'cpu', '--job', 'j', '--holder', 'alice', '--ttl', '1')
+            refreshed = run(env, 'sem', 'acquire', 'gpu', '--job', 'j', '--holder', 'alice', '--ttl', '1')
             slot = json.loads(refreshed.stdout)
             assert slot['expires'] == 106 and slot['acquisition'] == acquisition
             env['GIT_LOCKS_NOW'] = '106'
