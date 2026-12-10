@@ -580,7 +580,7 @@ fn observe_gc_group(group: Group, leader: u32, send_term: bool) -> std::io::Resu
     };
 
     let current = members()?;
-    if current.is_empty() || (!send_term && current.as_slice() == [leader]) {
+    if current.is_empty() {
         return Ok(GcGroup::Settled);
     }
     // A group snapshot cannot identify every recipient of a broadcast.

@@ -911,6 +911,41 @@ os.execv({real_ps!r}, [{real_ps!r}, *sys.argv[1:]])
             stop(process)
 
 
+@case('cancelling a stopped GC leader with no children escalates and removes scratch')
+def _():
+    with tempfile.TemporaryDirectory(prefix='locks-maintenance-') as tmp:
+        fixture = Store(Path(tmp))
+        fixture.ok('claim', '--job', 'keep', '--holder', 'alice', 'dir/file')
+        ready = fixture.base / 'leader-ready'
+        os.mkfifo(ready)
+        env = fixture.shimmed('git', f"""#!/usr/bin/env python3
+import os, signal, sys
+from pathlib import Path
+if 'gc' not in sys.argv[1:]:
+    os.execv({REAL_GIT!r}, [{REAL_GIT!r}, *sys.argv[1:]])
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+Path({str(ready)!r}).write_text(str(os.getpid()) + '\\n')
+os.kill(os.getpid(), signal.SIGSTOP)
+signal.pause()
+""")
+        process = start(fixture, ['gc', '--offline'], env)
+        try:
+            with ready.open() as message:
+                leader = int(message.readline())
+            with (os.fdopen(os.pidfd_open(leader), 'rb') as leader_exit,
+                  os.fdopen(os.pidfd_open(process.pid), 'rb') as cli_exit):
+                try:
+                    scratch, = fixture.base.glob('git-locks-gc.*')
+                    process.terminate()
+                    detail = one_error(finish_gc(process, cli_exit), 'store-write')['detail']
+                    assert 'did not exit after TERM; requested SIGKILL' in detail and not scratch.exists(), detail
+                    await_gc_exit(leader_exit, 'stopped GC leader')
+                finally:
+                    kill_gc_fixture(leader_exit)
+        finally:
+            stop(process)
+
+
 def gc_exit_during_cancellation(handoff=False):
     with tempfile.TemporaryDirectory(prefix='locks-maintenance-') as tmp:
         fixture = Store(Path(tmp))
