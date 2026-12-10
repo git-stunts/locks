@@ -732,7 +732,11 @@ def stalled_wrapper_read(base, phase):
     assert result.returncode == 125 and not result.stdout, result
     rows = lines(result.stderr)
     assert any(row.get('reason') == 'store-read' and '10-second budget' in row['detail'] for row in rows), rows
-    assert any(row['event'] == 'with-failed' and row['reason'] == phase for row in rows), rows
+    failures = [row for row in rows if row['event'] == 'with-failed']
+    assert len(failures) == 1 and failures[0]['reason'] == phase, rows
+    assert failures[0]['command_status'] == (None if phase == 'verification' else 0), failures
+    if phase == 'verification':
+        assert run(env, 'show', '--job', 'w').returncode == 1, 'verification failure leaked the reservation'
     assert marker.exists() == (phase == 'cleanup')
     assert not Path(f'/proc/{pid}').exists(), 'stalled Git child was not reaped'
 
