@@ -12,7 +12,7 @@ stub() {
   printf '#!/bin/sh\n%s\n' "$2" >"${scratch}/bin/$1"
   chmod +x "${scratch}/bin/$1"
 }
-stub bash 'echo "GNU bash, version ${BASH_SAMPLE-4.4}.0(1)-release"'
+stub bash 'if [ "$1" = scripts/doctor-dev.sh ]; then echo invoked >"$DOCTOR_LAUNCH_MARKER"; exec /bin/bash "$@"; fi; echo "GNU bash, version ${BASH_SAMPLE-4.4}.0(1)-release"'
 stub git 'echo "git version ${GIT_SAMPLE-2.39.0}"'
 stub python3 'case "$1" in --version) echo "Python ${PY_SAMPLE-3.7}";; -IB) case "$3" in *disk_usage*) echo "${HOST_FREE-52428800}"; exit 0;; esac; test "${PY_CAPABLE-yes}" = yes;; *) exit 2;; esac'
 stub ps 'test "$1" = -o && echo "${PS_SAMPLE-1 -1}"'
@@ -57,8 +57,10 @@ row docker-space '.*unknown.*fail'
 if report=$(OWNER_SAMPLE=other PY_CAPABLE=no doctor); then exit 1; fi
 row docker-space '.*unknown.*fail'
 row python3 fail
+export DOCTOR_LAUNCH_MARKER="${scratch}/launcher-used"
 make_bin=$(command -v make)
 report=$(cd "${root}" && PATH="${scratch}/bin:/bin" "${make_bin}" PREFIX= doctor-dev)
+test -s "${DOCTOR_LAUNCH_MARKER}"
 row prefix-bin '/bin[[:space:]]+on PATH[[:space:]]+ok'
 spaced_prefix="${scratch}/Git Locks"
 (cd "${root}" && make PREFIX="${spaced_prefix}" install)
