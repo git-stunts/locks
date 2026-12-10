@@ -163,7 +163,7 @@ Workers must agree on one admission method for a shared resource.
 
 ## Maintenance
 
-No command prunes the store by itself: every publication writes a new root tree, and the previous root and every compare-and-swap candidate that lost become unreachable objects that stay until you maintain the store. `git locks store --objects` reports the loose, packed and unreachable object counts and the size in KiB; when they grow past what you accept, maintain the store. Counting objects requires a writable temporary directory (`TMPDIR`, or `/tmp` by default).
+No command prunes the store by itself: every publication writes a new root tree, and the previous root and every compare-and-swap candidate that lost become unreachable objects that stay until you maintain the store. `git locks store --objects` reports the loose, packed and unreachable object counts and the size in KiB; when they grow past what you accept, maintain the store. The Bash implementation requires a writable temporary directory for object counting (`TMPDIR`, or `/tmp` by default).
 
 ```sh
 # Stop every client first: workers, `with` wrappers and their cleanup, and anything that retries later.
