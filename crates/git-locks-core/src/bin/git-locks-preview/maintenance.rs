@@ -686,17 +686,37 @@ fn force_gc_group(group: Group, leader: u32) -> std::io::Result<()> {
 enum PruneOutcome {
     Finished,
     Cancelled(Decision),
+    Forced(String),
+}
+
+fn forced_handoff(group: Group, child: &mut std::process::Child, reason: &str) -> PruneOutcome {
+    let mut detail = format!("{reason}; requested SIGKILL");
+    if force_gc_group(group, child.id()).is_err() {
+        detail.push_str("; could not confirm GC group exit");
+    }
+    let _ = child.wait();
+    PruneOutcome::Forced(detail)
 }
 
 fn finish_prune(
     result: Result<PruneOutcome, Decision>,
     stop: impl FnOnce() -> Result<(), Decision>,
 ) -> Result<(), Decision> {
-    if let Ok(PruneOutcome::Cancelled(detail)) = result {
-        return Err(detail);
+    match result {
+        Ok(PruneOutcome::Cancelled(detail)) => Err(detail),
+        Ok(PruneOutcome::Forced(detail)) => {
+            let detail = if stop().is_err() {
+                cancellation_detail(&format!("{detail}; "))
+            } else {
+                detail
+            };
+            Err(Decision::error(Reason::StoreWrite, &detail))
+        }
+        other => {
+            stop()?;
+            other.map(|_| ())
+        }
     }
-    stop()?;
-    result.map(|_| ())
 }
 
 /// `gc_run`: `git gc --prune=now` with no kept or largest pack, in a process
@@ -755,10 +775,10 @@ fn prune(
                     Ok(GcGroup::Settled) => {}
                     Ok(GcGroup::Pending) => continue,
                     Err(_) => {
-                        let _ = force_gc_group(group, child.id());
-                        let _ = child.wait();
-                        return Err(failed(
-                            "cannot inspect the remaining GC group; requested SIGKILL",
+                        return Ok(forced_handoff(
+                            group,
+                            &mut child,
+                            "cannot inspect the remaining GC group",
                         ));
                     }
                 }
@@ -768,9 +788,11 @@ fn prune(
             }
             Ok(false) => {}
             Err(error) => {
-                let _ = force_gc_group(group, child.id());
-                let _ = child.wait();
-                return Err(failed(&format!("cannot wait for git gc: {error}")));
+                return Ok(forced_handoff(
+                    group,
+                    &mut child,
+                    &format!("cannot wait for git gc: {error}"),
+                ));
             }
         }
         // A CHLD or a signal wakes the wait; the bound only guards a lost

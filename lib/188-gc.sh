@@ -158,6 +158,10 @@ gc_force_group() { # PGID: observe only after the final group signal, which incl
   done
 } 2>/dev/null # Bash may report the killed coprocess while waiting; the caller emits the JSON failure.
 
+gc_cancel_error() { # completed shutdown detail, including its trailing separator
+  store_write_error "maintenance was cancelled by a signal; ${1}the store keeps its published root and may still hold unreachable objects: run git locks doctor, then git locks gc --offline again"
+}
+
 gc_cancel() { # INT or TERM: end a running git gc, then fail closed
   local observation='' status=0
   trap '' INT TERM
@@ -174,7 +178,7 @@ gc_cancel() { # INT or TERM: end a running git gc, then fail closed
     gc_release_anchor
   fi
   [[ -z "${scratch}" ]] || rm -f -- "${scratch}"
-  store_write_error "maintenance was cancelled by a signal; ${observation}the store keeps its published root and may still hold unreachable objects: run git locks doctor, then git locks gc --offline again"
+  gc_cancel_error "${observation}"
 }
 
 gc_release_anchor() { # discard the signal target before allowing its process to exit
@@ -226,10 +230,13 @@ gc_run() { # a private group leader holds its identity until all cancellation si
   test_gate "${GIT_LOCKS_PAUSE_AT_GC_HANDOFF:-}"
   if ! gc_wait_group "${GC_PID}" finish; then
     trap 'cancel_requested=1' INT TERM
-    gc_force_group "${GC_PID}" || true
+    detail='cannot inspect the remaining GC group; requested SIGKILL'
+    gc_force_group "${GC_PID}" || detail+='; could not confirm GC group exit'
     gc_release_anchor
     rm -f -- "${scratch}"
-    store_write_error 'cannot inspect the remaining GC group; requested SIGKILL'
+    trap 'gc_cancel_error "${detail}; "' INT TERM
+    ((cancel_requested == 0)) || gc_cancel_error "${detail}; "
+    store_write_error "${detail}"
   fi
   trap 'cancel_requested=1' INT TERM
   gc_release_anchor

@@ -965,6 +965,44 @@ def _():
         assert 'nothing was written' in detail, detail
 
 
+@case('forced GC handoff preserves escalation and failed exit confirmation')
+def _():
+    for cancel in (False, True):
+        with tempfile.TemporaryDirectory(prefix='locks-maintenance-') as tmp:
+            fixture = Store(Path(tmp))
+            fixture.ok('claim', '--job', 'keep', '--holder', 'alice', 'dir/file')
+            selected = fixture.base / 'handoff-inspection'
+            ready, release = fixture.base / 'forcing', fixture.base / 'release'
+            os.mkfifo(ready)
+            os.mkfifo(release)
+            fixture.shimmed('pgrep', f"""#!/bin/sh
+: > '{selected}'
+exit 2
+""")
+            real_ps = shutil.which('ps')
+            env = fixture.shimmed('ps', f"""#!/bin/sh
+if [ -e '{selected}' ]; then
+    echo ready > '{ready}'
+    read -r ack < '{release}'
+    exit 2
+fi
+exec '{real_ps}' "$@"
+""")
+            process = start(fixture, ['gc', '--offline'], env)
+            try:
+                with ready.open() as notice:
+                    assert notice.readline() == 'ready\n'
+                if cancel:
+                    process.terminate()
+                release.write_text('continue\n')
+                detail = one_error(finish(process), 'store-write')['detail']
+                assert ('cancelled' in detail) == cancel, detail
+                assert 'requested SIGKILL' in detail and 'could not confirm GC group exit' in detail, detail
+                assert not list(fixture.base.glob('git-locks-gc.*'))
+            finally:
+                stop(process)
+
+
 @case('cancelling a stopped GC leader with no children escalates and removes scratch')
 def _():
     with tempfile.TemporaryDirectory(prefix='locks-maintenance-') as tmp:
