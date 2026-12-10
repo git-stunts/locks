@@ -127,7 +127,9 @@ def tree_state(top):
             path = Path(directory) / name
             info = path.lstat()
             key = str(path.relative_to(top))
-            if stat.S_ISDIR(info.st_mode):
+            if stat.S_ISLNK(info.st_mode):
+                out[key] = ('symlink', stat.S_IMODE(info.st_mode), os.readlink(path))
+            elif stat.S_ISDIR(info.st_mode):
                 out[key] = ('dir', stat.S_IMODE(info.st_mode))
             else:
                 out[key] = ('file', stat.S_IMODE(info.st_mode), path.read_bytes())
