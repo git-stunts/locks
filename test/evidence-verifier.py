@@ -9,6 +9,9 @@ subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
 import hashlib
 import json
 import os
+import runpy
+import stat
+from unittest.mock import patch
 import shutil
 import tempfile
 
@@ -87,6 +90,28 @@ with tempfile.TemporaryDirectory(prefix='git-locks-manifest-') as tmp:
     (target / 'schema').write_bytes(b'plain fixture\n')
     (tree / 'sha256.json').write_text(json.dumps({'schema': sha256(b'plain fixture\n')}))
     flat_schema = verify('--pair', 'sha256.json', 'data', root=tree)
+
+    # Check the open descriptor's type. The fixture remains an ordinary file on disk.
+    verifier = runpy.run_path(str(VERIFIER))
+    actual_fstat = os.fstat
+    sample = (target / 'schema').stat()
+
+    def descriptor_type(fd):
+        info = actual_fstat(fd)
+        if os.path.samestat(info, sample):
+            fields = list(info)
+            fields[stat.ST_MODE] = stat.S_IFDIR
+            return os.stat_result(fields)
+        return info
+
+    with patch.object(os, 'fstat', descriptor_type):
+        _, failures = verifier['verify'](tree, 'sha256.json', 'data')
+    check(failures == ['not a regular file: data/schema'], failures)
+
+    manifest_alias = tree / 'alias.json'
+    manifest_alias.symlink_to('sha256.json')
+    alias_result = verify('--pair', 'alias.json', 'data', root=tree)
+    check(rejected(alias_result, 'not a regular file: alias.json'), alias_result)
 
     (target / 'schema').rename(target / 'sample')
     (tree / 'sha256.json').write_text(json.dumps({'sample': sha256(b'plain fixture\n')}))
