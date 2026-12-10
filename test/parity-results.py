@@ -84,10 +84,7 @@ with tempfile.TemporaryDirectory() as scratch:
     else:
         raise AssertionError('accepted preview evidence from a different commit')
 
-print('parity reporting checks passed')
-
 # A stopped cell must leave no owned process for the following cell to observe.
-
 with tempfile.TemporaryDirectory() as tmp, subprocess.Popen([sys.executable, '-c', 'import signal; signal.pause()']) as sentinel:
     try:
         directory = Path(tmp)
@@ -109,3 +106,5 @@ with tempfile.TemporaryDirectory() as tmp, subprocess.Popen([sys.executable, '-c
         assert sentinel.poll() is None, 'unrelated process was terminated'
     finally:
         sentinel.terminate()
+
+print('parity reporting and fixture cleanup checks passed')
