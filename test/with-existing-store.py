@@ -75,6 +75,22 @@ def refused_redirected_refs(base):
     assert 'symbolic links' in result.stderr, result
 
 
+def packed_store_checks(base):
+    store, env = setup(base)
+    git(store, 'repack', '-ad')
+    pack_dir = store / 'objects/pack'
+    assert list(pack_dir.glob('*.pack')) and list(pack_dir.glob('*.idx'))
+    assert wrap(store, env, sys.executable, '-c', 'pass').returncode == 0
+    before = refs(store)
+    for suffix in ('pack', 'idx'):
+        entry = pack_dir / f'fixture.{suffix}'
+        entry.symlink_to(base / 'absent')
+        result = wrap(store, env, sys.executable, '-c', 'print("unexpected launch")')
+        assert result.returncode == 2 and not result.stdout and refs(store) == before, result
+        assert 'symbolic links' in result.stderr, result
+        entry.unlink()
+
+
 def refused_redirected_reflog(base):
     store, env = setup(base)
     before = refs(store)
@@ -163,6 +179,7 @@ subprocess.run([sys.argv[3], 'init', '--bare', '-q', str(store)], cwd=store.pare
 def main():
     for name, case in (
         ('healthy', successful_wrapper),
+        ('packed-store', packed_store_checks),
         ('refused-initial-path', refused_path_never_initializes_a_store),
         ('refused-redirected-refs', refused_redirected_refs),
         ('refused-redirected-reflog', refused_redirected_reflog),
