@@ -52,6 +52,46 @@ def successful_wrapper(base):
     assert events == ['acquired', 'claimed', 'released', 'released'], result
 
 
+def publication_during_layout_scan(base):
+    store, env = setup(base)
+    oid = git(store, 'rev-parse', 'refs/locks/state').strip()
+    # Interpose on the real traversal after it enumerates the prepared lock.
+    # A stat predicate after the commit forces find to inspect the vanished entry.
+    real_find = shutil.which('find')
+    shim = base / 'find'
+    shim.write_text("""#!/bin/bash
+args=()
+for arg in "$@"; do
+  if [[ "$arg" == -type ]]; then
+    args+=( '(' '!' -name fixture.lock -o '(' -exec sh -c 'echo scan >"$SCAN"; read -r _ <"$RESUME"' ';' -a '(' -inum 0 -o -true ')' ')' ')' )
+  fi
+  args+=("$arg")
+done
+exec "$REAL_FIND" "${args[@]}"
+""")
+    shim.chmod(0o755)
+    scan, resume = base / 'scan', base / 'resume'
+    os.mkfifo(scan)
+    os.mkfifo(resume)
+    env.update(PATH=str(base) + os.pathsep + env['PATH'], REAL_FIND=real_find, SCAN=str(scan), RESUME=str(resume))
+    with subprocess.Popen([GIT, 'update-ref', '--stdin'], cwd=store, stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, text=True) as txn:
+        txn.stdin.write(f'start\ncreate refs/fixture {oid}\nprepare\n')
+        txn.stdin.flush()
+        assert txn.stdout.readline().strip() == 'start: ok'
+        assert txn.stdout.readline().strip() == 'prepare: ok'
+        with subprocess.Popen([CLI, 'with', '--existing-store', store, '--job', 'bound', '--holder', 'fixture',
+                               'artifact', '--', 'true'], cwd=store, env=env, stderr=subprocess.PIPE, text=True) as worker:
+            with scan.open() as event:
+                assert event.readline().strip() == 'scan'
+            txn.stdin.write('commit\n')
+            txn.stdin.flush()
+            assert txn.stdout.readline().strip() == 'commit: ok'
+            resume.write_text('continue\n')
+            _, errors = worker.communicate()
+            assert worker.returncode == 0, errors
+
+
 def caller_environment_survives(base):
     store, env = setup(base)
     env.update(expected_store='production', existing_store='bound', use_existing='flag', with_option='option', caller_tmpdir='temp', caller_has_tmpdir='set', STORE_EXPECTED='production', supervisor_env='retained')
@@ -202,6 +242,7 @@ subprocess.run([sys.argv[3], 'init', '--bare', '-q', str(store)], cwd=store.pare
 def main():
     for name, case in (
         ('healthy', successful_wrapper),
+        ('concurrent-publication', publication_during_layout_scan),
         ('caller-environment', caller_environment_survives),
         ('packed-store', packed_store_checks),
         ('linked-worktree-config', linked_worktree_config),
