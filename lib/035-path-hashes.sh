@@ -16,7 +16,7 @@ hash_paths() { # path... -> PATH_HASH for every path, in one git process: each p
       rm -rf -- "${dir}"
       store_error 'cannot write temporary path-hashing input'
     fi
-    if [[ -n "${STORE_EXPECTED}" ]]; then
+    if [[ "${STORE}" == . ]]; then
       files+=("${dir}/${i}")
     else
       files+=("${i}")
@@ -25,7 +25,7 @@ hash_paths() { # path... -> PATH_HASH for every path, in one git process: each p
   done
   # Bound mode uses absolute names under /tmp and keeps the inherited cwd.
   # Normal mode keeps numeric names in the caller-selected scratch directory.
-  [[ -n "${STORE_EXPECTED}" ]] || git_cwd=(-C "${dir}")
+  [[ "${STORE}" == . ]] || git_cwd=(-C "${dir}")
   out="$(printf '%s\n' "${files[@]}" | g "${git_cwd[@]}" hash-object --no-filters --stdin-paths 2>&1)"
   rc=$?
   rm -rf -- "${dir}" || store_error 'cannot remove temporary path-hashing input'

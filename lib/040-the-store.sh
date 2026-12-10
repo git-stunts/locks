@@ -6,7 +6,6 @@ STORE_SELF=false # true when STORE is the same text as the subject's common Git 
 STORE_INDEX=''   # only state_tree may select the private index used by store Git
 
 # --existing-store pins Git operations to the inherited cwd.
-STORE_EXPECTED=''
 
 store_git() (store_git_exec "$@") # isolate store plumbing; subject discovery and wrapped commands keep the caller's environment
 
@@ -161,11 +160,11 @@ store_missing() {
 }
 
 bind_existing_store() {
-  local expected="$1"
-  STORE_EXPECTED="${expected}"
+  # Ordinary selectors resolve to absolute paths. Bound Git commands use the inherited cwd.
+  STORE=.
+  STORE_SOURCE="$1"
   bound_store_current
   bound_store_layout
-  STORE=.
   validate_store ''
 }
 
@@ -187,19 +186,19 @@ bound_store_layout() {
 }
 
 bound_store_current() {
-  [[ -z "${STORE_EXPECTED}" || "${STORE_EXPECTED}" -ef . ]] \
+  [[ "${STORE}" != . || "${STORE_SOURCE}" -ef . ]] \
     || store_error 'the existing store directory changed or differs from the working directory'
 }
 
 validate_store() { # common Git dir, or empty outside a repository
   local result
-  if [[ -n "${STORE_EXPECTED}" ]]; then
+  if [[ "${STORE}" == . ]]; then
     [[ -f ./HEAD && -d ./objects ]] || store_error '--existing-store requires an existing bare repository as the working directory'
   else
     [[ -d "${STORE}" && -f "${STORE}/HEAD" && -d "${STORE}/objects" ]] || store_error "not a Git lock store: ${STORE}; choose a missing path or an existing bare repository"
   fi
   result="$(g rev-parse --is-bare-repository 2>&1)" || store_error "cannot open the lock store at ${STORE}: ${result}"
-  if [[ -n "${STORE_EXPECTED}" ]]; then
+  if [[ "${STORE}" == . ]]; then
     [[ "${result}" == true ]] || store_error '--existing-store requires a bare repository as the working directory'
   else
     [[ "${STORE}" == "$1" || "${result}" == true ]] || store_error 'the lock store must be bare; use self to share the subject repository'

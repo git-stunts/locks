@@ -54,12 +54,12 @@ def successful_wrapper(base):
 
 def caller_environment_survives(base):
     store, env = setup(base)
-    env.update(expected_store='production', existing_store='bound', use_existing='flag', with_option='option', caller_tmpdir='temp', caller_has_tmpdir='set')
-    command = [sys.executable, '-c', 'import os; print(os.environ["expected_store"], os.environ["existing_store"], os.environ["use_existing"], os.environ["with_option"], os.environ["caller_tmpdir"], os.environ["caller_has_tmpdir"])']
+    env.update(expected_store='production', existing_store='bound', use_existing='flag', with_option='option', caller_tmpdir='temp', caller_has_tmpdir='set', STORE_EXPECTED='production')
+    command = [sys.executable, '-c', 'import os; print(os.environ["expected_store"], os.environ["existing_store"], os.environ["use_existing"], os.environ["with_option"], os.environ["caller_tmpdir"], os.environ["caller_has_tmpdir"], os.environ["STORE_EXPECTED"])']
     ordinary = subprocess.run([CLI, 'with', '--job', 'ordinary', '--holder', 'fixture', 'artifact', '--', *command],
                               cwd=store, env=env, text=True, capture_output=True)
     for result in (ordinary, wrap(store, env, *command)):
-        assert result.returncode == 0 and result.stdout == 'production bound flag option temp set\n', result
+        assert result.returncode == 0 and result.stdout == 'production bound flag option temp set production\n', result
 
 
 def refused_path_never_initializes_a_store(base):

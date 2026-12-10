@@ -235,7 +235,7 @@ cmd_with() {
         # Reset the asynchronous shell's INT disposition before exec. Sharing
         # the caller's group lets fg restore the terminal to that same group.
         trap - INT TERM TSTP
-        if [[ -n "${STORE_EXPECTED}" ]]; then
+        if [[ "${STORE}" == . ]]; then
           if [[ -n "$2" ]]; then
             supervisor_env+=("TMPDIR=$3")
           else
@@ -243,7 +243,7 @@ cmd_with() {
           fi
         fi
         exec "${supervisor_env[@]}" "${BASH}" --noprofile --norc -c "${supervisor_body}; with_supervise \"\$@\"" \
-          git-locks-supervisor "$$" "${work}" "${input_fd}" "${error_fd}" "${STORE_EXPECTED}" "${W_CALLER_SHELLOPTS}" "${command[@]}" 2>/dev/null
+          git-locks-supervisor "$$" "${work}" "${input_fd}" "${error_fd}" "${1#x}" "${W_CALLER_SHELLOPTS}" "${command[@]}" 2>/dev/null
       ) &
       W_SUPERVISOR=$!
       exec {input_fd}<&-
