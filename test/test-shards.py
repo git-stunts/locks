@@ -386,7 +386,7 @@ CHECK_FAST = ROOT / 'scripts/check-fast.py'
 def ruff_policy_errors(source):
     """Check explicit ignores, path exclusions, and overrides of default rule or file selection."""
     config = tomllib.loads(source)
-    reasons = set()
+    comments = []
     # In valid TOML, a hash is either inside a string or starts a comment.
     # Inserting text after it changes the parsed value only in the former case.
     for line in re.finditer(r'[^\n]+', source):
@@ -398,9 +398,7 @@ def ruff_policy_errors(source):
                 # Changing a quoted key can create a duplicate. Changing comment text cannot.
                 continue
             if marked == config:
-                subject, separator, reason = line.group()[mark.end():].partition(': ')
-                if separator and reason.strip():
-                    reasons.add(subject.strip())
+                comments.append(line.group()[mark.end():].strip())
                 break
 
     required = {}
@@ -420,6 +418,16 @@ def ruff_policy_errors(source):
             for pattern, rules in settings.get(key, {}).items():
                 for rule in rules:
                     require(f'{pattern} {rule}', prefix + key)
+    labels = {subject for subject, settings in required.items() if len(settings) == 1}
+    labels.update(f'[{setting}] {subject}' for subject, settings in required.items() for setting in settings)
+    # A path may itself contain the delimiter. Attribute a comment to its longest matching label.
+    reasons = set()
+    for comment in comments:
+        for label in sorted(labels, key=len, reverse=True):
+            prefix = label + ': '
+            if comment.startswith(prefix) and comment[len(prefix):].strip():
+                reasons.add(label)
+                break
     missing = []
     for subject, settings in sorted(required.items()):
         if len(settings) == 1 and subject in reasons:
@@ -480,6 +488,9 @@ with tempfile.TemporaryDirectory(prefix='git-locks-test-shards-') as tmp:
     indented = 'line-length = 88\n  force-exclude = true\n exclude = ["third#party"] # third#party: vendored files\n'
     assert not ruff_policy_errors(indented)
     expect(ruff_policy_errors(indented.split(' # ')[0]), 'third#party')
+    colon_paths = 'exclude = ["generated", "generated: snapshots"] # generated: snapshots: test data\n'
+    assert len(ruff_policy_errors(colon_paths)) == 1
+    assert not ruff_policy_errors(colon_paths + '# generated: build outputs\n')
     hash_keys = ('[lint.per-file-ignores]\n'
                  '"#.py" = ["F401"] # #.py F401: fixture imports\n'
                  '"#marker.py" = ["E402"] # #marker.py E402: fixture setup\n')
