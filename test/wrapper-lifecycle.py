@@ -16,6 +16,7 @@ import signal
 import sys
 import tempfile
 from contextlib import ExitStack
+from unittest import TestCase
 from unittest.mock import Mock, patch
 
 import jsonschema
@@ -1164,6 +1165,10 @@ sys.exit(17)
         os.close(fd)
 
 
+def check_cleanup_generation(baseline, admitted, released):
+    assert released not in (baseline, admitted), (baseline, admitted, released)
+
+
 def publication_boundary(base, mode, weighted=False):
     env = setup(base, weighted)
     shim = base / 'shim'
@@ -1224,7 +1229,7 @@ sys.exit(result.returncode)
 
         unrelated_authority = authority_entries()
         generation = b'sem/gpu/gen'
-        unrelated_authority.pop(generation)
+        baseline_generation = unrelated_authority.pop(generation)
     paused = dict(env, PUBLICATION_GATE=str(gate), PUBLICATION_TARGET='2' if during_cleanup else '1',
                   PUBLICATION_PHASE='before' if during_cleanup else 'after', PUBLICATION_COUNT=str(base / 'count'))
     executable = CLI
@@ -1300,7 +1305,11 @@ sys.exit(result.returncode)
             assert {row.get('semaphore') for row in releases} == {None, 'gpu'}, events
             assert all(row['event'] in ('acquired', 'claimed', 'released') for row in events), events
             after_cleanup = authority_entries()
-            assert after_cleanup.pop(generation) != admitted_generation, 'cleanup did not advance the semaphore generation'
+            released_generation = after_cleanup.pop(generation)
+            for reused in ('baseline', 'admitted'):
+                with TestCase().assertRaises(AssertionError):
+                    check_cleanup_generation('baseline', 'admitted', reused)
+            check_cleanup_generation(baseline_generation, admitted_generation, released_generation)
             assert after_cleanup == unrelated_authority, (unrelated_authority, after_cleanup)
             doctor = invoke(env, 'doctor')
             assert doctor.returncode == 0 and rows(doctor.stdout)[-1]['healthy'], doctor
