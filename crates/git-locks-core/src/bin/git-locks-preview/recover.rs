@@ -43,12 +43,12 @@ fn inspect(environment: &Environment, backup: &OsStr, now: u64) -> Result<Decisi
         Selection::Store(selected) => selected,
         Selection::Missing(path) => return Err(missing(&path)),
     };
-    let physical = fs::canonicalize(&selected.path).map_err(|_| {
+    let physical = fs::canonicalize(selected.path()).map_err(|_| {
         Decision::error(
             Reason::StoreRead,
             &format!(
                 "cannot resolve the store directory: {}",
-                selected.path.display()
+                selected.path().display()
             ),
         )
     })?;
@@ -59,10 +59,12 @@ fn inspect(environment: &Environment, backup: &OsStr, now: u64) -> Result<Decisi
         ));
     }
     let paths = backup_destination(backup, &physical)?;
-    let is_self = selected.is_self || subject(environment).is_some_and(|common| common == physical);
+    let is_self =
+        selected.is_self() || subject(environment).is_some_and(|common| common == physical);
 
-    let store =
-        Store::with_environment(&physical, environment.variables().iter().cloned()).selected();
+    let store = selected
+        .into_recovery_store(&physical)
+        .map_err(|error| crate::selection_refusal(&error))?;
     let source = Traced::new(&store, environment);
     let (refs, snapshot) = authority::planning_read(&store, &source)?;
     check_doctor_input(environment)?;
