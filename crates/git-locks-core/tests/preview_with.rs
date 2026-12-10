@@ -1558,6 +1558,90 @@ fn renewal_keeps_every_member_held_for_three_ttls_in_one_update_per_cycle() {
     fixture.assert_empty();
 }
 
+/// Each tick is a completed renewal. Ties release the reservation before the
+/// child exits, while the next renewal is still held on the injected clock.
+fn run_renewal_schedule(child_tick: u64, release_tick: u64, replace: bool) {
+    let fixture = Fixture::new().with_clock_file();
+    let mut announced = fixture.fifo("clock.ready");
+    let mut ready = fixture.fifo("ready");
+    let mut term = fixture.fifo("term");
+    let gate = fixture.fifo("gate");
+    let script = format!(
+        "trap 'echo term > \"{term}\"; exit 143' TERM; echo ready > '{ready}'; \
+         read -r _ < '{gate}'; exit 17",
+        term = term.path.display(),
+        ready = ready.path.display(),
+        gate = gate.path.display(),
+    );
+    let running = Fixture::watch(
+        &mut fixture.with(&renewal_args(true, &["x.md"], &script)),
+        &[&ready, &announced, &term],
+    );
+    assert_eq!(ready.line(), "ready");
+    assert_eq!(announced.line(), (START + 1).to_string());
+    for tick in 1..=child_tick.min(release_tick) {
+        fixture.set_clock(START + tick);
+        assert_eq!(announced.line(), (START + tick + 1).to_string());
+        assert_eq!(fixture.expires(&fixture.root(), "jobs/w"), START + tick + 3);
+    }
+
+    if child_tick < release_tick {
+        gate.send("exit");
+        let output = running.output();
+        assert_eq!(output.status.code(), Some(17), "{output:?}");
+        assert_eq!(
+            lines_with(&output, r#"{"event":"released""#),
+            [r#"{"event":"released","job":"w","paths":1}"#]
+        );
+        fixture.assert_empty();
+        return;
+    }
+    fixture.ok(&["release", "--job", "w"]);
+    if replace {
+        fixture.ok(&["claim", "--job", "w", "--holder", "bob", "x.md"]);
+    }
+    let after_release = fixture.root();
+    let status = if child_tick == release_tick {
+        gate.send("exit");
+        17
+    } else {
+        fixture.set_clock(START + release_tick + 1);
+        assert_eq!(term.line(), "term");
+        fixture.end_grace(START + release_tick + 1);
+        143
+    };
+    let output = running.output();
+    assert_eq!(output.status.code(), Some(125), "{output:?}");
+    let reason = if replace { "superseded" } else { "missing" };
+    let lost = lines_with(&output, r#"{"event":"lost""#);
+    assert_eq!(lost.len(), 1, "{output:?}");
+    assert!(
+        lost[0].contains(&format!(r#""reason":"{reason}""#))
+            && lost[0].ends_with(&format!(r#","command_status":{status}}}"#)),
+        "child tick {child_tick}, release tick {release_tick}, replacement {replace}: {lost:?}"
+    );
+    assert!(lines_with(&output, r#"{"event":"released""#).is_empty());
+    assert_eq!(
+        fixture.root(),
+        after_release,
+        "cleanup changed the competing root"
+    );
+}
+
+#[test]
+fn seeded_child_durations_and_releases_across_renewal_cycles() {
+    use git_locks_core::{Random, SplitMix64};
+    // Eight reproducible schedules span child-first, loss before the next
+    // renewal, and loss detected at child exit, with and without replacement.
+    let mut random = SplitMix64::new(308);
+    for _ in 0..8 {
+        let child_tick = random.next_u64() % 4;
+        let release_tick = random.next_u64() % 4;
+        let replace = random.next_u64() % 2 == 1;
+        run_renewal_schedule(child_tick, release_tick, replace);
+    }
+}
+
 #[test]
 fn without_renew_the_same_run_is_lost_at_cleanup() {
     let fixture = Fixture::new().with_clock_file();
