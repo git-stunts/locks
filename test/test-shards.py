@@ -392,7 +392,12 @@ def ruff_policy_errors(source):
     for line in re.finditer(r'[^\n]+', source):
         for mark in re.finditer('#', line.group()):
             offset = line.start() + mark.end()
-            if tomllib.loads(source[:offset] + 'marker' + source[offset:]) == config:
+            try:
+                marked = tomllib.loads(source[:offset] + 'marker' + source[offset:])
+            except tomllib.TOMLDecodeError:
+                # Changing a quoted key can create a duplicate. Changing comment text cannot.
+                continue
+            if marked == config:
                 subject, separator, reason = line.group()[mark.end():].partition(': ')
                 if separator and reason.strip():
                     reasons.add(subject.strip())
@@ -475,6 +480,10 @@ with tempfile.TemporaryDirectory(prefix='git-locks-test-shards-') as tmp:
     indented = 'line-length = 88\n  force-exclude = true\n exclude = ["third#party"] # third#party: vendored files\n'
     assert not ruff_policy_errors(indented)
     expect(ruff_policy_errors(indented.split(' # ')[0]), 'third#party')
+    hash_keys = ('[lint.per-file-ignores]\n'
+                 '"#.py" = ["F401"] # #.py F401: fixture imports\n'
+                 '"#marker.py" = ["E402"] # #marker.py E402: fixture setup\n')
+    assert not ruff_policy_errors(hash_keys)
     collision = 'exclude = ["F401"] # F401: generated fixture path\n[lint]\nignore = ["F401"]\n'
     expect(ruff_policy_errors(collision), '[lint.ignore] F401')
     qualified = collision.replace('# F401:', '# [exclude] F401:')
