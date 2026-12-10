@@ -107,16 +107,18 @@ gc_run() { # git gc with a prune horizon of now, in the background so a signal e
 }
 
 gc_check_object_directory() {
-  local parent="${RV_DIR}" name path entry layout
+  local parent name relative path entry layout
   # Compare the paths Git will use with the dedicated store before any write.
   layout="$(g rev-parse --path-format=absolute --git-common-dir --git-path objects 2>/dev/null && printf x)" \
     || store_error 'cannot resolve the GC object directory'
   [[ "${layout}" == "${RV_DIR}"$'\n'"${RV_DIR}/objects"$'\n'x ]] \
     || fail 'gc requires a dedicated object directory: Git resolves a different store layout' 2
-  for name in objects info alternates; do
-    path="${parent}/${name}"
-    if [[ "${name}" == objects && -L "${path}" ]]; then
-      fail 'gc requires a dedicated object directory: objects is a symbolic link' 2
+  for relative in objects objects/pack objects/info objects/info/alternates; do
+    path="${RV_DIR}/${relative}"
+    parent="${path%/*}"
+    name="${relative##*/}"
+    if [[ "${name}" != alternates && -L "${path}" ]]; then
+      fail "gc requires a dedicated object directory: ${relative} is a symbolic link" 2
     fi
     if [[ ! -e "${path}" ]]; then
       # Bash file tests cannot distinguish ENOENT from an inspection error.
@@ -124,6 +126,7 @@ gc_check_object_directory() {
       entry="$(find -H "${parent}" -mindepth 1 -maxdepth 1 -name "${name}" -print 2>/dev/null)" \
         || store_error "cannot inspect the GC object layout at ${path}"
       [[ -z "${entry}" ]] || store_error "cannot inspect the GC object layout at ${path}"
+      [[ "${name}" != pack ]] || continue # an unpacked store still needs its alternates check
       return 0
     fi
     if [[ "${name}" == alternates ]]; then
@@ -132,7 +135,6 @@ gc_check_object_directory() {
     else
       [[ -d "${path}" && -x "${path}" ]] || store_error "cannot inspect the GC object layout at ${path}"
     fi
-    parent="${path}"
   done
 }
 

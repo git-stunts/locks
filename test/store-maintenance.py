@@ -349,7 +349,7 @@ def _():
         assert not missing.exists(), 'gc created a store'
 
 
-for layout in ('symlink', 'alternates', 'alternates loop', 'dangling alternates'):
+for layout in ('symlink', 'linked pack', 'linked info', 'alternates', 'alternates loop', 'dangling alternates'):
     @case(f'gc refuses a non-dedicated object directory: {layout}')
     def _(layout=layout):
         with tempfile.TemporaryDirectory(prefix='locks-maintenance-') as tmp:
@@ -359,6 +359,11 @@ for layout in ('symlink', 'alternates', 'alternates loop', 'dangling alternates'
             if layout == 'symlink':
                 objects.rename(external)
                 objects.symlink_to(external, target_is_directory=True)
+            elif layout in ('linked pack', 'linked info'):
+                component = objects / ('pack' if layout == 'linked pack' else 'info')
+                component.rename(external)
+                (external / 'fixture-marker').write_text('owned by the fixture\n')
+                component.symlink_to(external, target_is_directory=True)
             elif layout == 'alternates':
                 external.mkdir()
                 (objects / 'info' / 'alternates').write_text(str(external) + '\n')
@@ -369,8 +374,10 @@ for layout in ('symlink', 'alternates', 'alternates loop', 'dangling alternates'
             env = fixture.shimmed('git', '#!/bin/sh\ncase " $* " in *" gc "*) '
                                   f'touch "{called}"; exit 0;; esac\nexec "{REAL_GIT}" "$@"\n')
             before = tree_state(fixture.store)
+            external_before = tree_state(external)
             result = fixture.gc(env=env)
             assert tree_state(fixture.store) == before
+            assert tree_state(external) == external_before
             assert not called.exists(), 'Git GC ran on a non-dedicated object directory'
             if layout in ('alternates loop', 'dangling alternates'):
                 assert 'inspect' in one_error(result, 'store-read')['detail']

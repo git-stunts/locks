@@ -491,9 +491,13 @@ fn check_object_directory(physical: &Path, store: &Store) -> Result<(), Decision
             "gc requires a dedicated object directory: Git resolves a different store layout",
         ));
     }
-    let mut path = physical.to_owned();
-    for name in ["objects", "info", "alternates"] {
-        path.push(name);
+    for relative in [
+        "objects",
+        "objects/pack",
+        "objects/info",
+        "objects/info/alternates",
+    ] {
+        let path = physical.join(relative);
         let unreadable = || {
             Decision::error(
                 Reason::StoreRead,
@@ -502,21 +506,28 @@ fn check_object_directory(physical: &Path, store: &Store) -> Result<(), Decision
         };
         let metadata = match fs::symlink_metadata(&path) {
             Ok(metadata) => metadata,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                if relative == "objects/pack" {
+                    continue;
+                }
+                return Ok(());
+            }
             Err(_) => return Err(unreadable()),
         };
         let metadata = if metadata.is_symlink() {
-            if name == "objects" {
+            if relative != "objects/info/alternates" {
                 return Err(Decision::error(
                     Reason::Usage,
-                    "gc requires a dedicated object directory: objects is a symbolic link",
+                    &format!(
+                        "gc requires a dedicated object directory: {relative} is a symbolic link"
+                    ),
                 ));
             }
             fs::metadata(&path).map_err(|_| unreadable())?
         } else {
             metadata
         };
-        if name == "alternates" {
+        if relative == "objects/info/alternates" {
             if !metadata.is_file() {
                 return Err(unreadable());
             }
