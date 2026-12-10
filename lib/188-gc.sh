@@ -90,6 +90,7 @@ gc_cancel() { # INT or TERM: end a running git gc, then fail closed
 gc_run() { # git gc with a prune horizon of now, in the background so a signal ends it
   local scratch rc detail=''
   scratch="$(mktemp "${TMPDIR:-/tmp}/git-locks-gc.XXXXXX")" || store_write_error 'cannot create a temporary file'
+  # The subshell becomes Git, so the PID is Git's. A kept or largest pack would keep unreachable objects.
   ((cancel_requested == 0)) || gc_cancel
   # Job control gives the background Git leader a private process group.
   set -m
