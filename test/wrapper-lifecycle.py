@@ -1108,9 +1108,15 @@ sys.exit(17)
                        'command', str(options)]
     pid, fd = pty.fork()
     if pid == 0:
-        os.execvpe('bash', ['bash', '--norc', '--noprofile', '-c',
-                            'set -m; export SHELLOPTS; "$@"; echo "RC-$?"; read -r line; echo "CALLER-INPUT:$line"',
-                            'caller', CLI, 'with', '--job', 'w', '--holder', 'alice', 'x.md', '--', *command], env)
+        try:
+            os.execvpe('bash', ['bash', '--norc', '--noprofile', '-c',
+                                'set -m; export SHELLOPTS; "$@"; echo "RC-$?"; read -r line; echo "CALLER-INPUT:$line"',
+                                'caller', CLI, 'with', '--job', 'w', '--holder', 'alice', 'x.md', '--', *command], env)
+        except Exception as error:
+            try:
+                print(f'PTY caller setup failed: {error}', file=sys.stderr, flush=True)
+            finally:
+                os._exit(1)
     output = b''
 
     def expect(marker):
@@ -1214,6 +1220,7 @@ def exported_monitor_surviving_child(base):
         reader, writer = os.pipe()
         child = os.fork()
         if child == 0:
+            os.setpgid(0, 0)
             os.close(reader)
             signal.signal(signal.SIGHUP, signal.SIG_IGN)
             for stream in (0, 1, 2):
@@ -1226,6 +1233,7 @@ def exported_monitor_surviving_child(base):
         with os.fdopen(reader, 'rb') as ready:
             if ready.read(1) != b'r':
                 os._exit(1)
+        assert os.getpgid(child) == child and child != os.getpgrp()
         identity.write_text(str(child))
         execute(file, args, env)
 
@@ -1245,13 +1253,30 @@ def exported_monitor_surviving_child(base):
             else:
                 raise AssertionError('expected interruption after caller exit')
         assert survivor is not None and select.select([survivor], [], [], 0)[0], 'fixture child outlived cleanup'
+        try:
+            signal.pidfd_send_signal(survivor, 0)
+        except ProcessLookupError:
+            pass
+        else:
+            raise AssertionError('fixture child exited without being reaped')
     finally:
         if survivor is not None:
             try:
                 signal.pidfd_send_signal(survivor, signal.SIGKILL)
-            except ProcessLookupError:
+                os.waitid(os.P_PIDFD, survivor, os.WEXITED)
+            except (ProcessLookupError, ChildProcessError):
                 pass
             os.close(survivor)
+
+
+def exported_monitor_setup_failure(base):
+    with patch.object(os, 'execvpe', side_effect=OSError('injected setup failure')):
+        try:
+            exported_monitor(base)
+        except AssertionError as error:
+            assert b'PTY caller setup failed: injected setup failure' in error.args[0][2], error
+        else:
+            raise AssertionError('the parent accepted a failed PTY launch')
 
 
 def publication_boundary(base, mode, weighted=False):
@@ -1559,6 +1584,7 @@ case('interactive background then fg', lambda base: interactive_job(base, 'backg
 case('child setpgid warning: ctrl-z and fg keep the shell terminal', suspended_shell_keeps_terminal)
 case('exported SHELLOPTS monitor keeps the command in the foreground', exported_monitor)
 case('exported monitor cleans up its session after caller exit', exported_monitor_cleanup)
+case('exported monitor detects forked caller setup failure', exported_monitor_setup_failure)
 case('exported monitor reaps a surviving fixture child', exported_monitor_surviving_child)
 for mode in ('expired', 'superseded', 'cancel', 'group-cancel', 'cleanup', 'cleanup-cancel'):
     case(f'publication boundary {mode}', lambda base, m=mode: publication_boundary(base, m))
