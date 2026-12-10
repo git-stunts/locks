@@ -714,6 +714,7 @@ os.execv({real_ps!r}, [{real_ps!r}, *sys.argv[1:]])
                         assert 'cancelled' in detail and not scratch.exists(), detail
                         if mode == 'unreadable':
                             assert 'could not inspect' in detail and 'SIGKILL' in detail, detail
+                            await_gc_exit(child_exit, 'child after group inspection failed')
                         else:
                             assert exited.exists(), 'CLI returned while a group member was still running'
                             assert 'SIGKILL' not in detail, detail
