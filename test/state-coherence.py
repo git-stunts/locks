@@ -12,6 +12,7 @@ import os
 import select
 import signal
 import tempfile
+from unittest import TestCase
 
 import jsonschema
 from candidate import CLI  # bin/git-locks, or LOCKS_TEST_CANDIDATE
@@ -116,11 +117,18 @@ with tempfile.TemporaryDirectory(prefix='locks-state-') as tmp:
             assert all(final[1].get(key) == competing[1][key] for key in winner_entries), 'the replan lost the competing claim'
             assert final[0] != competing[0], 'the replanned writer did not publish'
         if name == 'root-stale':
-            owner = final[1][f'jobs/a{index}']
+            job = f'a{index}'
             path_key = 'paths/' + git('hash-object', '--stdin', data=path).strip()
-            assert final[1][path_key] == owner, (path_key, owner, final[1])
-            header, paths = git('cat-file', 'blob', owner).split('\npaths:\n', 1)
-            assert f'job: a{index}' in header.splitlines() and path in paths.splitlines(), (header, paths)
+
+            def check_owner(entries):
+                owner = entries[f'jobs/{job}']
+                assert entries.get(path_key) == owner, (path_key, owner, entries)
+                header, paths = git('cat-file', 'blob', owner).split('\npaths:\n', 1)
+                assert f'job: {job}' in header.splitlines() and path in paths.splitlines(), (header, paths)
+
+            with TestCase().assertRaises(AssertionError):
+                check_owner({f'jobs/{job}': 'one', path_key: 'two'})
+            check_owner(final[1])
         assert result.returncode == (1 if conflict else 0), result
         jobs = {row['job'] for row in map(json.loads, locks('list').stdout.splitlines())}
         assert f'b{index}' in jobs

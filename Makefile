@@ -110,6 +110,7 @@ test-shard-4: # about 190 s
 	python3 test/capacity.py
 	bash test/literal-paths.sh
 	bash test/directory-token-churn.sh
+	python3 test/observation/receipt-controls.py
 	python3 test/observation/study.py --output /work/artifacts/observation-$$(date +%s)-$$$$
 
 # Two tiers (docs/testing.md#test-tiers). The complete tier is test-container, every shard above: CI runs it as the

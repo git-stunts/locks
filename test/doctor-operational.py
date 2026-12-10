@@ -21,6 +21,7 @@ import shutil
 import signal
 import tempfile
 from contextlib import contextmanager
+from unittest import TestCase
 
 import jsonschema
 from candidate import CLI  # bin/git-locks, or LOCKS_TEST_CANDIDATE
@@ -166,6 +167,15 @@ def _(s):
         assert identity(lock) == before, 'doctor touched the held lock file'
 
 
+def await_policy(doctor, events):
+    with os.fdopen(os.pidfd_open(doctor.pid), 'rb') as exited:
+        readable, _, _ = select.select([events, exited], [], [])
+    if events not in readable:
+        stdout, stderr = doctor.communicate()
+        raise AssertionError(('doctor exited before hook inspection', doctor.returncode, stdout, stderr))
+    assert events.readline() == b'ready\n'
+
+
 @case('doctor keeps a coherent snapshot across writes and observes the active locker')
 def _(s):
     findings, before = s.doctor()
@@ -202,17 +212,30 @@ os.execv(os.environ['DOCTOR_REAL_GIT'], [os.environ['DOCTOR_REAL_GIT'], *sys.arg
     environment = dict(s.env, PATH=str(shim) + os.pathsep + s.env['PATH'],
                        DOCTOR_TOKEN=str(token), DOCTOR_READY=str(ready), DOCTOR_RELEASE=str(release),
                        DOCTOR_REAL_GIT=shutil.which('git'))
+    # Regular files let a repeated gate fail immediately.
+    probe_ready = s.base / 'probe.ready'
+    probe_release = s.base / 'probe.release'
+    probe_release.write_bytes(b'go\n')
+    probe = dict(environment, DOCTOR_READY=str(probe_ready), DOCTOR_RELEASE=str(probe_release),
+                 DOCTOR_REAL_GIT=shutil.which('true'))
+    policy = [wrapper, 'config', '--path', '--get', 'core.hooksPath']
+    subprocess.run(policy, env=probe, check=True)
+    assert probe_ready.read_bytes() == b'ready\n'
+    probe_ready.unlink()
+    subprocess.run(policy, env=probe, check=True)
+    assert not probe_ready.exists(), 'second policy read reopened the gate'
+    token.touch()
     with os.fdopen(os.open(ready, os.O_RDWR), 'rb', buffering=0) as events, \
             os.fdopen(os.open(release, os.O_RDWR), 'wb', buffering=0) as gate:
+        with subprocess.Popen(['sh', '-c', 'echo out; echo diagnostic >&2; exit 7'],
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as early:
+            with TestCase().assertRaises(AssertionError) as failure:
+                await_policy(early, events)
+            assert failure.exception.args == (('doctor exited before hook inspection', 7, b'out\n', b'diagnostic\n'),)
         doctor = subprocess.Popen([CLI, 'doctor'], env=environment, start_new_session=True,
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         try:
-            with os.fdopen(os.pidfd_open(doctor.pid), 'rb') as exited:
-                readable, _, _ = select.select([events, exited], [], [])
-            if events not in readable:
-                stdout, stderr = doctor.communicate()
-                raise AssertionError(('doctor exited before hook inspection', doctor.returncode, stdout, stderr))
-            assert events.readline() == b'ready\n'
+            await_policy(doctor, events)
             assert s.authority() == original, 'doctor changed authority before the writers ran'
 
             written = original

@@ -16,6 +16,7 @@ import signal
 import sys
 import tempfile
 from contextlib import ExitStack
+from unittest import TestCase
 from unittest.mock import Mock, patch
 
 import jsonschema
@@ -1160,6 +1161,10 @@ sys.exit(17)
         os.close(fd)
 
 
+def check_cleanup_generation(baseline, admitted, released):
+    assert released not in (baseline, admitted), (baseline, admitted, released)
+
+
 def publication_boundary(base, mode, weighted=False):
     env = setup(base, weighted)
     shim = base / 'shim'
@@ -1293,8 +1298,10 @@ sys.exit(result.returncode)
             assert all(row['event'] in ('acquired', 'claimed', 'released') for row in events), events
             after_cleanup = authority_entries()
             released_generation = after_cleanup.pop(generation)
-            assert released_generation not in (baseline_generation, admitted_generation), (
-                baseline_generation, admitted_generation, released_generation)
+            for reused in ('baseline', 'admitted'):
+                with TestCase().assertRaises(AssertionError):
+                    check_cleanup_generation('baseline', 'admitted', reused)
+            check_cleanup_generation(baseline_generation, admitted_generation, released_generation)
             assert after_cleanup == unrelated_authority, (unrelated_authority, after_cleanup)
             doctor = invoke(env, 'doctor')
             assert doctor.returncode == 0 and rows(doctor.stdout)[-1]['healthy'], doctor

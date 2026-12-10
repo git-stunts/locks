@@ -33,6 +33,7 @@ REFERENCE_ONLY = {
     'test/unicode-locale-calibration.sh': 'Unicode suite oracle calibration',
     'test/root-cas-calibration.py': 'Bash publication fault calibration (#173)',
     'test/directory-token-churn.sh': 'benchmark fixture calibration (#154)',
+    'test/observation/receipt-controls.py': 'mocked observation reporting',
     'test/observation/study.py': 'observation experiment (#173)',
 }
 TOPICS = {

@@ -19,8 +19,16 @@ spec.loader.exec_module(fixture)
 def report():
     with tempfile.TemporaryDirectory() as tmp:
         receipt = Path(tmp) / 'result.json'
+        def scripted(case):
+            recorded = json.loads(receipt.read_text())
+            if case == 'anchored':
+                assert recorded['cases'] == []
+                return {'case': case}
+            assert case == 'stale' and recorded['cases'] == [{'case': 'anchored'}]
+            raise ValueError('mock failure')
+
         with patch.object(fixture.tempfile, 'mkdtemp', return_value=tmp), patch.object(
-            fixture, 'observe', side_effect=[{'case': 'anchored'}, ValueError('mock failure')]
+            fixture, 'observe', side_effect=scripted
         ) as observe, contextlib.redirect_stdout(io.StringIO()) as output:
             try:
                 fixture.main()
@@ -31,6 +39,8 @@ def report():
                 if __debug__ or not error.code or observe.called or receipt.exists() or output.getvalue():
                     raise AssertionError('unexpected optimized-mode outcome') from error
                 return
+            else:
+                raise AssertionError('reporter returned after failure')
             if not __debug__:
                 raise AssertionError('optimized mode reached the mocked observations')
             assert observe.call_count == 2 and not output.getvalue()
