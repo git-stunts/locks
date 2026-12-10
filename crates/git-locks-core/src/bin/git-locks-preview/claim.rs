@@ -11,6 +11,7 @@
 //! `test_gate` does, and every root read appends a `snapshot` line to
 //! `GIT_LOCKS_TRACE` ([`Traced`]).
 
+use std::collections::BTreeMap;
 use std::fs::OpenOptions;
 use std::io::Write as _;
 use std::os::unix::fs::FileTypeExt;
@@ -21,7 +22,7 @@ use std::time::Duration;
 use git_locks_core::{
     ClaimRequest, CommitError, Committed, Decision as Planned, Gate, GitCli, Grant, Pass,
     PlanError, Planner, Random, ReadError, Refusal, RetryPolicy, SelectedStore, Snapshot, Source,
-    SplitMix64, State, Store, SystemClock, commit, plan_batch,
+    SplitMix64, State, Store, SystemClock, WriteError, commit, plan_batch_deferred,
 };
 
 use crate::decision::{Decision, Reason, Stream};
@@ -56,6 +57,7 @@ pub(crate) fn run(
     match outcome {
         Ok(Committed::Published { value, .. }) => Decision {
             lines: value
+                .decisions
                 .iter()
                 .filter_map(|decision| match decision {
                     Planned::Granted(grant) => Some((Stream::Stdout, claimed_line(grant))),
@@ -64,8 +66,9 @@ pub(crate) fn run(
                 .collect(),
             exit: 0,
         },
-        Ok(Committed::Refused(decisions)) => Decision {
-            lines: decisions
+        Ok(Committed::Refused(value)) => Decision {
+            lines: value
+                .decisions
                 .iter()
                 .flat_map(|decision| match decision {
                     Planned::Granted(_) => Vec::new(),
@@ -122,8 +125,13 @@ impl Writer<'_> {
     }
 }
 
+struct Outcome {
+    decisions: Vec<Planned>,
+    grants: BTreeMap<String, usize>,
+}
+
 impl Planner for Writer<'_> {
-    type Value = Vec<Planned>;
+    type Value = Outcome;
     type Error = Decision;
 
     fn now(&mut self) -> Result<u64, Decision> {
@@ -135,26 +143,54 @@ impl Planner for Writer<'_> {
         state: &State,
         now: u64,
         hash: &dyn Fn(&[u8]) -> String,
-    ) -> Result<Pass<Vec<Planned>>, Decision> {
+    ) -> Result<Pass<Outcome>, Decision> {
         let requests = self
             .claims
             .iter()
             .map(|claim| self.request(claim, now))
             .collect::<Result<Vec<_>, _>>()?;
-        let planned = plan_batch(state, &requests, now, hash).map_err(|error| match error {
-            PlanError::FamilyExhausted(_) => Decision::error(Reason::StoreRead, &error.to_string()),
-            PlanError::Conflict(_) | PlanError::Record { .. } => {
-                Decision::error(Reason::Failed, &error.to_string())
+        let planned =
+            plan_batch_deferred(state, &requests, now, hash).map_err(|error| match error {
+                PlanError::FamilyExhausted(_) => {
+                    Decision::error(Reason::StoreRead, &error.to_string())
+                }
+                PlanError::Conflict(_) | PlanError::Record { .. } => {
+                    Decision::error(Reason::Failed, &error.to_string())
+                }
+            })?;
+        let granted = planned.granted();
+        let mut value = Outcome {
+            decisions: planned.decisions,
+            grants: BTreeMap::new(),
+        };
+        if !granted {
+            return Ok(Pass::Refused(value));
+        }
+        // A bumped parent can also have a pending blob but no claim to report.
+        for (index, decision) in value.decisions.iter().enumerate() {
+            if let Planned::Granted(grant) = decision {
+                value.grants.insert(grant.record.clone(), index);
             }
-        })?;
-        if !planned.granted() {
-            return Ok(Pass::Refused(planned.decisions));
         }
         Ok(Pass::Publish {
             plan: planned.plan,
             blobs: planned.blobs,
-            value: planned.decisions,
+            value,
         })
+    }
+
+    fn accept_blob_write(
+        &self,
+        planned: &str,
+        written: &str,
+        value: &mut Outcome,
+    ) -> Result<(), WriteError> {
+        if let Some(&index) = value.grants.get(planned)
+            && let Planned::Granted(grant) = &mut value.decisions[index]
+        {
+            written.clone_into(&mut grant.record);
+        }
+        Ok(())
     }
 
     /// Every requested path, so their `paths/` and `dirs/` entries are named

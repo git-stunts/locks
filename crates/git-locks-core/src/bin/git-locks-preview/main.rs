@@ -68,7 +68,7 @@ fn run(args: &[OsString], environment: &Environment, input: &mut dyn std::io::Re
             text::full_usage().map_or_else(missing, |text| Decision::usage_object(text, true))
         }
         Invocation::CommandHelp(command) => {
-            text::synopsis(command).map_or_else(missing, |text| Decision::usage_object(text, true))
+            text::synopsis(command).map_or_else(missing, |text| Decision::usage_object(&text, true))
         }
         Invocation::Version => text::version().map_or_else(missing, |version| {
             Decision::output(format!(
