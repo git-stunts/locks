@@ -657,7 +657,8 @@ if {mode!r} == 'cooperative':
 with open({str(release)!r}, 'rb', buffering=0) as gate:
     Path({str(identity)!r}).write_text(str(os.getpid()))
     Path({str(ready)!r}).write_text('ready\\n')
-    signal.sigwait({{signal.SIGTERM}})
+    if {mode!r} != 'fork before TERM':
+        signal.sigwait({{signal.SIGTERM}})
     command = gate.read(1)
     if command == b'd':
         # The inventory shrinks before the next poll. Keep this helper alive
@@ -680,10 +681,35 @@ with open({str(release)!r}, 'rb', buffering=0) as gate:
                 socket.send_fds(report, [b'R'], [owned.fileno()])
             os._exit(0)
         signal.sigwait({{signal.SIGTERM}})
+        if {mode!r} == 'fork before TERM':
+            signal.signal(signal.SIGTERM, signal.SIG_DFL)
+            signal.pthread_sigmask(signal.SIG_UNBLOCK, {{signal.SIGTERM}})
+            Path({str(cleanup_ready)!r}).write_bytes(b'a')
+            gate.read(1)
 Path({str(exited)!r}).write_text('finished TERM')
 os._exit(0)
 """
         fixture.shimmed('git', shim)
+        if mode == 'fork before TERM':
+            real_pgrep = shutil.which('pgrep')
+            fixture.shimmed('pgrep', f"""#!/usr/bin/env python3
+import os, subprocess, sys
+from pathlib import Path
+from select import POLLIN, poll
+selected = Path({str(fixture.base / 'first.selection')!r})
+if sys.argv[1:2] == ['-g'] and not selected.exists():
+    snapshot = subprocess.run([{real_pgrep!r}, *sys.argv[1:]], capture_output=True)
+    selected.touch()
+    # Hold the observed parent at its gate while acquiring its identity.
+    with os.fdopen(os.pidfd_open(int(Path({str(identity)!r}).read_text())), 'rb') as parent:
+        events = poll()
+        events.register(parent, POLLIN)
+        Path({str(release)!r}).write_bytes(b'f')
+        assert events.poll(30000), 'replacement parent failed to exit'
+    sys.stdout.buffer.write(snapshot.stdout)
+    sys.exit(snapshot.returncode)
+os.execv({real_pgrep!r}, [{real_pgrep!r}, *sys.argv[1:]])
+""")
         real_ps = shutil.which('ps')
         # The first group snapshot observes the live child; the second
         # releases it. A CLI that returns early leaves no completion record.
@@ -709,9 +735,16 @@ if sys.argv[-4:] == ['-o', 'pgid=', '-o', 'stat=']:
     if {mode!r} == 'unreadable':
         sys.exit(2)
     if not first:
-        if {mode!r} != 'late fork':
+        if {mode!r} == 'fork before TERM':
+            second = Path({str(fixture.base / 'second.observation')!r})
+            if second.exists():
+                Path({str(release)!r}).write_bytes(b'r')
+            second.touch()
+        elif {mode!r} != 'late fork':
             Path({str(release)!r}).write_bytes(b'r')
     else:
+        if {mode!r} == 'fork before TERM':
+            assert Path({str(cleanup_ready)!r}).read_bytes() == b'a'
         if {mode!r} == 'cooperative':
             Path({str(release)!r}).write_bytes(b'd')
             assert Path({str(cleanup_ready)!r}).read_bytes() == b'a'
@@ -725,10 +758,18 @@ if sys.argv[-4:] == ['-o', 'pgid=', '-o', 'stat=']:
                 events.register(original, POLLIN)
                 Path({str(release)!r}).write_bytes(b'f')
                 events.poll()
-            print(pid, group, 'Z')
+            print(group, 'Z')
             sys.exit(0)
 os.execv({real_ps!r}, [{real_ps!r}, *sys.argv[1:]])
 """)
+        def receive_replacement(replacements):
+            try:
+                _, handles, _, _ = socket.recv_fds(replacements, 1, 1)
+            except BlockingIOError:
+                return None
+            handle, = handles
+            return os.fdopen(handle, 'rb')
+
         with (socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as replacements,
               os.fdopen(os.open(release, os.O_RDWR), 'wb', buffering=0) as gate,
               os.fdopen(os.open(git_exited, os.O_RDWR), 'wb', buffering=0) as exit_ack):
@@ -739,6 +780,7 @@ os.execv({real_ps!r}, [{real_ps!r}, *sys.argv[1:]])
                 until_ready(process, ready)
                 with (os.fdopen(os.pidfd_open(int(identity.read_text())), 'rb') as child_exit,
                       os.fdopen(os.pidfd_open(process.pid), 'rb') as cli_exit):
+                    late = None
                     try:
                         scratch, = fixture.base.glob('git-locks-gc.*')
                         git_pid, group = map(int, git_identity.read_text().split())
@@ -748,7 +790,13 @@ os.execv({real_ps!r}, [{real_ps!r}, *sys.argv[1:]])
                             exit_ack.write(b'x')
                         detail = one_error(finish_gc(process, cli_exit), 'store-write')['detail']
                         assert 'cancelled' in detail and not scratch.exists(), detail
-                        if mode == 'unreadable':
+                        if mode in ('late fork', 'fork before TERM'):
+                            late = receive_replacement(replacements)
+                            assert late is not None, 'replacement never transferred its pidfd'
+                            await_gc_exit(late, 'replacement after cancellation')
+                        if mode == 'late fork':
+                            assert 'did not exit after TERM; requested SIGKILL' in detail, detail
+                        elif mode == 'unreadable':
                             assert 'could not inspect' in detail and 'SIGKILL' in detail, detail
                             await_gc_exit(child_exit, 'child after group inspection failed')
                         else:
@@ -763,19 +811,15 @@ os.execv({real_ps!r}, [{real_ps!r}, *sys.argv[1:]])
                         # handles. Release a replacement even if the original
                         # was interrupted between its fork and send_fds.
                         gate.write(b'x')
-                        try:
-                            _, handles, _, _ = socket.recv_fds(replacements, 1, 1)
-                        except BlockingIOError:
-                            handles = []
-                        for fd in handles:
-                            with os.fdopen(fd, 'rb') as late:
+                        if late is None:
+                            late = receive_replacement(replacements)
+                        if late is not None:
+                            with late:
                                 kill_gc_fixture(late)
             finally:
                 stop(process)
-        if mode == 'late fork':
-            assert len(handles) == 1, 'replacement never transferred its pidfd'
         # Releasing an unsignalled child would let it finish its handler.
-        assert exited.exists() == (mode != 'unreadable')
+        assert exited.exists() == (mode not in ('unreadable', 'late fork'))
         if CLI == REFERENCE:
             assert git_pid != group, 'Bash must keep a separate GC group anchor'
         assert not missing_anchor.exists(), 'GC group lost its ownership anchor during cancellation'
@@ -799,6 +843,12 @@ def _():
 @case('GC lets an existing TERM handler finish when another member exits')
 def _():
     leader_first_cancellation('cooperative')
+
+
+
+@case('a GC helper forked before the broadcast finishes its first TERM handler')
+def _():
+    leader_first_cancellation('fork before TERM')
 
 
 @case('GC cancellation kills a stopped repack and removes scratch')

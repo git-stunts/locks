@@ -90,7 +90,7 @@ gc_group_members() { # PGID: pgrep status 1 means the group has no visible membe
 }
 
 gc_wait_group() { # PGID: the Git leader may exit while a repack still handles TERM
-  local group="$1" members current processes pid pid_group state readable running cleaning cohort='' remaining=50
+  local group="$1" members current processes pid_group state readable first=1 remaining=50
   while kill -0 -- "-${group}" 2>/dev/null; do
     # Bound cooperative TERM processing even if helpers keep replacing themselves.
     ((remaining > 0)) || return 2
@@ -99,30 +99,22 @@ gc_wait_group() { # PGID: the Git leader may exit while a repack still handles T
     # the selected PIDs, checking their group in case a PID was reused.
     members="$(gc_group_members "${group}")" || return 1
     [[ -n "${members}" ]] || return 0
-    if [[ -z "${cohort}" ]]; then
+    # Process inventories cannot identify exactly which helpers received a
+    # group broadcast. Give every recipient one uninterrupted cleanup interval.
+    if ((first)); then
       kill -TERM -- "-${group}" 2>/dev/null || true
-      cohort=$'\n'${members}$'\n'
+      first=0
     fi
-    readable=0 running=0 cleaning=0
-    if processes="$(ps -p "${members//$'\n'/,}" -o pid= -o pgid= -o stat= 2>/dev/null)"; then
+    readable=0
+    if processes="$(ps -p "${members//$'\n'/,}" -o pgid= -o stat= 2>/dev/null)"; then
       readable=1
-      while IFS=$' \t' read -r pid pid_group state; do
-        [[ "${pid}" =~ ^[0-9]+$ && "${pid_group}" =~ ^[0-9]+$ && -n "${state}" ]] || return 1
+      while IFS=$' \t' read -r pid_group state; do
+        [[ "${pid_group}" =~ ^[0-9]+$ && -n "${state}" ]] || return 1
         if [[ "${pid_group}" == "${group}" && "${state}" != Z* ]]; then
-          running=1
-          if [[ "${cohort}" == *$'\n'"${pid}"$'\n'* ]]; then cleaning=1; fi
+          sleep 0.02
+          continue 2
         fi
       done <<<"${processes}"
-    fi
-    if ((running)); then
-      # Do not interrupt a previous recipient's TERM handler when a helper
-      # leaves or joins. Only signal the replacement cohort after it is alone.
-      if ((cleaning == 0)); then
-        kill -TERM -- "-${group}" 2>/dev/null || true
-        cohort=$'\n'${members}$'\n'
-      fi
-      sleep 0.02
-      continue
     fi
     # A member could fork between the PID inventory and ps, then exit.
     # Only a stable set of exited members proves that no helper still runs.

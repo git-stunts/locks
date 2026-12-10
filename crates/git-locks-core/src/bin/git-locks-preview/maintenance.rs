@@ -578,16 +578,15 @@ fn settle_gc_group(group: Group, leader: u32) -> std::io::Result<GcGroup> {
             _ => Err(std::io::Error::other("cannot read GC group membership")),
         }
     };
-    let mut signalled = Vec::new();
     // Match the Bash limit on cooperative group observations.
-    for _ in 0..50 {
+    for observation in 0..50 {
         let current = members()?;
         if current.is_empty() {
             return Ok(GcGroup::Settled);
         }
-        if signalled.is_empty() {
+        // A group snapshot cannot identify every recipient of a broadcast.
+        if observation == 0 {
             group.signal(GroupSignal::Forward(Signal::Terminate))?;
-            signalled.clone_from(&current);
         }
         let list = current
             .iter()
@@ -595,10 +594,9 @@ fn settle_gc_group(group: Group, leader: u32) -> std::io::Result<GcGroup> {
             .collect::<Vec<_>>()
             .join(",");
         let ps = Command::new("ps")
-            .args(["-p", &list, "-o", "pid=", "-o", "pgid=", "-o", "stat="])
+            .args(["-p", &list, "-o", "pgid=", "-o", "stat="])
             .output()?;
         let mut running = false;
-        let mut cleaning = false;
         if ps.status.success() {
             let states = std::str::from_utf8(&ps.stdout).map_err(std::io::Error::other)?;
             if states.trim().is_empty() {
@@ -606,24 +604,15 @@ fn settle_gc_group(group: Group, leader: u32) -> std::io::Result<GcGroup> {
             }
             for row in states.lines() {
                 let mut fields = row.split_whitespace();
-                let pid = fields.next().and_then(|pid| pid.parse::<u32>().ok());
                 let process_group = fields.next().and_then(|value| value.parse::<u32>().ok());
                 let state = fields.next();
-                let (Some(pid), Some(process_group), Some(state)) = (pid, process_group, state)
-                else {
+                let (Some(process_group), Some(state)) = (process_group, state) else {
                     return Err(std::io::Error::other("cannot read GC group state"));
                 };
-                if process_group == leader && !state.starts_with('Z') {
-                    running = true;
-                    cleaning |= signalled.binary_search(&pid).is_ok();
-                }
+                running |= process_group == leader && !state.starts_with('Z');
             }
         }
         if running {
-            if !cleaning {
-                group.signal(GroupSignal::Forward(Signal::Terminate))?;
-                signalled.clone_from(&current);
-            }
             std::thread::sleep(Duration::from_millis(20));
         } else if current == members()? {
             return if ps.status.success() {
