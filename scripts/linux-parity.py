@@ -194,6 +194,8 @@ def shared_recipe(fixture, recipe, implementation):
         return f'{recipe} --shared'
     if fixture == 'test/store-failures.py' and implementation == 'rust':
         return f'{recipe} --retry-clock in-process'
+    if fixture == 'test/store-maintenance.py' and implementation == 'rust':
+        return f'{recipe} --rust-gc-wait'
     return recipe
 
 

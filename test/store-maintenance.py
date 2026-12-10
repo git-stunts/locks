@@ -16,6 +16,7 @@ from select import POLLIN, poll
 ROOT = Path(__file__).resolve().parents[1]
 subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
 
+import argparse
 import json
 import os
 import queue
@@ -28,6 +29,10 @@ import threading
 
 import jsonschema
 from candidate import CLI, REFERENCE  # bin/git-locks, or LOCKS_TEST_CANDIDATE
+
+arguments = argparse.ArgumentParser()
+arguments.add_argument('--rust-gc-wait', action='store_true', help='exercise the Rust preview GC completion gate')
+options = arguments.parse_args()
 
 VALIDATOR = jsonschema.Draft202012Validator(json.loads((ROOT / 'schema/git-locks.schema.json').read_text()))
 ENV = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
@@ -889,7 +894,7 @@ os._exit(0)
                 stop(process)
 
 
-if CLI != REFERENCE:
+if options.rust_gc_wait:
     case('Rust handles cancellation before reaping an independently exited Git leader')(rust_gc_exit_during_cancellation)
 
 
