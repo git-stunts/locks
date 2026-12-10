@@ -2,7 +2,6 @@
 """Check that the Linux parity runner preserves the evidence for skipped and failing cells."""
 import os
 import runpy
-import select
 import shlex
 import subprocess
 import sys
@@ -87,37 +86,60 @@ with tempfile.TemporaryDirectory() as scratch:
     else:
         raise AssertionError('accepted preview evidence from a different commit')
 
+class FixtureProcess(subprocess.Popen):
+    """Inject expiry only after this fixture's real child exists."""
+
+    def __init__(self, *args, **kwargs):
+        read_fd, write_fd = os.pipe()
+        self.readiness = os.fdopen(read_fd, 'rb')
+        try:
+            env = dict(kwargs.pop('env', os.environ), FIXTURE_READY_FD=str(write_fd))
+            super().__init__(*args, **kwargs, env=env, pass_fds=(write_fd,))
+        except BaseException:
+            self.readiness.close()
+            raise
+        finally:
+            os.close(write_fd)
+
+    def wait(self, *args, **kwargs):
+        deadline = kwargs.get('timeout')
+        if deadline is None:
+            return super().wait(*args, **kwargs)
+        self.expire_after_readiness(deadline)
+
+    def expire_after_readiness(self, deadline):
+        with self.readiness:
+            if self.readiness.read(1) != b'R':
+                raise AssertionError('fixture exited before recording its child')
+        raise subprocess.TimeoutExpired(self.args, deadline)
+
+
+# If the fixture exits before publishing its PID, the pipe supplies EOF.
+with FixtureProcess([sys.executable, '-c', 'pass']) as early_exit:
+    try:
+        early_exit.expire_after_readiness(runner['CELL_TIMEOUT'])
+    except AssertionError as error:
+        assert 'before recording its child' in str(error)
+    else:
+        raise AssertionError('accepted a fixture that never signalled readiness')
+
 # A stopped cell must leave no owned process for the following cell to observe.
 with tempfile.TemporaryDirectory() as tmp, subprocess.Popen([sys.executable, '-c', 'import signal; signal.pause()']) as sentinel:
     try:
         directory = Path(tmp)
         pid_file = directory / 'child.pid'
-        ready = directory / 'ready'
-        os.mkfifo(ready)
         fixture = directory / 'fixture.py'
         fixture.write_text(
-            "import pathlib, subprocess, sys\n"
+            "import os, pathlib, subprocess, sys\n"
             "child = subprocess.Popen([sys.executable, '-c', 'import signal; signal.pause()'], start_new_session=True)\n"
             "pathlib.Path(sys.argv[1]).write_text(str(child.pid))\n"
-            "pathlib.Path(sys.argv[2]).write_bytes(b'R')\n"
+            "with os.fdopen(int(os.environ['FIXTURE_READY_FD']), 'wb') as ready: ready.write(b'R')\n"
             "child.wait()\n"
         )
         row = {'implementation': 'bash', 'fixture': 'test/synthetic.py'}
-        recipe = shlex.join([sys.executable, str(fixture), str(pid_file), str(ready)])
-        run_cell = runner['run_cell']
-        original_wait = subprocess.Popen.wait
-        with os.fdopen(os.open(ready, os.O_RDWR | os.O_NONBLOCK), 'rb') as readiness:
-            def wait_after_ready(process, *args, **kwargs):
-                if kwargs.get('timeout') is not None:
-                    # The wall-clock limit diagnoses a broken fixture. The byte
-                    # from the live fixture determines when the deadline expires.
-                    assert select.select([readiness], [], [], 30)[0], 'fixture never became ready'
-                    assert readiness.read(1) == b'R'
-                    return original_wait(process, 0)
-                return original_wait(process, *args, **kwargs)
-
-            with patch.object(subprocess.Popen, 'wait', wait_after_ready):
-                run_cell(row, recipe, None, directory, [])
+        recipe = shlex.join([sys.executable, str(fixture), str(pid_file)])
+        with patch.object(subprocess, 'Popen', FixtureProcess):
+            runner['run_cell'](row, recipe, None, directory, [])
         assert row['outcome'] == 'failed' and 'runner bound' in row['reason'], row
         assert not Path('/proc', pid_file.read_text()).exists(), 'cell child still exists'
         assert sentinel.poll() is None, 'unrelated process was terminated'
