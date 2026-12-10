@@ -1300,9 +1300,12 @@ os._exit(0)
                                 git_gate.write(b'x')
                                 await_gc_exit(git_exit, 'independently exiting Git leader')
                             before_wait.touch()
-                            detail = one_error(finish_gc(process, cli_exit), 'store-write')['detail']
+                            await_gc_exit(cli_exit, 'cancelled GC CLI')
+                            helper_state = poll()
+                            helper_state.register(helper_exit, POLLIN)
+                            assert helper_state.poll(0), 'CLI returned with the GC helper still alive'
+                            detail = one_error(finish(process), 'store-write')['detail']
                             assert 'cancelled' in detail and term_received.exists(), detail
-                            await_gc_exit(helper_exit, 'helper after independently exiting Git')
                         finally:
                             before_wait.touch()
                             try:
