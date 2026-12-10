@@ -10,7 +10,6 @@ import fnmatch
 import json
 import os
 import pty
-import re
 import runpy
 import select
 import shlex
