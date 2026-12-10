@@ -108,7 +108,7 @@ def caller_environment_survives(base):
     env.update(expected_store='production', existing_store='bound', use_existing='flag', with_option='option', caller_tmpdir='temp', caller_has_tmpdir='set', STORE_EXPECTED='production', supervisor_env='retained')
     command = [sys.executable, '-c', 'import os; print(os.environ["expected_store"], os.environ["existing_store"], os.environ["use_existing"], os.environ["with_option"], os.environ["caller_tmpdir"], os.environ["caller_has_tmpdir"], os.environ["STORE_EXPECTED"], os.environ["supervisor_env"])']
     ordinary = subprocess.run([CLI, 'with', '--job', 'ordinary', '--holder', 'fixture', 'artifact', '--', *command],
-                              cwd=store, env=env, text=True, capture_output=True)
+                              cwd=store, env=env, text=True, capture_output=True, check=False)
     for result in (ordinary, wrap(store, env, *command)):
         assert result.returncode == 0 and result.stdout == 'production bound flag option temp set production retained\n', result
 
@@ -178,7 +178,7 @@ def fallback_directory_disappears(base):
         trap 'if [[ ${FUNCNAME[0]-} == bound_store_check_entries && $BASH_COMMAND == *"-r "* && -d $fixture_dir ]]; then rmdir "$fixture_dir"; fi' DEBUG
         bound_store_check_entries "$2"
     """
-    result = subprocess.run(['bash', '-c', script, 'fixture', str(ROOT / 'lib/040-the-store.sh'), str(directory)])
+    result = subprocess.run(['bash', '-c', script, 'fixture', str(ROOT / 'lib/040-the-store.sh'), str(directory)], check=False)
     assert result.returncode == 0 and not directory.exists(), result
 
 
