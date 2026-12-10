@@ -466,6 +466,8 @@ def _():
         prefix = 'fatal: "pack"\n' + 'x' * (1023 - len('fatal: "pack"\n'))
         for payload, expected in (
                 (prefix.encode() + b'!', prefix + '!'),
+                (b'fatal\x00ignored', 'fatal'),
+                (b'fatal\x00' + b'x' * 4096, 'fatal [truncated]'),
                 (prefix.encode() + '€'.encode() + b'x' * 4096, prefix + '� [truncated]')):
             diagnostic.write_bytes(payload)
             detail = one_error(fixture.gc(env=env), 'store-write')['detail']
