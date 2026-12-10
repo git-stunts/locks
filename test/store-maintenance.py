@@ -21,14 +21,13 @@ import array
 import fcntl
 import json
 import os
-import queue
+import select
 import shutil
 import signal
 import socket
 import stat
 import tempfile
 import termios
-import threading
 
 import jsonschema
 from candidate import CLI, REFERENCE  # bin/git-locks, or LOCKS_TEST_CANDIDATE
@@ -158,13 +157,39 @@ def doctor_reads(fixture):
 
 
 def until_ready(process, ready):
-    """Block until one line arrives on the FIFO ready, or fail if process exits first. No timeout."""
-    events = queue.Queue()
-    threading.Thread(target=lambda: events.put(('ready', ready.read_text())), daemon=True).start()
-    threading.Thread(target=lambda: events.put(('exit', process.wait())), daemon=True).start()
-    kind, record = events.get()
-    assert kind == 'ready', f'exited {process.returncode} before {ready.name}'
-    return record
+    """Consume the FIFO notification even if the producer has already exited."""
+    with (
+        os.fdopen(os.open(ready, os.O_RDWR | os.O_NONBLOCK), 'rb', buffering=0) as fifo,
+        os.fdopen(os.pidfd_open(process.pid), 'rb') as exited,
+    ):
+        readable, _, _ = select.select([fifo, exited], [], [])
+        record = fifo.readline() if fifo in readable else b''
+        assert record.endswith(b'\n'), f'exited before {ready.name}'
+        return record.decode()
+
+
+@case('a completed fixture can leave a readiness notification or exit without one')
+def _():
+    with tempfile.TemporaryDirectory(prefix='locks-ready-') as tmp:
+        ready = Path(tmp) / 'ready'
+        os.mkfifo(ready)
+        # Keep queued bytes available until observation. Leave the child waitable
+        # so the observer sees the exit descriptor ready in both schedules.
+        with os.fdopen(os.open(ready, os.O_RDONLY | os.O_NONBLOCK), 'rb') as keeper:
+            for notify in (True, False):
+                script = 'printf "ready\\n" > "$1"' if notify else 'exit 0'
+                with subprocess.Popen(['sh', '-c', script, 'fixture', str(ready)]) as process:
+                    os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOWAIT)
+                    if notify:
+                        assert until_ready(process, ready) == 'ready\n'
+                    else:
+                        try:
+                            until_ready(process, ready)
+                        except AssertionError as error:
+                            assert 'exited before ready' in str(error)
+                        else:
+                            raise AssertionError('accepted an exit without readiness')
+            assert keeper.read(1) == b''
 
 
 def start(fixture, args, env):
