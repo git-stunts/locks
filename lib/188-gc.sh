@@ -174,8 +174,10 @@ gc_cancel() { # INT or TERM: end a running git gc, then fail closed
         observation='could not inspect the remaining GC group; requested SIGKILL; '
       fi
       gc_force_group "${GC_PID}" || observation+='could not confirm GC group exit; '
+      gc_release_anchor
+    else
+      gc_release_anchor resume
     fi
-    gc_release_anchor
   fi
   [[ -z "${scratch}" ]] || rm -f -- "${scratch}"
   gc_cancel_error "${observation}"
@@ -184,6 +186,11 @@ gc_cancel() { # INT or TERM: end a running git gc, then fail closed
 gc_release_anchor() { # discard the signal target before allowing its process to exit
   local anchor="${GC_PID}"
   GC_PID=''
+  # Git and its helpers have settled. A stopped anchor must resume to
+  # consume EOF. Use the shell-owned job and never resume a forced group.
+  if [[ "${1:-}" == resume ]]; then
+    kill -CONT '%?GC_ANCHOR' 2>/dev/null || true
+  fi
   exec {anchor_input}>&-
   wait "${anchor}" 2>/dev/null || true
 }
@@ -239,7 +246,7 @@ gc_run() { # a private group leader holds its identity until all cancellation si
     store_write_error "${detail}"
   fi
   trap 'cancel_requested=1' INT TERM
-  gc_release_anchor
+  gc_release_anchor resume
   trap gc_cancel INT TERM
   ((cancel_requested == 0)) || gc_cancel
   IFS= read -r -d '' detail <"${scratch}"

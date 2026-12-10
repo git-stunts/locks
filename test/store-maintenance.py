@@ -990,8 +990,7 @@ exec '{real_ps}' "$@"
 """)
             process = start(fixture, ['gc', '--offline'], env)
             try:
-                with ready.open() as notice:
-                    assert notice.readline() == 'ready\n'
+                until_ready(process, ready)
                 if cancel:
                     process.terminate()
                 release.write_text('continue\n')
@@ -1041,6 +1040,52 @@ signal.pause()
                     kill_gc_fixture(leader_exit)
         finally:
             stop(process)
+
+
+def stopped_bash_anchor():
+    with tempfile.TemporaryDirectory(prefix='locks-maintenance-') as tmp:
+        fixture = Store(Path(tmp))
+        fixture.ok('claim', '--job', 'keep', '--holder', 'alice', 'dir/file')
+        gate = fixture.base / 'handoff'
+        ready = fixture.base / 'handoff.ready'
+        group = fixture.base / 'group'
+        os.mkfifo(ready)
+        env = fixture.shimmed('git', f"""#!/usr/bin/env python3
+import os, sys
+from pathlib import Path
+if 'gc' in sys.argv[1:]:
+    Path({str(group)!r}).write_text(str(os.getpgrp()))
+os.execv({REAL_GIT!r}, [{REAL_GIT!r}, *sys.argv[1:]])
+""")
+        env['GIT_LOCKS_PAUSE_AT_GC_HANDOFF'] = str(gate)
+        process = start(fixture, ['gc', '--offline'], env)
+        try:
+            until_ready(process, ready)
+            leader = int(group.read_text())
+            with os.fdopen(os.pidfd_open(leader), 'rb') as anchor:
+                try:
+                    # Git has exited; the handoff gate holds the anchor's pipe.
+                    assert os.getpgid(leader) == leader
+                    os.killpg(leader, signal.SIGSTOP)
+                    stat = Path('/proc', str(leader), 'stat')
+                    while stat.read_text().rsplit(')', 1)[1].split()[0] != 'T':
+                        os.sched_yield()
+                    process.terminate()
+                    gate.touch()
+                    detail = one_error(finish(process), 'store-write')['detail']
+                    assert 'cancelled' in detail and not list(fixture.base.glob('git-locks-gc.*')), detail
+                    events = poll()
+                    events.register(anchor, POLLIN)
+                    assert events.poll(0), 'CLI returned while the anchor remained stopped'
+                finally:
+                    gate.touch()
+                    kill_gc_fixture(anchor)
+        finally:
+            stop(process)
+
+
+if CLI == REFERENCE:
+    case('Bash cancellation reaps a stopped anchor after Git exits')(stopped_bash_anchor)
 
 
 def gc_exit_during_cancellation(handoff=False):
