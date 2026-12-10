@@ -29,8 +29,9 @@
 Before merging to `main`, link the [author self-review](docs/decisions/merge-review.md#author-self-review),
 successful complete `lint-and-test` for the current head and base, and the
 resolution of each finding. [Safety-critical changes](docs/decisions/merge-review.md#safety-critical-paths)
-also require substantive independent review of the exact head. Report the bot's
-status separately. Link the owner approval record for explicitly owner-scoped
+also require substantive independent review of the exact head. Request CodeRabbit review for every PR. If CodeRabbit is unavailable,
+use a fresh local Codex or Baker Street review. Post each outcome as a PR comment,
+address findings, and repeat review until approval. Link the owner approval record for explicitly owner-scoped
 decisions and for changes to live repository protection. The
 [merge-review decision](docs/decisions/merge-review.md) describes freshness,
 what counts as evidence, and the settings to be implemented in #141.

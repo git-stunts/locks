@@ -14,11 +14,11 @@ baseline_commit: "e0ef589f72d08cf9bcbbbab8373abdd0712a7bfc"
 
 ## Decision
 
-Every pull request into `main` carries the author's review, the successful complete CI result, and a record of how findings were resolved. Safety-critical changes also require substantive independent review of the exact head. Owner approval applies to explicitly owner-scoped decisions and live repository protection changes.
+Every pull request into `main` carries the author's review, the successful complete CI result, and a record of how findings were resolved. Use CodeRabbit on every PR. If it is unavailable, use a fresh local Codex or Baker Street review of the current head. Post each outcome as a PR comment, address the findings and repeat review until approval. Safety-critical changes also require substantive independent review of the exact head. Owner approval applies to explicitly owner-scoped decisions and live repository protection changes.
 
 James Ross delegated the pending Taskalisk policy choices on December 7, 2026. This record captures the choice made under that delegation in [#365](https://github.com/git-stunts/locks/pull/365). [#141](https://github.com/git-stunts/locks/issues/141) owns enforcement and has its own authorization for live repository protection.
 
-Git Locks can grant conflicting reservations or let a command keep running after losing one if a change crosses the wrong boundary. Tests exercise named schedules and failure modes. An independent reviewer checks what the tests prove and which behavior remains untested. A safety-critical PR waits if that review is missing. Ordinary changes follow the author review and CI requirements.
+Git Locks can grant conflicting reservations or let a command keep running after losing one if a change crosses the wrong boundary. Tests exercise named schedules and failure modes. An independent reviewer checks what the tests prove and which behavior remains untested. A safety-critical PR waits if that review is missing.
 
 ## Evidence
 
@@ -72,7 +72,7 @@ Observed on December 7, 2026, using the GitHub API. `lint-and-test` is the only 
 | Rulesets | None | None |
 | Default workflow permissions and token approval | Read and disabled | Read and disabled |
 
-The project owner or a repository administrator he authorizes can apply these settings after James approves the exact change. #141 must show that an ordinary documentation PR can satisfy the evidence gate through self-review, findings reconciliation and current complete CI. It must also show that a safety-critical PR requires the independent evidence on the current head, and that recording qualifying evidence can make that same head eligible without another push.
+The project owner or a repository administrator he authorizes can apply these settings after James approves the exact change. #141 must show that an ordinary documentation PR can satisfy the evidence gate through self-review, CodeRabbit or fallback approval, findings reconciliation and current complete CI. It must also show that a safety-critical PR requires the independent evidence on the current head, and that recording qualifying evidence can make that same head eligible without another push.
 
 GitHub settings enforce the required check and conversation state. In #141, require current-head independent review evidence for safety-critical changes through a scoped mechanism under the existing `lint-and-test` gate. A safety-critical PR whose only review cites an older head is blocked even if the diff is identical. Show that skipped or neutral results for a required shard cannot pass the gate and that current-head evidence can arrive while the PR is still a draft. Keep the complete suite runnable before the PR is ready for review. The merge maintainer verifies semantic classification, the substance of independent review, and issue-specific evidence. Reconcile #141's acceptance criteria through Taskalisk when landing this policy, including a semantically safety-critical change outside the listed paths and the cancelled-check and rate-limit cases.
 
