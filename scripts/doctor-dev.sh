@@ -31,11 +31,12 @@ version() {
 }
 # POSIX df -Pk reports available KiB in field four on GNU and BSD.
 space() {
-  local name=$1 output disk total used available rest status=fail found=unknown
+  local name=$1 output available status=fail found=unknown
+  local fields='^[[:space:]]*[^[:space:]]+[[:space:]]+[0-9]+[[:space:]]+[0-9]+[[:space:]]+([0-9]{1,18})[[:space:]]+[^[:space:]]'
   shift
   if output=$("$@" 2>/dev/null); then
-    read -r disk total used available rest <<<"${output##*$'\n'}"
-    if [[ -n ${disk} && ${total} =~ ^[0-9]+$ && ${used} =~ ^[0-9]+$ && ${available} =~ ^[0-9]{1,18}$ && -n ${rest} ]]; then
+    if [[ ${output##*$'\n'} =~ ${fields} ]]; then
+      available=${BASH_REMATCH[1]}
       found="${available} KiB"
       if ((10#${available} >= 50 * 1024 * 1024)); then status=ok; fi
     fi
@@ -72,11 +73,19 @@ if [[ ${docker_status} == ok && ${worker} =~ ^git-locks-tests(-[1-9])?$ ]] \
 else
   row docker-space unknown '50 GiB' fail
 fi
-prefix_bin=${PREFIX:-${HOME}/.local}/bin
-case :${PATH}: in
-  *:"${prefix_bin}":*) row prefix-bin "${prefix_bin}" 'on PATH' ok ;;
-  *) row prefix-bin "${prefix_bin}" 'on PATH' fail ;;
-esac
+prefix=${PREFIX:-${HOME}/.local}
+prefix_bin=${prefix%"${prefix##*[!/]}"}/bin
+path_status=fail
+remaining=${PATH}:
+while [[ -n ${remaining} ]]; do
+  entry=${remaining%%:*}
+  if [[ ${entry%"${entry##*[!/]}"} == "${prefix_bin}" ]]; then
+    path_status=ok
+    break
+  fi
+  remaining=${remaining#*:}
+done
+row prefix-bin "${prefix_bin}" 'on PATH' "${path_status}"
 for tool in shellcheck shfmt; do
   if ! command -v "${tool}" >/dev/null; then
     row "${tool}" missing 'host hooks' fail

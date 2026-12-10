@@ -26,7 +26,7 @@ esac'
 stub shellcheck 'echo "version: 0.10.0"'
 stub shfmt 'echo v3.8.0'
 doctor() {
-  env -u GIT_LOCKS_DOCKER_SLOT HOME="${scratch}/home" PREFIX="${scratch}/prefix" PATH="${scratch}/bin:${BIN_PATH-${scratch}/prefix/bin}" LC_ALL=C /bin/bash "${root}/scripts/doctor-dev.sh"
+  env -u GIT_LOCKS_DOCKER_SLOT HOME="${scratch}/home" PREFIX="${DOCTOR_PREFIX-${scratch}/prefix}" PATH="${scratch}/bin:${BIN_PATH-${scratch}/prefix/bin}" LC_ALL=C /bin/bash "${root}/scripts/doctor-dev.sh"
 }
 before=$(ls -a)
 report=$(doctor)
@@ -37,6 +37,10 @@ row() {
   }
 }
 for name in bash git ps python3 docker host-space docker-space prefix-bin shellcheck shfmt; do row "${name}" ok; done
+report=$(DOCTOR_PREFIX="${scratch}/prefix///" BIN_PATH="${scratch}/prefix/bin//" TMPDIR=/dev/null doctor)
+row prefix-bin ok
+row host-space ok
+row docker-space ok
 after=$(ls -a)
 [[ ${after} == "${before}" ]]
 report=$(BASH_SAMPLE=5.2 GIT_SAMPLE=2.100.1 PY_SAMPLE=3.13 HOST_FREE=52428801 VM_FREE=52428801 doctor)
