@@ -8,8 +8,10 @@ ROOT = Path(__file__).resolve().parents[1]
 subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
 
 import argparse
+import ctypes
 import hashlib
 import json
+import multiprocessing
 import os
 import re
 import runpy
@@ -25,6 +27,7 @@ REFERENCE_ONLY = {
     'test/evidence-verifier.py': 'evidence verifier',
     'test/parity-results.py': 'parity reporting and evidence classification',
     'test/build-help.py': 'generated Bash script help',
+    'test/install.py': 'Bash executable installation',
     'test/git-floor-docs.py': 'Git floor documentation',
     'test/output-doc-tables.py': 'output contract documentation',
     'scripts/roadmap.py': 'planning graph',
@@ -199,22 +202,51 @@ def shared_recipe(fixture, recipe, implementation):
     return recipe
 
 
+def supervise_fixture(command, env, stream, timeout, result):
+    # A private Linux subreaper adopts orphaned grandchildren from every
+    # session in this fixture. No sibling fixture belongs to this process.
+    libc = ctypes.CDLL(None, use_errno=True)
+    pr_set_child_subreaper = 36
+    if libc.prctl(pr_set_child_subreaper, 1, 0, 0, 0) != 0:
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error))
+    children = Path(f'/proc/self/task/{os.getpid()}/children')
+    children.read_text()  # Require ownership information before starting.
+    process = subprocess.Popen(command, cwd=ROOT, env=env, stdout=stream,
+                               stderr=subprocess.STDOUT, start_new_session=True)
+    try:
+        code = process.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        code = None
+    finally:
+        process.kill()  # A completed Popen has already recorded its exit code.
+        process.wait()
+        # Reaping a parent can expose another generation. A direct child's PID
+        # remains exclusively its own until this single-threaded supervisor waits.
+        while owned := children.read_text().split():
+            for value in owned:
+                pid = int(value)
+                os.kill(pid, signal.SIGKILL)
+                os.waitpid(pid, 0)
+    result.send(code)
+
+
 def run_fixture(command, binary, log):
     env = dict(os.environ)
     env.pop('LOCKS_TEST_CANDIDATE', None)
     if binary is not None:
         env['LOCKS_TEST_CANDIDATE'] = str(binary)
     log.parent.mkdir(parents=True, exist_ok=True)
-    with log.open('w') as stream, subprocess.Popen(command, cwd=ROOT, env=env, stdout=stream,
-                                                   stderr=subprocess.STDOUT, start_new_session=True) as process:
-        try:
-            code = process.wait(timeout=CELL_TIMEOUT)
-        except subprocess.TimeoutExpired:
-            try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            return None
+    context = multiprocessing.get_context('fork')
+    with log.open('w') as stream:
+        receiver, sender = context.Pipe(duplex=False)
+        with receiver, sender:
+            worker = context.Process(target=supervise_fixture, args=(command, env, stream, CELL_TIMEOUT, sender))
+            worker.start()
+            worker.join()
+            if worker.exitcode != 0:
+                raise RuntimeError(f'cell supervisor exited {worker.exitcode}')
+            code = receiver.recv()
     return code
 
 
