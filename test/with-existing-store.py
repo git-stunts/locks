@@ -165,6 +165,23 @@ def fallback_layout_scan(base):
     assert result.returncode == 2 and 'symbolic links' in result.stderr, result
 
 
+def fallback_directory_disappears(base):
+    directory = base / 'transient'
+    directory.mkdir()
+    # The DEBUG trap removes the empty directory after classification and
+    # immediately before the real scanner checks its access permissions.
+    script = """
+        source "$1"
+        store_error() { exit 2; }
+        fixture_dir="$2"
+        set -T
+        trap 'if [[ ${FUNCNAME[0]-} == bound_store_check_entries && $BASH_COMMAND == *"-r "* && -d $fixture_dir ]]; then rmdir "$fixture_dir"; fi' DEBUG
+        bound_store_check_entries "$2"
+    """
+    result = subprocess.run(['bash', '-c', script, 'fixture', str(ROOT / 'lib/040-the-store.sh'), str(directory)])
+    assert result.returncode == 0 and not directory.exists(), result
+
+
 def linked_worktree_config(base):
     store, env = setup(base)
     git(store, 'config', 'extensions.worktreeConfig', 'true')
@@ -269,6 +286,7 @@ def main():
         ('caller-environment', caller_environment_survives),
         ('packed-store', packed_store_checks),
         ('fallback-layout', fallback_layout_scan),
+        ('fallback-directory-disappears', fallback_directory_disappears),
         ('linked-worktree-config', linked_worktree_config),
         ('refused-initial-path', refused_path_never_initializes_a_store),
         ('refused-redirected-refs', refused_redirected_refs),

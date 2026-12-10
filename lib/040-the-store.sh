@@ -173,7 +173,11 @@ bound_store_check_entries() {
   for entry in "$@"; do
     [[ ! -L "${entry}" ]] || store_error '--existing-store requires Git metadata without symbolic links'
     [[ -d "${entry}" ]] || continue
-    [[ -r "${entry}" && -x "${entry}" ]] || store_error '--existing-store cannot inspect Git metadata'
+    if [[ ! -r "${entry}" || ! -x "${entry}" ]]; then
+      [[ ! -L "${entry}" ]] || store_error '--existing-store requires Git metadata without symbolic links'
+      [[ -e "${entry}" ]] || continue
+      store_error '--existing-store cannot inspect Git metadata'
+    fi
     bound_store_check_entries "${entry}"/*
   done
 }
