@@ -50,10 +50,12 @@ if os.environ['INSTALL_TEST'] == 'fail':
     output.write_bytes(b'incomplete replacement')
     sys.exit('injected partial install')
 assert live.read_bytes() == b'#!/usr/bin/env bash\\nprintf "previous\\\\n"\\n'
-assert output != live and output.parent.stat().st_dev == live.stat().st_dev
+assert output.parent.parent == live.parent, "stage directory is outside the destination bin directory"
+assert output.parent.stat().st_dev == live.stat().st_dev
 subprocess.run([os.environ['REAL_INSTALL'], *sys.argv[1:]], check=True)
 assert output.read_bytes() == Path(sys.argv[-2]).read_bytes()
 assert os.access(output, os.X_OK)
+Path(os.environ['STAGED_INODE']).write_text(str(output.stat().st_ino))
 assert live.read_bytes() == b'#!/usr/bin/env bash\\nprintf "previous\\\\n"\\n'
 """)
         shim.chmod(0o755)
@@ -62,6 +64,7 @@ assert live.read_bytes() == b'#!/usr/bin/env bash\\nprintf "previous\\\\n"\\n'
         return self.install(
             PATH=f'{self.tools}{os.pathsep}{os.environ["PATH"]}',
             REAL_INSTALL=real_install, LIVE_EXECUTABLE=str(self.destination), INSTALL_TEST=behavior,
+            STAGED_INODE=str(self.root / 'staged-inode'),
         )
 
     def assert_installed(self):
@@ -80,6 +83,7 @@ assert live.read_bytes() == b'#!/usr/bin/env bash\\nprintf "previous\\\\n"\\n'
             result = self.install_with_shim('observe')
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(previous.read(), PREVIOUS)
+        self.assertEqual(self.destination.stat().st_ino, int((self.root / 'staged-inode').read_text()))
         self.assert_installed()
 
     def test_partial_copy_preserves_previous_executable(self):
