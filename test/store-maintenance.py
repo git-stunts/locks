@@ -876,11 +876,26 @@ signal.pause()
         # error lets it complete its existing fail-closed path. This separates
         # a genuine TERM grace expiry from the test's containment control.
         observations = fixture.base / 'observations'
+        group_id = fixture.base / 'group-id'
+        after_kill = fixture.base / 'after-kill'
         real_ps = shutil.which('ps')
         env = fixture.shimmed('ps', f"""#!/usr/bin/env python3
 import os, sys
 from pathlib import Path
+group = Path({str(group_id)!r})
+post = Path({str(after_kill)!r})
+if sys.argv[1:] == ['-A', '-o', 'pid=', '-o', 'stat=', '-o', 'pgid='] and group.exists():
+    # Hold one observation in the running state after escalation, then
+    # return the real kernel table. CLI exit must follow both observations.
+    with post.open('ab') as stream:
+        stream.write(b'x')
+    if post.stat().st_size == 1:
+        leader = group.read_text()
+        print(leader, 'R', leader)
+        sys.exit(0)
 if sys.argv[-4:] == ['-o', 'pgid=', '-o', 'stat=']:
+    if not group.exists():
+        group.write_text(str(os.getpgid(int(sys.argv[2].split(',')[0]))))
     count = Path({str(observations)!r})
     with count.open('ab') as stream:
         stream.write(b'x')
@@ -900,8 +915,11 @@ os.execv({real_ps!r}, [{real_ps!r}, *sys.argv[1:]])
                     process.terminate()
                     detail = one_error(finish_gc(process, cli_exit), 'store-write')['detail']
                     assert 'did not exit after TERM; requested SIGKILL' in detail and not scratch.exists(), detail
+                    assert after_kill.exists() and after_kill.stat().st_size >= 2, 'CLI skipped live state after SIGKILL'
                     assert observations.stat().st_size <= 50
-                    await_gc_exit(child_exit, 'stopped child after SIGKILL')
+                    events = poll()
+                    events.register(child_exit, POLLIN)
+                    assert events.poll(0), 'CLI exited before the stopped child'
                 finally:
                     try:
                         kill_gc_fixture(child_exit)
@@ -911,22 +929,40 @@ os.execv({real_ps!r}, [{real_ps!r}, *sys.argv[1:]])
             stop(process)
 
 
+def omit_tools(fixture, excluded):
+    tools = fixture.base / 'tools'
+    tools.mkdir()
+    for directory in map(Path, fixture.env['PATH'].split(os.pathsep)):
+        if directory.is_dir():
+            for tool in directory.iterdir():
+                entry = tools / tool.name
+                if tool.name not in excluded and tool.is_file() and not entry.is_symlink():
+                    entry.symlink_to(tool.resolve())
+    fixture.env['PATH'] = str(tools)
+    assert all(shutil.which(name, path=str(tools)) is None for name in excluded)
+
+
 @case('ordinary offline GC succeeds with pgrep absent from PATH')
 def _():
     with tempfile.TemporaryDirectory(prefix='locks-maintenance-') as tmp:
         fixture = Store(Path(tmp))
         fixture.ok('claim', '--job', 'keep', '--holder', 'alice', 'dir/file')
-        tools = fixture.base / 'tools'
-        tools.mkdir()
-        for directory in map(Path, fixture.env['PATH'].split(os.pathsep)):
-            if directory.is_dir():
-                for tool in directory.iterdir():
-                    entry = tools / tool.name
-                    if tool.name != 'pgrep' and tool.is_file() and not entry.is_symlink():
-                        entry.symlink_to(tool.resolve())
-        fixture.env['PATH'] = str(tools)
-        assert shutil.which('pgrep', path=str(tools)) is None
+        omit_tools(fixture, {'pgrep'})
         maintained(fixture, 'no pgrep')
+
+
+@case('GC refuses before store mutation when process inspection is unavailable')
+def _():
+    with tempfile.TemporaryDirectory(prefix='locks-maintenance-') as tmp:
+        fixture = Store(Path(tmp))
+        churn(fixture, 1, races=False)
+        before = tree_state(fixture.store)
+        omit_tools(fixture, {'ps', 'pgrep'})
+        result = subprocess.run([CLI, 'gc', '--offline'], env=fixture.env, cwd=fixture.cwd,
+                                capture_output=True, text=True, check=False)
+        assert tree_state(fixture.store) == before, 'refused after modifying the store'
+        detail = one_error(result, 'store-write')['detail']
+        assert 'nothing was written' in detail, detail
 
 
 @case('cancelling a stopped GC leader with no children escalates and removes scratch')

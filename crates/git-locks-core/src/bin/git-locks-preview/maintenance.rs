@@ -382,6 +382,12 @@ fn maintain(environment: &Environment) -> Result<Decision, Decision> {
     let store = Store::with_environment(&physical, environment.variables().iter().cloned());
     foreign_refs(&store)?;
     no_lock_files(&physical)?;
+    ps_group_members(std::process::id(), true).map_err(|_| {
+        Decision::error(
+            Reason::StoreWrite,
+            "cannot inspect GC process groups with ps; nothing was written",
+        )
+    })?;
     stop()?;
     let source = Traced::new(&store, environment);
     let mut planner = Maintenance {
@@ -555,9 +561,9 @@ enum GcGroup {
 }
 
 /// POSIX ps supplies group membership on hosts without pgrep.
-fn ps_group_members(leader: u32) -> std::io::Result<Vec<u32>> {
+fn ps_group_members(leader: u32, live_only: bool) -> std::io::Result<Vec<u32>> {
     let output = Command::new("ps")
-        .args(["-A", "-o", "pid=", "-o", "pgid="])
+        .args(["-A", "-o", "pid=", "-o", "stat=", "-o", "pgid="])
         .output()?;
     if !output.status.success() || output.stdout.is_empty() {
         return Err(std::io::Error::other("cannot read GC group membership"));
@@ -569,11 +575,14 @@ fn ps_group_members(leader: u32) -> std::io::Result<Vec<u32>> {
     {
         let mut fields = row.split_whitespace();
         let pid = fields.next().and_then(|field| field.parse::<u32>().ok());
+        let state = fields.next();
         let process_group = fields.next().and_then(|field| field.parse::<u32>().ok());
-        let (Some(pid), Some(process_group), None) = (pid, process_group, fields.next()) else {
+        let (Some(pid), Some(state), Some(process_group), None) =
+            (pid, state, process_group, fields.next())
+        else {
             return Err(std::io::Error::other("cannot read GC group membership"));
         };
-        if process_group == leader {
+        if process_group == leader && (!live_only || !state.starts_with('Z')) {
             members.push(pid);
         }
     }
@@ -588,7 +597,7 @@ fn observe_gc_group(group: Group, leader: u32, send_term: bool) -> std::io::Resu
     let members = || {
         let output = match Command::new("pgrep").args(["-g", &id, ".*"]).output() {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return ps_group_members(leader);
+                return ps_group_members(leader, false);
             }
             result => result?,
         };
@@ -711,17 +720,27 @@ fn prune(
     let mut handoff_started = false;
     let status = loop {
         if channel.received().is_some() {
-            let observation = match settle_gc_group(group, child.id()) {
+            let mut observation = String::from(match settle_gc_group(group, child.id()) {
                 Ok(GcGroup::Settled) => "",
                 Ok(GcGroup::Pending) => "GC group did not exit after TERM; requested SIGKILL; ",
                 Err(_) => "could not inspect the remaining GC group; requested SIGKILL; ",
-            };
+            });
             if !observation.is_empty() {
                 let _ = group.signal(GroupSignal::Kill);
+                loop {
+                    match ps_group_members(child.id(), true) {
+                        Ok(live) if live.is_empty() => break,
+                        Ok(_) => std::thread::sleep(Duration::from_millis(20)),
+                        Err(_) => {
+                            observation.push_str("could not confirm GC group exit; ");
+                            break;
+                        }
+                    }
+                }
             }
             let _ = child.wait();
             return Ok(PruneOutcome::Cancelled(failed(&cancellation_detail(
-                observation,
+                &observation,
             ))));
         }
         match exited {

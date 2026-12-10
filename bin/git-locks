@@ -4955,16 +4955,27 @@ gc_retire_v() { # VAR: plan the removal of every dirs/ entry whose object no oth
   printf -v "$1" '%s' "${_gr_n}"
 }
 
+gc_ps_members() { # PGID MODE: report group members, or only those still running
+  local group="$1" mode="$2" table pid state pgid
+  table="$(ps -A -o pid= -o stat= -o pgid= 2>/dev/null)" || return 1
+  [[ -n "${table}" ]] || return 1
+  while IFS=$' \t' read -r pid state pgid; do
+    [[ "${pid}" =~ ^[0-9]+$ && -n "${state}" && "${pgid}" =~ ^[0-9]+$ ]] || return 1
+    [[ "${pgid}" == "${group}" ]] || continue
+    if [[ "${mode}" == live ]]; then
+      [[ "${state}" == Z* ]] || printf '%s\n' "${pid}"
+    elif [[ "${pid}" != "${group}" ]]; then
+      printf '%s\n' "${pid}"
+    fi
+  done <<<"${table}"
+  return 0
+}
+
 gc_group_members() { # PGID: pgrep status 1 means the group has no visible members
-  local members pid pgid
+  local members pid
   if ! command -v pgrep >/dev/null 2>&1; then
-    members="$(ps -A -o pid= -o pgid=)" || return 1
-    [[ -n "${members}" ]] || return 1
-    while IFS=$' \t' read -r pid pgid; do
-      [[ "${pid}" =~ ^[0-9]+$ && "${pgid}" =~ ^[0-9]+$ ]] || return 1
-      [[ "${pgid}" != "$1" || "${pid}" == "$1" ]] || printf '%s\n' "${pid}"
-    done <<<"${members}"
-    return 0
+    gc_ps_members "$1" members
+    return
   fi
   members="$(pgrep -g "$1" '.*' 2>/dev/null)" || {
     [[ $? == 1 ]]
@@ -5015,6 +5026,15 @@ gc_wait_group() { # PGID: the Git leader may exit while a repack still handles T
   done
 }
 
+gc_wait_after_kill() { # PGID: observe only; the anchor also received the final SIGKILL
+  local live
+  while :; do
+    live="$(gc_ps_members "$1" live)" || return 1
+    [[ -n "${live}" ]] || return 0
+    sleep 0.02
+  done
+}
+
 gc_cancel() { # INT or TERM: end a running git gc, then fail closed
   local observation='' status=0
   trap '' INT TERM
@@ -5027,6 +5047,7 @@ gc_cancel() { # INT or TERM: end a running git gc, then fail closed
       else
         observation='could not inspect the remaining GC group; requested SIGKILL; '
       fi
+      gc_wait_after_kill "${GC_PID}" || observation+='could not confirm GC group exit; '
     fi
     gc_release_anchor
   fi
@@ -5118,6 +5139,7 @@ cmd_gc() {
     first="${locks%%$'\n'*}"
     store_write_error "a lock file remains in the store (${first%% *}): a client is running or was killed; with every client stopped, run git locks recover --offline --backup <dir>"
   fi
+  gc_ps_members "$$" live >/dev/null || store_write_error 'cannot inspect GC process groups with ps; nothing was written'
   # The whole store is read and validated before anything is written: an unknown entry or schema is store-read.
   SNAP_LOADED=0
   snapshot
