@@ -309,7 +309,8 @@ def receipt(directory, revision, tools, recipes, report, input_dir, preview, imp
     if preview:
         inventory.update(copy_to((input_dir / name).relative_to(ROOT), 'build')
                          for name in ('preview-build.json', 'renewal.txt'))
-    write_json(directory / 'receipt.json', {
+    pending = directory / '.receipt.pending.json'
+    write_json(pending, {
         'schema': 'git-locks-evidence-receipt/1',
         'implementation': {'both': 'differential', 'bash': 'bash-reference', 'rust': 'rust-candidate'}[implementation],
         'source': {'revision': revision, 'files': source_files},
@@ -320,8 +321,12 @@ def receipt(directory, revision, tools, recipes, report, input_dir, preview, imp
         'environment': {'platform': 'linux', 'worker': 'guarded Docker'},
         'artifacts': inventory,
     })
-    subprocess.run([sys.executable, 'test/observation/verify-evidence.py', '--root', str(directory),
-                    '--pair', 'receipt.json', '.'], cwd=ROOT, check=True)
+    try:
+        subprocess.run([sys.executable, 'test/observation/verify-evidence.py', '--root', str(directory),
+                        '--pair', pending.name, '.'], cwd=ROOT, check=True)
+        pending.replace(directory / 'receipt.json')
+    finally:
+        pending.unlink(missing_ok=True)
 
 
 def main():

@@ -452,6 +452,48 @@ class ReleaseVerification(unittest.TestCase):
                 self.assertEqual(json.loads((receipts / 'result.json').read_text())['exit_code'], 2 if failure else 0)
                 self.assertEqual(marker.read_bytes(), b'{}')
 
+    def test_verifier_rejection_leaves_signed_destination_available(self):
+        import io
+        import tarfile
+        from unittest.mock import Mock, patch
+
+        receipt = runpy.run_path(str(ROOT / 'scripts/linux-parity.py'))['receipt']
+        finish = runpy.run_path(str(ROOT / 'scripts/docker-run.py'))['finish_export']
+        verify = runpy.run_path(str(ROOT / 'test/observation/verify-evidence.py'))['verify']
+        receipts = self.home / 'receipts'
+        receipts.mkdir()
+        destination = receipts / 'artifacts/run'
+        for attempt in ('rejected', 'retry'):
+            worker = self.home / attempt
+            worker.mkdir()
+            report = worker / 'matrix.json'
+            report.write_text('{}')
+            def prepare():
+                receipt(worker, SOURCE, {'python': '3'}, [], report, self.assets, None, 'rust')
+            if attempt == 'rejected':
+                (worker / 'unlisted.txt').write_text('not inventoried')
+                with self.assertRaises(subprocess.CalledProcessError):
+                    prepare()
+                self.assertFalse((worker / 'receipt.json').exists())
+            else:
+                prepare()
+            stream = io.BytesIO()
+            with tarfile.open(fileobj=stream, mode='w') as archive:
+                archive.add(worker, arcname='artifacts/run')
+            stream.seek(0)
+            process = Mock(stdout=stream)
+            process.wait.return_value = 0
+            with patch.object(subprocess, 'Popen', return_value=process):
+                if attempt == 'rejected':
+                    with self.assertRaisesRegex(RuntimeError, 'did not produce a receipt'):
+                        finish(receipts, 'worker', destination, 1, False)
+                    self.assertFalse(destination.exists())
+                else:
+                    finish(receipts, 'worker', destination, 0, False)
+            self.assertEqual(json.loads((receipts / 'result.json').read_text())['exit_code'],
+                             2 if attempt == 'rejected' else 0)
+        self.assertEqual(verify(destination, 'receipt.json', '.')[1], [])
+
     def test_arm_worker_retains_signed_identity_on_refusal(self):
         import io
         import sys
