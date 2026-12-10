@@ -9,9 +9,9 @@ subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
 
 import argparse
 import ctypes
-import multiprocessing
 import hashlib
 import json
+import multiprocessing
 import os
 import re
 import runpy
