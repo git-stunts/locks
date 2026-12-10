@@ -9,6 +9,7 @@ subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
 import json
 import os
 import shutil
+import socket
 import sys
 import tempfile
 
@@ -63,31 +64,35 @@ def publication_during_layout_scan(base):
 args=()
 for arg in "$@"; do
   if [[ "$arg" == -type ]]; then
-    args+=( '(' '!' -name fixture.lock -o '(' -exec sh -c 'echo scan >"$SCAN"; read -r _ <"$RESUME"' ';' -a '(' -inum 0 -o -true ')' ')' ')' )
+    args+=( '(' '!' -name fixture.lock -o '(' -exec python3 -c 'import os; fd=int(os.environ["SCAN_FD"]); os.write(fd,b"S"); assert os.read(fd,1)==b"C"'  ';' -a '(' -inum 0 -o -true ')' ')' ')' )
   fi
   args+=("$arg")
 done
 exec "$REAL_FIND" "${args[@]}"
 """)
     shim.chmod(0o755)
-    scan, resume = base / 'scan', base / 'resume'
-    os.mkfifo(scan)
-    os.mkfifo(resume)
-    env.update(PATH=str(base) + os.pathsep + env['PATH'], REAL_FIND=real_find, SCAN=str(scan), RESUME=str(resume))
+    env.update(PATH=str(base) + os.pathsep + env['PATH'], REAL_FIND=real_find)
     with subprocess.Popen([GIT, 'update-ref', '--stdin'], cwd=store, stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE, text=True) as txn:
         txn.stdin.write(f'start\ncreate refs/fixture {oid}\nprepare\n')
         txn.stdin.flush()
         assert txn.stdout.readline().strip() == 'start: ok'
         assert txn.stdout.readline().strip() == 'prepare: ok'
-        with subprocess.Popen([CLI, 'with', '--existing-store', store, '--job', 'bound', '--holder', 'fixture',
-                               'artifact', '--', 'true'], cwd=store, env=env, stderr=subprocess.PIPE, text=True) as worker:
-            with scan.open() as event:
-                assert event.readline().strip() == 'scan'
-            txn.stdin.write('commit\n')
-            txn.stdin.flush()
-            assert txn.stdout.readline().strip() == 'commit: ok'
-            resume.write_text('continue\n')
+        controller, probe = socket.socketpair()
+        with controller, probe, subprocess.Popen(
+            [CLI, 'with', '--existing-store', store, '--job', 'bound', '--holder', 'fixture', 'artifact', '--', 'true'],
+            cwd=store, env=dict(env, SCAN_FD=str(probe.fileno())), pass_fds=(probe.fileno(),),
+            stderr=subprocess.PIPE, text=True,
+        ) as worker:
+            probe.close()
+            try:
+                assert controller.recv(1) == b'S', 'wrapper exited before scanning the prepared ref'
+                txn.stdin.write('commit\n')
+                txn.stdin.flush()
+                assert txn.stdout.readline().strip() == 'commit: ok'
+                controller.sendall(b'C')
+            finally:
+                controller.close()
             _, errors = worker.communicate()
             assert worker.returncode == 0, errors
 
