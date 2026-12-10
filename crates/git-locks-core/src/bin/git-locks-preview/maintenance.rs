@@ -341,10 +341,13 @@ pub(crate) fn subject(environment: &Environment) -> Option<PathBuf> {
     fs::canonicalize(std::ffi::OsStr::from_bytes(common)).ok()
 }
 
-const CANCELLED: &str = "maintenance was cancelled by a signal; the store keeps its published root and may still hold unreachable objects: run git locks doctor, then git locks gc --offline again";
+const CANCELLATION_ADVICE: &str = "the store keeps its published root and may still hold unreachable objects: run git locks doctor, then git locks gc --offline again";
 
 fn cancelled() -> Decision {
-    Decision::error(Reason::StoreWrite, CANCELLED)
+    Decision::error(
+        Reason::StoreWrite,
+        &format!("maintenance was cancelled by a signal; {CANCELLATION_ADVICE}"),
+    )
 }
 
 /// Run `gc --offline` for the caller's store.
@@ -409,9 +412,8 @@ fn maintain(environment: &Environment) -> Result<Decision, Decision> {
     );
     stop()?;
     let next = published(outcome, planner.root.clone())?;
-    let pruned = prune(environment, &store, &channel);
+    prune(environment, &store, &channel)?;
     stop()?;
-    pruned?;
     let verified = (|| {
         let snapshot = source
             .read_state()
@@ -546,6 +548,76 @@ fn foreign_refs(store: &Store) -> Result<(), Decision> {
     Ok(())
 }
 
+/// Keep the Git leader unreaped while inspecting its group. This reserves
+/// the group ID until the last broadcast, even when only zombies remain.
+fn settle_gc_group(group: Group, leader: u32) -> std::io::Result<()> {
+    let id = leader.to_string();
+    let members = || {
+        let output = Command::new("pgrep").args(["-g", &id, ".*"]).output()?;
+        match output.status.code() {
+            Some(0) => {
+                let mut pids = std::str::from_utf8(&output.stdout)
+                    .map_err(std::io::Error::other)?
+                    .split_whitespace()
+                    .map(str::parse::<u32>)
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(std::io::Error::other)?;
+                if pids.is_empty() {
+                    return Err(std::io::Error::other("pgrep reported no process IDs"));
+                }
+                pids.sort_unstable();
+                Ok(pids)
+            }
+            Some(1) => Ok(Vec::new()),
+            _ => Err(std::io::Error::other("cannot read GC group membership")),
+        }
+    };
+    let mut previous = Vec::new();
+    loop {
+        let current = members()?;
+        if current.is_empty() {
+            return Ok(());
+        }
+        if current != previous {
+            group.signal(GroupSignal::Forward(Signal::Terminate))?;
+        }
+        let list = current
+            .iter()
+            .map(u32::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        let ps = Command::new("ps")
+            .args(["-p", &list, "-o", "pgid=", "-o", "stat="])
+            .output()?;
+        let mut running = false;
+        if ps.status.success() {
+            let states = std::str::from_utf8(&ps.stdout).map_err(std::io::Error::other)?;
+            if states.trim().is_empty() {
+                return Err(std::io::Error::other("ps reported no process states"));
+            }
+            for row in states.lines() {
+                let mut fields = row.split_whitespace();
+                let pgid = fields.next().and_then(|pgid| pgid.parse::<u32>().ok());
+                let state = fields.next();
+                let (Some(pgid), Some(state)) = (pgid, state) else {
+                    return Err(std::io::Error::other("cannot read GC group state"));
+                };
+                running |= pgid == leader && !state.starts_with('Z');
+            }
+        }
+        if running {
+            std::thread::sleep(Duration::from_millis(20));
+        } else if current == members()? {
+            return if ps.status.success() {
+                Ok(())
+            } else {
+                Err(std::io::Error::other("cannot read GC group state"))
+            };
+        }
+        previous = current;
+    }
+}
+
 /// `gc_run`: `git gc --prune=now` with no kept or largest pack, in a process
 /// group of its own, so INT or TERM ends it before maintenance fails closed.
 fn prune(
@@ -573,8 +645,18 @@ fn prune(
     let status = loop {
         if channel.received().is_some() {
             let _ = group.signal(GroupSignal::Forward(Signal::Terminate));
+            let observed = settle_gc_group(group, child.id());
+            if observed.is_err() {
+                let _ = group.signal(GroupSignal::Kill);
+            }
             let _ = child.wait();
-            return Err(cancelled());
+            return Err(if observed.is_ok() {
+                cancelled()
+            } else {
+                failed(&format!(
+                    "maintenance was cancelled by a signal; could not inspect the remaining GC group; requested SIGKILL; {CANCELLATION_ADVICE}"
+                ))
+            });
         }
         match child.try_wait() {
             Ok(Some(status)) => break status,
