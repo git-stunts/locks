@@ -781,7 +781,7 @@ with (receipts / '.run.lock').open('a') as lock:
     assert findings.returncode != 0, findings
     clean = lint_python(0)
     assert clean.returncode == 0, clean
-    assert calls.read_text() == 'check\ncheck\n', calls.read_text()
+    assert calls.read_text().splitlines() == ['check --no-cache --quiet'] * 2, calls.read_text()
 
 print(f'Fast tier: {len(fast)} suites, all in the complete tier and none in CI or a git hook; entry-point modes match their shebangs')
 print(f'Test shards: {len(shards)} shards cover every suite exactly once; lint-and-test requires all of them')
