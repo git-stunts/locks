@@ -172,9 +172,11 @@ release bundle. Keep the downloaded bundle outside the checkout.
 python3 scripts/signed-parity-input.py \
   --bundle /path/to/downloaded-bundle \
   --cosign "$(command -v cosign)" \
-  --sigstore-root /path/to/trusted_root.json \
-  --output /work/artifacts/parity-signed
+  --sigstore-root /path/to/trusted_root.json
 ```
+
+Each run prints its fresh evidence destination under `.test-results/artifacts/`.
+To choose a name, pass `--output /work/artifacts/<new-directory>`.
 
 The launcher runs the [README verifier](../README.md#verify-a-download) on the
 host and passes the hash of its resulting verification record to the offline

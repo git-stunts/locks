@@ -147,11 +147,12 @@ class ReleaseVerification(unittest.TestCase):
             dest = checkout / name
             dest.parent.mkdir(exist_ok=True, parents=True)
             shutil.copyfile(ROOT / name, dest)
+        (checkout / ".gitignore").write_text(".test-results/\n")
         (checkout / "scripts/docker-run.py").write_text(
             "import hashlib, json, pathlib, sys, os\n"
             "bundle = pathlib.Path(sys.argv[sys.argv.index('--signed-bundle') + 1])\n"
             "candidate = bundle / 'git-locks-preview-x86_64-unknown-linux-gnu'\n"
-            "print(json.dumps([os.access(candidate, os.X_OK), hashlib.sha256(candidate.read_bytes()).hexdigest()]))\n"
+            "print(json.dumps([os.access(candidate, os.X_OK), hashlib.sha256(candidate.read_bytes()).hexdigest(), sys.argv[sys.argv.index('--output') + 1]]))\n"
         )
         for args in (("init", "-q"), ("add", "."), ("-c", "user.name=Tester", "-c", "user.email=test@example.org",
                     "-c", "commit.gpgsign=false", "commit", "-qm", "fixture")):
@@ -166,10 +167,21 @@ class ReleaseVerification(unittest.TestCase):
         binary, _, sha, trust, cosign = self.linux_bundle(revision)
         binary.chmod(0o644)
         launch = ("python3", "scripts/signed-parity-input.py", "--bundle", str(self.assets), "--cosign", str(cosign),
-                  "--sigstore-root", str(trust), "--output", "/work/artifacts/fixture")
+                  "--sigstore-root", str(trust))
         result = run(*launch, cwd=checkout)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(json.loads(result.stdout.splitlines()[-1]), [True, sha])
+        executable, digest, output = json.loads(result.stdout.splitlines()[-1])
+        self.assertEqual((executable, digest), (True, sha))
+        self.assertEqual(Path(output).parent, Path("/work/artifacts"))
+        retained = checkout / ".test-results/artifacts" / Path(output).name
+        retained.mkdir(parents=True)
+        replay = run(*launch, cwd=checkout)
+        self.assertEqual(replay.returncode, 0, replay.stderr)
+        self.assertNotEqual(json.loads(replay.stdout.splitlines()[-1])[-1], output)
+        for invalid in ("/work/source/result", "/work/artifacts", "/work/artifacts/../elsewhere", output):
+            rejected = run(*launch, "--output", invalid, cwd=checkout)
+            self.assertEqual(rejected.returncode, 2, rejected.stderr)
+            self.assertIn("already exists" if invalid == output else "inside /work/artifacts", rejected.stderr)
         self.assertEqual(binary.stat().st_mode & 0o777, 0o644)
         (checkout / "extra-fixture").write_text("untracked\n")
         result = run(*launch, cwd=checkout)

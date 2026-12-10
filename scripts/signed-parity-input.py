@@ -126,7 +126,7 @@ def main():
     parser.add_argument('--bundle', type=Path, required=True)
     parser.add_argument('--cosign', type=Path, required=True)
     parser.add_argument('--sigstore-root', type=Path, required=True)
-    parser.add_argument('--output', required=True, help='new evidence directory inside /work/artifacts')
+    parser.add_argument('--output', type=Path, help='new evidence directory inside /work/artifacts')
     parser.add_argument('--implementation', choices=('rust', 'both'), default='both')
     args = parser.parse_args()
     bundle, cosign, trust = (path.resolve() for path in (args.bundle, args.cosign, args.sigstore_root))
@@ -144,6 +144,14 @@ def main():
     try:
         with tempfile.TemporaryDirectory(prefix='parity-signed.', dir=ROOT) as scratch:
             stage = Path(scratch)
+            export_root = Path('/work/artifacts')
+            output = args.output if args.output is not None else export_root / stage.name
+            if export_root not in output.parents or '..' in output.parts:
+                parser.error('--output must name a new directory inside /work/artifacts')
+            retained = ROOT / '.test-results/artifacts' / output.relative_to(export_root)
+            if os.path.lexists(retained):
+                parser.error(f'evidence destination already exists: {retained}')
+            print(f'Signed parity evidence destination: {retained}', flush=True)
             for name in ASSETS:
                 if (bundle / name).is_file():
                     shutil.copy(bundle / name, stage / name)
@@ -159,7 +167,7 @@ def main():
             record.write_text(json.dumps(identity, indent=2) + '\n')
             return subprocess.run([
                 sys.executable, 'scripts/docker-run.py', 'python3', 'scripts/linux-parity.py', '--revision', revision,
-                '--git-profile', 'worker', '--output', args.output, '--implementation', args.implementation,
+                '--git-profile', 'worker', '--output', str(output), '--implementation', args.implementation,
                 '--signed-bundle', str(stage.relative_to(ROOT)), '--signed-verification-sha256', digest(record),
             ], cwd=ROOT, check=False).returncode
     except (OSError, ValueError) as error:

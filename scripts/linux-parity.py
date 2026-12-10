@@ -331,6 +331,8 @@ def main():
     if not re.fullmatch(r'[0-9a-f]{40}', args.revision):
         parser.error('--revision must be a full commit SHA')
     directory = args.output.resolve()
+    if args.signed_bundle is not None and Path('/work/artifacts').resolve() not in directory.parents:
+        parser.error('signed parity evidence must be inside /work/artifacts')
     directory.mkdir(parents=True)
     report = directory / 'matrix.json'
     input_dir = ROOT / 'parity-input'
