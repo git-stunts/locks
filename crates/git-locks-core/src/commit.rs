@@ -406,7 +406,8 @@ pub fn commit<P: Planner>(
             late = true;
             continue;
         }
-        let detail = match backend.publish(plan.observed_root(), &edits(&plan, &resolved), deadline) {
+        let detail = match backend.publish(plan.observed_root(), &edits(&plan, &resolved), deadline)
+        {
             Publication::Published(root) => return Ok(Committed::Published { root, value }),
             Publication::RootMismatch(detail) => detail,
             Publication::LockBusy(detail)
