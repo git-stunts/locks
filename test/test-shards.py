@@ -74,6 +74,7 @@ ELSEWHERE = {
     'test/bash-floor-suite.py': 'scripts/bash-compatibility.py --full (bash-compatibility job)',
     'test/bash-input-integrity.py': 'scripts/bash-compatibility.py (bash-compatibility job)',
     'test/candidate.py': 'a module the suites import',
+    'test/fixture_session.py': 'PTY session cleanup imported by the wrapper lifecycle suite',
     'test/candidate.sh': 'a module the Bash suites source',
     'test/child-setpgid-evidence.py': 'test/cli-suite-integrity.sh',
     'test/cli-harness.sh': 'shared setup sourced by the Bash CLI suites',
