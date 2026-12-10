@@ -28,9 +28,9 @@ lint-container: lint-python
 # ruff check over every tracked Python file outside scripts/vendor/ (ruff.toml), in the guarded worker only. The
 # toolchain image pins ruff by version and per-architecture SHA-256; without it the target fails naming ruff.
 lint-python:
-	node scripts/require-docker.mjs
+	@node scripts/require-docker.mjs
 	@command -v ruff >/dev/null || { echo 'lint-python: ruff is not on PATH; the guarded toolchain image (scripts/docker/Dockerfile) pins it. The Python lint never skips and never runs on the host.' >&2; exit 1; }
-	ruff check
+	@ruff check --no-cache --quiet
 
 lint-test-clocks:
 	python3 scripts/test-clock-lint-test.py

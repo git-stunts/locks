@@ -2,7 +2,6 @@
 # (make lint-python, part of make lint-container). The version is pinned here and in scripts/docker/Dockerfile.
 # Rules: ruff's defaults, none left out. A rule added to `ignore` must carry its reason beside it.
 required-version = "==0.17.6"
-line-length = 140
 # scripts/vendor/ is third-party code kept as upstream ships it. force-exclude keeps it excluded when a
 # path under it is passed explicitly.
 extend-exclude = ["scripts/vendor"]

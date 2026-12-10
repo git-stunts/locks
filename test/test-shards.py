@@ -66,7 +66,7 @@ PARITY_CONDITION = "    if: github.event_name != 'workflow_dispatch'"
 LINT_PYTHON = [
     ("command -v ruff >/dev/null || { echo 'lint-python: ruff is not on PATH; the guarded toolchain image"
      " (scripts/docker/Dockerfile) pins it. The Python lint never skips and never runs on the host.' >&2; exit 1; }"),
-    'ruff check',
+    'ruff check --no-cache --quiet',
 ]
 # Top-level test entry points that are deliberately in no shard, and where each one runs instead.
 ELSEWHERE = {
@@ -748,14 +748,14 @@ with (receipts / '.run.lock').open('a') as lock:
     # A Python lint that ignores ruff's findings, skips when ruff is missing, drops its Docker guard or is not run
     # by lint-container is reported.
     for name, old, new, needle in (
-            ('ignored', '\truff check\n', '\truff check || true\n', 'lint-python is not the Docker guard'),
-            ('skipped', 'exit 1; }\n\truff check', 'exit 0; }\n\truff check', 'lint-python is not the Docker guard'),
-            ('unguarded', '\tnode scripts/require-docker.mjs\n\t@command -v ruff', '\t@command -v ruff',
+            ('ignored', '\t@ruff check --no-cache --quiet\n', '\t@ruff check --no-cache --quiet || true\n', 'lint-python is not the Docker guard'),
+            ('skipped', 'exit 1; }\n\t@ruff check --no-cache --quiet', 'exit 0; }\n\t@ruff check --no-cache --quiet', 'lint-python is not the Docker guard'),
+            ('unguarded', '\t@node scripts/require-docker.mjs\n\t@command -v ruff', '\t@command -v ruff',
              'lint-python is not the Docker guard'),
             ('unrun', 'lint-container: lint-python\n', 'lint-container:\n', 'lint-container does not run lint-python')):
         expect(check(mutated(scratch, f'lint-python-{name}.mk', MAKEFILE, old, new), WORKFLOW, TESTS), needle)
     # The real lint-python target, run with only bash and node on PATH: without ruff it fails naming ruff and runs
-    # nothing; a ruff that reports findings fails it; a clean ruff passes, called exactly as `ruff check`.
+    # nothing; a ruff that reports findings fails it; a clean ruff passes, called with the quiet and cache-free flags.
     make = shutil.which('make')
     tools = scratch / 'lint-python-bin'
     tools.mkdir()
@@ -770,7 +770,7 @@ with (receipts / '.run.lock').open('a') as lock:
         else:
             ruff.write_text(f'#!/bin/sh\nprintf "%s\\n" "$*" >>"{calls}"\nexit {status}\n')
             ruff.chmod(0o755)
-        return subprocess.run([make, '-f', str(MAKEFILE), '-s', 'lint-python'], cwd=ROOT, env=dict(os.environ, PATH=str(tools)),
+        return subprocess.run([make, '-f', str(MAKEFILE), 'lint-python'], cwd=ROOT, env=dict(os.environ, PATH=str(tools)),
                               text=True, capture_output=True, check=False)
 
     missing = lint_python()
@@ -780,7 +780,7 @@ with (receipts / '.run.lock').open('a') as lock:
     findings = lint_python(1)
     assert findings.returncode != 0, findings
     clean = lint_python(0)
-    assert clean.returncode == 0, clean
+    assert clean.returncode == 0 and not clean.stdout and not clean.stderr, clean
     assert calls.read_text().splitlines() == ['check --no-cache --quiet'] * 2, calls.read_text()
 
 print(f'Fast tier: {len(fast)} suites, all in the complete tier and none in CI or a git hook; entry-point modes match their shebangs')
