@@ -11,6 +11,7 @@ gate's readiness FIFO, a shim's FIFO and process exit. Nothing here sleeps or bo
 """
 import subprocess
 from pathlib import Path
+from select import poll, POLLIN
 
 ROOT = Path(__file__).resolve().parents[1]
 subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
@@ -491,6 +492,7 @@ def _():
         shim = f"""#!/usr/bin/env python3
 import os, signal, sys
 from pathlib import Path
+from select import poll, POLLIN
 if 'gc' not in sys.argv[1:]:
     os.execv({REAL_GIT!r}, [{REAL_GIT!r}, *sys.argv[1:]])
 signals = {{signal.SIGTERM, signal.SIGUSR1}}
@@ -523,22 +525,21 @@ Path({str(status)!r}).write_text(f'{{os.getpid()}} {{child}} {{os.waitstatus_to_
         doctor_reads(fixture)
 
 
-@case('GC cancellation waits for a child that handles TERM after Git exits')
-def _():
+def leader_first_cancellation(observation_fails):
     with tempfile.TemporaryDirectory(prefix='locks-maintenance-') as tmp:
         fixture = Store(Path(tmp))
         fixture.ok('claim', '--job', 'keep', '--holder', 'alice', 'dir/file')
         ready, release = fixture.base / 'ready', fixture.base / 'release'
         exited, observed = fixture.base / 'exited', fixture.base / 'observed'
         os.mkfifo(ready)
-        done = fixture.base / 'child.finished'
+        identity = fixture.base / 'child.pid'
         os.mkfifo(release)
-        os.mkfifo(done)
         # The child keeps only its release pipe. Its parent's exit and the
         # closing of stdout/stderr cannot stand in for finishing cancellation.
         shim = f"""#!/usr/bin/env python3
 import os, signal, sys
 from pathlib import Path
+from select import poll, POLLIN
 if 'gc' not in sys.argv[1:]:
     os.execv({REAL_GIT!r}, [{REAL_GIT!r}, *sys.argv[1:]])
 signal.pthread_sigmask(signal.SIG_BLOCK, {{signal.SIGTERM}})
@@ -548,46 +549,66 @@ if os.fork():
 os.close(1)
 os.close(2)
 with open({str(release)!r}, 'rb', buffering=0) as gate:
-    Path({str(ready)!r}).write_text('ready')
+    Path({str(identity)!r}).write_text(str(os.getpid()))
+    Path({str(ready)!r}).write_text('ready\\n')
     signal.sigwait({{signal.SIGTERM}})
     gate.read(1)
 Path({str(exited)!r}).write_text('finished TERM')
-with open({str(done)!r}, 'wb', buffering=0) as finished:
-    finished.write(b'x')
 os._exit(0)
 """
         fixture.shimmed('git', shim)
         real_ps = shutil.which('ps')
         # The first group snapshot observes the live child; the second
         # releases it. A CLI that returns early leaves no completion record.
+        first_observation = 'exit 2' if observation_fails else ':'
         env = fixture.shimmed('ps', f"""#!/bin/sh
-if [ "$*" = '-A -o pgid= -o stat=' ]; then
-  if [ -e '{observed}' ]; then
-    printf r > '{release}'
-  else
-    : > '{observed}'
-  fi
-fi
+case "$*" in
+  *'-o pgid= -o stat=')
+    if [ -e '{observed}' ]; then
+      printf r > '{release}'
+    else
+      : > '{observed}'
+      {first_observation}
+    fi
+    ;;
+esac
 exec '{real_ps}' "$@"
 """)
-        with (os.fdopen(os.open(release, os.O_RDWR), 'wb', buffering=0) as gate,
-              os.fdopen(os.open(done, os.O_RDWR), 'rb', buffering=0) as finished):
-            child_ready = False
+        with os.fdopen(os.open(release, os.O_RDWR), 'wb', buffering=0) as gate:
             process = start(fixture, ['gc', '--offline'], env)
             try:
                 until_ready(process, ready)
-                child_ready = True
-                process.terminate()
-                result = finish(process)
-                assert exited.exists(), 'CLI returned while the child was handling TERM'
-                assert 'cancelled' in one_error(result, 'store-write')['detail']
+                with os.fdopen(os.pidfd_open(int(identity.read_text())), 'rb') as child_exit:
+                    try:
+                        scratch, = fixture.base.glob('git-locks-gc.*')
+                        process.terminate()
+                        detail = one_error(finish(process), 'store-write')['detail']
+                        assert 'cancelled' in detail and not scratch.exists(), detail
+                        if observation_fails:
+                            assert 'could not inspect' in detail and 'SIGKILL' in detail, detail
+                        else:
+                            assert exited.exists(), 'CLI returned while the child was handling TERM'
+                    finally:
+                        gate.write(b'x')
+                        child_events = poll()
+                        child_events.register(child_exit, POLLIN)
+                        child_events.poll()
             finally:
-                gate.write(b'x')
                 if process.poll() is None:
                     process.terminate()
                     process.communicate()
-                if child_ready:
-                    assert finished.read(1) == b'x'
+        # Releasing an unsignalled child would let it finish its handler.
+        assert exited.exists() == (not observation_fails)
+
+
+@case('GC cancellation waits for a child that handles TERM after Git exits')
+def _():
+    leader_first_cancellation(False)
+
+
+@case('GC cancellation sends KILL and reports an unreadable process group')
+def _():
+    leader_first_cancellation(True)
 
 
 @case('a writer that moves the root before publication stops maintenance before any pruning')

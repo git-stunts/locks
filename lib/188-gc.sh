@@ -78,32 +78,42 @@ gc_retire_v() { # VAR: plan the removal of every dirs/ entry whose object no oth
 }
 
 gc_wait_group() { # PGID: the Git leader may exit while a repack still handles TERM
-  local group="$1" processes pid_group state
+  local group="$1" members processes pid_group state
   while kill -0 -- "-${group}" 2>/dev/null; do
-    if processes="$(ps -A -o pgid= -o stat= 2>/dev/null)"; then
-      # Only a parent can reap a zombie. It has already exited and can no
-      # longer touch the store. An orphan may await its system reaper.
-      while read -r pid_group state; do
-        if [[ "${pid_group}" == "${group}" && "${state}" != Z* ]]; then
-          sleep 0.02
-          continue 2
-        fi
-      done <<<"${processes}"
-      return 0
+    # Both BSD and procps pgrep select a process group. Ask ps for the
+    # states of those PIDs only; recheck their group in case a PID was reused.
+    if ! members="$(pgrep -g "${group}" '.*' 2>/dev/null)" \
+      || ! processes="$(ps -p "${members//$'\n'/,}" -o pgid= -o stat= 2>/dev/null)"; then
+      # The last member can exit between observations. Otherwise report the
+      # observation failure to the caller so cancellation cannot spin forever.
+      ! kill -0 -- "-${group}" 2>/dev/null
+      return
     fi
-    sleep 0.02
+    while read -r pid_group state; do
+      [[ "${pid_group}" =~ ^[0-9]+$ && -n "${state}" ]] || return 1
+      if [[ "${pid_group}" == "${group}" && "${state}" != Z* ]]; then
+        sleep 0.02
+        continue 2
+      fi
+    done <<<"${processes}"
+    # Zombies have exited. Only their parent or system reaper can collect them.
+    return 0
   done
 }
 
 gc_cancel() { # INT or TERM: end a running git gc, then fail closed
+  local observation=''
   trap '' INT TERM
   if [[ -n "${GC_PID}" ]]; then
     kill -TERM -- "-${GC_PID}" 2>/dev/null
     wait "${GC_PID}" 2>/dev/null
-    gc_wait_group "${GC_PID}"
+    if ! gc_wait_group "${GC_PID}"; then
+      kill -KILL -- "-${GC_PID}" 2>/dev/null
+      observation='could not inspect the remaining GC group; requested SIGKILL; '
+    fi
   fi
   [[ -z "${scratch}" ]] || rm -f -- "${scratch}"
-  store_write_error 'maintenance was cancelled by a signal; the store keeps its published root and may still hold unreachable objects: run git locks doctor, then git locks gc --offline again'
+  store_write_error "maintenance was cancelled by a signal; ${observation}the store keeps its published root and may still hold unreachable objects: run git locks doctor, then git locks gc --offline again"
 }
 
 gc_run() { # git gc with a prune horizon of now, in the background so a signal ends it

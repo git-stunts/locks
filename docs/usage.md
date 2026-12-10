@@ -163,7 +163,7 @@ Workers must agree on one admission method for a shared resource.
 
 ## Maintenance
 
-Cancelling maintenance sends TERM to Git and its process group, waits for running members to finish and removes the temporary GC diagnostic file.
+Cancelling maintenance sends TERM to Git and its process group, waits for running members to finish and removes the temporary GC diagnostic file. If the CLI cannot inspect surviving group members, it requests SIGKILL for that group and reports the observation failure in its cancellation error.
 
 No command prunes the store by itself: every publication writes a new root tree, and the previous root and every compare-and-swap candidate that lost become unreachable objects that stay until you maintain the store. `git locks store --objects` reports the loose, packed and unreachable object counts and the size in KiB; when they grow past what you accept, maintain the store.
 
