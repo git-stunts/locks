@@ -20,6 +20,7 @@ from unittest.mock import Mock, patch
 
 import jsonschema
 from candidate import CLI, REFERENCE  # bin/git-locks, or LOCKS_TEST_CANDIDATE
+from fixture_session import adopt_fixture_orphans, reap_background_session
 
 VALIDATOR = jsonschema.Draft202012Validator(json.loads((ROOT / 'schema/git-locks.schema.json').read_text()))
 checks = 0
@@ -663,6 +664,69 @@ with open(sys.argv[1]) as gate:
         finally:
             os.close(fd)
 
+
+
+def interrupted_terminal_before_identity(base):
+    # The replacement wrapper's child explicitly moves to a separate group.
+    # The PTY announces its PID while no identity file exists.
+    def launch(*_args):
+        try:
+            if os.fork() == 0:
+                os.setpgid(0, 0)
+                signal.signal(signal.SIGHUP, signal.SIG_IGN)
+                print(os.getpid(), flush=True)
+            while True:
+                signal.pause()
+        finally:
+            os._exit(1)
+
+    original_fork, original_read = pty.fork, os.read
+    terminal = survivor = None
+
+    def fork():
+        nonlocal terminal
+        pid, terminal = original_fork()
+        return pid, terminal
+
+    class Interrupted(Exception):
+        pass
+
+    def interrupt(fd, count):
+        nonlocal survivor
+        if fd != terminal:
+            return original_read(fd, count)
+        line = b''
+        while not line.endswith(b'\n'):
+            chunk = original_read(fd, count)
+            assert chunk, 'fixture exited before its separated child was ready'
+            line += chunk
+        survivor = os.pidfd_open(int(line.strip()))
+        raise Interrupted()
+
+    with adopt_fixture_orphans():
+        try:
+            with patch.object(pty, 'fork', side_effect=fork), patch.object(os, 'execvpe', side_effect=launch), \
+                    patch.object(os, 'read', side_effect=interrupt):
+                try:
+                    ps_denied_terminal(base)
+                except Interrupted:
+                    pass
+            assert survivor is not None and not (base / 'command-group').exists()
+            try:
+                signal.pidfd_send_signal(survivor, 0)
+            except ProcessLookupError:
+                pass
+            else:
+                raise AssertionError('unpublished separated command was not reaped')
+        finally:
+            if survivor is not None:
+                try:
+                    signal.pidfd_send_signal(survivor, signal.SIGKILL)
+                    os.waitid(os.P_PIDFD, survivor, os.WEXITED)
+                except ProcessLookupError:
+                    pass
+                finally:
+                    os.close(survivor)
 
 
 def terminal(base, mode):
@@ -1454,6 +1518,7 @@ case('failing ps preserves the terminal ownership contract', ps_fails)
 case('denied ps still runs the command', ps_denied_runs)
 case('missing ps still runs the command', lambda base: ps_denied_runs(base, 'exit 127\n'))
 case('denied ps preserves the terminal ownership contract', ps_denied_terminal)
+case('denied ps cleanup before group publication', interrupted_terminal_before_identity)
 case('denied ps preserves command status', ps_denied_status)
 case('denied ps still forwards INT', ps_denied_interrupt)
 case('terminal background ownership', terminal_background)
