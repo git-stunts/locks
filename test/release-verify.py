@@ -70,7 +70,7 @@ class ReleaseVerification(unittest.TestCase):
     def verify(self):
         return run("sh", "-c", verify_block(), "verify-git-locks.sh", IDENTITY, cwd=self.assets, env=self.env)
 
-    def rust_inventory(self, targets):
+    def rust_inventory(self, targets, source=SOURCE):
         path = self.assets / "release-manifest.json"
         manifest = json.loads(path.read_text())
         entries = []
@@ -82,7 +82,7 @@ class ReleaseVerification(unittest.TestCase):
                 "target": target,
                 "rustc_version": "rustc 1.96.0 (4c9b5df 2026-05-25)",
                 "cargo_lock_sha256": hashlib.sha256((ROOT / "Cargo.lock").read_bytes()).hexdigest(),
-                "source_commit": SOURCE,
+                "source_commit": source,
                 "build_command": f"cargo build --release --locked --bin git-locks-preview --target {target}",
             })
         manifest["rust_candidates"] = entries
@@ -117,12 +117,9 @@ class ReleaseVerification(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 (self.assets / manifest["rust_candidates"][0]["filename"]).unlink()
 
-    def test_linux_parity_selects_only_the_verified_executable(self):
-        parity = runpy.run_path(str(ROOT / "scripts/signed-parity-input.py"))
-        verify = parity['verify_signed_linux']
-        guarded = parity['verify_guarded_linux']
+    def linux_bundle(self, source=SOURCE):
         target = RUST_TARGETS[0]
-        self.rust_inventory([target])
+        self.rust_inventory([target], source)
         binary = self.assets / f"git-locks-preview-{target}"
         original = binary.read_bytes()
         linux = b"\x7fELF\x02\x01" + bytes(12) + b"\x3e\x00" + bytes(44)
@@ -141,6 +138,50 @@ class ReleaseVerification(unittest.TestCase):
             'exec "${PARITY_COSIGN%/*}/cosign" verify-blob "$@"\n',
         )
         cosign.chmod(0o755)
+        return binary, linux, sha, trust, cosign
+
+    def test_signed_launcher_admits_only_clean_source_and_stages_download_mode(self):
+        checkout = self.home / "checkout"
+        for name in ("scripts/signed-parity-input.py", "README.md", "bin/git-locks",
+                     "schema/git-locks.schema.json", "Cargo.lock"):
+            dest = checkout / name
+            dest.parent.mkdir(exist_ok=True, parents=True)
+            shutil.copyfile(ROOT / name, dest)
+        (checkout / "scripts/docker-run.py").write_text(
+            "import hashlib, json, pathlib, sys, os\n"
+            "bundle = pathlib.Path(sys.argv[sys.argv.index('--signed-bundle') + 1])\n"
+            "candidate = bundle / 'git-locks-preview-x86_64-unknown-linux-gnu'\n"
+            "print(json.dumps([os.access(candidate, os.X_OK), hashlib.sha256(candidate.read_bytes()).hexdigest()]))\n"
+        )
+        for args in (("init", "-q"), ("add", "."), ("-c", "user.name=Tester", "-c", "user.email=test@example.org",
+                    "-c", "commit.gpgsign=false", "commit", "-qm", "fixture")):
+            result = run("git", *args, cwd=checkout)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        revision = run("git", "rev-parse", "HEAD", cwd=checkout).stdout.strip()
+        self.assets = self.home / "downloaded"
+        result = run("python3", str(ROOT / "scripts/release-artifacts.py"), "--source", revision,
+                     "--output", str(self.assets), cwd=ROOT)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        shutil.copyfile(self.bundle, self.assets / self.bundle.name)
+        binary, _, sha, trust, cosign = self.linux_bundle(revision)
+        binary.chmod(0o644)
+        launch = ("python3", "scripts/signed-parity-input.py", "--bundle", str(self.assets), "--cosign", str(cosign),
+                  "--sigstore-root", str(trust), "--output", "/work/artifacts/fixture")
+        result = run(*launch, cwd=checkout)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout.splitlines()[-1]), [True, sha])
+        self.assertEqual(binary.stat().st_mode & 0o777, 0o644)
+        (checkout / "extra-fixture").write_text("untracked\n")
+        result = run(*launch, cwd=checkout)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("requires a clean checkout", result.stderr)
+
+    def test_linux_parity_selects_only_the_verified_executable(self):
+        parity = runpy.run_path(str(ROOT / "scripts/signed-parity-input.py"))
+        verify = parity['verify_signed_linux']
+        guarded = parity['verify_guarded_linux']
+        target = RUST_TARGETS[0]
+        binary, linux, sha, trust, cosign = self.linux_bundle()
         log = self.home / 'verification.log'
 
         selected, metadata = verify(self.assets, SOURCE, cosign, trust, log)
@@ -166,7 +207,7 @@ class ReleaseVerification(unittest.TestCase):
             verify(self.assets, '0' * 40, cosign, trust, log)
         binary.chmod(0o600)
         with self.assertRaisesRegex(ValueError, 'executable'):
-            verify(self.assets, SOURCE, cosign, trust, log)
+            guarded(self.assets, SOURCE, pinned, evidence)
         binary.chmod(0o755)
         binary.write_bytes(linux + b'changed')
         with self.assertRaisesRegex(ValueError, 'release verification failed'):

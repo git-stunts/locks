@@ -6,6 +6,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -75,8 +76,8 @@ def identify_linux(bundle, revision):
             or entry['cargo_lock_sha256'] != digest(ROOT / 'Cargo.lock')):
         raise ValueError('signed release inputs do not match the parity checkout')
     candidate = bundle / entry['filename']
-    if not candidate.is_file() or not os.access(candidate, os.X_OK):
-        raise ValueError('the signed Linux candidate must be an executable regular file')
+    if not candidate.is_file():
+        raise ValueError('the signed Linux candidate must be a regular file')
     with candidate.open('rb') as stream:
         header = stream.read(20)
     if not header.startswith(b'\x7fELF\x02\x01') or header[18:20] != b'\x3e\x00':
@@ -111,6 +112,8 @@ def verify_guarded_linux(bundle, revision, expected, evidence):
     if result.returncode:
         raise ValueError('guarded release checksum verification failed; see signed/inventory.log')
     candidate, identity = identify_linux(bundle, revision)
+    if not os.access(candidate, os.X_OK):
+        raise ValueError('the staged Linux candidate must be executable')
     if identity != {key: value for key, value in verified.items() if key != 'signature'}:
         raise ValueError('guarded candidate identity differs from the host verification')
     for name in ('verification.json', *copied):
@@ -130,7 +133,9 @@ def main():
     if any(path.is_relative_to(bundle) for path in (cosign, trust)):
         parser.error('Cosign and the trusted Sigstore root must come from outside the release bundle')
     git_environment = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
-    if subprocess.run(['git', 'diff', '--quiet', 'HEAD', '--'], cwd=ROOT, env=git_environment, check=False).returncode:
+    status = subprocess.run(['git', 'status', '--porcelain=v1', '--untracked-files=all'], cwd=ROOT,
+                            env=git_environment, stdout=subprocess.PIPE, check=False)
+    if status.returncode or status.stdout:
         parser.error('signed parity requires a clean checkout of the bundle source')
     revision = subprocess.check_output(['git', 'rev-parse', '--verify', 'HEAD^{commit}'], cwd=ROOT,
                                        env=git_environment, text=True).strip()
@@ -143,10 +148,11 @@ def main():
             shutil.copyfile(trust, stage / 'trusted_root.json')
             log = stage / HOST_LOG
             try:
-                _, identity = verify_signed_linux(stage, revision, cosign, trust, log)
+                candidate, identity = verify_signed_linux(stage, revision, cosign, trust, log)
             finally:
                 if log.is_file():
                     print(log.read_text(), end='', flush=True)
+            candidate.chmod(candidate.stat().st_mode | stat.S_IXUSR)
             record = stage / 'verification.json'
             record.write_text(json.dumps(identity, indent=2) + '\n')
             return subprocess.run([
