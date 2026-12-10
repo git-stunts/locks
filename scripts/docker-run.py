@@ -248,13 +248,24 @@ def main():
             fcntl.flock(checkout_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
             raise RuntimeError("this checkout already has a Docker test run in progress; slots share its .test-results") from exc
+        command = sys.argv[1:] or ["make", "test-container"]
+        signed = command[:1] == ['--signed-source']
+        if signed:
+            _, revision, stage, *command = command
+            if '--output' not in command or command[-1] == '--output':
+                raise RuntimeError("signed parity requires an evidence destination")
+            output = Path(command[command.index('--output') + 1])
+            root = Path('/work/artifacts')
+            if root not in output.parents or '..' in output.parts:
+                raise RuntimeError("signed parity evidence must be inside /work/artifacts")
+            destination = receipts / 'artifacts' / output.relative_to(root)
+            if os.path.lexists(destination):
+                raise RuntimeError(f"evidence destination already exists: {destination}")
         retained = retained_usage(receipts)
         if retained > ARTIFACT_LIMIT - 16 * 1024**2:
             raise RuntimeError("retained evidence leaves less than 16 MiB export reserve; archive owned evidence before running")
         (receipts / "result.json").write_text(json.dumps({"exit_code": None, "state": "preparing"}) + "\n")
-        command = sys.argv[1:] or ["make", "test-container"]
-        if command[:1] == ['--signed-source'] and len(command) >= 4:
-            _, revision, stage, *command = command
+        if signed:
             payload = signed_source_archive(revision, stage)
         else:
             payload = source_archive()

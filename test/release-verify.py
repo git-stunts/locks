@@ -220,6 +220,12 @@ class ReleaseVerification(unittest.TestCase):
             self.assertEqual(rejected.returncode, 2, rejected.stderr)
             self.assertIn("already exists" if invalid == output else "inside /work/artifacts", rejected.stderr)
         self.assertEqual(binary.stat().st_mode & 0o777, 0o644)
+        leftover = self.assets / 'git-locks-preview-aarch64-apple-darwin'
+        leftover.write_text('from an earlier download')
+        refused = run(*launch, cwd=checkout)
+        self.assertEqual(refused.returncode, 1, refused.stderr)
+        self.assertIn('absent from the signed manifest', refused.stderr)
+        leftover.unlink()
         marker = self.home / 'verifier-called'
         # Scale the fixture's limit to one byte below its actual staged inputs.
         listing = run('git', 'ls-tree', '-rlz', revision, cwd=checkout)
@@ -266,6 +272,34 @@ class ReleaseVerification(unittest.TestCase):
         result = run(*launch, cwd=checkout, env=env)
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertIn("requires a clean checkout", result.stderr)
+
+    def test_signed_driver_checks_destination_under_checkout_lock(self):
+        import fcntl
+        import sys
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        driver = runpy.run_path(str(ROOT / 'scripts/docker-run.py'))['main']
+        receipts = self.home / '.test-results'
+        destination = receipts / 'artifacts/result'
+        self.assertFalse(destination.exists())
+        original_lock = fcntl.flock
+
+        def finish_first_run(descriptor, operation):
+            if Path(descriptor.name) == receipts / '.run.lock':
+                destination.mkdir(parents=True)
+                (destination / 'winner').write_text('first run')
+            return original_lock(descriptor, operation)
+
+        args = ['driver', '--signed-source', SOURCE, 'parity-signed.fixture', 'python3', 'scripts/linux-parity.py',
+                '--output', '/work/artifacts/result']
+        with (patch.dict(driver.__globals__, ROOT=self.home), patch.object(sys, 'argv', args),
+              patch.object(shutil, 'disk_usage', return_value=SimpleNamespace(free=2**45)),
+              patch.object(tempfile, 'tempdir', str(self.home)), patch.object(fcntl, 'flock', finish_first_run),
+              self.assertRaisesRegex(RuntimeError, 'destination already exists')):
+            driver()
+        self.assertFalse((receipts / 'result.json').exists())
+        self.assertEqual([(p.name, p.read_text()) for p in destination.iterdir()], [('winner', 'first run')])
 
     def test_signed_staging_accepts_exact_input_limit(self):
         parity = runpy.run_path(str(ROOT / 'scripts/signed-parity-input.py'))

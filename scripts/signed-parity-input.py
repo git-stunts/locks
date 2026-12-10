@@ -81,7 +81,11 @@ def identify_linux(bundle, revision, source=ROOT):
     manifest = json.loads((bundle / 'release-manifest.json').read_text())
     if manifest['source_commit'] != revision:
         raise ValueError('signed release source commit mismatch')
-    entry = next((entry for entry in manifest.get('rust_candidates', []) if entry['target'] == LINUX_TARGET), None)
+    candidates = manifest.get('rust_candidates', [])
+    declared = {candidate['filename'] for candidate in candidates}
+    if any((bundle / name).exists() and name not in declared for name in ASSETS if name.startswith('git-locks-preview-')):
+        raise ValueError('a staged candidate is absent from the signed manifest')
+    entry = next((entry for entry in candidates if entry['target'] == LINUX_TARGET), None)
     if entry is None:
         raise ValueError(f'signed Linux target is missing: {LINUX_TARGET}')
     stamped = f'# git-locks-release-source: {revision}\n'.encode()
