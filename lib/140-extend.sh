@@ -39,12 +39,12 @@ extend_args() { # parses extend arguments into JOB_ARG EA_TTL EA_ACQ; runs befor
 }
 
 plan_guarded_slot_renewal() { # job acquisition observation-time expiry -> EXTENDED_SEMAPHORES
-  local job="$1" acquisition="$2" at="$3" expires="$4" ref oid name slot_acq old_exp
+  local job="$1" acquisition="$2" at="$3" expires="$4" rows ref oid name slot_acq old_exp
   local record line new_oid quoted mref gref names='' sorted_names
   local -a renewed_names=()
-  for ref in "${!REF_OID[@]}"; do
+  rows="$(refs_under "${NS}/sem/")" || fail 'could not enumerate semaphore slots' 1
+  while IFS=' ' read -r ref oid; do
     [[ "${ref}" == "${NS}/sem/"*"/slots/${job}" ]] || continue
-    oid="${REF_OID[${ref}]}"
     name="${ref#"${NS}/sem/"}"
     name="${name%"/slots/${job}"}"
     field_v slot_acq "${oid}" acquisition
@@ -64,7 +64,7 @@ plan_guarded_slot_renewal() { # job acquisition observation-time expiry -> EXTEN
     SEM_GEN_OID="$(ref_oid "${gref}")"
     sem_plan_generation "${name}"
     renewed_names+=("${name}")
-  done
+  done <<<"${rows}"
   if ((${#renewed_names[@]})); then
     sorted_names="$(printf '%s\n' "${renewed_names[@]}" | LC_ALL=C sort)" || fail 'could not order renewed semaphore names' 1
     while IFS= read -r name; do
