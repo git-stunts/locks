@@ -82,6 +82,7 @@ def packed_store_checks(base):
     assert list(pack_dir.glob('*.pack')) and list(pack_dir.glob('*.idx'))
     assert wrap(store, env, sys.executable, '-c', 'pass').returncode == 0
     before = refs(store)
+    env['SHELLOPTS'] = 'noglob'
     for suffix in ('pack', 'idx'):
         entry = pack_dir / f'fixture.{suffix}'
         entry.symlink_to(base / 'absent')
