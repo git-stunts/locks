@@ -631,6 +631,12 @@ def await_gc_exit(handle, name):
     assert events.poll(), f'{name} did not exit'
 
 
+def assert_gc_exited(handle, name):
+    events = poll()
+    events.register(handle, POLLIN)
+    assert events.poll(0), f'{name} still running after CLI exit'
+
+
 def kill_gc_fixture(handle):
     try:
         signal.pidfd_send_signal(handle.fileno(), signal.SIGKILL)
@@ -700,14 +706,21 @@ with open({str(release)!r}, 'rb', buffering=0) as gate:
         Path({str(cleanup_ready)!r}).write_bytes(b'a')
         gate.read(1)
     if command == b'f':
+        registered, confirm = os.pipe()
         child = os.fork()
         if child:
+            os.close(registered)
             # This parent owns the child and has never reaped it. The socket
             # retains its kernel handle even if the replacement later exits.
             with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as report, os.fdopen(os.pidfd_open(child), 'rb') as owned:
                 report.connect({late_address!r})
                 socket.send_fds(report, [b'R'], [owned.fileno()])
+            os.write(confirm, b'r')
             os._exit(0)
+        os.close(confirm)
+        if os.read(registered, 1) != b'r':
+            os._exit(0)
+        os.close(registered)
         signal.sigwait({{signal.SIGTERM}})
         if {mode!r} == 'fork before TERM':
             signal.signal(signal.SIGTERM, signal.SIG_DFL)
@@ -821,12 +834,12 @@ os.execv({real_ps!r}, [{real_ps!r}, *sys.argv[1:]])
                         if mode in ('late fork', 'fork before TERM'):
                             late = receive_replacement(replacements)
                             assert late is not None, 'replacement never transferred its pidfd'
-                            await_gc_exit(late, 'replacement after cancellation')
+                            assert_gc_exited(late, 'replacement after cancellation')
                         if mode == 'late fork':
                             assert 'did not exit after TERM; requested SIGKILL' in detail, detail
                         elif mode == 'unreadable':
                             assert 'could not inspect' in detail and 'SIGKILL' in detail, detail
-                            await_gc_exit(child_exit, 'child after group inspection failed')
+                            assert_gc_exited(child_exit, 'child after group inspection failed')
                         else:
                             assert exited.exists(), 'CLI returned while a group member was still running'
                             assert 'SIGKILL' not in detail, detail
