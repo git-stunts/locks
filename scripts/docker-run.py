@@ -304,6 +304,19 @@ def export_artifacts(receipts, worker_name, destination=None, verification_sha25
                     if (row['source_commit'] != expected['source_commit']
                             or row['executable_sha256'] != expected['sha256']):
                         raise RuntimeError("exported renewal fixture identity differs from host verification")
+                inventory = {
+                    path.relative_to(staged).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+                    for path in staged.rglob('*') if path.is_file() and path != staged / 'receipt.json'
+                }
+                listed = set()
+                for group in (receipt['source'].get('archive', {}), receipt['source']['files'],
+                              receipt['scripts'], receipt['artifacts']):
+                    for filename, checksum in group.items():
+                        if filename not in inventory or inventory[filename] != checksum:
+                            raise RuntimeError(f"exported receipt inventory differs for {filename}")
+                        listed.add(filename)
+                if listed != inventory.keys():
+                    raise RuntimeError("exported receipt inventory differs from staged files")
             # The checkout lock serializes publication with every other worker.
             try:
                 os.stat(destination.name, dir_fd=parent, follow_symlinks=False)

@@ -558,6 +558,16 @@ with (patch.object(platform, 'machine', return_value='aarch64'),
                 with self.assertRaisesRegex(RuntimeError, 'verification record differs'):
                     finish(receipts, 'worker', destination, process_result.returncode, False, '0' * 64)
                 self.assertFalse(destination.exists())
+                omitted = next(iter(json.loads((output / 'receipt.json').read_bytes())['scripts']))
+                incomplete = io.BytesIO()
+                with tarfile.open(fileobj=incomplete, mode='w') as tar:
+                    tar.add(output, arcname='artifacts/run', filter=lambda entry:
+                            None if entry.name == 'artifacts/run/' + omitted else entry)
+                incomplete.seek(0)
+                process.stdout = incomplete
+                with self.assertRaisesRegex(RuntimeError, 'receipt inventory differs'):
+                    finish(receipts, 'worker', destination, process_result.returncode, False, pinned)
+                self.assertFalse(destination.exists())
                 standalone = json.loads((output / 'signed/identity.json').read_bytes())
                 standalone['sha256'] = '0' * 64
                 altered_matrix = json.loads((output / 'matrix.json').read_bytes())
