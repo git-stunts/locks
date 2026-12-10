@@ -535,6 +535,7 @@ mod tests {
                 signal: None
             }
         );
+        assert_eq!(clock.elapsed(), Duration::ZERO);
         // The remaining group is told to stop, as with_stop_child does.
         assert_eq!(
             target.sent,
