@@ -16,7 +16,7 @@ stub bash 'echo "GNU bash, version ${BASH_SAMPLE-4.4}.0(1)-release"'
 stub git 'echo "git version ${GIT_SAMPLE-2.39.0}"'
 stub python3 'case "$1" in --version) echo "Python ${PY_SAMPLE-3.7}";; -IB) test "${PY_CAPABLE-yes}" = yes;; *) exit 2;; esac'
 stub ps 'test "$1" = -o && echo "${PS_SAMPLE-1 -1}"'
-stub df 'echo "Filesystem 1024-blocks Used Available Capacity Mounted on"; echo "disk 99999999 1 ${HOST_FREE-52428800} 1% /"'
+stub df 'echo "Filesystem 1024-blocks Used Available Capacity Mounted on"; echo "//server/Team Share 99999999 1 ${HOST_FREE-52428800} 1% /Volumes/Team Share"'
 stub docker 'case "$*" in
   "info --format {{.ServerVersion}}") test "${DAEMON-up}" = up && echo 27.0;;
   "container inspect "*) echo "${OWNER_SAMPLE-1} aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";;
@@ -54,6 +54,9 @@ row docker-space '.*unknown.*fail'
 if report=$(OWNER_SAMPLE=other PY_CAPABLE=no doctor); then exit 1; fi
 row docker-space '.*unknown.*fail'
 row python3 fail
+make_bin=$(command -v make)
+report=$(cd "${root}" && PATH="${scratch}/bin:/bin" "${make_bin}" PREFIX= doctor-dev)
+row prefix-bin '/bin[[:space:]]+on PATH[[:space:]]+ok'
 mv "${scratch}/bin/docker" "${scratch}/docker"
 if report=$(doctor); then exit 1; fi
 row docker '.*missing.*fail'
@@ -68,7 +71,6 @@ floors_match() {
 floors_match "${root}/README.md"
 sed 's/\*\*Git 2\.39+\*\*/**Git 2.38+**/' "${root}/README.md" >"${scratch}/changed"
 if floors_match "${scratch}/changed"; then exit 1; fi
-make_bin=$(command -v make)
 mv "${scratch}/bin/bash" "${scratch}/bash"
 if report=$(cd "${root}" && PATH="${scratch}/bin" "${make_bin}" doctor-dev); then exit 1; fi
 row bash '.*missing.*fail'

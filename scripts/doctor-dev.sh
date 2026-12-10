@@ -32,7 +32,7 @@ version() {
 # POSIX df -Pk reports available KiB in field four on GNU and BSD.
 space() {
   local name=$1 output available status=fail found=unknown
-  local fields='^[[:space:]]*[^[:space:]]+[[:space:]]+[0-9]+[[:space:]]+[0-9]+[[:space:]]+([0-9]{1,18})[[:space:]]+[^[:space:]]'
+  local fields='^.+[[:space:]]+[0-9]+[[:space:]]+[0-9]+[[:space:]]+([0-9]{1,18})[[:space:]]+[0-9]+%[[:space:]]+/'
   shift
   if output=$("$@" 2>/dev/null); then
     if [[ ${output##*$'\n'} =~ ${fields} ]]; then
@@ -73,7 +73,7 @@ if [[ ${docker_status} == ok && ${worker} =~ ^git-locks-tests(-[1-9])?$ ]] \
 else
   row docker-space unknown '50 GiB' fail
 fi
-prefix=${PREFIX:-${HOME}/.local}
+prefix=${PREFIX-${HOME}/.local}
 prefix_bin=${prefix%"${prefix##*[!/]}"}/bin
 path_status=fail
 remaining=${PATH}:
