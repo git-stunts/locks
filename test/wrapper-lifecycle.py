@@ -1039,33 +1039,56 @@ def terminal_background(base):
     pid, fd = pty.fork()
     if pid == 0:
         process, _ = start(base, env, background=True, wait_ready=False)
-        (base / 'wrapper.pid').write_text(str(process.pid))
         process.communicate()
         os._exit(process.returncode)
-    status = None
     try:
         with open_ready(base / 'ready') as events:
             await_ready(events, pid)
         assert os.tcgetpgrp(fd) == pid, 'background wrapper stole the controlling terminal'
         release_command(base / 'gate')
-        _, status = os.waitpid(pid, 0)
-        assert os.waitstatus_to_exitcode(status) == 0, status
+        status = os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT)
+        assert (status.si_code, status.si_status) == (os.CLD_EXITED, 0), status
         assert not invoke(env, 'list').stdout
     finally:
-        groups = {pid}
-        if (base / 'wrapper.pid').exists():
-            groups.add(int((base / 'wrapper.pid').read_text()))
-        if (base / 'identity').exists():
-            identity = json.loads((base / 'identity').read_text())
-            groups.update((identity['group'], identity['supervisor']))
-        for group in groups:
+        try:
             try:
-                os.killpg(group, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-        if status is None:
-            os.waitpid(pid, 0)
-        os.close(fd)
+                reap_background_session(pid)
+            finally:
+                os.waitpid(pid, 0)
+        finally:
+            os.close(fd)
+
+
+def reap_background_session(session):
+    # pty.fork created this session. The unreaped direct child reserves its
+    # ID throughout cleanup, even when the wrapper's records are incomplete.
+    while True:
+        with ExitStack() as handles:
+            signalled = []
+            for entry in Path('/proc').iterdir():
+                if not entry.name.isdecimal():
+                    continue
+                pid = int(entry.name)
+                try:
+                    if os.getsid(pid) != session:
+                        continue
+                    handle = os.pidfd_open(pid)
+                    handles.callback(os.close, handle)
+                    if os.getsid(pid) != session:
+                        continue
+                    exited = select.poll()
+                    exited.register(handle, select.POLLIN)
+                    if exited.poll(0):
+                        continue
+                    signal.pidfd_send_signal(handle, signal.SIGKILL)
+                    signalled.append(handle)
+                except ProcessLookupError:
+                    continue
+            if not signalled:
+                return
+            for handle in signalled:
+                select.select([handle], [], [])
+            # Re-scan for children forked before a signalled parent exited.
 
 
 def terminal_background_incomplete_records(base):
@@ -1077,7 +1100,7 @@ def terminal_background_incomplete_records(base):
         original_wait(ready, session)
         owned.update(json.loads((base / 'identity').read_text()))
         owned['session'] = session
-        owned['wrapper'] = int((base / 'wrapper.pid').read_text())
+        owned['wrapper'] = int(Path(f'/proc/{session}/task/{session}/children').read_text())
         (base / 'identity').write_text('{"group":')
         (base / 'wrapper.pid').write_text('')
         raise primary
