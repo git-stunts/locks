@@ -35,8 +35,8 @@
 //! A semaphore's metadata, generation and slots are read only from the exact
 //! entries `sem/<name>/meta`, `sem/<name>/gen` and `sem/<name>/slots/<job>`,
 //! as `validate_relations` reads them; a bare `sem/<name>` entry names the
-//! semaphore and supplies nothing, as the Bash `doctor` also reads them
-//! (git-stunts/locks#213).
+//! semaphore and supplies no metadata or generation, as the Bash `doctor`
+//! also reads them (git-stunts/locks#213).
 
 #![forbid(
     clippy::arithmetic_side_effects,
@@ -86,14 +86,18 @@ pub const fn lease_expiry(now: u64, ttl: u64) -> Option<u64> {
 }
 
 /// The expiry a supervised renewal (`with --renew`) writes over a lease that
-/// expires at `current`, given `fresh`, the [`lease_expiry`] of the cycle:
-/// `max(current, fresh)`, so a renewal never shortens a lease
-/// (`docs/decisions/reservation-lifecycle.md`). `None` when `fresh` is not
+/// expires at `current`, given `expires`, the [`lease_expiry`] of the cycle:
+/// `max(current, expires)`, so a renewal never shortens a lease
+/// (`docs/decisions/reservation-lifecycle.md`). `None` when `expires` is not
 /// later than `current`: the lease already reaches it, and the member has
 /// nothing to extend. Unlike `extend`, which sets [`lease_expiry`] exactly.
 #[must_use]
-pub const fn renewed_expiry(current: u64, fresh: u64) -> Option<u64> {
-    if fresh > current { Some(fresh) } else { None }
+pub const fn renewed_expiry(current: u64, expires: u64) -> Option<u64> {
+    if expires > current {
+        Some(expires)
+    } else {
+        None
+    }
 }
 
 /// The largest TTL [`lease_expiry`] accepts at `now`: `INTEGER_MAX - now`,
@@ -456,7 +460,7 @@ impl<'a> Index<'a> {
         for entry in &state.entries {
             let name = String::from_utf8_lossy(&entry.name);
             if let Some(rest) = name.strip_prefix("sem/") {
-                // A bare `sem/<name>` names the semaphore and supplies nothing.
+                // A bare `sem/<name>` names the semaphore and supplies no metadata or generation.
                 let (semaphore, role) = rest.split_once('/').unwrap_or((rest, ""));
                 let semaphore = index.semaphores.entry(semaphore.to_owned()).or_default();
                 match &entry.record {

@@ -45,7 +45,11 @@ TOPICS = {
     'test/store-environment.py': ['sha1', 'sha256', 'store-selection-environment'],
     'test/store-recovery.py': ['offline-migration', 'offline-recovery'],
     'test/store-selection.py': ['store-selection-environment'],
+    # The concurrency and integrity suites exercise these topics after the CLI
+    # suite split. Keep the aggregate label while it remains a parity recipe.
     'test/test.sh': ['families', 'semaphore-slots', 'acquisition-identity'],
+    'test/cli-suite-concurrency.sh': ['families', 'semaphore-slots', 'acquisition-identity'],
+    'test/cli-suite-integrity.sh': ['families', 'semaphore-slots', 'acquisition-identity'],
     'test/unicode-locale.sh': ['unicode-paths'],
     'test/wrapper-lifecycle.py': ['wrapper-lifecycle'],
 }

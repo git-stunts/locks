@@ -1,8 +1,10 @@
 //! Text the preview shares with the Bash reference: the full usage, each
 //! command's synopsis, the version and the one-line schema. All of it is read
 //! from the built `bin/git-locks`, so `sub_usage_text` in `lib/000-prelude.sh`
-//! and `schema/git-locks.schema.json` stay the single sources.
+//! and `schema/git-locks.schema.json` stay the single sources for shared text.
+//! The preview's `with` synopsis also names its Rust-only renewal option.
 
+use std::borrow::Cow;
 use std::fmt::Write as _;
 
 /// The built Bash reference, embedded when the preview is compiled.
@@ -34,13 +36,19 @@ pub(crate) fn version() -> Option<&'static str> {
     Some(&rest[..rest.find('\'')?])
 }
 
-/// One command's synopsis, `usage: git locks <command> ...`, from `sub_usage_text`.
-pub(crate) fn synopsis(command: &str) -> Option<&'static str> {
+/// One command's synopsis, augmented with renewal help for the preview's `with`.
+pub(crate) fn synopsis(command: &str) -> Option<Cow<'static, str>> {
     let marker = format!("\n    {command}) printf '");
     let rest = &REFERENCE[REFERENCE.find(&marker)? + marker.len()..];
     let text = &rest[..rest.find("\\n' ;;\n")?];
     text.starts_with(&format!("usage: git locks {command}"))
-        .then_some(text)
+        .then(|| {
+            if command == "with" {
+                Cow::Owned(text.replacen(" [--sem ", " [--renew] [--sem ", 1))
+            } else {
+                Cow::Borrowed(text)
+            }
+        })
 }
 
 /// Bytes as text for a diagnostic: valid UTF-8 is kept, and each byte that is
@@ -108,8 +116,13 @@ mod tests {
             "extend", "with", "doctor", "migrate", "sem", "version", "schema", "help",
         ] {
             let text = synopsis(command).expect(command);
+            let shared = if command == "with" {
+                text.replacen(" [--renew]", "", 1).into()
+            } else {
+                text
+            };
             assert!(
-                usage.contains(text.trim_start_matches("usage: ")),
+                usage.contains(shared.trim_start_matches("usage: ")),
                 "{command}"
             );
         }
