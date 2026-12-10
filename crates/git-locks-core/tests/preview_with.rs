@@ -2342,6 +2342,38 @@ fn an_abandoned_launch_handshake_fails_closed() {
     assert!(lines.iter().any(|line| line == LAUNCH_FAILED), "{lines:?}");
 }
 
+/// The disposable store must be removable even if a read-only assertion unwinds.
+struct ReadOnlyStore(PathBuf);
+
+impl ReadOnlyStore {
+    fn new(store: PathBuf) -> Self {
+        let guard = Self(store);
+        let status = guard.chmod("a-w").expect("protect the disposable store");
+        assert!(status.success(), "chmod a-w: {status}");
+        guard
+    }
+
+    fn chmod(&self, mode: &str) -> io::Result<std::process::ExitStatus> {
+        Command::new("chmod")
+            .args(["-R", mode])
+            .arg(&self.0)
+            .status()
+    }
+}
+
+impl Drop for ReadOnlyStore {
+    fn drop(&mut self) {
+        let result = self.chmod("u+w");
+        if !result.as_ref().is_ok_and(|status| status.success()) {
+            if std::thread::panicking() {
+                eprintln!("restoring disposable store permissions failed: {result:?}");
+            } else {
+                panic!("restoring disposable store permissions failed: {result:?}");
+            }
+        }
+    }
+}
+
 #[test]
 fn a_read_only_store_stops_supervised_renewal() {
     let name = "a_read_only_store_stops_supervised_renewal";
@@ -2392,19 +2424,10 @@ fn a_read_only_store_stops_supervised_renewal() {
     );
     assert_eq!(ready.line(), "ready");
     assert_eq!(announced.line(), (START + 1).to_string());
-    let store = fixture.path("store");
-    let chmod = move |mode| {
-        let status = Command::new("chmod")
-            .args(["-R", mode])
-            .arg(&store)
-            .status()
-            .expect("chmod disposable store");
-        assert!(status.success(), "chmod {mode}: {status}");
-    };
     let probe = fixture.path("store/objects/renewal-write-probe");
     fs::write(&probe, b"").expect("writable before the fault");
     fs::remove_file(&probe).expect("remove probe");
-    chmod("a-w");
+    let read_only = ReadOnlyStore::new(fixture.path("store"));
     let denied = fs::write(&probe, b"").expect_err("read-only store must reject a write");
     assert_eq!(denied.kind(), io::ErrorKind::PermissionDenied);
 
@@ -2413,7 +2436,7 @@ fn a_read_only_store_stops_supervised_renewal() {
     // A successful renewal announces its next cycle on this same FIFO.
     let event = announced.line();
     let after = fixture.root();
-    chmod("u+w");
+    drop(read_only);
     assert_eq!(event, "term");
     assert_eq!(after, admitted, "a renewal published");
     gate.send("go");
