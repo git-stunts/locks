@@ -1,0 +1,84 @@
+#!/bin/bash
+# Use the system Bash to diagnose even a missing or older bash on PATH.
+export LC_ALL=C
+failures=0
+row() {
+  local found=$2
+  found=${found//$'\n'/ }
+  found=${found//$'\r'/ }
+  found=${found//$'\t'/ }
+  printf '%-13s %-42s %-15s %s\n' "$1" "${found:-unknown}" "$3" "$4"
+  if [[ $4 == fail ]]; then failures=$((failures + 1)); fi
+}
+version() {
+  local name=$1 floor=$2 pattern=$3 output major minor status=fail
+  if ! command -v "${name}" >/dev/null; then
+    row "${name}" missing "${floor}" fail
+    return
+  fi
+  if output=$("${name}" --version 2>&1) && [[ ${output} =~ ${pattern} ]]; then
+    major=${BASH_REMATCH[1]}
+    minor=${BASH_REMATCH[2]:-0}
+    if ((10#${major} > ${floor%%.*} || (10#${major} == ${floor%%.*} && 10#${minor} >= ${floor#*.}))); then status=ok; fi
+    output=${major}.${minor}
+  fi
+  row "${name}" "${output}" "${floor}" "${status}"
+}
+# POSIX df -Pk reports available KiB in field four on GNU and BSD.
+space() {
+  local name=$1 output disk total used available rest status=fail found=unknown
+  shift
+  if output=$("$@" 2>/dev/null); then
+    read -r disk total used available rest <<<"${output##*$'\n'}"
+    if [[ -n ${disk} && ${total} =~ ^[0-9]+$ && ${used} =~ ^[0-9]+$ && ${available} =~ ^[0-9]{1,18}$ && -n ${rest} ]]; then
+      found="${available} KiB"
+      if ((10#${available} >= 50 * 1024 * 1024)); then status=ok; fi
+    fi
+  fi
+  row "${name}" "${found}" '50 GiB' "${status}"
+}
+printf '%-13s %-42s %-15s %s\n' prerequisite found required result
+version bash 4.4 '^GNU bash, version ([0-9]{1,9})\.([0-9]{1,9})([.( [:space:]]|$)'
+version git 2.39 '^git version ([0-9]{1,9})\.([0-9]{1,9})([.[:space:]]|$)'
+version python3 3.0 '^Python ([0-9]{1,9})\.([0-9]{1,9})([.[:space:]]|$)'
+ps_status=fail
+if ! command -v ps >/dev/null; then
+  groups=missing
+elif groups=$(ps -o pgid= -o tpgid= -p "$$" 2>/dev/null) && [[ ${groups} =~ ^[[:space:]]*[0-9]+[[:space:]]+-?[0-9]+[[:space:]]*$ ]]; then
+  ps_status=ok
+fi
+row ps "${groups}" pgid+tpgid "${ps_status}"
+docker_status=fail
+if ! command -v docker >/dev/null; then
+  daemon=missing
+elif daemon=$(docker info --format '{{.ServerVersion}}' 2>/dev/null) && [[ -n ${daemon} ]]; then
+  docker_status=ok
+else
+  daemon=unavailable
+fi
+row docker "${daemon}" daemon "${docker_status}"
+space host-space df -Pk "${BASH_SOURCE[0]}"
+worker=git-locks-tests
+if [[ -n ${GIT_LOCKS_DOCKER_SLOT+x} ]]; then worker+=-${GIT_LOCKS_DOCKER_SLOT}; fi
+if [[ ${docker_status} == ok && ${worker} =~ ^git-locks-tests(-[1-9])?$ ]]; then
+  space docker-space docker exec "${worker}" df -Pk /
+else
+  row docker-space unknown '50 GiB' fail
+fi
+prefix_bin=${PREFIX:-${HOME}/.local}/bin
+case :${PATH}: in
+  *:"${prefix_bin}":*) row prefix-bin "${prefix_bin}" 'on PATH' ok ;;
+  *) row prefix-bin "${prefix_bin}" 'on PATH' fail ;;
+esac
+for tool in shellcheck shfmt; do
+  if ! command -v "${tool}" >/dev/null; then
+    row "${tool}" missing 'host hooks' fail
+  elif output=$("${tool}" --version 2>/dev/null) && [[ -n ${output} ]]; then
+    if [[ ${output} =~ version:[[:space:]]+([^[:space:]]+) ]]; then output=${BASH_REMATCH[1]}; fi
+    row "${tool}" "${output}" 'host hooks' ok
+  else
+    row "${tool}" unavailable 'host hooks' fail
+  fi
+done
+printf '%d prerequisite(s) failed\n' "${failures}"
+((failures == 0))

@@ -17,7 +17,7 @@ make lint
 make test
 ```
 
-The host needs Docker, Python 3, and Git for tests and lint.
+Run `make doctor-dev` to check host tools, install paths, and available space. Docker backing space is reported as unknown when the guarded worker is stopped or inaccessible. The report never starts it.
 Production git-locks does not need Docker or Node.
 The guarded runner reuses one worker and toolchain image, limits resources, and exports receipts.
 Read [test isolation and resource limits](testing.md) before a broad test or benchmark run.

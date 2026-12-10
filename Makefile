@@ -1,16 +1,20 @@
 SHELL := /usr/bin/env bash
 # lib/*.sh are fragments of one script and only lint as the whole they build into (bin/git-locks).
-SCRIPTS := bin/git-locks test/candidate.sh test/test.sh test/cli-harness.sh test/cli-suite-smoke.sh test/cli-suite-claims.sh test/cli-suite-concurrency.sh test/cli-suite-integrity.sh test/family-replacement.sh test/literal-paths.sh test/unicode-locale.sh test/unicode-locale-calibration.sh test/observation/git-shim.sh test/directory-token-churn.sh test/unicode-missing-locale.sh examples/cooperating-workers/demo.sh examples/cooperating-workers/worker.sh scripts/hooks/pre-commit scripts/hooks/pre-push scripts/hooks/lint-host.sh scripts/build.sh scripts/benchmark-directory-tokens.sh scripts/require-docker.sh scripts/docker-entry.sh
+SCRIPTS := scripts/doctor-dev.sh test/doctor-dev.sh bin/git-locks test/candidate.sh test/test.sh test/cli-harness.sh test/cli-suite-smoke.sh test/cli-suite-claims.sh test/cli-suite-concurrency.sh test/cli-suite-integrity.sh test/family-replacement.sh test/literal-paths.sh test/unicode-locale.sh test/unicode-locale-calibration.sh test/observation/git-shim.sh test/directory-token-churn.sh test/unicode-missing-locale.sh examples/cooperating-workers/demo.sh examples/cooperating-workers/worker.sh scripts/hooks/pre-commit scripts/hooks/pre-push scripts/hooks/lint-host.sh scripts/build.sh scripts/benchmark-directory-tokens.sh scripts/require-docker.sh scripts/docker-entry.sh
 PREFIX ?= $(HOME)/.local
 # The Rust crate builds and tests only in the shared flyingrobots guarded runner (docs/development.md).
 DEVRUN ?= $(HOME)/git/devcontainers/bin/devrun
 RUST_COMMIT ?= HEAD
 PARITY_IMPL ?= both
 
-.PHONY: build lint lint-host lint-container lint-python lint-test-clocks test test-container test-docker check-fast check-fast-container push-verified rust-test rust-dev rust-container parity-linux parity-linux-floor study-observation test-observation-calibration install uninstall
+.PHONY: doctor-dev build lint lint-host lint-container lint-python lint-test-clocks test test-container test-docker check-fast check-fast-container push-verified rust-test rust-dev rust-container parity-linux parity-linux-floor study-observation test-observation-calibration install uninstall
 
 build: # assemble bin/git-locks from lib/*.sh and schema/git-locks.schema.json; commit the result with the lib change
 	bash scripts/build.sh
+
+doctor-dev: export PREFIX := $(PREFIX)
+doctor-dev:
+	@scripts/doctor-dev.sh
 
 lint:
 	python3 scripts/docker-run.py make lint-container
@@ -83,6 +87,7 @@ test-shard-3: # about 188 s
 	python3 test/help-synopses.py
 	python3 test/output-doc-tables.py
 	python3 test/build-help.py
+	bash test/doctor-dev.sh
 	python3 test/git-floor-docs.py
 	python3 scripts/roadmap.py --check
 	python3 test/store-recovery.py
@@ -118,7 +123,7 @@ test-shard-4: # about 190 s
 # suite it runs and a SKIP line for each complete-tier suite it omits. No CI job and no git hook runs the fast tier.
 # The CLI smoke suite runs the quick usage refusals and build checks. The other CLI suites stay complete-tier only.
 # test/test-shards.py fails when a FAST_TIER suite is not in the complete tier, or the fast tier is wired to CI or a hook.
-FAST_TIER := test/cli-suite-smoke.sh test/docker-boundary.py test/docker-resources.py test/docker-slots.py test/acquisition-identity.py test/state-coherence.py test/root-refs.py test/test-hooks.py test/store-hooks.py test/store-selection.py test/store-home.py test/planning-graph.py test/doctor-findings.py test/doctor-operational.py test/renewal.py test/sem-acquire-guards.py test/evidence-verifier.py test/nul-streams.py test/help-synopses.py test/build-help.py test/git-floor-docs.py test/sem-verb-options.py test/unicode-locale.sh test/unicode-locale-calibration.sh test/root-cas-calibration.py test/store-failures.py test/store-bootstrap.py test/store-environment.py test/release-guards.py
+FAST_TIER := test/doctor-dev.sh test/cli-suite-smoke.sh test/docker-boundary.py test/docker-resources.py test/docker-slots.py test/acquisition-identity.py test/state-coherence.py test/root-refs.py test/test-hooks.py test/store-hooks.py test/store-selection.py test/store-home.py test/planning-graph.py test/doctor-findings.py test/doctor-operational.py test/renewal.py test/sem-acquire-guards.py test/evidence-verifier.py test/nul-streams.py test/help-synopses.py test/build-help.py test/git-floor-docs.py test/sem-verb-options.py test/unicode-locale.sh test/unicode-locale-calibration.sh test/root-cas-calibration.py test/store-failures.py test/store-bootstrap.py test/store-environment.py test/release-guards.py
 
 check-fast: # on the host: check-fast-container in the guarded worker, with a receipt for a clean commit
 	python3 scripts/check-fast.py
