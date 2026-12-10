@@ -50,6 +50,9 @@ mod recovery;
 mod retry;
 mod selection;
 mod semaphore;
+#[cfg(unix)]
+#[path = "unix/group.rs"]
+mod unix_group;
 mod wait;
 
 pub use offline::ObjectInventory;
@@ -205,6 +208,14 @@ impl fmt::Display for ReadError {
 impl std::error::Error for ReadError {}
 
 /// A lock store: a Git directory read through isolated plumbing.
+///
+/// A caller cannot skip repository discovery on an arbitrary path.
+///
+/// ```compile_fail,E0599
+/// use git_locks_core::Store;
+///
+/// let _ = Store::open("unchecked.git").selected();
+/// ```
 #[derive(Clone, Debug)]
 pub struct Store {
     git_dir: PathBuf,
@@ -213,7 +224,7 @@ pub struct Store {
     /// own in the backend ([`GitCli::with_budget`]).
     read_budget: Option<git::Budget>,
     /// Whether store selection already showed that Git recognizes `git_dir`
-    /// as a repository ([`Store::selected`]).
+    /// as a repository ([`SelectedStore::into_store`]).
     selected: bool,
 }
 
@@ -237,22 +248,6 @@ impl Store {
             environment: environment.into_iter().collect(),
             read_budget: None,
             selected: false,
-        }
-    }
-
-    /// The same store, after [`select_store`] validated it: its
-    /// `rev-parse --is-bare-repository` already showed that Git recognizes
-    /// the path as a repository. A read then starts at the state refs and
-    /// skips its own `rev-parse --git-dir`, as the Bash `snapshot` does after
-    /// `validate_store`, so one command spends no more Git processes than the
-    /// reference (the budgets in `test/test.sh`). A path that stops being a
-    /// repository after selection is still `store-read`: Git then cannot
-    /// enumerate the state refs.
-    #[must_use]
-    pub fn selected(self) -> Self {
-        Self {
-            selected: true,
-            ..self
         }
     }
 

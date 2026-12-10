@@ -14,9 +14,8 @@
 //! terminal's foreground before it executes when the wrapper's group holds
 //! it (git-stunts/locks#266; the launch ordering is in [`crate::unix`]), and
 //! the terminal is back with the wrapper's group before any later line is
-//! printed. Cleanup then
-//! releases every member the acquisition still holds, and reports each that
-//! it no longer owns as `lost`.
+//! printed. Cleanup releases every member the acquisition still holds and
+//! reports each member it no longer owns as `lost`.
 //!
 //! With `--renew` (git-stunts/locks#78) the supervisor's loop also renews
 //! every member in one publication per cycle ([`Renewing`]). A cycle that
