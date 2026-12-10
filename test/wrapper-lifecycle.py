@@ -140,15 +140,30 @@ def probe_ready_or_exit(base):
         # Exercise the actual failed-launch coordination using a pipe as the transcript.
         descriptor, writer = os.pipe()
         owned.callback(os.close, descriptor)
-        with os.fdopen(writer, 'wb') as transcript:
-            transcript.write(b'RC-127\r\n')
+        owned.callback(os.close, writer)
         terminal = probe['Term'](descriptor)
-        terminal.send = Mock()
+        # Run the actual caller command. Keep our transcript writer open, as
+        # the interactive shell would after it has reported the wrapper exit.
+        def send(command):
+            subprocess.run(['bash', '-c', command], stdout=writer, stderr=writer, check=True)
+
+        terminal.send = Mock(side_effect=send)
+        system_select = select.select
+
+        def readable(inputs, outputs, errors):
+            result = system_select(inputs, outputs, errors, 0)
+            assert result[0], 'caller exited but the probe still wants to wait for input'
+            return result
+
         run = Mock(base=base / 'failed-launch')
         run.base.mkdir()
+        diagnostic = run.base / 'diagnostic.py'
+        diagnostic.write_text('import sys; sys.stderr.write("unterminated"); sys.exit(127)')
         probe['LAYOUT']['roles'] = ('command', 'wrapper')
         try:
-            probe['failed_launch'](run, {}, terminal, 0, descriptor, 'reference -- nonexistent')
+            with patch.object(select, 'select', side_effect=readable), \
+                    patch.dict(probe['failed_launch'].__globals__, OWNER=':'):
+                probe['failed_launch'](run, {}, terminal, 0, descriptor, f'{sys.executable} {diagnostic} -- missing')
         except AssertionError as error:
             assert 'wrapper exited before the launch gate' in str(error), error
         else:
