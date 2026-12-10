@@ -629,10 +629,11 @@ hash_paths() { # path... -> PATH_HASH for every path, in one git process: each p
   if ((GIT_ADMISSION_BUDGET)); then
     # Validation may discover a new path after acquisition. Finish the name
     # list first and keep all three Git streams independent of producer pipes.
-    out="$(
-      printf '%s\n' "${files[@]}" >"${dir}/names" \
-        && capture_text g -C "${dir}" hash-object --no-filters --stdin-paths <"${dir}/names"
-    )"
+    if ! out="$({ printf '%s\n' "${files[@]}" >"${dir}/names"; } 2>&1)"; then
+      rm -rf -- "${dir}"
+      store_error "cannot prepare path-hashing input: ${out}"
+    fi
+    out="$({ capture_text g -C "${dir}" hash-object --no-filters --stdin-paths <"${dir}/names"; } 2>&1)"
     rc=$?
   else
     out="$(printf '%s\n' "${files[@]}" | g -C "${dir}" hash-object --no-filters --stdin-paths 2>&1)"

@@ -801,8 +801,36 @@ snapshot_batch "${oids[@]}"
     assert observed.returncode == 0 and observed.stdout.split()[0] == expected, observed
 
 
+def failed_hash_input(base):
+    scratch = base / 'hash-scratch'
+    (scratch / 'names').mkdir(parents=True)
+    called = base / 'git-called'
+    script = r"""
+set -uo pipefail
+source lib/005-utf8.sh
+source lib/010-json.sh
+source lib/020-errors.sh
+source lib/035-path-hashes.sh
+source lib/050-the-snapshot.sh
+declare -A PATH_HASH=()
+GIT_ADMISSION_BUDGET=1
+scratch="$1" called="$2"
+mktemp() { printf '%s\n' "${scratch}"; }
+g() { touch "${called}"; }
+hash_paths 'owned.md'
+"""
+    result = subprocess.run(['bash', '-c', script, 'hash-input', str(scratch), str(called)],
+                            cwd=ROOT, capture_output=True, text=True, check=False)
+    assert result.returncode == 2 and not result.stdout, result
+    row, = lines(result.stderr)
+    assert row['event'] == 'error' and row['reason'] == 'store-read', row
+    assert row['detail'].startswith('cannot prepare path-hashing input:'), row
+    assert not scratch.exists() and not called.exists()
+
+
 if Path(CLI) == ROOT / 'bin/git-locks':
     case('bounded batch input stages the complete sorted unique object list', large_snapshot_batch)
+    case('hash input staging failure emits one structured error before Git', failed_hash_input)
 
 
 def stalled_admission_git(base, command, git_call, reason, skip_first, advance_on_launch=False):
