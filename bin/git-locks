@@ -2825,7 +2825,7 @@ cmd_with() {
   W_PARENT=''
   W_NOTE=''
   W_PATHS=()
-  local wait=0 command=() seen_dashdash=0 a W_SEM_NAMES=() existing_store='' use_existing=0
+  local wait=0 command=('') seen_dashdash=0 a W_SEM_NAMES=()
   local -A W_SEM_COUNTS=()
   while (($# > 0)); do
     a="$1"
@@ -2852,8 +2852,8 @@ cmd_with() {
         ;;
       --existing-store)
         [[ $# -ge 2 ]] || fail '--existing-store requires an absolute path' 2
-        existing_store="$2"
-        use_existing=1
+        [[ -n "$2" ]] || fail '--existing-store requires an absolute path on one line' 2
+        command[0]="$2"
         shift 2
         ;;
       --wait)
@@ -2887,9 +2887,12 @@ cmd_with() {
         ;;
     esac
   done
-  if ((use_existing)); then
-    [[ "${existing_store}" == /* && "${existing_store}" != *$'\n'* ]] || fail '--existing-store requires an absolute path on one line' 2
-    valid_utf8 "${existing_store}" || fail '--existing-store requires a UTF-8 path' 2
+  # Keep the binding in positional parameters so parser state cannot shadow caller exports.
+  set -- "${command[0]}"
+  command=("${command[@]:1}")
+  if [[ -n "$1" ]]; then
+    [[ "$1" == /* && "$1" != *$'\n'* ]] || fail '--existing-store requires an absolute path on one line' 2
+    valid_utf8 "$1" || fail '--existing-store requires a UTF-8 path' 2
   fi
   [[ -n "${W_JOB}" && -n "${W_HOLDER}" ]] || usage
   ((${#command[@]} > 0)) || usage
@@ -2906,10 +2909,10 @@ cmd_with() {
   ttl_in_range "${W_TTL}"
 
   local caller_tmpdir="${TMPDIR-}" caller_has_tmpdir="${TMPDIR+x}"
-  if ((use_existing == 0)); then
+  if [[ -z "$1" ]]; then
     resolve_store
   else
-    bind_existing_store "${existing_store}"
+    bind_existing_store "$1"
     # The caller's temporary directory can be inside the store that moves.
     local TMPDIR=/tmp
   fi

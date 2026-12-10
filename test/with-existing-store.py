@@ -54,12 +54,12 @@ def successful_wrapper(base):
 
 def caller_environment_survives(base):
     store, env = setup(base)
-    env['expected_store'] = 'production'
-    command = [sys.executable, '-c', 'import os; print(os.environ["expected_store"])']
+    env.update(expected_store='production', existing_store='bound', use_existing='flag')
+    command = [sys.executable, '-c', 'import os; print(os.environ["expected_store"], os.environ["existing_store"], os.environ["use_existing"])']
     ordinary = subprocess.run([CLI, 'with', '--job', 'ordinary', '--holder', 'fixture', 'artifact', '--', *command],
                               cwd=store, env=env, text=True, capture_output=True)
     for result in (ordinary, wrap(store, env, *command)):
-        assert result.returncode == 0 and result.stdout == 'production\n', result
+        assert result.returncode == 0 and result.stdout == 'production bound flag\n', result
 
 
 def refused_path_never_initializes_a_store(base):
