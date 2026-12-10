@@ -106,9 +106,9 @@ with tempfile.TemporaryDirectory(prefix='git-locks-manifest-') as tmp:
     dotted = verify('--pair', f'./{HISTORICAL_MANIFEST}', HISTORICAL_SOURCE, root=tree)
     trailing = verify('--pair', HISTORICAL_MANIFEST, f'{HISTORICAL_SOURCE}/', root=tree)
     (archived / 'check.py.txt').write_bytes(b'# later edit\n')
-    historical_changed = verify('--pair', HISTORICAL_MANIFEST, HISTORICAL_SOURCE, root=tree)
+    historical_changed = verify('--pair', f'./{HISTORICAL_MANIFEST}', f'{HISTORICAL_SOURCE}/', root=tree)
     rewrite(tree / HISTORICAL_MANIFEST, lambda document: document['tested_files'].pop('check.py'))
-    historical_missing = verify('--pair', HISTORICAL_MANIFEST, HISTORICAL_SOURCE, root=tree)
+    historical_missing = verify('--pair', HISTORICAL_MANIFEST, f'{HISTORICAL_SOURCE}/', root=tree)
 
     mismatches = []
     for label, actual, code, stdout, stderr in [
