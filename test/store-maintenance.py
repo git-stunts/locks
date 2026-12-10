@@ -25,7 +25,7 @@ import tempfile
 import threading
 
 import jsonschema
-from candidate import CLI  # bin/git-locks, or LOCKS_TEST_CANDIDATE
+from candidate import CANDIDATE, CLI  # bin/git-locks, or LOCKS_TEST_CANDIDATE
 
 VALIDATOR = jsonschema.Draft202012Validator(json.loads((ROOT / 'schema/git-locks.schema.json').read_text()))
 ENV = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
@@ -393,6 +393,29 @@ def _():
         record = fixture.entries()['jobs/a']
         (fixture.store / 'objects' / record[:2] / record[2:]).unlink()
         assert 'git rev-list' in one_error(fixture.run('store', '--objects'), 'store-read')['detail']
+
+
+# The Bash implementation delegates temporary file creation to mktemp.
+if not CANDIDATE:
+    @case('scratch file failures emit a single JSON diagnostic')
+    def scratch_file_failures():
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            fixture = Store(base)
+            fixture.ok('claim', '--job', 'kept', '--holder', 'alice', 'kept.md')
+            env = fixture.shimmed('mktemp', """#!/bin/sh
+case "$*" in
+    *"/git-locks-$FAIL_SCRATCH."*) echo 'cannot create scratch file' >&2; exit 1 ;;
+esac
+exec /usr/bin/mktemp "$@"
+""")
+            for scratch, command, reason in (
+                ('count', ['store', '--objects'], 'store-read'),
+                ('gc', ['gc', '--offline'], 'store-write'),
+                ('recover', ['recover', '--offline', '--backup', str(base / 'backup')], 'store-read'),
+            ):
+                result = fixture.run(*command, env=dict(env, FAIL_SCRATCH=scratch))
+                assert 'cannot create a temporary file' in one_error(result, reason)['detail']
 
 
 @case('a stale lock file is refused before any write')
