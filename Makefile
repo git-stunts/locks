@@ -1,11 +1,12 @@
 SHELL := /usr/bin/env bash
 # lib/*.sh are fragments of one script and only lint as the whole they build into (bin/git-locks).
-SCRIPTS := bin/git-locks test/candidate.sh test/test.sh test/cli-harness.sh test/cli-suite-smoke.sh test/cli-suite-claims.sh test/cli-suite-concurrency.sh test/cli-suite-integrity.sh test/family-replacement.sh test/literal-paths.sh test/unicode-locale.sh test/unicode-locale-calibration.sh test/observation/git-shim.sh test/directory-token-churn.sh test/unicode-missing-locale.sh examples/cooperating-workers/demo.sh examples/cooperating-workers/worker.sh scripts/hooks/pre-commit scripts/hooks/pre-push scripts/hooks/lint-host.sh scripts/build.sh scripts/benchmark-directory-tokens.sh scripts/require-docker.sh scripts/docker-entry.sh
+SCRIPTS := bin/git-locks test/candidate.sh test/test.sh test/cli-harness.sh test/cli-suite-smoke.sh test/cli-suite-claims.sh test/cli-suite-concurrency.sh test/cli-suite-integrity.sh test/family-replacement.sh test/literal-paths.sh test/unicode-locale.sh test/unicode-locale-calibration.sh test/observation/git-shim.sh test/directory-token-churn.sh test/unicode-missing-locale.sh examples/cooperating-workers/demo.sh examples/cooperating-workers/worker.sh scripts/hooks/pre-commit scripts/hooks/pre-push scripts/hooks/lint-host.sh scripts/build.sh scripts/benchmark-directory-tokens.sh scripts/require-docker.sh scripts/docker-entry.sh scripts/release-intent.sh
 PREFIX ?= $(HOME)/.local
 # The Rust crate builds and tests only in the shared flyingrobots guarded runner (docs/development.md).
 DEVRUN ?= $(HOME)/git/devcontainers/bin/devrun
 RUST_COMMIT ?= HEAD
 PARITY_IMPL ?= both
+PARITY_SCHEDULES ?= 0
 
 .PHONY: build lint lint-host lint-container lint-python lint-test-clocks test test-container test-docker check-fast check-fast-container push-verified rust-test rust-dev rust-container parity-linux parity-linux-floor study-observation test-observation-calibration install uninstall
 
@@ -105,6 +106,7 @@ test-shard-4: # about 190 s
 	python3 test/store-integrity.py
 	python3 test/release-guards.py
 	python3 test/release-verify.py
+	python3 test/release-intent.py
 	python3 test/workflow-pins.py
 	python3 test/parity-results.py
 	python3 test/capacity.py
@@ -145,11 +147,11 @@ rust-container: # inside the guarded runner or the CI rust image only; build out
 
 parity-linux: # the shared contract suites on the worker's Git
 	git diff --quiet HEAD --
-	python3 scripts/docker-run.py python3 scripts/linux-parity.py --revision "$$(git rev-parse --verify HEAD^{commit})" --git-profile worker --output /work/artifacts/parity-worker --implementation "$(PARITY_IMPL)"
+	python3 scripts/docker-run.py python3 scripts/linux-parity.py --revision "$$(git rev-parse --verify HEAD^{commit})" --git-profile worker --output /work/artifacts/parity-worker --implementation "$(PARITY_IMPL)" $(if $(filter 1,$(PARITY_SCHEDULES)),--schedules)
 
 parity-linux-floor: # the same suites on the pinned upstream Git floor
 	git diff --quiet HEAD --
-	python3 scripts/docker-run.py python3 scripts/git-compatibility.py parity --release 2.39.0 --revision "$$(git rev-parse --verify HEAD^{commit})" --implementation "$(PARITY_IMPL)"
+	python3 scripts/docker-run.py python3 scripts/git-compatibility.py parity --release 2.39.0 --revision "$$(git rev-parse --verify HEAD^{commit})" --implementation "$(PARITY_IMPL)" $(if $(filter 1,$(PARITY_SCHEDULES)),--schedules)
 
 # The study deliberately returns 1 if it exposes a production invariant hole.
 # Choose a fresh output directory; retained receipts are never overwritten.
