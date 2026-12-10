@@ -12,6 +12,7 @@ use std::fmt;
 use std::fs;
 use std::io;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -42,6 +43,27 @@ impl StoreSource {
     }
 }
 
+#[derive(Clone, PartialEq, Eq)]
+struct DirectoryIdentity {
+    path: PathBuf,
+    device: u64,
+    inode: u64,
+}
+
+impl DirectoryIdentity {
+    fn read(path: &Path) -> Result<Self, SelectError> {
+        let path = fs::canonicalize(path)
+            .map_err(|error| read(format!("cannot resolve the store directory: {error}")))?;
+        let metadata = fs::metadata(&path)
+            .map_err(|error| read(format!("cannot inspect the store directory: {error}")))?;
+        Ok(Self {
+            path,
+            device: metadata.dev(),
+            inode: metadata.ino(),
+        })
+    }
+}
+
 /// A selected, existing and valid store.
 ///
 /// ```compile_fail,E0616
@@ -56,7 +78,7 @@ impl StoreSource {
 pub struct SelectedStore {
     path: PathBuf,
     source: StoreSource,
-    self_directory: Option<PathBuf>,
+    self_directory: Option<DirectoryIdentity>,
     environment: Vec<(OsString, OsString)>,
 }
 
@@ -122,7 +144,10 @@ impl SelectedStore {
         if !physical.is_absolute() {
             return Err(read("the physical store path must be absolute"));
         }
-        let is_self = self.self_directory.as_deref() == Some(physical);
+        let is_self = match &self.self_directory {
+            Some(subject) => *subject == DirectoryIdentity::read(physical)?,
+            None => false,
+        };
         validate(physical, is_self, &self.environment)?;
         self.path = physical.to_path_buf();
         Ok(self.into_store())
@@ -517,10 +542,7 @@ fn existing(
         create(&path, environment, cwd, bootstrap)?;
     }
     let self_directory = if is_self {
-        Some(
-            fs::canonicalize(&path)
-                .map_err(|_| read("cannot resolve the subject Git directory"))?,
-        )
+        Some(DirectoryIdentity::read(&path)?)
     } else {
         None
     };
