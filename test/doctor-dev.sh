@@ -41,6 +41,9 @@ report=$(DOCTOR_PREFIX="${scratch}/prefix///" BIN_PATH="${scratch}/prefix/bin//"
 row prefix-bin ok
 row host-space ok
 row docker-space ok
+ln -s "${scratch}/prefix/bin" "${scratch}/prefix-alias"
+report=$(DOCTOR_PREFIX="${scratch}/prefix/." BIN_PATH="${scratch}/prefix-alias" doctor)
+row prefix-bin ok
 after=$(ls -a)
 [[ ${after} == "${before}" ]]
 report=$(BASH_SAMPLE=5.2 GIT_SAMPLE=2.100.1 PY_SAMPLE=3.13 HOST_FREE=52428801 VM_FREE=52428801 doctor)

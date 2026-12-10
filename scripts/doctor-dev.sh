@@ -75,7 +75,7 @@ path_status=fail
 remaining=${PATH}:
 while [[ -n ${remaining} ]]; do
   entry=${remaining%%:*}
-  if [[ ${entry%"${entry##*[!/]}"} == "${prefix_bin}" ]]; then
+  if [[ ${entry%"${entry##*[!/]}"} == "${prefix_bin}" || -d ${prefix_bin} && ${entry:-.} -ef ${prefix_bin} ]]; then
     path_status=ok
     break
   fi
