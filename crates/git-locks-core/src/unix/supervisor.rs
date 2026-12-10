@@ -89,6 +89,9 @@
 
 #![allow(unsafe_code)]
 
+#[path = "group.rs"]
+mod group;
+
 use std::ffi::{CString, OsString};
 use std::fs::File;
 use std::io::{self, Read as _};
@@ -916,11 +919,9 @@ impl Group {
     ///
     /// `kill` failed for another reason.
     pub(crate) fn signal(self, signal: GroupSignal) -> io::Result<bool> {
-        let Some(target) = self.0.checked_neg() else {
-            return Err(io::Error::other("process group out of range"));
-        };
         #[cfg(target_os = "linux")]
         if signal == GroupSignal::Probe {
+            let target = group::private_group_target(self.0)?;
             // The stop loop probes only after Child has reaped the leader and
             // preserved its status. A namespace init or existing subreaper
             // may also own exited descendants. Only consume statuses for
@@ -935,13 +936,10 @@ impl Group {
                 }
             }
         }
-        // SAFETY: `target` is the negation of a group ID greater than 1 that is
-        // not the wrapper's (enforced by `Group::spawn`), so `kill` addresses
-        // only that group; the signal number is a valid constant or 0.
-        if unsafe { libc::kill(target, signal.number()) } == 0 {
-            return Ok(true);
+        match group::signal_private_group(self.0, signal.number()) {
+            Ok(()) => Ok(true),
+            Err(error) => group_signal_error(error),
         }
-        group_signal_error(io::Error::last_os_error())
     }
 
     /// How the group's leader, the spawned child, has stopped since the

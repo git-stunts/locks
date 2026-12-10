@@ -27,6 +27,7 @@ mod recover;
 mod sem;
 mod supervise;
 mod text;
+#[path = "../../unix/supervisor.rs"]
 mod unix;
 mod with;
 
