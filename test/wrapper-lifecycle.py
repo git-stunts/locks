@@ -335,11 +335,13 @@ def pass_through(base):
 
 
 
-def caller_shell_options(base, exported, nounset, pipefail):
+def caller_shell_options(base, exported, nounset, pipefail, application_exported=True):
     env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_') and k not in {
-        'BASH_ENV', 'SHELLOPTS', 'LOCKS_TEST_UNSET',
+        'BASH_ENV', 'SHELLOPTS', 'LOCKS_TEST_UNSET', 'caller_shellopts', 'W_CALLER_SHELLOPTS',
     }}
     env.update(GIT_LOCKS_STORE=str(base / 'store.git'), GIT_LOCKS_TEST_HOOKS='1', GIT_LOCKS_NOW='100')
+    if application_exported:
+        env.update(caller_shellopts='application lower', W_CALLER_SHELLOPTS='application upper')
     caller = '; '.join([
         'set -f',
         'set -u' if nounset else 'set +u',
@@ -348,6 +350,7 @@ def caller_shell_options(base, exported, nounset, pipefail):
         '"$@"',
     ])
     probe = (
+        'printf "application:<%s>:<%s>\n" "${caller_shellopts-unset}" "${W_CALLER_SHELLOPTS-unset}"\n'
         'case $- in *f*) echo "noglob:on";; *) echo "noglob:off";; esac\n'
         'false | true; printf "pipeline:%s\n" "$?"\n'
         'printf "unset:<%s>\n" "$LOCKS_TEST_UNSET"'
@@ -363,7 +366,8 @@ def caller_shell_options(base, exported, nounset, pipefail):
     pipeline = int(exported and pipefail)
     unset = '' if exported and nounset else 'unset:<>\n'
     glob = 'on' if exported else 'off'
-    assert direct.stdout == f'noglob:{glob}\npipeline:{pipeline}\n{unset}', direct
+    app = '<application lower>:<application upper>' if application_exported else '<unset>:<unset>'
+    assert direct.stdout == f'application:{app}\nnoglob:{glob}\npipeline:{pipeline}\n{unset}', direct
     assert (wrapped.returncode, wrapped.stdout) == (direct.returncode, direct.stdout), (direct, wrapped)
     events = []
     diagnostics = []
@@ -1442,6 +1446,9 @@ for nounset, pipefail in ((False, False), (True, False), (False, True), (True, T
     case(f'exported SHELLOPTS nounset={nounset} pipefail={pipefail}',
          lambda base, n=nounset, p=pipefail: caller_shell_options(base, True, n, p))
 case('unexported SHELLOPTS leaves command defaults', lambda base: caller_shell_options(base, False, True, True))
+for exported in (False, True):
+    case(f'unset application variables with SHELLOPTS exported={exported}',
+         lambda base, e=exported: caller_shell_options(base, e, False, False, application_exported=False))
 case('command exit statuses', command_statuses)
 for kind in UNSTARTABLE:
     case(f'unstartable command {kind}', lambda base, k=kind: unstartable(base, k))
