@@ -13,8 +13,8 @@ import tempfile
 from collections import Counter
 
 import jsonschema
-from doctor_diagnostic import names_other
 from candidate import CLI  # bin/git-locks, or LOCKS_TEST_CANDIDATE
+from doctor_diagnostic import names_other
 
 BASE = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
 VALIDATOR = jsonschema.Draft202012Validator(json.loads((ROOT / 'schema/git-locks.schema.json').read_text()))
