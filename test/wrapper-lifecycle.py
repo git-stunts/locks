@@ -507,10 +507,11 @@ def launch_diagnostic(base, label):
         restricted.chmod(0o700)
 
 
-def helper_names_on_path(base):
+def application_names_on_path(base):
     env = setup(base)
     env['PATH'] = str(base) + os.pathsep + env['PATH']
-    for name in ('_git_locks_missing_interpreter', '_git_locks_missing_interpreter_status'):
+    (base / 'report').mkdir()
+    for name in ('_git_locks_missing_interpreter', '_git_locks_missing_interpreter_status', 'report\n'):
         tool = base / name
         tool.write_text('#!/bin/sh\necho dispatched\nexit 7\n')
         tool.chmod(0o755)
@@ -1649,7 +1650,7 @@ for kind in ('long missing path', 'overlong component', 'symlink loop', 'symlink
              'missing interpreter with long argument', 'unsearchable parent'):
     case(f'launcher diagnostic {kind}', lambda base, k=kind: launch_diagnostic(base, k))
 if Path(CLI).samefile(REFERENCE):
-    case('launcher helper names on PATH', helper_names_on_path)
+    case('application command names on PATH', application_names_on_path)
     case('missing interpreter with noexec scratch', missing_interpreter_with_noexec_scratch)
 case('wrapped command owns diagnostic text', command_owns_diagnostic)
 case('remaining command group stops before cleanup', leftover_child)
