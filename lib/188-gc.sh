@@ -86,7 +86,7 @@ gc_ps_members() { # PGID MODE: report group members, or only those still running
     [[ "${pgid}" == "${group}" ]] || continue
     if [[ "${mode}" == live ]]; then
       [[ "${state}" == Z* ]] || printf '%s\n' "${pid}"
-    elif [[ "${pid}" != "${group}" ]]; then
+    elif [[ "${mode}" == startup || "${pid}" != "${group}" ]]; then
       printf '%s\n' "${pid}"
     fi
   done <<<"${table}"
@@ -96,7 +96,7 @@ gc_ps_members() { # PGID MODE: report group members, or only those still running
 gc_group_members() { # PGID: pgrep status 1 means the group has no visible members
   local members pid
   if ! command -v pgrep >/dev/null 2>&1; then
-    gc_ps_members "$1" members
+    gc_ps_members "$1" "$2"
     return
   fi
   members="$(pgrep -g "$1" '.*' 2>/dev/null)" || {
@@ -105,7 +105,8 @@ gc_group_members() { # PGID: pgrep status 1 means the group has no visible membe
   }
   while IFS= read -r pid; do
     # The coprocess leader stays alive until the coordinator closes its pipe.
-    [[ -z "${pid}" || "${pid}" == "$1" ]] || printf '%s\n' "${pid}"
+    [[ -n "${pid}" && ("$2" == startup || "${pid}" != "$1") ]] || continue
+    printf '%s\n' "${pid}"
   done <<<"${members}"
 }
 
@@ -113,17 +114,17 @@ gc_wait_group() { # PGID: the Git leader may exit while a repack still handles T
   local group="$1" mode="${2:-cancel}" members current processes pid_group state readable first=1 remaining=50
   while kill -0 -- "-${group}" 2>/dev/null; do
     # Bound cooperative TERM processing even if helpers keep replacing themselves.
-    if [[ "${mode}" == cancel ]]; then
+    if [[ "${mode}" != finish ]]; then
       ((remaining > 0)) || return 2
       remaining=$((remaining - 1))
     fi
     # Both BSD and procps pgrep select a process group. Query ps only for
     # the selected PIDs, checking their group in case a PID was reused.
-    members="$(gc_group_members "${group}")" || return 1
+    members="$(gc_group_members "${group}" "${mode}")" || return 1
     [[ -n "${members}" ]] || return 0
     # Process inventories cannot identify exactly which helpers received a
     # group broadcast. Give every recipient one uninterrupted cleanup interval.
-    if [[ "${mode}" == cancel ]] && ((first)); then
+    if [[ "${mode}" != finish ]] && ((first)); then
       kill -TERM -- "-${group}" 2>/dev/null || true
       first=0
     fi
@@ -140,7 +141,7 @@ gc_wait_group() { # PGID: the Git leader may exit while a repack still handles T
     fi
     # A member could fork between the PID inventory and ps, then exit.
     # Only a stable set of exited members proves that no helper still runs.
-    current="$(gc_group_members "${group}")" || return 1
+    current="$(gc_group_members "${group}" "${mode}")" || return 1
     [[ -n "${current}" ]] || return 0
     if [[ "${members}" == "${current}" ]]; then
       return "$((1 - readable))"
@@ -166,7 +167,7 @@ gc_cancel() { # INT or TERM: end a running git gc, then fail closed
   local observation='' status=0
   trap '' INT TERM
   if [[ -n "${GC_PID}" ]]; then
-    gc_wait_group "${GC_PID}" || status=$?
+    gc_wait_group "${GC_PID}" "${1:-cancel}" || status=$?
     if ((status != 0)); then
       if ((status == 2)); then
         observation='GC group did not exit after TERM; requested SIGKILL; '
@@ -174,6 +175,8 @@ gc_cancel() { # INT or TERM: end a running git gc, then fail closed
         observation='could not inspect the remaining GC group; requested SIGKILL; '
       fi
       gc_force_group "${GC_PID}" || observation+='could not confirm GC group exit; '
+      gc_release_anchor
+    elif [[ "${1:-}" == startup ]]; then
       gc_release_anchor
     else
       gc_release_anchor resume
@@ -195,6 +198,13 @@ gc_release_anchor() { # discard the signal target before allowing its process to
   wait "${anchor}" 2>/dev/null || true
 }
 
+gc_startup_gate() { # test-only FIFO gate using builtins so the pre-launch group has no helper
+  local gate="$1"
+  test_hooks_enabled && [[ -n "${gate}" && -p "${gate}.ready" && -p "${gate}" ]] || return 0
+  printf '%s %s\n' "${BASHPID}" "$2" >"${gate}.ready"
+  IFS= read -r _ <"${gate}"
+}
+
 gc_run() { # a private group leader holds its identity until all cancellation signals have been sent
   local scratch rc detail='' anchor_input anchor_output started
   scratch="$(mktemp "${TMPDIR:-/tmp}/git-locks-gc.XXXXXX")" || store_write_error 'cannot create a temporary file'
@@ -202,12 +212,14 @@ gc_run() { # a private group leader holds its identity until all cancellation si
   set -m
   coproc GC_ANCHOR {
     set +m
+    gc_startup_gate "${GIT_LOCKS_GC_BEFORE_LAUNCH:-}" 0
     # The command inherits normal signal handling. The anchor ignores group
     # signals only after it has launched Git, and before it declares readiness.
     (store_git_exec -c core.hooksPath=/dev/null -c core.fsmonitor=false -c gc.keepLargestPack=false \
       -c gc.bigPackThreshold=0 --git-dir="${STORE}" gc --prune=now --quiet) </dev/null >"${scratch}" 2>&1 &
     git_pid=$!
     trap '' INT TERM
+    gc_startup_gate "${GIT_LOCKS_GC_BEFORE_READY:-}" "${git_pid}"
     printf 'ready\n'
     wait "${git_pid}" 2>/dev/null
     printf '%s\n' "$?"
@@ -218,6 +230,10 @@ gc_run() { # a private group leader holds its identity until all cancellation si
   set +m
   anchor_input="${GC_ANCHOR[1]}"
   anchor_output="${GC_ANCHOR[0]}"
+  # The group is owned now, even if the anchor has not launched Git or
+  # acknowledged startup. Include the anchor itself until that acknowledgement.
+  trap 'gc_cancel startup' INT TERM
+  ((cancel_requested == 0)) || gc_cancel startup
   while ! IFS= read -r -u "${anchor_output}" started; do
     # A deferred signal can interrupt read before the ready record arrives.
     if [[ -z "${GC_ANCHOR_PID:-}" ]]; then

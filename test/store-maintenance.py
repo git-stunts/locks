@@ -159,8 +159,9 @@ def until_ready(process, ready):
     events = queue.Queue()
     threading.Thread(target=lambda: events.put(('ready', ready.read_text())), daemon=True).start()
     threading.Thread(target=lambda: events.put(('exit', process.wait())), daemon=True).start()
-    kind, _ = events.get()
+    kind, record = events.get()
     assert kind == 'ready', f'exited {process.returncode} before {ready.name}'
+    return record
 
 
 def start(fixture, args, env):
@@ -1084,8 +1085,54 @@ os.execv({REAL_GIT!r}, [{REAL_GIT!r}, *sys.argv[1:]])
             stop(process)
 
 
+def stopped_starting_anchor():
+    for phase in ('BEFORE_LAUNCH', 'BEFORE_READY'):
+        with tempfile.TemporaryDirectory(prefix='locks-maintenance-') as tmp:
+            fixture = Store(Path(tmp))
+            fixture.ok('claim', '--job', 'keep', '--holder', 'alice', 'dir/file')
+            gate, ready = fixture.base / 'starting', fixture.base / 'starting.ready'
+            os.mkfifo(gate)
+            os.mkfifo(ready)
+            env = fixture.shimmed('git', f"""#!/usr/bin/env python3
+import os, signal, sys
+if 'gc' not in sys.argv[1:]:
+    os.execv({REAL_GIT!r}, [{REAL_GIT!r}, *sys.argv[1:]])
+signal.pause()
+""")
+            env['GIT_LOCKS_GC_' + phase] = str(gate)
+            process = start(fixture, ['gc', '--offline'], env)
+            handles = []
+            try:
+                anchor, git_pid = map(int, until_ready(process, ready).split())
+                assert (git_pid == 0) == (phase == 'BEFORE_LAUNCH')
+                for pid in (anchor, git_pid):
+                    if pid:
+                        handles.append(os.fdopen(os.pidfd_open(pid), 'rb'))
+                # This gate uses only Bash builtins. Before launch the stopped
+                # group is exactly the anchor, and before ready it also owns Git.
+                assert os.getpgid(anchor) == anchor
+                os.killpg(anchor, signal.SIGSTOP)
+                for pid in filter(None, (anchor, git_pid)):
+                    stat = Path('/proc', str(pid), 'stat')
+                    while stat.read_text().rsplit(')', 1)[1].split()[0] != 'T':
+                        os.sched_yield()
+                process.terminate()
+                result = one_error(finish(process), 'store-write')
+                assert 'cancelled' in result['detail'] and not list(fixture.base.glob('git-locks-gc.*')), result
+                for handle in handles:
+                    events = poll()
+                    events.register(handle, POLLIN)
+                    assert events.poll(0), f'{phase} left a group member alive'
+            finally:
+                for handle in handles:
+                    with handle:
+                        kill_gc_fixture(handle)
+                stop(process)
+
+
 if CLI == REFERENCE:
     case('Bash cancellation reaps a stopped anchor after Git exits')(stopped_bash_anchor)
+    case('Bash cancels a stopped group before startup acknowledgement')(stopped_starting_anchor)
 
 
 def gc_exit_during_cancellation(handoff=False):
