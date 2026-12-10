@@ -56,7 +56,7 @@ impl StoreSource {
 pub struct SelectedStore {
     path: PathBuf,
     source: StoreSource,
-    is_self: bool,
+    self_directory: Option<PathBuf>,
     environment: Vec<(OsString, OsString)>,
 }
 
@@ -65,7 +65,7 @@ impl fmt::Debug for SelectedStore {
         f.debug_struct("SelectedStore")
             .field("path", &self.path)
             .field("source", &self.source)
-            .field("is_self", &self.is_self)
+            .field("is_self", &self.is_self())
             .finish_non_exhaustive()
     }
 }
@@ -95,7 +95,7 @@ impl SelectedStore {
     /// not `self`.
     #[must_use]
     pub const fn is_self(&self) -> bool {
-        self.is_self
+        self.self_directory.is_some()
     }
 
     /// Open the selected path with the same environment that validated it.
@@ -123,7 +123,8 @@ impl SelectedStore {
             return Err(read("the physical store path must be absolute"));
         }
         if physical.as_os_str() != self.path.as_os_str() {
-            validate(physical, self.is_self, &self.environment)?;
+            let is_self = self.self_directory.as_deref() == Some(physical);
+            validate(physical, is_self, &self.environment)?;
             self.path = physical.to_path_buf();
         }
         Ok(self.into_store())
@@ -514,11 +515,16 @@ fn existing(
         };
         create(&path, environment, cwd, bootstrap)?;
     }
+    let self_directory = if is_self {
+        Some(fs::canonicalize(&path).map_err(|_| read("cannot resolve the subject Git directory"))?)
+    } else {
+        None
+    };
     validate(&path, is_self, environment)?;
     Ok(Selection::Store(SelectedStore {
         path,
         source,
-        is_self,
+        self_directory,
         environment: environment.to_vec(),
     }))
 }
