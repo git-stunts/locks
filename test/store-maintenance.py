@@ -1284,7 +1284,8 @@ os._exit(0)
 import os, signal, sys
 from pathlib import Path
 target = Path({str(helper_pid)!r})
-if '-p' in sys.argv and target.exists() and sys.argv[-4:] == ['-o', 'pgid=', '-o', 'stat=']:
+term_seen = Path({str(term_received)!r})
+if term_seen.exists() and '-p' in sys.argv and sys.argv[-4:] == ['-o', 'pgid=', '-o', 'stat=']:
     pid = int(target.read_text())
     if str(pid) in sys.argv[sys.argv.index('-p') + 1].split(','):
         seen = Path({str(inspected)!r})
