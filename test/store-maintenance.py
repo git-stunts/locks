@@ -1256,6 +1256,9 @@ def gc_exit_during_cancellation(handoff=False):
         helper_ready = fixture.base / 'helper-ready'
         release_git = fixture.base / 'release-git'
         term_received = fixture.base / 'helper-term'
+        helper_pid = fixture.base / 'helper-pid'
+        inspected = fixture.base / 'live-inspection'
+        released = fixture.base / 'released-after-inspection'
         for path in (wait_ready, helper_ready, release_git):
             os.mkfifo(path)
         env = fixture.shimmed('git', f"""#!/usr/bin/env python3
@@ -1263,15 +1266,35 @@ import os, signal, sys
 from pathlib import Path
 if 'gc' not in sys.argv[1:]:
     os.execv({REAL_GIT!r}, [{REAL_GIT!r}, *sys.argv[1:]])
-signal.pthread_sigmask(signal.SIG_BLOCK, {{signal.SIGTERM}})
+signal.pthread_sigmask(signal.SIG_BLOCK, {{signal.SIGTERM, signal.SIGUSR1}})
 if os.fork() == 0:
     Path({str(helper_ready)!r}).write_text(f'{{os.getppid()}} {{os.getpid()}}\\n')
     signal.sigwait({{signal.SIGTERM}})
     Path({str(term_received)!r}).touch()
+    signal.sigwait({{signal.SIGUSR1}})
     os._exit(0)
 with open({str(release_git)!r}, 'rb', buffering=0) as gate:
     assert gate.read(1) == b'x'
 os._exit(0)
+""")
+        # Only the second liveness inspection can release the helper. An early
+        # CLI return therefore leaves a live helper regardless of scheduling.
+        real_ps = shutil.which('ps')
+        env = fixture.shimmed('ps', f"""#!/usr/bin/env python3
+import os, signal, sys
+from pathlib import Path
+target = Path({str(helper_pid)!r})
+if '-p' in sys.argv and target.exists() and sys.argv[-4:] == ['-o', 'pgid=', '-o', 'stat=']:
+    pid = int(target.read_text())
+    if str(pid) in sys.argv[sys.argv.index('-p') + 1].split(','):
+        seen = Path({str(inspected)!r})
+        released = Path({str(released)!r})
+        if not seen.exists():
+            seen.touch()
+        elif not released.exists():
+            os.kill(pid, signal.SIGUSR1)
+            released.touch()
+os.execv({real_ps!r}, [{real_ps!r}, *sys.argv[1:]])
 """)
         env['GIT_LOCKS_PAUSE_AT_GC_HANDOFF' if handoff else 'GIT_LOCKS_PAUSE_BEFORE_GC_WAIT'] = str(before_wait)
         with (os.fdopen(os.open(wait_ready, os.O_RDWR), 'rb', buffering=0) as paused,
@@ -1285,6 +1308,7 @@ os._exit(0)
                     events.register(cli_exit, POLLIN)
                     assert identities.fileno() in dict(events.poll()), 'CLI exited before GC shim started'
                     parent, helper = map(int, identities.readline().split())
+                    helper_pid.write_text(str(helper))
                     with (os.fdopen(os.pidfd_open(parent), 'rb') as git_exit,
                           os.fdopen(os.pidfd_open(helper), 'rb') as helper_exit):
                         try:
@@ -1305,7 +1329,7 @@ os._exit(0)
                             helper_state.register(helper_exit, POLLIN)
                             assert helper_state.poll(0), 'CLI returned with the GC helper still alive'
                             detail = one_error(finish(process), 'store-write')['detail']
-                            assert 'cancelled' in detail and term_received.exists(), detail
+                            assert 'cancelled' in detail and term_received.exists() and released.exists(), detail
                         finally:
                             before_wait.touch()
                             try:
