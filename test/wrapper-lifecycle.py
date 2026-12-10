@@ -1203,40 +1203,41 @@ def exported_monitor_cleanup(base):
 def exported_monitor_surviving_child(base):
     # An extra fixture child survives the caller and holds no terminal fds.
     # The recorded command identity does not name this child.
-    fork, run = pty.fork, invoke
+    execute, run = os.execvpe, invoke
+    identity = base / 'survivor.pid'
     survivor = None
     failure = AssertionError('injected after monitor caller exit')
 
-    def fork_with_survivor():
-        nonlocal survivor
+    def exec_with_survivor(file, args, env):
+        # The PTY caller starts the survivor before exec. Its parent already
+        # owns the caller and terminal through the regular fixture cleanup.
         reader, writer = os.pipe()
-        caller, terminal = fork()
-        if caller == 0:
+        child = os.fork()
+        if child == 0:
             os.close(reader)
-            if os.fork() == 0:
-                signal.signal(signal.SIGHUP, signal.SIG_IGN)
-                for stream in (0, 1, 2):
-                    os.close(stream)
-                os.write(writer, os.getpid().to_bytes(4, 'big'))
-                os.close(writer)
-                signal.pause()
+            signal.signal(signal.SIGHUP, signal.SIG_IGN)
+            for stream in (0, 1, 2):
+                os.close(stream)
+            os.write(writer, b'r')
+            os.close(writer)
+            signal.pause()
+            os._exit(1)
+        os.close(writer)
+        with os.fdopen(reader, 'rb') as ready:
+            if ready.read(1) != b'r':
                 os._exit(1)
-            os.close(writer)
-        else:
-            os.close(writer)
-            with os.fdopen(reader, 'rb') as ready:
-                identity = ready.read(4)
-            assert len(identity) == 4, 'survivor exited before publishing its identity'
-            survivor = os.pidfd_open(int.from_bytes(identity, 'big'))
-        return caller, terminal
+        identity.write_text(str(child))
+        execute(file, args, env)
 
     def interrupt_after_exit(env, *args):
+        nonlocal survivor
         if args == ('list',):
+            survivor = os.pidfd_open(int(identity.read_text()))
             raise failure
         return run(env, *args)
 
     try:
-        with patch.object(pty, 'fork', fork_with_survivor), patch.dict(globals(), invoke=interrupt_after_exit):
+        with patch.object(os, 'execvpe', exec_with_survivor), patch.dict(globals(), invoke=interrupt_after_exit):
             try:
                 exported_monitor(base)
             except AssertionError as error:
