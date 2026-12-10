@@ -92,6 +92,7 @@ test-shard-3: # about 188 s
 	python3 test/output-doc-tables.py
 	python3 test/build-help.py
 	bash test/doctor-dev.sh
+	python3 test/install.py
 	python3 test/git-floor-docs.py
 	python3 scripts/roadmap.py --check
 	python3 test/store-recovery.py
@@ -174,9 +175,13 @@ test-observation-calibration:
 
 install uninstall: export PREFIX := $(PREFIX)
 install:
-	mkdir -p "$$PREFIX/bin"
-	rm -f "$$PREFIX/bin/git-locks"
-	install -m 0755 bin/git-locks "$$PREFIX/bin/git-locks"
+	@set -e; \
+	bindir="$$PREFIX/bin"; \
+	mkdir -p -- "$$bindir"; \
+	stage=$$(mktemp -d "$$bindir/.git-locks.XXXXXX"); \
+	trap 'rm -rf -- "$$stage"' EXIT; \
+	install -m 0755 bin/git-locks "$$stage/git-locks"; \
+	mv -f -- "$$stage/git-locks" "$$bindir/"
 
 uninstall:
 	rm -f "$$PREFIX/bin/git-locks"
