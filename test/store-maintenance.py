@@ -17,6 +17,8 @@ ROOT = Path(__file__).resolve().parents[1]
 subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
 
 import argparse
+import array
+import fcntl
 import json
 import os
 import queue
@@ -25,6 +27,7 @@ import signal
 import socket
 import stat
 import tempfile
+import termios
 import threading
 
 import jsonschema
@@ -1154,9 +1157,65 @@ signal.pause()
                 stop(process)
 
 
+def partial_start_acknowledgement():
+    with tempfile.TemporaryDirectory(prefix='locks-maintenance-') as tmp:
+        fixture = Store(Path(tmp))
+        fixture.ok('claim', '--job', 'keep', '--holder', 'alice', 'dir/file')
+        ready, release = fixture.base / 'prefix-written', fixture.base / 'continue'
+        os.mkfifo(ready)
+        os.mkfifo(release)
+        env = fixture.shimmed('git', f"""#!/usr/bin/env python3
+import os, signal, sys
+if 'gc' not in sys.argv[1:]:
+    os.execv({REAL_GIT!r}, [{REAL_GIT!r}, *sys.argv[1:]])
+signal.pause()
+""")
+        split = fixture.base / 'split-ready.sh'
+        split.write_text(f"""printf() {{
+  if [[ $1 == 'ready\\n' && -n ${{git_pid:-}} ]]; then
+    builtin printf r
+    builtin printf '%s %s\\n' "$BASHPID" "$git_pid" > '{ready}'
+    IFS= read -r _ < '{release}'
+    builtin printf 'eady\\n'
+  else
+    builtin printf "$@"
+  fi
+}}
+""")
+        env['BASH_ENV'] = str(split)
+        process = start(fixture, ['gc', '--offline'], env)
+        handles = []
+        try:
+            anchor, git_pid = map(int, until_ready(process, ready).split())
+            for pid in (anchor, git_pid):
+                handles.append(os.fdopen(os.pidfd_open(pid), 'rb'))
+            # The writer sent exactly one byte before publishing the fixture
+            # record. FIONREAD reaching zero proves the CLI consumed it.
+            with (os.fdopen(os.open(f'/proc/{anchor}/fd/1', os.O_RDONLY | os.O_NONBLOCK), 'rb') as pipe,
+                  os.fdopen(os.open(release, os.O_RDWR), 'wb', buffering=0) as gate):
+                available = array.array('i', [0])
+                while True:
+                    fcntl.ioctl(pipe, termios.FIONREAD, available)
+                    if available[0] == 0:
+                        break
+                    os.sched_yield()
+                process.terminate()
+                await_gc_exit(handles[1], 'TERM-cooperative Git after acknowledgement prefix')
+                gate.write(b'continue\n')
+            detail = one_error(finish(process), 'store-write')['detail']
+            assert 'cancelled' in detail and 'SIGKILL' not in detail, detail
+            assert not list(fixture.base.glob('git-locks-gc.*'))
+        finally:
+            for handle in handles:
+                with handle:
+                    kill_gc_fixture(handle)
+            stop(process)
+
+
 if CLI == REFERENCE:
     case('Bash cancellation reaps a stopped anchor after Git exits')(stopped_bash_anchor)
     case('Bash cancels the owned job or group before startup acknowledgement')(stopped_starting_anchor)
+    case('Bash cancellation accepts a partially consumed startup acknowledgement')(partial_start_acknowledgement)
 
 
 def gc_exit_during_cancellation(handoff=False):

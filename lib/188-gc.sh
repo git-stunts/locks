@@ -110,10 +110,11 @@ gc_group_members() { # PGID: pgrep status 1 means the group has no visible membe
   done <<<"${members}"
 }
 
-gc_start_confirmed() { # the trap may have interrupted immediately after the main read completed
-  [[ "${started:-}" != ready ]] || return 0
-  IFS= read -r -t 0 -u "${anchor_output}" || return 1
-  IFS= read -r -u "${anchor_output}" started && [[ "${started}" == ready ]]
+gc_start_confirmed() {
+  # The anchor writes only after the fork: a suffix of ready, or Git's
+  # status if ready was consumed, proves it cannot start another worker.
+  # A zero-time Bash read tests readability without taking another byte.
+  [[ "${started:-}" == ready ]] || IFS= read -r -t 0 -u "${anchor_output}"
 }
 
 gc_wait_group() { # PGID: the Git leader may exit while a repack still handles TERM
