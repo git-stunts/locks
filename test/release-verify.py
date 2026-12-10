@@ -558,6 +558,27 @@ with (patch.object(platform, 'machine', return_value='aarch64'),
                 with self.assertRaisesRegex(RuntimeError, 'verification record differs'):
                     finish(receipts, 'worker', destination, process_result.returncode, False, '0' * 64)
                 self.assertFalse(destination.exists())
+                manifest = output / 'receipt.json'
+                original = manifest.read_bytes()
+                for defect in ('missing command', 'empty directory'):
+                    with self.subTest(defect=defect):
+                        if defect == 'missing command':
+                            incomplete_receipt = json.loads(original)
+                            del incomplete_receipt['command']
+                            manifest.write_text(json.dumps(incomplete_receipt))
+                        else:
+                            (output / 'empty').mkdir()
+                        altered = io.BytesIO()
+                        with tarfile.open(fileobj=altered, mode='w') as tar:
+                            tar.add(output, arcname='artifacts/run')
+                        altered.seek(0)
+                        process.stdout = altered
+                        with self.assertRaisesRegex(RuntimeError, 'receipt inventory differs'):
+                            finish(receipts, 'worker', destination, process_result.returncode, False, pinned)
+                        self.assertFalse(destination.exists())
+                        manifest.write_bytes(original)
+                        if defect == 'empty directory':
+                            (output / 'empty').rmdir()
                 omitted = next(iter(json.loads((output / 'receipt.json').read_bytes())['scripts']))
                 incomplete = io.BytesIO()
                 with tarfile.open(fileobj=incomplete, mode='w') as tar:

@@ -165,7 +165,8 @@ CI runs the same `make rust-container` in the `rust-core` job, in the `rust` bas
 ### Run parity with a signed Linux candidate
 
 From a clean checkout of the signed bundle's source commit, run the signed parity
-launcher. Obtain Cosign and its trusted Sigstore root independently of the
+launcher with a Python environment containing `jsonschema` with Draft 2020-12 support for
+host verification of the exported receipt. Obtain Cosign and its trusted Sigstore root independently of the
 release bundle. Keep the downloaded bundle outside the checkout.
 
 ```sh
