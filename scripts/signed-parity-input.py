@@ -142,8 +142,12 @@ def main():
     revision = subprocess.check_output(['git', 'rev-parse', '--verify', 'HEAD^{commit}'], cwd=ROOT,
                                        env=git_environment, text=True).strip()
     try:
-        with (tempfile.TemporaryDirectory(prefix='parity-signed.', dir=ROOT) as scratch,
-              tempfile.TemporaryDirectory(prefix='parity-host.', dir=ROOT) as host):
+        receipts = ROOT / '.test-results'
+        if receipts.is_symlink():
+            raise ValueError('signed parity requires a local evidence directory')
+        receipts.mkdir(exist_ok=True)
+        with (tempfile.TemporaryDirectory(prefix='parity-signed.', dir=receipts) as scratch,
+              tempfile.TemporaryDirectory(prefix='parity-host.', dir=receipts) as host):
             stage, controls = Path(scratch), Path(host)
             export_root = Path('/work/artifacts')
             output = args.output if args.output is not None else export_root / stage.name
@@ -161,9 +165,7 @@ def main():
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(subprocess.check_output(['git', 'cat-file', 'blob', f'{revision}:{name}'],
                                                          cwd=ROOT, env=git_environment))
-            # Running the committed driver one level below ROOT keeps its checkout and receipts in place.
-            runner = controls / 'docker-run.py'
-            (controls / 'scripts/docker-run.py').rename(runner)
+            runner = controls / 'scripts/docker-run.py'
             verifier = controls / 'cosign'
             frozen_root = controls / 'trusted_root.json'
             shutil.copy(cosign, verifier)
@@ -182,7 +184,7 @@ def main():
                 sys.executable, str(runner), '--signed-source', revision, stage.name,
                 'python3', 'scripts/linux-parity.py', '--revision', revision,
                 '--git-profile', 'worker', '--output', str(output), '--implementation', args.implementation,
-                '--signed-bundle', str(stage.relative_to(ROOT)), '--signed-verification-sha256', digest(record),
+                '--signed-bundle', stage.name, '--signed-verification-sha256', digest(record),
             ], cwd=ROOT, check=False).returncode
     except (OSError, ValueError) as error:
         parser.exit(1, f'signed parity: {error}\n')

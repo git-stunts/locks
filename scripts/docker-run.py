@@ -103,7 +103,7 @@ def signed_source_archive(revision, stage):
             tar.addfile(info, blobs)
             if blobs.read(1) != b'\n':
                 raise RuntimeError("incomplete committed blob response")
-        directory = ROOT / stage
+        directory = ROOT / '.test-results' / stage
         if directory.is_symlink() or not directory.is_dir():
             raise RuntimeError("signed parity requires a regular staging directory")
         for path in sorted(directory.iterdir()):
@@ -356,6 +356,9 @@ def main():
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ['--signed-source']:
+        # The pinned driver runs from private staging; the launcher supplies the checkout as cwd.
+        ROOT = Path.cwd().resolve()
     try:
         sys.exit(main())
     except (RuntimeError, subprocess.CalledProcessError) as error:
