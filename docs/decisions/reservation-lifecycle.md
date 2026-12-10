@@ -164,7 +164,7 @@ Each row gives one outcome that the Bash reference and the Rust preview test aga
 
 ## Consequences for other work
 
-- #151 and #227: implement the Bash [Admission](#admission) deadline and Git budgets for `with` and `sem acquire`. #151 covers the deadline after the first pass, admission and cleanup publication budgets, and uncertain-publication cleanup. #227 covers the remaining admission Git calls. See [Waiting](../time.md#waiting) and [Wrapper lifetime](../wrapper-lifetime.md) for the Bash behavior.
+- #151 and #227: implement the Bash [Admission](#admission) deadline and Git budgets for `with` and `sem acquire`. #151 covers the deadline after the first pass, admission and cleanup publication budgets, and uncertain-publication cleanup. #227 covers the remaining admission Git calls. #533 covers snapshot reads during pre-launch verification and post-command cleanup. See [Waiting](../time.md#waiting) and [Wrapper lifetime](../wrapper-lifetime.md) for the Bash behavior.
 - #14: implement the same admission rules in the Rust preview: whole-second decisions on the waiting clock at the same sample points, the backward-step `clock` error, the `N + 1` second monotonic backstop, and the Git budget on monotonic elapsed time.
 - #78: implement [`with --renew`](#opt-in-renewal-with---renew) in the Rust preview, add `renewal` to the `with-failed` reasons in the schema, and add `--renew` to the input contract with a register row for the Bash reference.
 - #153: test every row of [Schedules](#schedules) against both implementations.

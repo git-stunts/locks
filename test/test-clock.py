@@ -485,7 +485,17 @@ stall_git() {
   fi
   : <"${STUB_DIR}/never" # a FIFO that no writer opens: only a signal ends this wait
 }
-if [[ "${STUB_MODE}" == admission ]]; then
+if [[ "${STUB_MODE}" == wrapper-read ]]; then
+  if [[ " $* " == *' update-ref --no-deref --stdin'* ]]; then
+    "${STUB_REAL_GIT}" "$@" || exit
+    : >"${STUB_DIR}/published"
+    exit 0
+  fi
+  if [[ " $* " == *' for-each-ref '* && -e "${STUB_PHASE_MARKER}" && ! -e "${STUB_DIR}/stalled" ]]; then
+    : >"${STUB_DIR}/stalled"
+    stall_git "$$"
+  fi
+elif [[ "${STUB_MODE}" == admission ]]; then
   if [[ " $* " == *" ${STUB_ADMISSION_CALL} "* ]]; then
     if [[ "${STUB_SKIP_FIRST}" == 1 && ! -e "${STUB_DIR}/first-read" ]]; then
       : >"${STUB_DIR}/first-read"
@@ -707,6 +717,28 @@ case('a stalled publication times out when Git advances the clock at launch',
 
 case('a stalled publication keeps its budget after closing the completion descriptor',
      lambda base: stalled_publication(base, 'with', 'close-completion'))
+
+
+def stalled_wrapper_read(base, phase):
+    env, clock = fixture(base)
+    marker = base / 'ran'
+    armed = base / 'published' if phase == 'verification' else marker
+    shim = dict(stub_git(base, env, 'wrapper-read'), STUB_PHASE_MARKER=str(armed))
+    waiter = Run(shim, 'with', '--job', 'w', '--holder', 'bob', 'x.md', '--', 'touch', str(marker))
+    pid = waiter.ready(base / 'stall.ready').strip()
+    assert pid.isdecimal(), pid
+    set_clock(clock, T + 10)
+    result = waiter.finish()
+    assert result.returncode == 125 and not result.stdout, result
+    rows = lines(result.stderr)
+    assert any(row.get('reason') == 'store-read' and '10-second budget' in row['detail'] for row in rows), rows
+    assert any(row['event'] == 'with-failed' and row['reason'] == phase for row in rows), rows
+    assert marker.exists() == (phase == 'cleanup')
+    assert not Path(f'/proc/{pid}').exists(), 'stalled Git child was not reaped'
+
+
+for phase in ('verification', 'cleanup'):
+    case(f'with bounds snapshot reads during {phase}', lambda base, target=phase: stalled_wrapper_read(base, target))
 
 
 def stalled_admission_git(base, command, git_call, reason, skip_first, advance_on_launch=False):
