@@ -736,6 +736,64 @@ def _():
     leader_first_cancellation('late fork')
 
 
+@case('GC cancellation kills a stopped repack and removes scratch')
+def _():
+    with tempfile.TemporaryDirectory(prefix='locks-maintenance-') as tmp:
+        fixture = Store(Path(tmp))
+        fixture.ok('claim', '--job', 'keep', '--holder', 'alice', 'dir/file')
+        ready = fixture.base / 'stopped'
+        os.mkfifo(ready)
+        env = fixture.shimmed('git', f"""#!/usr/bin/env python3
+import os, signal, sys
+from pathlib import Path
+if 'gc' not in sys.argv[1:]:
+    os.execv({REAL_GIT!r}, [{REAL_GIT!r}, *sys.argv[1:]])
+child = os.fork()
+if child == 0:
+    os.kill(os.getpid(), signal.SIGSTOP)
+    os._exit(1)
+_, status = os.waitpid(child, os.WUNTRACED)
+assert os.WIFSTOPPED(status) and os.WSTOPSIG(status) == signal.SIGSTOP
+Path({str(ready)!r}).write_text(str(child) + '\\n')
+signal.pause()
+""")
+        # A broken poller reaches the 51st observation, where an inspection
+        # error lets it complete its existing fail-closed path. This separates
+        # a genuine TERM grace expiry from the test's containment control.
+        observations = fixture.base / 'observations'
+        real_ps = shutil.which('ps')
+        env = fixture.shimmed('ps', f"""#!/usr/bin/env python3
+import os, sys
+from pathlib import Path
+if sys.argv[-4:] == ['-o', 'pgid=', '-o', 'stat=']:
+    count = Path({str(observations)!r})
+    with count.open('ab') as stream:
+        stream.write(b'x')
+    if count.stat().st_size > 50:
+        sys.exit(2)
+os.execv({real_ps!r}, [{real_ps!r}, *sys.argv[1:]])
+""")
+        process = start(fixture, ['gc', '--offline'], env)
+        try:
+            with ready.open() as message:
+                child = int(message.readline())
+            with os.fdopen(os.pidfd_open(child), 'rb') as child_exit:
+                events = poll()
+                events.register(child_exit, POLLIN)
+                try:
+                    scratch, = fixture.base.glob('git-locks-gc.*')
+                    process.terminate()
+                    detail = one_error(finish(process), 'store-write')['detail']
+                    assert 'did not exit after TERM; requested SIGKILL' in detail and not scratch.exists(), detail
+                    assert observations.stat().st_size <= 50
+                    events.poll()
+                finally:
+                    if not events.poll(0):
+                        signal.pidfd_send_signal(child_exit.fileno(), signal.SIGKILL)
+        finally:
+            stop(process)
+
+
 @case('a writer that moves the root before publication stops maintenance before any pruning')
 def _():
     with tempfile.TemporaryDirectory(prefix='locks-maintenance-') as tmp:

@@ -4968,8 +4968,11 @@ gc_group_members() { # PGID: pgrep status 1 means the group has no visible membe
 }
 
 gc_wait_group() { # PGID: the Git leader may exit while a repack still handles TERM
-  local group="$1" members current processes pid_group state readable previous=''
+  local group="$1" members current processes pid_group state readable previous='' remaining=50
   while kill -0 -- "-${group}" 2>/dev/null; do
+    # Bound cooperative TERM processing even if helpers keep replacing themselves.
+    ((remaining > 0)) || return 2
+    remaining=$((remaining - 1))
     # Both BSD and procps pgrep select a process group. Query ps only for
     # the selected PIDs, checking their group in case a PID was reused.
     members="$(gc_group_members "${group}")" || return 1
@@ -5001,13 +5004,18 @@ gc_wait_group() { # PGID: the Git leader may exit while a repack still handles T
 }
 
 gc_cancel() { # INT or TERM: end a running git gc, then fail closed
-  local observation=''
+  local observation='' status=0
   trap '' INT TERM
   if [[ -n "${GC_PID}" ]]; then
     kill -TERM -- "-${GC_PID}" 2>/dev/null
-    if ! gc_wait_group "${GC_PID}"; then
+    gc_wait_group "${GC_PID}" || status=$?
+    if ((status != 0)); then
       kill -KILL -- "-${GC_PID}" 2>/dev/null
-      observation='could not inspect the remaining GC group; requested SIGKILL; '
+      if ((status == 2)); then
+        observation='GC group did not exit after TERM; requested SIGKILL; '
+      else
+        observation='could not inspect the remaining GC group; requested SIGKILL; '
+      fi
     fi
     gc_release_anchor
   fi

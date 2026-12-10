@@ -549,9 +549,14 @@ fn foreign_refs(store: &Store) -> Result<(), Decision> {
     Ok(())
 }
 
+enum GcGroup {
+    Settled,
+    GraceExpired,
+}
+
 /// Keep the Git leader unreaped while inspecting its group. This reserves
 /// the group ID until the last broadcast, even when only zombies remain.
-fn settle_gc_group(group: Group, leader: u32) -> std::io::Result<()> {
+fn settle_gc_group(group: Group, leader: u32) -> std::io::Result<GcGroup> {
     let id = leader.to_string();
     let members = || {
         let output = Command::new("pgrep").args(["-g", &id, ".*"]).output()?;
@@ -574,10 +579,11 @@ fn settle_gc_group(group: Group, leader: u32) -> std::io::Result<()> {
         }
     };
     let mut previous = Vec::new();
-    loop {
+    // Match the Bash limit on cooperative group observations.
+    for _ in 0..50 {
         let current = members()?;
         if current.is_empty() {
-            return Ok(());
+            return Ok(GcGroup::Settled);
         }
         if current != previous {
             group.signal(GroupSignal::Forward(Signal::Terminate))?;
@@ -610,13 +616,14 @@ fn settle_gc_group(group: Group, leader: u32) -> std::io::Result<()> {
             std::thread::sleep(Duration::from_millis(20));
         } else if current == members()? {
             return if ps.status.success() {
-                Ok(())
+                Ok(GcGroup::Settled)
             } else {
                 Err(std::io::Error::other("cannot read GC group state"))
             };
         }
         previous = current;
     }
+    Ok(GcGroup::GraceExpired)
 }
 
 enum PruneOutcome {
@@ -662,18 +669,20 @@ fn prune(
     let status = loop {
         if channel.received().is_some() {
             let _ = group.signal(GroupSignal::Forward(Signal::Terminate));
-            let observed = settle_gc_group(group, child.id());
-            if observed.is_err() {
+            let observation = match settle_gc_group(group, child.id()) {
+                Ok(GcGroup::Settled) => "",
+                Ok(GcGroup::GraceExpired) => {
+                    "GC group did not exit after TERM; requested SIGKILL; "
+                }
+                Err(_) => "could not inspect the remaining GC group; requested SIGKILL; ",
+            };
+            if !observation.is_empty() {
                 let _ = group.signal(GroupSignal::Kill);
             }
             let _ = child.wait();
-            return Ok(PruneOutcome::Cancelled(if observed.is_ok() {
-                cancelled()
-            } else {
-                failed(&cancellation_detail(
-                    "could not inspect the remaining GC group; requested SIGKILL; ",
-                ))
-            }));
+            return Ok(PruneOutcome::Cancelled(failed(&cancellation_detail(
+                observation,
+            ))));
         }
         match child.try_wait() {
             Ok(Some(status)) => break status,
