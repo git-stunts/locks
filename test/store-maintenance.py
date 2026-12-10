@@ -21,6 +21,7 @@ import os
 import queue
 import shutil
 import signal
+import socket
 import stat
 import tempfile
 import threading
@@ -618,7 +619,7 @@ def leader_first_cancellation(mode):
         exited, observed = fixture.base / 'exited', fixture.base / 'observed'
         os.mkfifo(ready)
         identity = fixture.base / 'child.pid'
-        late_identity = fixture.base / 'late.pid'
+        late_address = str(fixture.base / 'replacement.sock')
         git_identity = fixture.base / 'git.group'
         missing_anchor = fixture.base / 'missing.anchor'
         git_exited = fixture.base / 'git.exited'
@@ -627,7 +628,7 @@ def leader_first_cancellation(mode):
         # The child keeps only its release pipe. Its parent's exit and the
         # closing of stdout/stderr cannot stand in for finishing cancellation.
         shim = f"""#!/usr/bin/env python3
-import os, signal, sys
+import os, signal, socket, sys
 from pathlib import Path
 if 'gc' not in sys.argv[1:]:
     os.execv({REAL_GIT!r}, [{REAL_GIT!r}, *sys.argv[1:]])
@@ -646,7 +647,11 @@ with open({str(release)!r}, 'rb', buffering=0) as gate:
     if command == b'f':
         child = os.fork()
         if child:
-            Path({str(late_identity)!r}).write_text(str(child))
+            # This parent owns the child and has never reaped it. The socket
+            # retains its kernel handle even if the replacement later exits.
+            with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as report, os.fdopen(os.pidfd_open(child), 'rb') as owned:
+                report.connect({late_address!r})
+                socket.send_fds(report, [b'R'], [owned.fileno()])
             os._exit(0)
         gate.read(1)
         if signal.SIGTERM not in signal.sigpending():
@@ -696,8 +701,11 @@ if sys.argv[-4:] == ['-o', 'pgid=', '-o', 'stat=']:
             sys.exit(0)
 os.execv({real_ps!r}, [{real_ps!r}, *sys.argv[1:]])
 """)
-        with (os.fdopen(os.open(release, os.O_RDWR), 'wb', buffering=0),
+        with (socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as replacements,
+              os.fdopen(os.open(release, os.O_RDWR), 'wb', buffering=0) as gate,
               os.fdopen(os.open(git_exited, os.O_RDWR), 'wb', buffering=0) as exit_ack):
+            replacements.bind(late_address)
+            replacements.setblocking(False)
             process = start(fixture, ['gc', '--offline'], env)
             try:
                 until_ready(process, ready)
@@ -722,14 +730,22 @@ os.execv({real_ps!r}, [{real_ps!r}, *sys.argv[1:]])
                         # Functional checks above already consumed their evidence.
                         # A broken CLI may leave a helper in sigwait; a FIFO byte
                         # cannot wake that helper. Signal only the owned identities.
+                        kill_gc_fixture(child_exit)
+                        # The original has now exited and can publish no more
+                        # handles. Release a replacement even if the original
+                        # was interrupted between its fork and send_fds.
+                        gate.write(b'x')
                         try:
-                            if late_identity.exists() and not exited.exists():
-                                with os.fdopen(os.pidfd_open(int(late_identity.read_text())), 'rb') as late:
-                                    kill_gc_fixture(late)
-                        finally:
-                            kill_gc_fixture(child_exit)
+                            _, handles, _, _ = socket.recv_fds(replacements, 1, 1)
+                        except BlockingIOError:
+                            handles = []
+                        for fd in handles:
+                            with os.fdopen(fd, 'rb') as late:
+                                kill_gc_fixture(late)
             finally:
                 stop(process)
+        if mode == 'late fork':
+            assert len(handles) == 1, 'replacement never transferred its pidfd'
         # Releasing an unsignalled child would let it finish its handler.
         assert exited.exists() == (mode != 'unreadable')
         if CLI == REFERENCE:
