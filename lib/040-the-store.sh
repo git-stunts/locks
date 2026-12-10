@@ -177,7 +177,8 @@ bound_store_layout() {
   # Physical traversal leaves links untouched and works with pathname expansion disabled.
   for entry in ./refs ./objects ./logs ./reftable ./info; do
     [[ -e "${entry}" || -L "${entry}" ]] || continue
-    linked="$(find -P "${entry}" -type l -print -quit)" || store_error '--existing-store cannot inspect Git metadata'
+    # Concurrent Git publications rename temporary entries during directory traversal.
+    linked="$(find -P "${entry}" -ignore_readdir_race -type l -print -quit)" || store_error '--existing-store cannot inspect Git metadata'
     [[ -z "${linked}" ]] || store_error '--existing-store requires Git metadata without symbolic links'
   done
   for entry in ./commondir ./objects/info/alternates; do
