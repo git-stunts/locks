@@ -2,10 +2,14 @@
 """Check that the Linux parity runner preserves the evidence for skipped and failing cells."""
 import hashlib
 import json
+import os
 import runpy
+import select
 import shlex
 import subprocess
+import sys
 import tempfile
+from contextlib import redirect_stderr
 from pathlib import Path
 from unittest.mock import patch
 
@@ -17,6 +21,9 @@ fixture_outcome = runner['fixture_outcome']
 shared_recipe = runner['shared_recipe']
 input_contract = 'test/input-contract.py'
 absent = '1 success fixtures are not available in this candidate yet: F-claim\n'
+
+# The install fixture exercises make install, which always stages the Bash binary.
+assert 'test/install.py' in runner['REFERENCE_ONLY'], 'Bash install reported as shared CLI coverage'
 
 # Preserve aggregate evidence and give the same labels only to the split suites
 # with family, slot and acquisition witnesses.
@@ -87,6 +94,102 @@ with tempfile.TemporaryDirectory() as scratch:
         assert 'does not match the source' in str(failure)
     else:
         raise AssertionError('accepted preview evidence from a different commit')
+
+class FixtureProcess(subprocess.Popen):
+    """Inject expiry only after this fixture's real child exists."""
+
+    def __init__(self, *args, **kwargs):
+        read_fd, write_fd = os.pipe()
+        self.readiness = os.fdopen(read_fd, 'rb')
+        try:
+            env = dict(kwargs.pop('env', os.environ), FIXTURE_READY_FD=str(write_fd))
+            super().__init__(*args, **kwargs, env=env, pass_fds=(write_fd,))
+        except BaseException:
+            self.readiness.close()
+            raise
+        finally:
+            os.close(write_fd)
+
+    def wait(self, *args, **kwargs):
+        deadline = kwargs.get('timeout')
+        if deadline is None:
+            return super().wait(*args, **kwargs)
+        self.expire_after_readiness(deadline)
+
+    def expire_after_readiness(self, deadline):
+        with self.readiness:
+            if not select.select([self.readiness], [], [], deadline)[0]:
+                raise AssertionError('fixture readiness watchdog expired')
+            if self.readiness.read(1) != b'R':
+                raise AssertionError('fixture exited before its child signalled readiness')
+        raise subprocess.TimeoutExpired(self.args, deadline)
+
+
+# A fixture that exits before signalling produces an immediate EOF.
+with FixtureProcess([sys.executable, '-c', 'pass']) as early_exit:
+    try:
+        early_exit.expire_after_readiness(runner['CELL_TIMEOUT'])
+    except AssertionError as error:
+        assert 'before its child signalled readiness' in str(error)
+    else:
+        raise AssertionError('accepted a fixture that never signalled readiness')
+
+# The child holds the only FIFO writer across its independent session.
+with tempfile.TemporaryDirectory() as tmp, subprocess.Popen([sys.executable, '-c', 'import signal; signal.pause()']) as sentinel:
+    try:
+        directory = Path(tmp)
+        lifetime = directory / 'child.fifo'
+        os.mkfifo(lifetime)
+        child = directory / 'child.py'
+        child.write_text(
+            "import os, signal, sys\n"
+            "with open(sys.argv[1], 'wb') as lifetime:\n"
+            "    if os.environ.get('FIXTURE_STALL'):\n"
+            "        lifetime.write(b'W'); lifetime.flush()\n"
+            "        signal.pause()\n"
+            "    with os.fdopen(int(os.environ['FIXTURE_READY_FD']), 'wb') as ready: ready.write(b'R')\n"
+            "    signal.pause()\n"
+        )
+        fixture = directory / 'fixture.py'
+        fixture.write_text(
+            "import os, subprocess, sys\n"
+            "fd = int(os.environ['FIXTURE_READY_FD'])\n"
+            "child = subprocess.Popen(sys.argv[1:], start_new_session=True, pass_fds=(fd,))\n"
+            "os.close(fd)\n"
+            "child.wait()\n"
+        )
+        row = {'implementation': 'bash', 'fixture': 'test/synthetic.py'}
+        recipe = shlex.join([sys.executable, str(fixture), sys.executable, str(child), str(lifetime)])
+        with os.fdopen(os.open(lifetime, os.O_RDONLY | os.O_NONBLOCK), 'rb', buffering=0) as reader:
+            with patch.object(subprocess, 'Popen', FixtureProcess):
+                runner['run_cell'](row, recipe, None, directory, [])
+            assert row['outcome'] == 'failed' and 'runner bound' in row['reason'], row
+            assert reader.read(1) == b'', 'fixture child still holds its FIFO writer'
+        # A separate byte on the lifetime FIFO proves the stalled child owns it
+        # before the injected watchdog reports that the readiness pipe timed out.
+        with os.fdopen(os.open(lifetime, os.O_RDONLY | os.O_NONBLOCK), 'rb', buffering=0) as reader:
+            real_select = select.select
+
+            def stalled_after_open(*args):
+                assert real_select([reader], [], [], runner['CELL_TIMEOUT'])[0], 'stalled child never opened its FIFO'
+                assert reader.read(1) == b'W', 'missing detached child witness'
+                return [], [], []
+
+            diagnostic = directory / 'watchdog-error'
+            with (patch.dict(os.environ, FIXTURE_STALL='1'), patch.object(subprocess, 'Popen', FixtureProcess),
+                  patch.object(select, 'select', stalled_after_open), diagnostic.open('w') as output, redirect_stderr(output)):
+                try:
+                    runner['run_cell'](row, recipe, None, directory, [])
+                except RuntimeError as error:
+                    assert 'cell supervisor exited' in str(error)
+                else:
+                    raise AssertionError('accepted a stalled fixture')
+            assert 'AssertionError: fixture readiness watchdog expired' in diagnostic.read_text()
+            assert reader.read(1) == b'', 'stalled child still holds its FIFO writer'
+        assert sentinel.poll() is None, 'unrelated process was terminated'
+    finally:
+        sentinel.terminate()
+
 
 # Schedule evidence requires one exact result, even when a fixture exits successfully.
 witness = 'publication boundary cleanup-cancel'
