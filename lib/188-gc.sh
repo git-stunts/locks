@@ -77,27 +77,40 @@ gc_retire_v() { # VAR: plan the removal of every dirs/ entry whose object no oth
   printf -v "$1" '%s' "${_gr_n}"
 }
 
+gc_group_members() { # PGID: pgrep status 1 means the group has no visible members
+  pgrep -g "$1" '.*' 2>/dev/null || [[ $? == 1 ]]
+}
+
 gc_wait_group() { # PGID: the Git leader may exit while a repack still handles TERM
-  local group="$1" members processes pid_group state
+  local group="$1" members current processes pid_group state readable previous=''
   while kill -0 -- "-${group}" 2>/dev/null; do
-    # Both BSD and procps pgrep select a process group. Ask ps for the
-    # states of those PIDs only; recheck their group in case a PID was reused.
-    if ! members="$(pgrep -g "${group}" '.*' 2>/dev/null)" \
-      || ! processes="$(ps -p "${members//$'\n'/,}" -o pgid= -o stat= 2>/dev/null)"; then
-      # The last member can exit between observations. Otherwise report the
-      # observation failure to the caller so cancellation cannot spin forever.
-      ! kill -0 -- "-${group}" 2>/dev/null
-      return
+    # Both BSD and procps pgrep select a process group. Query ps only for
+    # the selected PIDs, checking their group in case a PID was reused.
+    members="$(gc_group_members "${group}")" || return 1
+    [[ -n "${members}" ]] || return 0
+    if [[ "${members}" != "${previous}" ]]; then
+      # A helper created after the initial broadcast also needs TERM.
+      kill -TERM -- "-${group}" 2>/dev/null || true
+      previous="${members}"
     fi
-    while read -r pid_group state; do
-      [[ "${pid_group}" =~ ^[0-9]+$ && -n "${state}" ]] || return 1
-      if [[ "${pid_group}" == "${group}" && "${state}" != Z* ]]; then
-        sleep 0.02
-        continue 2
-      fi
-    done <<<"${processes}"
-    # Zombies have exited. Only their parent or system reaper can collect them.
-    return 0
+    readable=0
+    if processes="$(ps -p "${members//$'\n'/,}" -o pgid= -o stat= 2>/dev/null)"; then
+      readable=1
+      while read -r pid_group state; do
+        [[ "${pid_group}" =~ ^[0-9]+$ && -n "${state}" ]] || return 1
+        if [[ "${pid_group}" == "${group}" && "${state}" != Z* ]]; then
+          sleep 0.02
+          continue 2
+        fi
+      done <<<"${processes}"
+    fi
+    # A member could fork between the PID inventory and ps, then exit.
+    # Only a stable set of exited members proves that no helper still runs.
+    current="$(gc_group_members "${group}")" || return 1
+    [[ -n "${current}" ]] || return 0
+    if [[ "${members}" == "${current}" ]]; then
+      return "$((1 - readable))"
+    fi
   done
 }
 

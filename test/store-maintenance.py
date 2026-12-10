@@ -492,7 +492,6 @@ def _():
         shim = f"""#!/usr/bin/env python3
 import os, signal, sys
 from pathlib import Path
-from select import poll, POLLIN
 if 'gc' not in sys.argv[1:]:
     os.execv({REAL_GIT!r}, [{REAL_GIT!r}, *sys.argv[1:]])
 signals = {{signal.SIGTERM, signal.SIGUSR1}}
@@ -525,7 +524,7 @@ Path({str(status)!r}).write_text(f'{{os.getpid()}} {{child}} {{os.waitstatus_to_
         doctor_reads(fixture)
 
 
-def leader_first_cancellation(observation_fails):
+def leader_first_cancellation(mode):
     with tempfile.TemporaryDirectory(prefix='locks-maintenance-') as tmp:
         fixture = Store(Path(tmp))
         fixture.ok('claim', '--job', 'keep', '--holder', 'alice', 'dir/file')
@@ -533,13 +532,13 @@ def leader_first_cancellation(observation_fails):
         exited, observed = fixture.base / 'exited', fixture.base / 'observed'
         os.mkfifo(ready)
         identity = fixture.base / 'child.pid'
+        late_identity = fixture.base / 'late.pid'
         os.mkfifo(release)
         # The child keeps only its release pipe. Its parent's exit and the
         # closing of stdout/stderr cannot stand in for finishing cancellation.
         shim = f"""#!/usr/bin/env python3
 import os, signal, sys
 from pathlib import Path
-from select import poll, POLLIN
 if 'gc' not in sys.argv[1:]:
     os.execv({REAL_GIT!r}, [{REAL_GIT!r}, *sys.argv[1:]])
 signal.pthread_sigmask(signal.SIG_BLOCK, {{signal.SIGTERM}})
@@ -552,7 +551,15 @@ with open({str(release)!r}, 'rb', buffering=0) as gate:
     Path({str(identity)!r}).write_text(str(os.getpid()))
     Path({str(ready)!r}).write_text('ready\\n')
     signal.sigwait({{signal.SIGTERM}})
-    gate.read(1)
+    command = gate.read(1)
+    if command == b'f':
+        child = os.fork()
+        if child:
+            Path({str(late_identity)!r}).write_text(str(child))
+            os._exit(0)
+        gate.read(1)
+        if signal.SIGTERM not in signal.sigpending():
+            os._exit(1)
 Path({str(exited)!r}).write_text('finished TERM')
 os._exit(0)
 """
@@ -560,19 +567,30 @@ os._exit(0)
         real_ps = shutil.which('ps')
         # The first group snapshot observes the live child; the second
         # releases it. A CLI that returns early leaves no completion record.
-        first_observation = 'exit 2' if observation_fails else ':'
-        env = fixture.shimmed('ps', f"""#!/bin/sh
-case "$*" in
-  *'-o pgid= -o stat=')
-    if [ -e '{observed}' ]; then
-      printf r > '{release}'
-    else
-      : > '{observed}'
-      {first_observation}
-    fi
-    ;;
-esac
-exec '{real_ps}' "$@"
+        env = fixture.shimmed('ps', f"""#!/usr/bin/env python3
+import os, sys
+from pathlib import Path
+from select import POLLIN, poll
+if sys.argv[-4:] == ['-o', 'pgid=', '-o', 'stat=']:
+    if Path({str(observed)!r}).exists():
+        Path({str(release)!r}).write_bytes(b'r')
+    else:
+        Path({str(observed)!r}).touch()
+        if {mode!r} == 'unreadable':
+            sys.exit(2)
+        if {mode!r} == 'late fork':
+            # pgrep already selected the child. Order its fork and exit
+            # before returning its exited state for that snapshot.
+            pid = int(Path({str(identity)!r}).read_text())
+            group = os.getpgid(pid)
+            with os.fdopen(os.pidfd_open(pid), 'rb') as original:
+                events = poll()
+                events.register(original, POLLIN)
+                Path({str(release)!r}).write_bytes(b'f')
+                events.poll()
+            print(group, 'Z')
+            sys.exit(0)
+os.execv({real_ps!r}, [{real_ps!r}, *sys.argv[1:]])
 """)
         with os.fdopen(os.open(release, os.O_RDWR), 'wb', buffering=0) as gate:
             process = start(fixture, ['gc', '--offline'], env)
@@ -584,11 +602,20 @@ exec '{real_ps}' "$@"
                         process.terminate()
                         detail = one_error(finish(process), 'store-write')['detail']
                         assert 'cancelled' in detail and not scratch.exists(), detail
-                        if observation_fails:
+                        if mode == 'unreadable':
                             assert 'could not inspect' in detail and 'SIGKILL' in detail, detail
                         else:
-                            assert exited.exists(), 'CLI returned while the child was handling TERM'
+                            assert exited.exists(), 'CLI returned while a group member was still running'
+                            assert 'SIGKILL' not in detail, detail
                     finally:
+                        # An older runner can return before the late child has
+                        # finished. Release it and wait so its tempdir stays valid.
+                        if late_identity.exists() and not exited.exists():
+                            with os.fdopen(os.pidfd_open(int(late_identity.read_text())), 'rb') as late:
+                                late_events = poll()
+                                late_events.register(late, POLLIN)
+                                gate.write(b'x')
+                                late_events.poll()
                         gate.write(b'x')
                         child_events = poll()
                         child_events.register(child_exit, POLLIN)
@@ -598,17 +625,22 @@ exec '{real_ps}' "$@"
                     process.terminate()
                     process.communicate()
         # Releasing an unsignalled child would let it finish its handler.
-        assert exited.exists() == (not observation_fails)
+        assert exited.exists() == (mode != 'unreadable')
 
 
 @case('GC cancellation waits for a child that handles TERM after Git exits')
 def _():
-    leader_first_cancellation(False)
+    leader_first_cancellation('wait')
 
 
 @case('GC cancellation sends KILL and reports an unreadable process group')
 def _():
-    leader_first_cancellation(True)
+    leader_first_cancellation('unreadable')
+
+
+@case('GC cancellation observes a replacement child after a zombie-only snapshot')
+def _():
+    leader_first_cancellation('late fork')
 
 
 @case('a writer that moves the root before publication stops maintenance before any pruning')
