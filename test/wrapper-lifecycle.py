@@ -492,7 +492,8 @@ def launch_diagnostic(base, label):
         assert plain.returncode in (126, 127), (command, plain)
         result = subprocess.run([CLI, 'with', '--job', 'w', '--holder', 'alice', 'x.md', '--', command],
                                 check=False, env=env, cwd=base, text=True, capture_output=True)
-        assert result.returncode == plain.returncode, (command, plain.returncode, result)
+        expected = 127 if label.startswith('missing interpreter') and not Path(CLI).samefile(REFERENCE) else plain.returncode
+        assert result.returncode == expected, (command, expected, result)
         lines = result.stderr.splitlines()
         diagnostics = [line for line in lines if not line.startswith('{')]
         if Path(CLI).samefile(REFERENCE):
@@ -504,6 +505,17 @@ def launch_diagnostic(base, label):
         assert not invoke(env, 'list').stdout
     finally:
         restricted.chmod(0o700)
+
+
+def helper_names_on_path(base):
+    env = setup(base)
+    env['PATH'] = str(base) + os.pathsep + env['PATH']
+    for name in ('_git_locks_missing_interpreter', '_git_locks_missing_interpreter_status'):
+        tool = base / name
+        tool.write_text('#!/bin/sh\necho dispatched\nexit 7\n')
+        tool.chmod(0o755)
+        result = invoke(env, 'with', '--job', 'w', '--holder', 'alice', 'x.md', '--', name)
+        assert (result.returncode, result.stdout.strip()) == (7, 'dispatched'), result
 
 
 def missing_interpreter_with_noexec_scratch(base):
@@ -1637,6 +1649,7 @@ for kind in ('long missing path', 'overlong component', 'symlink loop', 'symlink
              'missing interpreter with long argument', 'unsearchable parent'):
     case(f'launcher diagnostic {kind}', lambda base, k=kind: launch_diagnostic(base, k))
 if Path(CLI).samefile(REFERENCE):
+    case('launcher helper names on PATH', helper_names_on_path)
     case('missing interpreter with noexec scratch', missing_interpreter_with_noexec_scratch)
 case('wrapped command owns diagnostic text', command_owns_diagnostic)
 case('remaining command group stops before cleanup', leftover_child)
