@@ -1,9 +1,6 @@
 """Record assertions shared by the Doctor fixtures."""
 import json
 import re
-import subprocess
-import sys
-from pathlib import Path
 
 
 def names_other(detail):
@@ -25,6 +22,4 @@ def matches(kind, line):
 
 
 if __name__ == '__main__':
-    guard = Path(__file__).resolve().parents[1] / 'scripts/require-docker.mjs'
-    subprocess.run(['node', str(guard)], check=True)
-    sys.exit(0 if matches(*sys.argv[1:]) else 3)
+    raise SystemExit('HOST EXECUTION PROHIBITED: import this fixture helper from a test suite')

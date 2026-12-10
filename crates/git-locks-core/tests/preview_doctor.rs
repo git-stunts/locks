@@ -646,7 +646,8 @@ fn bare_cases() -> [BareCase; 6] {
 
 fn diagnostic_matches(kind: &str, line: &str) -> bool {
     let output = Command::new("python3")
-        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test/doctor_diagnostic.py"))
+        .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test"))
+        .args(["-c", "import sys; from doctor_diagnostic import matches; sys.exit(0 if matches(*sys.argv[1:]) else 3)"])
         .args([kind, line])
         .output()
         .expect("run Doctor diagnostic check");
