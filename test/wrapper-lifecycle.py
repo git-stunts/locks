@@ -7,6 +7,7 @@ ROOT = Path(__file__).resolve().parents[1]
 subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
 
 import fnmatch
+import io
 import json
 import os
 import pty
@@ -203,9 +204,9 @@ if (base / 'fixture-stopped').exists():
 child = subprocess.Popen([sys.executable, '-c',
     'import os, signal; signal.signal(signal.SIGINT, signal.SIG_DFL); '
     'os.write(1, b"R"); signal.pause()'], stdout=subprocess.PIPE)
-assert child.stdout.read(1) == b'R'
-child.stdout.close()
 try:
+    with child.stdout as ready_pipe:
+        assert ready_pipe.read(1) == b'R', 'child exited before signal setup'
     ownership.write_text(json.dumps(dict(group, child=child.pid)))
     ownership.replace(base / 'identity')
     with os.fdopen(os.open(base / 'gate', os.O_RDWR), 'rb') as release:
@@ -248,7 +249,7 @@ def interrupted_shared_command_setup(base):
             raise OSError('injected full identity failure')
         return real_replace(staged, target)
 
-    child = Mock(pid=123)
+    child = Mock(pid=123, stdout=io.BytesIO(b'R'))
     with patch.object(sys, 'argv', [str(script), str(base), '0', 'normal']), \
             patch.object(signal, 'signal'), patch.object(subprocess, 'Popen', return_value=child) as spawn:
         with patch.object(Path, 'replace', fail_full_identity):
