@@ -154,7 +154,8 @@ pub struct Grant {
     pub parent: Option<String>,
     /// The paths in planned order.
     pub paths: Vec<String>,
-    /// The object ID of the new record.
+    /// The object ID of the new record, or a temporary name when planning
+    /// with [`plan_batch_deferred`].
     pub record: String,
     /// The acquisition identifier.
     pub acquisition: String,
@@ -179,8 +180,8 @@ pub struct Planned {
     pub plan: Plan,
     /// One decision per requested claim, in request order.
     pub decisions: Vec<Decision>,
-    /// The bytes of every blob a planned write names, by object ID; empty when
-    /// the plan is.
+    /// The bytes of every blob a planned write names, keyed by its object ID
+    /// or temporary name (see [`plan_batch_deferred`]). Empty for a refusal.
     pub blobs: BTreeMap<String, Vec<u8>>,
 }
 
@@ -263,10 +264,44 @@ pub fn plan_batch(
     now: u64,
     hash: impl Fn(&[u8]) -> String,
 ) -> Result<Planned, PlanError> {
+    plan_batch_with_blob_names(state, requests, now, &hash, &mut |bytes| hash(bytes))
+}
+
+/// Plan every claim using temporary names for record blobs. `hash_path` names
+/// only path keys. Before publication, resolve the temporary names in the
+/// plan and its grants to the Git object IDs returned when writing the blobs.
+///
+/// # Errors
+///
+/// As [`plan_batch`], for the first claim that fails.
+pub fn plan_batch_deferred(
+    state: &State,
+    requests: &[ClaimRequest],
+    now: u64,
+    hash_path: &dyn Fn(&[u8]) -> String,
+) -> Result<Planned, PlanError> {
+    let mut names = BTreeMap::new();
+    plan_batch_with_blob_names(state, requests, now, hash_path, &mut |bytes| {
+        let next = names.len();
+        names
+            .entry(bytes.to_vec())
+            .or_insert_with(|| format!("pending:{next}"))
+            .clone()
+    })
+}
+
+fn plan_batch_with_blob_names(
+    state: &State,
+    requests: &[ClaimRequest],
+    now: u64,
+    hash: &dyn Fn(&[u8]) -> String,
+    name_blob: &mut dyn FnMut(&[u8]) -> String,
+) -> Result<Planned, PlanError> {
     let mut batch = Batch {
         view: View::new(state),
         now,
-        hash: &hash,
+        hash,
+        name_blob,
         plan: Plan::new(state.root.clone()),
         blobs: BTreeMap::new(),
         planned: BTreeMap::new(),
@@ -365,6 +400,7 @@ struct Batch<'s, 'h> {
     view: View<'s>,
     now: u64,
     hash: &'h dyn Fn(&[u8]) -> String,
+    name_blob: &'h mut dyn FnMut(&[u8]) -> String,
     plan: Plan,
     blobs: BTreeMap<String, Vec<u8>>,
     /// The record each claim planned so far writes, by job.
@@ -418,15 +454,15 @@ pub(crate) fn delete_job(
     };
     let oid = lock.raw().oid();
     plan.set(&job_entry(job), Some(oid), After::Delete)?;
-    let mut deleted = 0_usize;
+    let mut deleted = BTreeSet::new();
     for path in lock.paths() {
         let entry = path_entry(hash, path);
         if view.oid(&entry) == Some(oid) {
             plan.set(&entry, Some(oid), After::Delete)?;
-            deleted = deleted.saturating_add(1);
+            deleted.insert(entry);
         }
     }
-    Ok(deleted)
+    Ok(deleted.len())
 }
 
 fn held(path: &str, lock: &LockRecord, via: Option<&str>) -> Refusal {
@@ -462,9 +498,9 @@ impl<'s> Batch<'s, '_> {
             .is_some_and(|transition| transition.after != After::Verify)
     }
 
-    /// Write `bytes` as a planned blob and return its object ID.
+    /// Stage `bytes` as a planned blob and return its name.
     fn blob(&mut self, bytes: Vec<u8>) -> String {
-        let oid = (self.hash)(&bytes);
+        let oid = (self.name_blob)(&bytes);
         self.blobs.insert(oid.clone(), bytes);
         oid
     }

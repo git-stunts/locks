@@ -224,4 +224,14 @@ create_store() ( # private initialization; publish a complete directory on this 
   fi
 )
 
-g() { store_git -c core.hooksPath=/dev/null -c core.fsmonitor=false --git-dir="${STORE}" "$@"; }
+g() {
+  local runner=store_git
+  ((GIT_ADMISSION_BUDGET == 0)) || runner=admission_git_within_budget
+  store_git_with_options "${runner}" "$@"
+}
+
+store_git_with_options() {
+  local runner="$1"
+  shift
+  "${runner}" -c core.hooksPath=/dev/null -c core.fsmonitor=false --git-dir="${STORE}" "$@"
+}

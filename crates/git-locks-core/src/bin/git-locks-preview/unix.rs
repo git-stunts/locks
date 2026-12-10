@@ -12,7 +12,8 @@
 //!   caller's dispositions and mask. An INT or TERM the caller ignored stays
 //!   ignored, so the command inherits that ignore, as under the Bash wrapper.
 //!   INT and TERM also write to a second pipe, the cancellation pipe, which
-//!   only a launching child reads (below).
+//!   only a launching child reads (below). For `with`, TSTP records a stop
+//!   request and wakes the supervisor without cancelling the launch.
 //! - [`Terminal`]: the wrapper's controlling terminal, found on stdin,
 //!   stdout, stderr or `/dev/tty`, whose foreground group is read and set
 //!   with `tcgetpgrp` and `tcsetpgrp` (SIGTTOU blocked around each set), and
@@ -24,6 +25,8 @@
 //!   child and its signal; [`Group::hand`] and [`Group::reclaim`] move the
 //!   terminal's foreground to the group and back; [`stop_self`] stops the
 //!   wrapper until it is continued.
+//! - [`default_search_path`] and [`can_execute`]: system defaults and the
+//!   invoking user's executable access for bare command search.
 //!
 //! Nothing here forks or executes by itself: the child is spawned by
 //! `std::process::Command`, which keeps the wrapper's signal mask and resets
@@ -86,13 +89,41 @@
 
 #![allow(unsafe_code)]
 
+use std::ffi::{CString, OsString};
 use std::fs::File;
 use std::io::{self, Read as _};
 use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd, RawFd};
+use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::os::unix::process::CommandExt as _;
+use std::path::Path;
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::time::Duration;
+
+/// The standard system utility search path for an unset `PATH`.
+pub(crate) fn default_search_path() -> Option<OsString> {
+    // SAFETY: a null buffer and length 0 query the required size only.
+    let length = unsafe { libc::confstr(libc::_CS_PATH, std::ptr::null_mut(), 0) };
+    if length == 0 {
+        return None;
+    }
+    let mut path = vec![0_u8; length];
+    // SAFETY: path has length writable bytes and is live through the call.
+    let written = unsafe { libc::confstr(libc::_CS_PATH, path.as_mut_ptr().cast(), length) };
+    if written != length || path.pop() != Some(0) {
+        return None;
+    }
+    Some(OsString::from_vec(path))
+}
+
+/// Whether the invoking user can execute `path`.
+pub(crate) fn can_execute(path: &Path) -> bool {
+    let Ok(path) = CString::new(path.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // SAFETY: path is a C string and is live through the access check.
+    unsafe { libc::access(path.as_ptr(), libc::X_OK) == 0 }
+}
 
 /// The write end of the installed channel's pipe, or -1.
 static WRITE_END: AtomicI32 = AtomicI32::new(-1);
@@ -101,6 +132,8 @@ static CANCEL_END: AtomicI32 = AtomicI32::new(-1);
 /// The last INT or TERM the handler received since the channel was
 /// installed, or 0.
 static RECEIVED: AtomicI32 = AtomicI32::new(0);
+/// Whether TSTP requested a job stop since the supervisor last checked.
+static STOP_REQUESTED: AtomicBool = AtomicBool::new(false);
 /// Whether a channel is installed; at most one per process.
 static INSTALLED: AtomicBool = AtomicBool::new(false);
 
@@ -143,6 +176,8 @@ impl Signal {
 pub(crate) enum GroupSignal {
     /// A forwarded INT or TERM.
     Forward(Signal),
+    /// SIGSTOP, before the wrapper itself suspends.
+    Suspend,
     /// SIGCONT, so a stopped member can act on a pending signal.
     Continue,
     /// SIGKILL.
@@ -155,6 +190,7 @@ impl GroupSignal {
     const fn number(self) -> libc::c_int {
         match self {
             Self::Forward(signal) => signal.number(),
+            Self::Suspend => libc::SIGSTOP,
             Self::Continue => libc::SIGCONT,
             Self::Kill => libc::SIGKILL,
             Self::Probe => 0,
@@ -180,7 +216,7 @@ fn errno_location() -> *mut libc::c_int {
 
 /// The signal handler. Async-signal-safe: it touches only atomics, `errno`
 /// (saved and restored) and `write(2)` on a non-blocking pipe; a full pipe
-/// drops the byte, and the atomic still records INT or TERM.
+/// drops the byte, and the atomics still record INT, TERM or TSTP.
 extern "C" fn record(number: libc::c_int) {
     let errno = errno_location();
     // SAFETY: `errno` points at this thread's errno slot (see
@@ -202,6 +238,8 @@ extern "C" fn record(number: libc::c_int) {
         // finds the signal recorded.
         RECEIVED.store(number, Ordering::SeqCst);
         send(CANCEL_END.load(Ordering::SeqCst));
+    } else if number == libc::SIGTSTP {
+        STOP_REQUESTED.store(true, Ordering::SeqCst);
     }
     send(WRITE_END.load(Ordering::SeqCst));
     // SAFETY: as above.
@@ -225,14 +263,20 @@ fn configure(fd: RawFd) -> io::Result<()> {
     Ok(())
 }
 
-/// The signals the channel handles.
+/// The signals every channel handles. Only `with` handles TSTP too.
 const HANDLED: [libc::c_int; 3] = [libc::SIGINT, libc::SIGTERM, libc::SIGCHLD];
+
+fn handled_signals(job_control: bool) -> impl Iterator<Item = libc::c_int> {
+    HANDLED
+        .into_iter()
+        .chain(job_control.then_some(libc::SIGTSTP))
+}
 
 /// `number`'s current disposition.
 fn current(number: libc::c_int) -> io::Result<libc::sigaction> {
     // SAFETY: a zeroed `sigaction` is a valid value of the C struct for
     // `sigaction` to overwrite; a null new action only queries; `number` is
-    // one of `HANDLED`.
+    // one of the channel's handled signals.
     unsafe {
         let mut old: libc::sigaction = std::mem::zeroed();
         if libc::sigaction(number, std::ptr::null(), &raw mut old) != 0 {
@@ -247,7 +291,7 @@ fn handle(number: libc::c_int) -> io::Result<()> {
     // SAFETY: a zeroed `sigaction` is a valid value of the C struct; the mask
     // is then initialized with `sigemptyset`. The handler is `record`, an
     // `extern "C" fn(c_int)` that is async-signal-safe, and `number` is one
-    // of `HANDLED`, all catchable.
+    // of the channel's handled signals, all catchable.
     unsafe {
         let mut action: libc::sigaction = std::mem::zeroed();
         action.sa_sigaction = record as extern "C" fn(libc::c_int) as libc::sighandler_t;
@@ -266,8 +310,8 @@ fn restore(number: libc::c_int, saved: &libc::sigaction) {
     let _ = unsafe { libc::sigaction(number, saved, std::ptr::null_mut()) };
 }
 
-/// Unblock `HANDLED` in the calling thread; the mask before.
-fn unblock() -> io::Result<libc::sigset_t> {
+/// Unblock the handled signals in the calling thread; the mask before.
+fn unblock(job_control: bool) -> io::Result<libc::sigset_t> {
     // SAFETY: both sets are zeroed values of the C type, initialized by
     // `sigemptyset`/`sigaddset` or filled by `pthread_sigmask` before use;
     // every number is a valid signal.
@@ -275,7 +319,7 @@ fn unblock() -> io::Result<libc::sigset_t> {
         let mut set: libc::sigset_t = std::mem::zeroed();
         let mut old: libc::sigset_t = std::mem::zeroed();
         libc::sigemptyset(&raw mut set);
-        for number in HANDLED {
+        for number in handled_signals(job_control) {
             libc::sigaddset(&raw mut set, number);
         }
         let error = libc::pthread_sigmask(libc::SIG_UNBLOCK, &raw const set, &raw mut old);
@@ -326,6 +370,21 @@ impl SignalChannel {
     /// The pipes, a handler or the mask could not be set up, or a channel is
     /// installed.
     pub(crate) fn install() -> io::Result<Self> {
+        Self::install_handlers(false)
+    }
+
+    /// Install the channel for `with`, recording TSTP as a job stop request.
+    /// A caller's ignored TSTP stays ignored.
+    ///
+    /// # Errors
+    ///
+    /// The pipes, a handler or the mask could not be set up, or a channel is
+    /// already installed.
+    pub(crate) fn install_with_stops() -> io::Result<Self> {
+        Self::install_handlers(true)
+    }
+
+    fn install_handlers(job_control: bool) -> io::Result<Self> {
         if INSTALLED.swap(true, Ordering::SeqCst) {
             return Err(io::Error::other("a signal channel is already installed"));
         }
@@ -347,9 +406,10 @@ impl SignalChannel {
             mask: None,
         };
         RECEIVED.store(0, Ordering::SeqCst);
+        STOP_REQUESTED.store(false, Ordering::SeqCst);
         WRITE_END.store(channel.write_end.as_raw_fd(), Ordering::SeqCst);
         CANCEL_END.store(channel.cancel_write.as_raw_fd(), Ordering::SeqCst);
-        for number in HANDLED {
+        for number in handled_signals(job_control) {
             let old = current(number)?;
             if number != libc::SIGCHLD && old.sa_sigaction == libc::SIG_IGN {
                 continue;
@@ -357,7 +417,7 @@ impl SignalChannel {
             handle(number)?;
             channel.saved.push((number, old));
         }
-        channel.mask = Some(unblock()?);
+        channel.mask = Some(unblock(job_control)?);
         Ok(channel)
     }
 
@@ -370,9 +430,19 @@ impl SignalChannel {
         Signal::from_number(RECEIVED.load(Ordering::SeqCst))
     }
 
+    /// Consume a TSTP request. This never affects INT or TERM status.
+    #[expect(
+        clippy::unused_self,
+        reason = "only an installed channel records stop requests"
+    )]
+    pub(crate) fn take_stop_request(&self) -> bool {
+        STOP_REQUESTED.swap(false, Ordering::SeqCst)
+    }
+
     /// Sleep until a handled signal arrives or `timeout` passes (`None`: no
     /// timeout), then return every INT and TERM read from the pipe, in order.
-    /// A CHLD only wakes the caller.
+    /// CHLD and TSTP only wake the caller. The TSTP request stays available
+    /// through [`Self::take_stop_request`].
     ///
     /// # Errors
     ///
@@ -618,10 +688,10 @@ fn cancelled(cancel: RawFd) -> bool {
 /// would. Async-signal-safe.
 fn default_dispositions() {
     let ours = record as extern "C" fn(libc::c_int) as libc::sighandler_t;
-    for number in HANDLED {
+    for number in handled_signals(true) {
         // SAFETY: zeroed `sigaction` values are valid for the kernel to fill
         // or to install (`SIG_DFL` with an empty mask); `number` is one of
-        // `HANDLED`.
+        // the channel's handled signals.
         unsafe {
             let mut old: libc::sigaction = std::mem::zeroed();
             if libc::sigaction(number, std::ptr::null(), &raw mut old) == 0
@@ -855,12 +925,7 @@ impl Group {
         if unsafe { libc::kill(target, signal.number()) } == 0 {
             return Ok(true);
         }
-        let error = io::Error::last_os_error();
-        match error.raw_os_error() {
-            Some(libc::ESRCH) => Ok(false),
-            Some(libc::EPERM) => Ok(true),
-            _ => Err(error),
-        }
+        group_signal_error(io::Error::last_os_error())
     }
 
     /// How the group's leader, the spawned child, has stopped since the
@@ -929,6 +994,14 @@ impl Group {
     }
 }
 
+fn group_signal_error(error: io::Error) -> io::Result<bool> {
+    match error.raw_os_error() {
+        Some(libc::ESRCH) => Ok(false),
+        Some(libc::EPERM) => Ok(true),
+        _ => Err(error),
+    }
+}
+
 /// Stop the wrapper as a job-control stop does, until it is continued.
 ///
 /// # Errors
@@ -941,4 +1014,29 @@ pub(crate) fn stop_self() -> io::Result<()> {
         return Err(io::Error::last_os_error());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io;
+
+    use super::group_signal_error;
+
+    #[test]
+    fn a_group_that_denies_signalling_is_still_present() {
+        assert!(
+            group_signal_error(io::Error::from_raw_os_error(libc::EPERM))
+                .expect("permission denial means the process group is still present")
+        );
+        assert!(
+            !group_signal_error(io::Error::from_raw_os_error(libc::ESRCH))
+                .expect("an absent process group is gone")
+        );
+        assert_eq!(
+            group_signal_error(io::Error::from_raw_os_error(libc::EINVAL))
+                .expect_err("an unexpected error must reach the caller")
+                .raw_os_error(),
+            Some(libc::EINVAL)
+        );
+    }
 }

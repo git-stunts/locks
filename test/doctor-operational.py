@@ -16,7 +16,11 @@ subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
 
 import json
 import os
+import select
+import shutil
+import signal
 import tempfile
+from contextlib import contextmanager
 
 import jsonschema
 from candidate import CLI  # bin/git-locks, or LOCKS_TEST_CANDIDATE
@@ -48,14 +52,18 @@ class Store:
     def doctor(self, status=0):
         before = self.authority()
         result = subprocess.run([CLI, 'doctor'], env=self.env, capture_output=True, check=False)
-        assert result.returncode == status and not result.stderr, result
-        rows = [json.loads(line) for line in result.stdout.decode('utf-8', errors='strict').splitlines()]
-        for row in rows:
-            VALIDATOR.validate(row)
         assert self.authority() == before, 'doctor changed a ref or wrote an object'
-        summary = rows[-1]
-        assert summary['event'] == 'doctor' and summary['healthy'] == (status == 0), summary
-        return rows[:-1], summary
+        return doctor_rows(result.returncode, result.stdout, result.stderr, status)
+
+
+def doctor_rows(returncode, stdout, stderr, status=0):
+    assert returncode == status and not stderr, (returncode, stdout, stderr)
+    rows = [json.loads(line) for line in stdout.decode('utf-8', errors='strict').splitlines()]
+    for row in rows:
+        VALIDATOR.validate(row)
+    summary = rows[-1]
+    assert summary['event'] == 'doctor' and summary['healthy'] == (status == 0), summary
+    return rows[:-1], summary
 
 
 def identity(path):
@@ -72,11 +80,16 @@ def lock_observed(summary, subject):
 
 failures = []
 checks = 0
+skips = 0
 
 
-def case(name):
+def case(name, *, requires_unprivileged=False):
     def wrap(function):
-        global checks
+        global checks, skips
+        if requires_unprivileged and os.geteuid() == 0:
+            skips += 1
+            print('SKIP', name, '(root can write directories with mode 0555)', flush=True)
+            return function
         with tempfile.TemporaryDirectory(prefix='locks-doctor-op-') as tmp:
             try:
                 function(Store(Path(tmp)))
@@ -120,22 +133,18 @@ for subject, kind in (('refs/locks/state.lock', 'file'), ('packed-refs.lock', 'f
         assert identity(lock) == before, 'doctor touched the lock file'
 
 
-@case('a lock held by an active ref transaction is observed and kept')
-def _(s):
-    root = git(s.store, 'rev-parse', 'refs/locks/state').decode()
-    locker = subprocess.Popen(['git', '--git-dir=' + str(s.store), 'update-ref', '--stdin'], env=BASE,
+@contextmanager
+def held_root_lock(store):
+    root = git(store, 'rev-parse', 'refs/locks/state').decode()
+    locker = subprocess.Popen(['git', '--git-dir=' + str(store), 'update-ref', '--stdin'], env=BASE,
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
     try:
         locker.stdin.write(f'start\nverify refs/locks/state {root}\nprepare\n')
         locker.stdin.flush()
         assert locker.stdout.readline() == 'start: ok\n'
         assert locker.stdout.readline() == 'prepare: ok\n'  # the lock file now exists
-        lock = s.store / 'refs/locks/state.lock'
-        before = identity(lock)
-        findings, summary = s.doctor()
-        assert not findings, findings
-        lock_observed(summary, 'refs/locks/state.lock')
-        assert identity(lock) == before, 'doctor touched the held lock file'
+        lock = store / 'refs/locks/state.lock'
+        yield lock
         locker.stdin.write('abort\n')
         locker.stdin.close()
         assert locker.stdout.readline() == 'abort: ok\n'
@@ -144,11 +153,93 @@ def _(s):
         if locker.poll() is None:
             locker.kill()
             locker.wait()
-    assert not (s.store / 'refs/locks/state.lock').exists()
+    assert not lock.exists()
 
 
+@case('a lock held by an active ref transaction is observed and kept')
+def _(s):
+    with held_root_lock(s.store) as lock:
+        before = identity(lock)
+        findings, summary = s.doctor()
+        assert not findings, findings
+        lock_observed(summary, 'refs/locks/state.lock')
+        assert identity(lock) == before, 'doctor touched the held lock file'
+
+
+@case('doctor keeps a coherent snapshot across writes and observes the active locker')
+def _(s):
+    findings, before = s.doctor()
+    assert not findings and before['operational'] == [], before
+    original = s.authority()
+    ready = s.base / 'doctor.ready'
+    release = s.base / 'doctor.release'
+    for fifo in (ready, release):
+        os.mkfifo(fifo)
+
+    shim = s.base / 'shim'
+    shim.mkdir()
+    wrapper = shim / 'git'
+    # Both implementations inspect hook policy after loading their snapshot.
+    # Gate only this Doctor; its Git command and the writers still run real Git.
+    wrapper.write_text('''#!/usr/bin/python3
+import os
+import sys
+from pathlib import Path
+
+if sys.argv[-4:] == ['config', '--path', '--get', 'core.hooksPath']:
+    Path(os.environ['DOCTOR_READY']).write_bytes(b'ready\\n')
+    with open(os.environ['DOCTOR_RELEASE'], 'rb') as gate:
+        assert gate.readline() == b'go\\n'
+os.execv(os.environ['DOCTOR_REAL_GIT'], [os.environ['DOCTOR_REAL_GIT'], *sys.argv[1:]])
+''')
+    wrapper.chmod(0o755)
+    environment = dict(s.env, PATH=str(shim) + os.pathsep + s.env['PATH'],
+                       DOCTOR_READY=str(ready), DOCTOR_RELEASE=str(release),
+                       DOCTOR_REAL_GIT=shutil.which('git'))
+    with os.fdopen(os.open(ready, os.O_RDWR), 'rb', buffering=0) as events, \
+            os.fdopen(os.open(release, os.O_RDWR), 'wb', buffering=0) as gate:
+        doctor = subprocess.Popen([CLI, 'doctor'], env=environment, start_new_session=True,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            with os.fdopen(os.pidfd_open(doctor.pid), 'rb') as exited:
+                readable, _, _ = select.select([events, exited], [], [])
+            assert events in readable and events.readline() == b'ready\n', 'doctor exited before hook inspection'
+            assert s.authority() == original, 'doctor changed authority before the writers ran'
+
+            for writer in ('bob', 'carol'):
+                result = subprocess.run([CLI, 'claim', '--job', writer, '--holder', writer, f'{writer}.md'],
+                                        env=s.env, capture_output=True, check=False)
+                assert result.returncode == 0 and not result.stderr, result
+            written = s.authority()
+            assert written[0] != original[0] and written[1] != original[1], 'writers did not publish'
+            with held_root_lock(s.store) as lock:
+                held = identity(lock)
+
+                gate.write(b'go\n')
+                stdout, stderr = doctor.communicate()
+                findings, observed = doctor_rows(doctor.returncode, stdout, stderr)
+                assert not findings and observed == {**before, 'operational': observed['operational']}, observed
+                lock_observed(observed, 'refs/locks/state.lock')
+                assert identity(lock) == held, 'doctor touched the active writer lock'
+                assert s.authority() == written, 'doctor changed the writers\' refs or objects'
+
+        finally:
+            if doctor.poll() is None:
+                try:
+                    os.killpg(doctor.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                doctor.wait()
+
+    findings, after = s.doctor()
+    assert not findings and after['operational'] == [], after
+    assert after['basis']['records'] > before['basis']['records'], (before, after)
+
+
+# The runner uses an unprivileged UID. These fixtures need chmod to deny
+# access to the caller because doctor reports the caller's permissions.
 for subject in ('objects', 'refs', 'refs/locks', '.'):
-    @case(f'a read-only {subject} is an inferred access observation')
+    @case(f'a read-only {subject} is an inferred access observation', requires_unprivileged=True)
     def _(s, subject=subject):
         directory = s.store / subject
         mode = directory.stat().st_mode
@@ -161,6 +252,25 @@ for subject in ('objects', 'refs', 'refs/locks', '.'):
         assert [(o['check'], o['subject'], o['basis']) for o in summary['operational']] == \
             [('access', subject, 'inferred')], summary
         assert 'not a guarantee' in summary['operational'][0]['detail'], summary
+
+
+@case('read-only object fan-out directories are inferred access observations', requires_unprivileged=True)
+def _(s):
+    subjects = ('objects/ab', 'objects/9f', 'objects/zz')
+    for subject in subjects:
+        (s.store / subject).mkdir(exist_ok=True)
+    modes = [(s.store / subject, (s.store / subject).stat().st_mode) for subject in subjects]
+    try:
+        for directory, _ in modes:
+            directory.chmod(0o555)
+        findings, summary = s.doctor()
+    finally:
+        for directory, mode in modes:
+            directory.chmod(mode)
+    assert not findings, findings
+    assert [(o['check'], o['subject'], o['basis']) for o in summary['operational']] == [
+        ('access', 'objects/9f', 'inferred'), ('access', 'objects/ab', 'inferred'),
+    ], summary
 
 
 @case('an executable reference-transaction hook is an operational observation and is not run')
@@ -202,5 +312,5 @@ def _(s):
     lock_observed(summary, 'packed-refs.lock')
 
 
-print(f'doctor operational: {checks} passed; {len(failures)} failed')
+print(f'doctor operational: {checks} passed; {len(failures)} failed; {skips} skipped')
 raise SystemExit(bool(failures))

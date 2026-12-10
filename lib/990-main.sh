@@ -101,7 +101,12 @@ main() {
   command_args "${cmd}" "$@"                             # every argument error comes before the store is discovered, created or read
   case "${cmd}" in recover | gc) no_init=1 ;; *) ;; esac # the offline assertion holds, and a missing store is never created
   [[ "${cmd}" == with ]] || resolve_store "${no_init}"
-  case "${cmd}" in store | migrate | with | recover | gc) ;; *) ensure_snapshot ;; esac # once, in this shell: subshells inherit it instead of re-reading
+  # The first read is in this shell, so subshells inherit it instead of re-reading.
+  if [[ "${cmd}" == sem && "${SA_VERB}" == acquire ]]; then
+    GIT_ADMISSION_BUDGET=1 ensure_snapshot
+  else
+    case "${cmd}" in store | migrate | with | recover | gc) ;; *) ensure_snapshot ;; esac
+  fi
   "cmd_${cmd}" "$@"
 }
 

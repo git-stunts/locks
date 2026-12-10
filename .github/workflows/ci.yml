@@ -160,6 +160,7 @@ jobs:
   # test/test-shards.py keeps this list equal to TEST_SHARDS and every suite in exactly one shard.
   suite:
     runs-on: ubuntu-latest
+    timeout-minutes: 35 # Outer hang guard. The Docker runner bounds the workload at 30 minutes.
     strategy:
       fail-fast: false
       matrix:
@@ -177,25 +178,35 @@ jobs:
           path: .test-results/
           include-hidden-files: true
 
-  # The required check. It runs even when a suite job failed or was cancelled, and passes only
-  # when every one of them succeeded, so a failed, cancelled or skipped shard never reads as success.
-  # This is the complete tier (docs/testing.md#test-tiers), the only merge gate. The quicker subset of
-  # suites that contributors run by hand before marking a pull request ready runs in no job of this workflow.
+  linux-parity:
+    # Staging dispatches verify their candidate artifacts separately. Normal
+    # pull-request and main-push validation both exercise CLI parity.
+    if: github.event_name != 'workflow_dispatch'
+    uses: ./.github/workflows/linux-parity.yml
+    permissions:
+      contents: read
+
+  # The required complete-tier check rejects failed, cancelled and unexpectedly
+  # skipped jobs. The hosted fast tier is a separate workflow.
   lint-and-test:
-    needs: suite
+    needs: [suite, linux-parity]
     if: always()
     runs-on: ubuntu-latest
     steps:
-      - name: Require the Docker lint and every test shard to have succeeded
+      - name: Require the Docker suites and Linux parity to have succeeded
         env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
+          EVENT: ${{ github.event_name }}
+          SUITE_RESULT: ${{ needs.suite.result }}
+          PARITY_RESULT: ${{ needs.linux-parity.result }}
         run: |
           set -euo pipefail
-          printf 'suite results: %s\n' "${RESULTS}"
-          [ -n "${RESULTS}" ]
-          for result in ${RESULTS}; do
-            [ "${result}" = success ]
-          done
+          printf 'suite: %s\nLinux parity: %s\n' "$SUITE_RESULT" "$PARITY_RESULT"
+          [ "$SUITE_RESULT" = success ]
+          if [ "$EVENT" = workflow_dispatch ]; then
+            [ "$PARITY_RESULT" = skipped ]
+          else
+            [ "$PARITY_RESULT" = success ]
+          fi
 
   rust-core:
     runs-on: ubuntu-latest

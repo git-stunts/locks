@@ -16,6 +16,22 @@ from candidate import CLI  # bin/git-locks, or LOCKS_TEST_CANDIDATE
 VALIDATOR = jsonschema.Draft202012Validator(json.loads((ROOT / 'schema/git-locks.schema.json').read_text()))
 
 
+def check_repeated_bash_doctor(repo, env, expected):
+    # Sourcing the modules without the CLI entry point lets both calls share one shell.
+    script = '''
+for module in "$1"/lib/*.sh; do
+    [[ ${module##*/} == 990-main.sh ]] || source "$module"
+done
+DIAGNOSTIC_READ=1
+resolve_store 0 && cmd_doctor && cmd_doctor
+'''
+    result = subprocess.run(['bash', '-c', script, 'doctor-hook-fixture', str(ROOT)],
+                            cwd=repo, env=env, text=True, capture_output=True, check=False)
+    assert result.returncode == 0 and not result.stderr, result
+    reports = [json.loads(line) for line in result.stdout.splitlines()]
+    assert reports == [expected, expected], reports
+
+
 def exercise(base, mode):
     env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
     store = base / 'store.git'
@@ -59,7 +75,7 @@ def exercise(base, mode):
     log.unlink()
 
     def locks(*args):
-        result = subprocess.run([CLI, *args], cwd=repo, env=env, text=True, capture_output=True, timeout=10, check=False)
+        result = subprocess.run([CLI, *args], cwd=repo, env=env, text=True, capture_output=True, check=False)
         assert result.returncode == 0 and not result.stderr, (args, result)
         assert not log.exists(), (args, 'a Git hook executed', log.read_text() if log.exists() else '')
         rows = [json.loads(line) for line in result.stdout.splitlines()]
@@ -86,6 +102,9 @@ def exercise(base, mode):
     assert policy['executables'] == ([] if ignored_config else ['reference-transaction', 'post-index-change']), policy
     # Report configured hooks without changing their files or Git configuration.
     assert all((directory / name).is_file() for name in ('reference-transaction', 'post-index-change'))
+    if mode == 'default':
+        check_repeated_bash_doctor(repo, env, summary)
+        assert not log.exists(), 'a Git hook executed during repeated doctor calls'
 
 
 failures = []

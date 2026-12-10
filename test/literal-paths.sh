@@ -7,7 +7,10 @@ set -uo pipefail
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_PREFIX GIT_OBJECT_DIRECTORY GIT_NAMESPACE
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-export PATH="${HERE}/../bin:${PATH}"
+# shellcheck source=test/candidate.sh
+source "${HERE}/candidate.sh" || exit 1
+select_test_cli "${HERE}/../bin/git-locks" || exit 1
+git-locks() { "${LOCKS_TEST_CLI}" "$@"; }
 PASS=0
 FAIL=0
 FAILED=()

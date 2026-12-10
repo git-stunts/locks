@@ -17,35 +17,29 @@ pub(super) fn planning_read(
         .read_recovery_state()
         .map_err(|error| unreadable(store, &error))?;
     if probe.root.is_none() && !probe.entries.is_empty() {
-        return Err(Decision::error(
-            Reason::StoreRead,
-            "legacy per-ref state: stop all writers, then run git locks migrate --offline",
-        ));
+        return Err(legacy_store());
     }
     let observed = refs(store)?;
     let snapshot = reader
         .read_recovery_state()
         .map_err(|error| unreadable(store, &error))?;
     if snapshot.root.is_none() && !snapshot.entries.is_empty() {
-        return Err(Decision::error(
-            Reason::StoreRead,
-            "legacy per-ref state: stop all writers, then run git locks migrate --offline",
-        ));
+        return Err(legacy_store());
     }
     Ok((observed, snapshot))
 }
 
+fn legacy_store() -> Decision {
+    Decision::error(
+        Reason::StoreRead,
+        "legacy per-ref state: stop all writers, then run git locks migrate --offline",
+    )
+}
+
 pub(super) fn refs(store: &Store) -> Result<Vec<u8>, Decision> {
-    let output = store
-        .git_command(&[
-            "for-each-ref",
-            "--format=%(refname) %(objectname)",
-            "refs/locks/",
-        ])
-        .output()
-        .map_err(|error| {
-            Decision::error(Reason::StoreRead, &format!("for-each-ref failed: {error}"))
-        })?;
+    let output = store.lock_refs().map_err(|error| {
+        Decision::error(Reason::StoreRead, &format!("for-each-ref failed: {error}"))
+    })?;
     if !output.status.success() || !output.stderr.is_empty() {
         return Err(Decision::error(
             Reason::StoreRead,
@@ -89,17 +83,14 @@ fn unreadable(store: &Store, read: &ReadError) -> Decision {
                 return refusals(missing);
             }
         }
+    } else if other > 0 && store.state_ref_is_direct_or_absent() {
+        return legacy_store();
     }
     refused(Class::Other, STATE_REF, &read.to_string())
 }
 
 fn missing_objects(store: &Store, root: &str) -> Vec<Finding> {
-    let exists = |oid: &str| {
-        store
-            .git_command(&["cat-file", "-e", oid])
-            .status()
-            .is_ok_and(|status| status.success())
-    };
+    let exists = |oid: &str| store.has_object(oid);
     if !exists(root) {
         return vec![Finding::new(
             Class::MissingObject,
@@ -107,7 +98,7 @@ fn missing_objects(store: &Store, root: &str) -> Vec<Finding> {
             format!("the root {root} cannot be read"),
         )];
     }
-    let Ok(listing) = store.git_command(&["ls-tree", "-r", root]).output() else {
+    let Ok(listing) = store.tree_entries(root) else {
         return Vec::new();
     };
     if !listing.status.success() {

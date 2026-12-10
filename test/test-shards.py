@@ -16,16 +16,51 @@ import re
 import shutil
 import tempfile
 import textwrap
+from unittest.mock import patch
+
+import yaml
+
+# The verifier and the runner must identify the same suite for a recipe line.
+tier_spec = importlib.util.spec_from_file_location('test_tier', ROOT / 'scripts/test-tier.py')
+tier = importlib.util.module_from_spec(tier_spec)
+tier_spec.loader.exec_module(tier)
 
 GUARD = 'node scripts/require-docker.mjs'
 FLOOR = re.search(r"^FLOOR = '([^']+)'$", (ROOT / 'scripts/git-compatibility.py').read_text(), re.MULTILINE).group(1)
 # The lint-and-test step script, exactly: any edit, such as `|| true` after the test, could let a shard fail unseen.
 GATE_SCRIPT = '''set -euo pipefail
-printf 'suite results: %s\\n' "${RESULTS}"
-[ -n "${RESULTS}" ]
-for result in ${RESULTS}; do
-  [ "${result}" = success ]
-done'''
+printf 'suite: %s\\nLinux parity: %s\\n' "$SUITE_RESULT" "$PARITY_RESULT"
+[ "$SUITE_RESULT" = success ]
+if [ "$EVENT" = workflow_dispatch ]; then
+  [ "$PARITY_RESULT" = skipped ]
+else
+  [ "$PARITY_RESULT" = success ]
+fi'''
+GATE_ENV = (
+    '        env:\n'
+    '          EVENT: ${{ github.event_name }}\n'
+    '          SUITE_RESULT: ${{ needs.suite.result }}\n'
+    '          PARITY_RESULT: ${{ needs.linux-parity.result }}\n'
+)
+GATE_HEADER = '  lint-and-test:'
+GATE_NEEDS = '    needs: [suite, linux-parity]'
+GATE_ALWAYS = '    if: always()'
+GATE_STEP = '      - name: Require the Docker suites and Linux parity to have succeeded'
+# Pin the entire job. A valid shell gate does nothing if Actions skips the step
+# or treats its failure as success, so checking just the shell is insufficient.
+GATE_JOB = (
+    f'{GATE_NEEDS}\n'
+    f'{GATE_ALWAYS}\n'
+    '    runs-on: ubuntu-latest\n'
+    '    steps:\n'
+    f'{GATE_STEP}\n'
+    f'{GATE_ENV}'
+    '        run: |\n'
+    f'{textwrap.indent(GATE_SCRIPT, " " * 10)}'
+)
+GATE_ERROR = 'lint-and-test differs from the required job and step'
+PARITY_CALL = '    uses: ./.github/workflows/linux-parity.yml'
+PARITY_CONDITION = "    if: github.event_name != 'workflow_dispatch'"
 # The Python lint, exactly, after its Docker guard: ruff must be on PATH (the toolchain image pins it), or the
 # target fails naming ruff; it never skips, never ignores a finding and never runs on the host.
 LINT_PYTHON = [
@@ -39,14 +74,17 @@ ELSEWHERE = {
     'test/bash-floor-suite.py': 'scripts/bash-compatibility.py --full (bash-compatibility job)',
     'test/bash-input-integrity.py': 'scripts/bash-compatibility.py (bash-compatibility job)',
     'test/candidate.py': 'a module the suites import',
-    'test/child-setpgid-evidence.py': 'test/test.sh',
-    'test/cooperating-workers.py': 'test/test.sh',
+    'test/candidate.sh': 'a module the Bash suites source',
+    'test/child-setpgid-evidence.py': 'test/cli-suite-integrity.sh',
+    'test/cli-harness.sh': 'shared setup sourced by the Bash CLI suites',
+    'test/cooperating-workers.py': 'test/cli-suite-integrity.sh',
     'test/family-model.py': 'test/family-replacement.sh',
-    'test/family-replacement.sh': 'sourced by test/test.sh',
+    'test/family-replacement.sh': 'sourced by test/cli-suite-integrity.sh',
     'test/git-compatibility.py': 'scripts/git-compatibility.py (git-compatibility job)',
     'test/publication-guard-artifact.py': 'make rust-container (rust-core job)',
     'test/store-fixture.py': 'a module the suites import',
     'test/test-shards.py': 'make lint-container',
+    'test/test.sh': 'aggregate Linux parity entry',
     'test/unicode-missing-locale.sh': 'the unicode-without-en-us job',
 }
 
@@ -78,45 +116,117 @@ def matrix(job_text, key):
     return [item.strip() for item in match.group(1).split(',')] if match else None
 
 
-def suite_file(line):
-    """The file one recipe line runs (python3 <file> ... or bash <file> ...), or None for any other line."""
-    words = line.split()
-    return words[1] if len(words) > 1 and words[0] in ('python3', 'bash') else None
-
-
-def run_script(job_text):
-    """The run: | block of a job's single step, dedented, or None when the job has no such block."""
-    match = re.search(r'^        run: \|\n((?:          .*\n|\n)*)', job_text, re.MULTILINE)
-    return textwrap.dedent(match.group(1)).strip('\n') if match else None
+suite_file = tier.suite_file
 
 
 def floor_targets(job_text):
-    """The suite targets of the git-compatibility matrix entries for the floor release, in order."""
-    entries = re.findall(r"^\s+- \{release: '([^']+)'(?:, target: ([\w-]+))?\}$", job_text, re.MULTILINE)
-    return [target for release, target in entries if release == FLOOR]
+    """Read the floor release's matrix rows as YAML values in declared order."""
+    strategy = mapping(job_yaml(job_text).get('strategy'))
+    entries = mapping(strategy.get('matrix')).get('include')
+    if not isinstance(entries, list):
+        return []
+    return [
+        entry.get('target') for entry in entries
+        if isinstance(entry, dict) and entry.get('release') == FLOOR
+    ]
 
 
-# A hook line that would start Docker or the fast tier: a docker command, the fast-tier targets, or any make target
-# (make lint and make test run in the Docker worker).
-DOCKER_LINE = re.compile(r'docker|check-fast|push-verified|(?:^|[;&|(!]\s*|\b(?:if|then|else|do|exec|env|command|time)\s+)make\b')
-# The one kind of hook line that may name the fast tier: an echo of a single-quoted string and nothing else.
-ECHO_LINE = re.compile(r"^echo '[^']*'$")
+def mapping(value):
+    return value if isinstance(value, dict) else {}
+
+
+def job_yaml(job_text):
+    try:
+        return mapping(yaml.safe_load(job_text))
+    except yaml.YAMLError:
+        return {}
+
+
+def steps(job_text):
+    defined = job_yaml(job_text).get('steps')
+    return [step for step in defined if isinstance(step, dict)] if isinstance(defined, list) else []
+
+
+def has_run_binding(job_steps, command, variable):
+    return any(
+        isinstance(step.get('run'), str) and step['run'].strip() == command
+        and mapping(step.get('env')).get(variable[0]) == variable[1]
+        for step in job_steps
+    )
+
+
+def has_upload_name(job_steps, name):
+    return any(
+        isinstance(step.get('uses'), str) and step['uses'].startswith('actions/upload-artifact@')
+        and mapping(step.get('with')).get('name') == name
+        for step in job_steps
+    )
+
+
+# Require the host steps and their control flow in order. Comments and blank
+# lines stay outside the policy, as does the wording of the literal advice.
+HOOK_SETUP = (
+    'set -euo pipefail',
+    'hooks="$(cd "${BASH_SOURCE[0]%/*}" && pwd)"',
+    'unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_PREFIX',
+    'top="$(git rev-parse --show-toplevel)"',
+    'cd "${top}"',
+)
+HOST_LINT = 'bash "${hooks}/lint-host.sh"'
+HOOK_STATEMENTS = {
+    'pre-commit': (*HOOK_SETUP, HOST_LINT, 'python3 scripts/lint-test-clocks.py'),
+    'pre-push': (*HOOK_SETUP, HOST_LINT, 'python3 scripts/roadmap.py --check'),
+    'lint-host.sh': (
+        'set -euo pipefail',
+        'list=$(sed -n \'s/^SCRIPTS := //p\' Makefile)',
+        'read -r -a scripts <<<"${list}"',
+        '((${#scripts[@]})) || {',
+        "echo 'lint-host: no SCRIPTS list in Makefile' >&2",
+        'exit 1',
+        '}',
+        'shellcheck -S style -o all "${scripts[@]}"',
+        'shfmt -d -i 2 -ci -bn "${scripts[@]}"',
+    ),
+}
+NEXT_STEP = re.compile(r"echo '[^']*make check-fast[^']*'")
 
 
 def hook_errors(hooks):
-    """Return an error for each git hook line that would run Docker, and if pre-push does not name make check-fast."""
+    """Check the hook inventory and supported host statements without running shell text."""
     errors = []
-    for hook in sorted(path for path in hooks.iterdir() if path.is_file()):
-        for line in hook.read_text().splitlines():
-            command = line.strip()
-            if command.startswith('#') or ECHO_LINE.match(command):
-                continue
-            if DOCKER_LINE.search(command):
-                errors.append(f'scripts/hooks/{hook.name} runs Docker or the fast tier, not host checks: {command!r}')
-    pre_push = hooks / 'pre-push'
-    lines = [line for line in pre_push.read_text().splitlines() if line.strip()] if pre_push.is_file() else []
-    if not lines or not re.fullmatch(r"echo '[^']*make check-fast[^']*'", lines[-1]):
-        errors.append('the pre-push hook does not end by naming make check-fast as the next step')
+    for hook in sorted(hooks.iterdir()):
+        if hook.name not in HOOK_STATEMENTS or hook.is_symlink() or not hook.is_file():
+            errors.append(f'scripts/hooks/{hook.name} is not a supported host hook file')
+    for name, required in HOOK_STATEMENTS.items():
+        hook = hooks / name
+        if not hook.exists():
+            if not hook.is_symlink():
+                errors.append(f'scripts/hooks/{name} is missing')
+            continue
+        if hook.is_symlink() or not hook.is_file():
+            continue
+        with hook.open(encoding='utf-8', newline='') as stream:
+            source = stream.read()
+        if '\r' in source:
+            errors.append(f'scripts/hooks/{name} must use LF newlines')
+            continue
+        lines = source.split('\n')
+        if lines[0] != '#!/usr/bin/env bash':
+            errors.append(f'scripts/hooks/{name} does not start with the supported Bash shebang')
+        statements = [line for raw in lines[1:] if (line := raw.strip(' \t')) and not line.startswith('#')]
+        approved = []
+        notices = 0
+        for statement in statements:
+            if statement in required:
+                approved.append(statement)
+            elif name == 'pre-push' and NEXT_STEP.fullmatch(statement):
+                notices += 1
+            else:
+                errors.append(f'scripts/hooks/{name} has an unsupported host hook statement: {statement!r}')
+        if tuple(approved) != required:
+            errors.append(f'scripts/hooks/{name} does not run the supported host statements in order exactly once')
+        if name == 'pre-push' and (notices != 1 or not NEXT_STEP.fullmatch(statements[-1])):
+            errors.append('the pre-push hook must contain exactly one final echo naming make check-fast')
     return errors
 
 
@@ -191,17 +301,16 @@ def check(makefile, workflow, tests, hooks=None):
     for file, owners in sorted(runs.items()):
         if len(owners) > 1:
             errors.append(f'{file} runs more than once: in {owners}')
-    commands = ' '.join(union).split()
     for name in sorted(ELSEWHERE):
         if not (tests / name.removeprefix('test/')).is_file():
             errors.append(f'{name} is listed in ELSEWHERE but does not exist')
     for entry in sorted([*tests.glob('*.py'), *tests.glob('*.sh')]):
         name = f'test/{entry.name}'
         if name in ELSEWHERE:
-            if name in commands:
+            if name in runs:
                 errors.append(f'{name} is listed as running elsewhere but is in a shard')
             continue
-        if name not in commands:
+        if name not in runs:
             errors.append(f'{name} is in no shard')
     errors.extend(fast_tier(makefile, workflow, hooks or HOOKS, set(runs)))
     if 'python3 test/test-shards.py' not in recipe(makefile, 'lint-container'):
@@ -212,23 +321,27 @@ def check(makefile, workflow, tests, hooks=None):
     suite = job(text, 'suite')
     if matrix(suite, 'target') != ['lint-container', *shards]:
         errors.append(f'the suite job matrix is not lint-container plus TEST_SHARDS: {matrix(suite, "target")}')
-    if 'python3 scripts/docker-run.py make "$TARGET"' not in suite or 'TARGET: ${{ matrix.target }}' not in suite:
+    suite_steps = steps(suite)
+    if not has_run_binding(suite_steps, 'python3 scripts/docker-run.py make "$TARGET"',
+                           ('TARGET', '${{ matrix.target }}')):
         errors.append('the suite job does not run its matrix target through the guarded Docker runner')
-    if 'name: test-docker-receipts-${{ matrix.target }}' not in suite:
+    if not has_upload_name(suite_steps, 'test-docker-receipts-${{ matrix.target }}'):
         errors.append('the suite job does not upload receipts under one artifact name per target')
-    gate = job(text, 'lint-and-test')
-    if not re.search(r'^    needs: suite$', gate, re.MULTILINE):
-        errors.append('lint-and-test does not need the suite job')
-    if not re.search(r'^    if: always\(\)$', gate, re.MULTILINE):
-        errors.append('lint-and-test does not run with if: always(), so a failed or cancelled shard could skip it')
-    if 'RESULTS: ${{ join(needs.*.result, \' \') }}' not in gate or run_script(gate) != GATE_SCRIPT:
-        errors.append('lint-and-test does not require every needed result to be success')
+    parity = job(text, 'linux-parity')
+    if PARITY_CALL not in parity.splitlines() or PARITY_CONDITION not in parity.splitlines():
+        errors.append('complete CI does not call Linux parity except on staging dispatches')
+    gate = job(text, 'lint-and-test').rstrip('\n')
+    if text.splitlines().count(GATE_HEADER) != 1 or gate != GATE_JOB:
+        errors.append(GATE_ERROR)
     bash = job(text, 'bash-compatibility')
     if matrix(bash, 'shard') != shards:
         errors.append(f'the bash-compatibility matrix is not TEST_SHARDS: {matrix(bash, "shard")}')
-    if '--suite-target "$SHARD"' not in bash or 'SHARD: ${{ matrix.shard }}' not in bash:
+    bash_steps = steps(bash)
+    bash_command = ('python3 scripts/docker-run.py python3 scripts/bash-compatibility.py test '
+                    '--interpreters bash-interpreters --full --suite-target "$SHARD"')
+    if not has_run_binding(bash_steps, bash_command, ('SHARD', '${{ matrix.shard }}')):
         errors.append('the bash-compatibility job does not run its shard through Bash 4.4')
-    if 'name: bash-compatibility-${{ matrix.shard }}-receipts' not in bash:
+    if not has_upload_name(bash_steps, 'bash-compatibility-${{ matrix.shard }}-receipts'):
         errors.append('the bash-compatibility job does not upload receipts under one artifact name per shard')
     interpreters = job(text, 'bash-interpreters')
     if ('--save-interpreters /work/artifacts/bash-interpreters' not in interpreters
@@ -240,7 +353,9 @@ def check(makefile, workflow, tests, hooks=None):
     git = job(text, 'git-compatibility')
     if floor_targets(git) != shards:
         errors.append(f'the git-compatibility floor entries are not TEST_SHARDS: {floor_targets(git)}')
-    if '${TARGET:+--suite-target "$TARGET"}' not in git or 'TARGET: ${{ matrix.target }}' not in git:
+    floor_command = ('python3 scripts/docker-run.py python3 scripts/git-compatibility.py test '
+                     '--release "$RELEASE" ${TARGET:+--suite-target "$TARGET"}')
+    if not has_run_binding(steps(git), floor_command, ('TARGET', '${{ matrix.target }}')):
         errors.append('the git-compatibility job does not run its floor shard')
     if 'name: git-compatibility-${{ matrix.release }}-${{ matrix.target || \'inventory\' }}-receipts' not in git:
         errors.append('the git-compatibility job does not upload receipts under one artifact name per entry')
@@ -265,7 +380,31 @@ TESTS = ROOT / 'test'
 HOOKS = ROOT / 'scripts/hooks'
 CHECK_FAST = ROOT / 'scripts/check-fast.py'
 
-errors = check(MAKEFILE, WORKFLOW, TESTS) + modes(ROOT)
+def cli_suite_errors(aggregate, complete):
+    """The aggregate parity entry and complete tier run the same named CLI suites."""
+    delegates = re.findall(r'^source "\$\{HERE\}/(cli-suite-[a-z-]+\.sh)"$', aggregate, re.MULTILINE)
+    if not delegates:
+        return ['test/test.sh does not delegate to any CLI suites']
+    registered = [
+        path.removeprefix('test/') for line in complete if (path := suite_file(line))
+        and path.startswith('test/cli-suite-')
+    ]
+    errors = []
+    calls = re.findall(r'^run_cli_suite_([a-z]+)$', aggregate, re.MULTILINE)
+    if (
+        len(delegates) != len(set(delegates))
+        or sorted(delegates) != sorted(registered)
+        or delegates != [f'cli-suite-{name}.sh' for name in calls]
+    ):
+        errors.append('parity and the complete tier must each run every CLI suite once')
+    if any(suite_file(line) == 'test/test.sh' for line in complete):
+        errors.append('test/test.sh is a parity entry and must not duplicate the sharded CLI cases')
+    return errors
+
+
+cli_aggregate = (TESTS / 'test.sh').read_text()
+complete = recipe(MAKEFILE, 'test-container')
+errors = check(MAKEFILE, WORKFLOW, TESTS) + modes(ROOT) + cli_suite_errors(cli_aggregate, complete)
 assert errors == [], '\n'.join(errors)
 
 with tempfile.TemporaryDirectory(prefix='git-locks-test-shards-') as tmp:
@@ -273,16 +412,26 @@ with tempfile.TemporaryDirectory(prefix='git-locks-test-shards-') as tmp:
     # A suite dropped from every shard is reported.
     dropped = mutated(scratch, 'dropped.mk', MAKEFILE, '\tpython3 test/capacity.py\n', '')
     expect(check(dropped, WORKFLOW, TESTS), 'test/capacity.py is in no shard')
-    # A suite in two shards is reported (test.sh and capacity.py are in different shards).
+    # A suite in two shards is reported (the CLI smoke and capacity suites are in different shards).
     shards = re.search(r'^TEST_SHARDS := (.+)$', MAKEFILE.read_text(), re.MULTILINE).group(1).split()
-    twice = mutated(scratch, 'twice.mk', MAKEFILE, '\tbash test/test.sh\n', '\tbash test/test.sh\n\tpython3 test/capacity.py\n')
+    twice = mutated(scratch, 'twice.mk', MAKEFILE, '\tbash test/cli-suite-smoke.sh\n', '\tbash test/cli-suite-smoke.sh\n\tpython3 test/capacity.py\n')
     expect(check(twice, WORKFLOW, TESTS), 'test/capacity.py runs more than once')
     # The same suite file in two shards with different arguments is reported too, not only an identical line.
-    varied = mutated(scratch, 'varied.mk', MAKEFILE, '\tbash test/test.sh\n', '\tbash test/test.sh\n\tpython3 test/capacity.py --again\n')
+    varied = mutated(scratch, 'varied.mk', MAKEFILE, '\tbash test/cli-suite-smoke.sh\n', '\tbash test/cli-suite-smoke.sh\n\tpython3 test/capacity.py --again\n')
     expect(check(varied, WORKFLOW, TESTS), 'test/capacity.py runs more than once')
     # A recipe line that runs no suite file the check can name is reported.
-    opaque = mutated(scratch, 'opaque.mk', MAKEFILE, '\tbash test/test.sh\n', '\tbash test/test.sh\n\tsh -c true\n')
+    opaque = mutated(scratch, 'opaque.mk', MAKEFILE, '\tbash test/cli-suite-smoke.sh\n', '\tbash test/cli-suite-smoke.sh\n\tsh -c true\n')
     expect(check(opaque, WORKFLOW, TESTS), "'sh -c true' in test-shard-1 does not run a suite file")
+    # A sourced fixture that the parity entry never calls is reported.
+    omitted_delegate = cli_aggregate.replace('run_cli_suite_smoke\n', '')
+    assert omitted_delegate != cli_aggregate
+    assert cli_suite_errors(omitted_delegate, complete) == [
+        'parity and the complete tier must each run every CLI suite once',
+    ]
+    # Calling the old aggregate in the complete tier would repeat every case.
+    assert cli_suite_errors(cli_aggregate, [*complete, 'bash test/test.sh']) == [
+        'test/test.sh is a parity entry and must not duplicate the sharded CLI cases',
+    ]
     # A new test file that no shard runs is reported.
     tests = scratch / 'test'
     shutil.copytree(TESTS, tests)
@@ -296,17 +445,98 @@ with tempfile.TemporaryDirectory(prefix='git-locks-test-shards-') as tmp:
     unrun_errors = check(MAKEFILE, unrun, TESTS)
     expect(unrun_errors, 'the suite job matrix is not lint-container plus TEST_SHARDS')
     expect(unrun_errors, 'the bash-compatibility matrix is not TEST_SHARDS')
-    # A gate that a cancelled or failed shard could skip or pass is reported.
-    skippable = mutated(scratch, 'skippable.yml', WORKFLOW, '\n    needs: suite\n    if: always()\n', '\n    needs: suite\n')
-    expect(check(MAKEFILE, skippable, TESTS), 'lint-and-test does not run with if: always()')
-    lenient = mutated(scratch, 'lenient.yml', WORKFLOW, '[ "${result}" = success ]', '[ "${result}" != failure ]')
-    expect(check(MAKEFILE, lenient, TESTS), 'lint-and-test does not require every needed result to be success')
-    # A gate that keeps the success test but ignores its status is reported: the step script must match exactly.
-    ignored = mutated(scratch, 'ignored.yml', WORKFLOW, '[ "${result}" = success ]', '[ "${result}" = success ] || true')
-    expect(check(MAKEFILE, ignored, TESTS), 'lint-and-test does not require every needed result to be success')
+    # A gate that could miss a failed or cancelled dependency is reported.
+    skippable = mutated(scratch, 'skippable.yml', WORKFLOW, f'{GATE_NEEDS}\n{GATE_ALWAYS}\n', GATE_NEEDS + '\n')
+    expect(check(MAKEFILE, skippable, TESTS), GATE_ERROR)
+    missing_parity = mutated(scratch, 'missing-parity.yml', WORKFLOW, GATE_NEEDS, '    needs: suite')
+    expect(check(MAKEFILE, missing_parity, TESTS), GATE_ERROR)
+    # These are inert workflow fixtures. Do not execute the modified jobs.
+    gate_step = GATE_STEP + '\n'
+    job_always = f'{GATE_NEEDS}\n{GATE_ALWAYS}\n'
+    for name, old, new in (
+        ('job-continue-on-error', job_always, job_always + '    continue-on-error: true\n'),
+        ('job-skips', job_always, GATE_NEEDS + '\n    if: false\n'),
+        ('job-without-runner', job_always + '    runs-on: ubuntu-latest\n', job_always),
+        ('step-continue-on-error', gate_step, gate_step + '        continue-on-error: true\n'),
+        ('step-skips', gate_step, gate_step + '        if: false\n'),
+    ):
+        changed_gate = mutated(scratch, f'{name}.yml', WORKFLOW, old, new)
+        expect(check(MAKEFILE, changed_gate, TESTS), GATE_ERROR)
+    duplicate_gate = mutated(scratch, 'duplicate-gate.yml', WORKFLOW, f'{GATE_HEADER}\n',
+                             f'{GATE_HEADER}\n{GATE_JOB}\n\n{GATE_HEADER}\n')
+    expect(check(MAKEFILE, duplicate_gate, TESTS), GATE_ERROR)
+    wrong_trigger = mutated(scratch, 'wrong-parity-trigger.yml', WORKFLOW, PARITY_CONDITION,
+                            "    if: github.event_name == 'push'")
+    expect(check(MAKEFILE, wrong_trigger, TESTS), 'complete CI does not call Linux parity except on staging dispatches')
+    for name, old, new in (
+        ('lenient-suite', '[ "$SUITE_RESULT" = success ]', '[ "$SUITE_RESULT" != failure ]'),
+        ('ignored-parity', '[ "$PARITY_RESULT" = success ]', '[ "$PARITY_RESULT" = success ] || true'),
+        ('wrong-result', 'PARITY_RESULT: ${{ needs.linux-parity.result }}',
+         'PARITY_RESULT: ${{ needs.suite.result }}'),
+        ('wide-exception', '[ "$EVENT" = workflow_dispatch ]', '[ "$EVENT" != push ]'),
+    ):
+        changed_gate = mutated(scratch, f'{name}.yml', WORKFLOW, old, new)
+        expect(check(MAKEFILE, changed_gate, TESTS), GATE_ERROR)
+    for event in ('pull_request', 'push', 'workflow_dispatch'):
+        for suite in ('success', 'failure', 'cancelled', 'skipped'):
+            for parity in ('success', 'failure', 'cancelled', 'skipped'):
+                result = subprocess.run(['bash', '-c', GATE_SCRIPT], capture_output=True, check=False,
+                                        env=dict(os.environ, EVENT=event, SUITE_RESULT=suite, PARITY_RESULT=parity))
+                expected = suite == 'success' and parity == ('skipped' if event == 'workflow_dispatch' else 'success')
+                assert (result.returncode == 0) == expected, (event, suite, parity, result)
     # A bash-compatibility shard that builds its own interpreters again is reported.
     rebuilt = mutated(scratch, 'rebuilt.yml', WORKFLOW, ' --interpreters bash-interpreters', '')
     expect(check(MAKEFILE, rebuilt, TESTS), 'the bash-compatibility shards do not reuse the interpreters')
+    # Equivalent YAML values and interpreter flags are meaningful coverage.
+    failed_fixtures = []
+    floor_entry = f"          - {{release: '{FLOOR}', target: {shards[0]}}}\n"
+    for name, alternate in (
+        ('flow-floor', f'          - {{target: "{shards[0]}", "release": {FLOOR}}} # same entry\n'),
+        ('block-floor', f"          - target: '{shards[0]}'\n            release: \"{FLOOR}\"\n"),
+    ):
+        alternate_floor = mutated(scratch, f'{name}.yml', WORKFLOW, floor_entry, alternate)
+        if check(MAKEFILE, alternate_floor, TESTS):
+            failed_fixtures.append(name)
+
+    for line, expected_path in (
+        ('python3 -u -B test/example.py', 'test/example.py'),
+        ('bash -e -- test/example.sh --fixture', 'test/example.sh'),
+        ('python3 scripts/roadmap.py --check', 'scripts/roadmap.py'),
+        ('python3 scripts/other.py test/example.py', None),
+        ('python3 -c "pass" test/example.py', None),
+        ('bash -n test/example.sh', None),
+        ('python3 -O test/example.py', None),
+        ('bash test/../scripts/other.sh', None),
+    ):
+        if suite_file(line) != expected_path:
+            failed_fixtures.append(line)
+
+    # Keep the old declaration in an inert comment. The active value is wrong.
+    for name, old, changed, error in (
+        ('suite-target', '          TARGET: ${{ matrix.target }}',
+         '          TARGET: other', 'the suite job does not run its matrix target'),
+        ('suite-command', '        run: python3 scripts/docker-run.py make "$TARGET"',
+         '        run: make "$TARGET"', 'the suite job does not run its matrix target'),
+        ('suite-receipt', '          name: test-docker-receipts-${{ matrix.target }}',
+         '          name: test-docker-receipts-shared', 'the suite job does not upload receipts'),
+        ('bash-target-command',
+         '        run: python3 scripts/docker-run.py python3 scripts/bash-compatibility.py test --interpreters bash-interpreters --full --suite-target "$SHARD"',
+         '        run: python3 scripts/docker-run.py python3 scripts/bash-compatibility.py test --interpreters bash-interpreters --full',
+         'the bash-compatibility job does not run its shard'),
+        ('bash-receipt', '          name: bash-compatibility-${{ matrix.shard }}-receipts',
+         '          name: bash-compatibility-shared-receipts', 'the bash-compatibility job does not upload receipts'),
+        ('floor-target', '          TARGET: ${{ matrix.target }}', '          TARGET: other',
+         'the git-compatibility job does not run its floor shard'),
+    ):
+        job_name = {'suite': 'suite', 'bash': 'bash-compatibility', 'floor': 'git-compatibility'}[name.split('-')[0]]
+        original = job(WORKFLOW.read_text(), job_name)
+        assert original.count(old + '\n') == 1, (name, old)
+        changed_job = original.replace(old + '\n', changed + f' # {old.strip()}\n', 1)
+        altered = mutated(scratch, f'{name}.yml', WORKFLOW, original, changed_job)
+        if not any(error in detail for detail in check(MAKEFILE, altered, TESTS)):
+            failed_fixtures.append(name)
+    assert not failed_fixtures, f'unhandled shard fixtures: {failed_fixtures}'
+
     # A floor shard the git-compatibility job does not run is reported.
     floorless = mutated(scratch, 'floorless.yml', WORKFLOW, f"          - {{release: '{FLOOR}', target: {shards[-1]}}}\n", '')
     expect(check(MAKEFILE, floorless, TESTS), 'the git-compatibility floor entries are not TEST_SHARDS')
@@ -328,30 +558,87 @@ with tempfile.TemporaryDirectory(prefix='git-locks-test-shards-') as tmp:
     doubled = mutated(scratch, 'doubled.mk', MAKEFILE, 'FAST_TIER := ', f'FAST_TIER := {fast[0]} ')
     expect(check(doubled, WORKFLOW, TESTS), f'{fast[0]} is in the fast tier more than once')
     # A complete-tier suite dropped from every shard is reported even when the fast tier still runs it.
-    unshard = mutated(scratch, 'unshard.mk', MAKEFILE, f'\tpython3 {fast[0]}\n', '')
+    first_fast_command = next(line for line in complete if suite_file(line) == fast[0])
+    unshard = mutated(scratch, 'unshard.mk', MAKEFILE, f'\t{first_fast_command}\n', '')
     expect(check(unshard, WORKFLOW, TESTS), f'{fast[0]} is in no shard')
     # A fast tier wired to CI is reported.
     wired = mutated(scratch, 'wired.yml', WORKFLOW, '[lint-container, ', '[lint-container, check-fast, ')
     expect(check(MAKEFILE, wired, TESTS), 'the workflow mentions check-fast')
-    # A hook that runs Docker, the fast tier or a make target is reported, and so is a pre-push hook without its
-    # next-step line; naming make check-fast in that echo line is not running it.
+    # These are inert fixture strings. The check must reject every statement without running the hook.
     roadmap = 'python3 scripts/roadmap.py --check\n'
-    for added in ('make check-fast\n', 'python3 scripts/docker-run.py make test-container\n', 'make lint\n',
-                  'true && make test\n', 'docker ps\n', 'if make test; then :; fi\n', "echo 'x'; make test\n"):
-        hooks = scratch / f'hooks-{len(added)}-{added.split()[0].strip(";")}'
+    disallowed = (
+        'while make lint; do :; done', 'until make lint; do :; done', ': `make lint`',
+        'sudo make lint', 'xargs make lint', 'bash -c "make lint"', '${MAKE} lint',
+        'make check-fast', 'python3 scripts/docker-run.py make test-container', 'make lint',
+        'true && make test', 'docker ps', 'if make test; then :; fi', "echo 'x'; make test",
+    )
+    checked = {}
+    for index, statement in enumerate(disallowed):
+        hooks = scratch / f'hooks-wrapper-{index}'
         shutil.copytree(HOOKS, hooks)
-        mutated(hooks, 'pre-push', HOOKS / 'pre-push', roadmap, roadmap + added)
-        expect(check(MAKEFILE, WORKFLOW, TESTS, hooks), f'scripts/hooks/pre-push runs Docker or the fast tier, not host checks: {added.strip()!r}')
+        mutated(hooks, 'pre-push', HOOKS / 'pre-push', roadmap, f'{roadmap}{statement}\n')
+        checked[statement] = hook_errors(hooks)
+    assert checked == {
+        statement: [f'scripts/hooks/pre-push has an unsupported host hook statement: {statement!r}']
+        for statement in disallowed
+    }, checked
+    inert = scratch / 'hooks-inert'
+    shutil.copytree(HOOKS, inert)
+    mutated(inert, 'pre-push', HOOKS / 'pre-push', roadmap, '  # ${MAKE} lint\n\n  ' + roadmap)
+    assert hook_errors(inert) == []
+    unfixed = scratch / 'hooks-unfixed-checkout'
+    shutil.copytree(HOOKS, unfixed)
+    mutated(unfixed, 'pre-push', HOOKS / 'pre-push', 'cd "${top}"\n', '')
+    assert hook_errors(unfixed) == ['scripts/hooks/pre-push does not run the supported host statements in order exactly once']
+    extra_hook = scratch / 'hooks-extra'
+    shutil.copytree(HOOKS, extra_hook)
+    (extra_hook / 'post-commit').write_text('#!/usr/bin/env bash\nmake lint\n')
+    assert hook_errors(extra_hook) == ['scripts/hooks/post-commit is not a supported host hook file']
+    interpreter = scratch / 'hooks-interpreter'
+    shutil.copytree(HOOKS, interpreter)
+    mutated(interpreter, 'pre-commit', HOOKS / 'pre-commit', '#!/usr/bin/env bash', '#!/bin/sh')
+    assert hook_errors(interpreter) == ['scripts/hooks/pre-commit does not start with the supported Bash shebang']
+    structure = {}
+    for label, name, old, new in (
+        ('omitted', 'pre-push', roadmap, ''),
+        ('duplicated', 'pre-push', roadmap, roadmap * 2),
+        ('unmatched', 'lint-host.sh', '\n}\n', '\n}\n}\n'),
+    ):
+        hooks = scratch / f'hooks-{label}'
+        shutil.copytree(HOOKS, hooks)
+        mutated(hooks, name, HOOKS / name, old, new)
+        structure[label] = hook_errors(hooks)
+    for name, newline in (('crlf', b'\r\n'), ('cr', b'\r')):
+        hooks = scratch / f'hooks-{name}'
+        shutil.copytree(HOOKS, hooks)
+        hook = hooks / 'pre-commit'
+        hook.write_bytes(hook.read_bytes().replace(b'\n', newline))
+        structure[name] = hook_errors(hooks)
+    assert structure == {
+        'omitted': ['scripts/hooks/pre-push does not run the supported host statements in order exactly once'],
+        'duplicated': ['scripts/hooks/pre-push does not run the supported host statements in order exactly once'],
+        'unmatched': ['scripts/hooks/lint-host.sh does not run the supported host statements in order exactly once'],
+        'crlf': ['scripts/hooks/pre-commit must use LF newlines'],
+        'cr': ['scripts/hooks/pre-commit must use LF newlines'],
+    }, structure
     silent = scratch / 'hooks-silent'
     shutil.copytree(HOOKS, silent)
     mutated(silent, 'pre-push', HOOKS / 'pre-push', "\necho 'pre-push: host checks passed;", "\n: 'pre-push: host checks passed;")
-    expect(check(MAKEFILE, WORKFLOW, TESTS, silent), 'the pre-push hook does not end by naming make check-fast')
+    notice = ": 'pre-push: host checks passed; next, run make check-fast before marking a pull request ready'"
+    assert hook_errors(silent) == [
+        f'scripts/hooks/pre-push has an unsupported host hook statement: {notice!r}',
+        'the pre-push hook must contain exactly one final echo naming make check-fast',
+    ]
     # The next-step line must be the last one, not merely present.
     early = scratch / 'hooks-early'
     shutil.copytree(HOOKS, early)
     mutated(early, 'pre-push', HOOKS / 'pre-push', roadmap, '')
     (early / 'pre-push').write_text((early / 'pre-push').read_text() + roadmap)
-    expect(check(MAKEFILE, WORKFLOW, TESTS, early), 'the pre-push hook does not end by naming make check-fast')
+    assert hook_errors(early) == ['the pre-push hook must contain exactly one final echo naming make check-fast']
+    repeated = scratch / 'hooks-repeat-notice'
+    shutil.copytree(HOOKS, repeated)
+    mutated(repeated, 'pre-push', HOOKS / 'pre-push', roadmap, roadmap + "echo 'run make check-fast next'\n")
+    assert hook_errors(repeated) == ['the pre-push hook must contain exactly one final echo naming make check-fast']
     # A fast-tier receipt proves only the clean commit it names, with the same suites, after a pass.
     spec = importlib.util.spec_from_file_location('check_fast', CHECK_FAST)
     check_fast = importlib.util.module_from_spec(spec)
@@ -375,6 +662,78 @@ with tempfile.TemporaryDirectory(prefix='git-locks-test-shards-') as tmp:
     assert check_fast.settle(True, 'a' * 40, True, 'a' * 40, False) == (False, 1), 'an edit during the run'
     assert check_fast.settle(False, 'a' * 40, True, 'b' * 40, True) == (False, 0), 'a plain run is still a pass'
     assert check_fast.settle(False, 'a' * 40, False, 'a' * 40, False) == (False, 0), 'a dirty checkout gets no receipt'
+    # Model the exact interleaving without racing two processes or contacting Docker.
+    # The fake replaces both shared files with another successful run of the same command before returning.
+    receipt_checkout = scratch / 'receipt-checkout'
+    receipt_scripts = receipt_checkout / 'scripts'
+    receipt_scripts.mkdir(parents=True)
+    (receipt_checkout / 'Makefile').write_text('FAST_TIER := test/example.py\n')
+    (receipt_scripts / 'docker-run.py').write_text(f'''import fcntl
+import json
+import os
+import runpy
+import sys
+from pathlib import Path
+
+receipts = Path('.test-results')
+receipts.mkdir(exist_ok=True)
+log = receipts / 'latest.log'
+mode = Path('mode').read_text()
+if mode == 'failed':
+    sys.exit(7)
+
+def write_shared(image, archive, result):
+    isolation = {{'command': sys.argv[1:], 'image': image, 'source_archive_sha256': archive}}
+    (receipts / 'isolation.json').write_text(json.dumps(isolation))
+    log.write_text(f'PASS test/example.py {{result}} s\\ntest-tier: 1 suites in {{result}} s, 0 failed, 0 skipped\\n')
+    return isolation
+
+with (receipts / '.run.lock').open('a') as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    original = write_shared('original-image', 'original-archive', '1.0')
+    if mode != 'missing' and 'GIT_LOCKS_FAST_EVIDENCE_FD' in os.environ:
+        runner = runpy.run_path({str(ROOT / 'scripts/docker-run.py')!r})
+        runner['capture_fast_evidence'](original, log)
+with (receipts / '.run.lock').open('a') as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    write_shared('other-image', 'other-archive', '9.0')
+''')
+    runner_mode = receipt_checkout / 'mode'
+    runner_mode.write_text('replace')
+    check_fast.ROOT = receipt_checkout
+    check_fast.RECEIPTS = receipt_checkout / '.test-results' / 'check-fast'
+    check_fast.state = lambda: ('a' * 40, True)
+    assert check_fast.main([]) == 0
+    published = check_fast.load(check_fast.RECEIPTS / ('a' * 40 + '.json'))
+    assert (published['image'], published['source_archive_sha256'], published['summary'], published['results']) == (
+        'original-image', 'original-archive',
+        'test-tier: 1 suites in 1.0 s, 0 failed, 0 skipped', ['PASS test/example.py 1.0 s'],
+    ), published
+    runner_mode.write_text('missing')
+    check_fast.state = lambda: ('b' * 40, True)
+    assert check_fast.main([]) == 1, 'same-command shared files are not an invocation-owned handoff'
+    assert not (check_fast.RECEIPTS / ('b' * 40 + '.json')).exists()
+    runner_mode.write_text('failed')
+    check_fast.state = lambda: ('c' * 40, True)
+    assert check_fast.main([]) == 7, 'the runner status survives a prior successful run'
+    assert not (check_fast.RECEIPTS / ('c' * 40 + '.json')).exists()
+
+    # Interleave two writers at rename without making the test depend on thread scheduling.
+    destination = check_fast.RECEIPTS / 'overlap.json'
+    staging = []
+    replace = Path.replace
+
+    def overlap(source, target):
+        staging.append(source)
+        if len(staging) == 1:
+            check_fast.write_receipt(target, {'run': 'second'})
+            assert check_fast.load(target) == {'run': 'second'}
+        return replace(source, target)
+
+    with patch.object(Path, 'replace', overlap):
+        check_fast.write_receipt(destination, {'run': 'first'})
+    assert len(set(staging)) == 2 and all(not path.exists() for path in staging), staging
+    assert check_fast.load(destination) == {'run': 'first'}
     # An entry point whose executable bit disagrees with its shebang is reported, both ways.
     (scratch / 'test').mkdir(exist_ok=True)
     (scratch / 'scripts').mkdir()

@@ -180,6 +180,7 @@ cmd_with() {
   fi
 
   local work result rc verify_rc status=0 input_fd error_fd supervisor_body report_lost=1 uncertain=0
+  local pass_pid='' pass_interrupted=0
   work="$(mktemp -d "${TMPDIR:-/tmp}/git-locks-with.XXXXXXXX" 2>&1)" || store_write_error "cannot prepare wrapper scratch space: ${work}"
   W_ACQUISITION=''
   W_CHILD=''
@@ -241,7 +242,7 @@ cmd_with() {
           fi
         fi
         exec "${supervisor_env[@]}" "${BASH}" --noprofile --norc -c "${supervisor_body}; with_supervise \"\$@\"" \
-          git-locks-supervisor "$$" "${work}" "${input_fd}" "${error_fd}" "${STORE_EXPECTED}" "${command[@]}" 2>/dev/null
+          git-locks-supervisor "$$" "${work}" "${input_fd}" "${error_fd}" "${STORE_EXPECTED}" "${W_CALLER_SHELLOPTS}" "${command[@]}" 2>/dev/null
       ) &
       W_SUPERVISOR=$!
       exec {input_fd}<&-
@@ -300,9 +301,9 @@ cmd_with() {
   return "${status}"
 }
 
-with_supervise() { # wrapper-pid work input-fd error-fd expected-store command...; fresh Bash
-  local parent_pid="$1" work="$2" input_fd="$3" error_fd="$4" expected_store="$5"
-  shift 5
+with_supervise() { # wrapper-pid work input-fd error-fd expected-store caller-shellopts command...; fresh Bash
+  local parent_pid="$1" work="$2" input_fd="$3" error_fd="$4" expected_store="$5" caller_shellopts="$6"
+  shift 6
   exec 2>&"${error_fd}"
   exec {error_fd}>&-
   local command=("$@")
@@ -321,7 +322,8 @@ with_supervise() { # wrapper-pid work input-fd error-fd expected-store command..
     input_fd="$1"
     work="$2"
     expected_store="$3"
-    shift 3
+    caller_shellopts="$4"
+    shift 4
     exec {input_fd}<&-
     trap '\''result=$?; printf "%s\n" "${result}" >"${work}/status"'\'' EXIT
     trap '\''exit 130'\'' INT
@@ -400,8 +402,14 @@ with_supervise() { # wrapper-pid work input-fd error-fd expected-store command..
       [[ "${_git_locks_reason}" == "command not found" ]] && exit 127
       exit 126
     fi
+    # Bash exports its current options. Restore the caller settings for the
+    # two options the wrapper enabled if SHELLOPTS is exported.
+    if [[ ${SHELLOPTS@a} == *x* ]]; then
+      [[ "${caller_shellopts}" == *:nounset:* ]] || set +u
+      [[ "${caller_shellopts}" == *:pipefail:* ]] || set +o pipefail
+    fi
     { "$@" 2>&"${command_error}" {command_error}>&-; } 2>/dev/null
-  ' git-locks-command "${input_fd}" "${work}" "${expected_store}" "${command[@]}" <&"${input_fd}" &
+  ' git-locks-command "${input_fd}" "${work}" "${expected_store}" "${caller_shellopts}" "${command[@]}" <&"${input_fd}" &
   local command_pid=$!
   exec {input_fd}<&-
   # The command cannot finish before fg: only foregrounding resumes this stop.
@@ -472,7 +480,11 @@ with_active_refusal() { # [semaphore] -> this job is already owned by a live inv
 
 with_acquire_once() { # one root publication owns every requested resource: 0 admitted, 1 refused, 3 past the wait deadline before a replan
   local attempt ref oid at name sem_lines=()
+  local GIT_ADMISSION_BUDGET=1 ADMISSION_CANCELLED=0
+  # Let budgeted Git finish before the wrapper starts cleanup by acquisition ID.
+  trap 'ADMISSION_CANCELLED=1' TERM
   for ((attempt = 0; attempt < RETRIES; attempt++)); do
+    ((ADMISSION_CANCELLED == 0)) || return 1
     if ((attempt > 0)); then
       replan_allowed || return
     fi
@@ -511,6 +523,7 @@ with_acquire_once() { # one root publication owns every requested resource: 0 ad
       ((${#W_PATHS[@]} == 0)) || printf '%s\n' "${CLAIM_LINE}"
       return 0
     fi
+    ((ADMISSION_CANCELLED == 0)) || return 1
     sleep 0.01
   done
   transaction_refusal
@@ -519,11 +532,26 @@ with_acquire_once() { # one root publication owns every requested resource: 0 ad
 
 with_wait() { # errfile -> complete admission or refusal, never a partial slot; waits from WAIT_START until WAIT_DEADLINE (wait_deadline)
   local errfile="$1" clock deadline="${WAIT_DEADLINE}" previous="${WAIT_START}" out rc last=''
-  PASS_DEADLINE='' # the first pass always runs to its end
+  PASS_DEADLINE='' # the first pass has no wait deadline
   while ((W_SIGNAL == 0)); do
     PASS_PREVIOUS="${previous}"
-    out="$(with_acquire_once 2>"${errfile}")"
-    rc=$?
+    with_acquire_once >"${work}/admitted" 2>"${errfile}" &
+    pass_pid=$!
+    # Cover a trap between starting the pass and recording its PID.
+    if ((W_SIGNAL)); then
+      kill -TERM "${pass_pid}" 2>/dev/null || true
+    fi
+    # Bash interrupts wait to run the wrapper's trap. Join the same pass
+    # afterwards so it cannot publish after cleanup starts.
+    while :; do
+      pass_interrupted=0
+      wait "${pass_pid}" 2>/dev/null
+      rc=$?
+      ((pass_interrupted)) || break
+    done
+    pass_pid=''
+    out=''
+    [[ ! -f "${work}/admitted" ]] || out="$(<"${work}/admitted")"
     # Bash 4.4 can report success after TERM interrupts an empty capture.
     if ((rc == 0)) && [[ "${W_SIGNAL}" == 0 || -n "${out}" ]]; then
       ACQUIRED_LINE="${out}"
@@ -683,6 +711,9 @@ with_cleanup() { # report-lost (0/1) -> one guarded release of all still-owned r
 }
 
 with_suspend() { # keep ownership while the foreground command is stopped
+  if [[ -n "${pass_pid}" ]]; then
+    pass_interrupted=1
+  fi
   if ((W_SIGNAL == 0)); then
     [[ -z "${W_CHILD}" ]] || kill -STOP -- "-${W_CHILD}" 2>/dev/null || true
     kill -STOP "$$"
@@ -693,6 +724,10 @@ with_suspend() { # keep ownership while the foreground command is stopped
 
 with_signal() { # signal exit-status: defer cleanup until any active Git publication finishes
   W_SIGNAL="$2"
+  if [[ -n "${pass_pid}" ]]; then
+    pass_interrupted=1
+    kill -TERM "${pass_pid}" 2>/dev/null || true
+  fi
   [[ -z "${W_CHILD}" ]] || kill -s "$1" -- "-${W_CHILD}" 2>/dev/null || true
 }
 

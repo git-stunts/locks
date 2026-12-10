@@ -4,6 +4,7 @@
 //! Bash reference. The expected plans below are written out by hand,
 //! independent of the planner.
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 
 use git_locks_core::{
@@ -374,6 +375,82 @@ fn create_refuses_capacities_no_reader_accepts_as_errors() {
             "capacity {capacity}: {result:?}"
         );
     }
+}
+
+#[test]
+fn empty_sem_acquisition_has_no_plan_or_hash() {
+    for format in FORMATS {
+        let state = state(format, &[]);
+        let hashes = Cell::new(0);
+        let result = plan_sem_acquire(&state, &acquire("job", &[]), NOW, |bytes| {
+            hashes.set(hashes.get() + 1);
+            blob_oid(format, bytes)
+        });
+        assert_eq!(
+            (result.map_err(|error| error.to_string()), hashes.get()),
+            (Err("sem acquire needs a <name>".to_owned()), 0),
+            "{format}"
+        );
+    }
+}
+
+#[test]
+fn invalid_semaphore_names_are_usage_errors_before_planning() {
+    let mut failures = Vec::new();
+    for format in FORMATS {
+        let state = state(format, &[sem("s", "2", vec![])]);
+        for name in ["", ".bad", "a/b", "é"] {
+            let hashes = Cell::new(0);
+            let hash = |bytes: &[u8]| {
+                hashes.set(hashes.get() + 1);
+                blob_oid(format, bytes)
+            };
+            let create = SemCreate {
+                semaphore: name.to_owned(),
+                capacity: 1,
+                generation: "g".to_owned(),
+            };
+            let release = SemRelease {
+                semaphore: name.to_owned(),
+                job: "job".to_owned(),
+                record: None,
+                acquisition: None,
+                generation: "g".to_owned(),
+            };
+            let expected = format!("semaphore name '{name}' must match [A-Za-z0-9][A-Za-z0-9._-]*");
+            for (operation, result) in [
+                (
+                    "create",
+                    plan_sem_create(&state, &create, NOW, hash).map(|_| ()),
+                ),
+                (
+                    "acquire",
+                    plan_sem_acquire(
+                        &state,
+                        &acquire("job", &[("s", None), (name, None)]),
+                        NOW,
+                        hash,
+                    )
+                    .map(|_| ()),
+                ),
+                (
+                    "release",
+                    plan_sem_release(&state, &release, NOW, hash).map(|_| ()),
+                ),
+                ("delete", plan_sem_delete(&state, name, NOW).map(|_| ())),
+                ("show", view_sem(&state, name, NOW).map(|_| ())),
+            ] {
+                let actual = result.map_err(|error| error.to_string());
+                if actual.as_ref().err() != Some(&expected) {
+                    failures.push(format!("{format} {operation} {name:?}: {actual:?}"));
+                }
+            }
+            if hashes.get() != 0 {
+                failures.push(format!("{format} {name:?}: {} hash calls", hashes.get()));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
 }
 
 /// Acquisition to capacity, then release, then show: each plan carries the

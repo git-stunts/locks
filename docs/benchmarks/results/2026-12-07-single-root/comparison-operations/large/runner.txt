@@ -1,0 +1,15 @@
+devrun: run b99cbe1fc2d9, container locks-dev-run-b99cbe1fc2d9
+devrun: source commit 98a261b64e86a23bd170549d93087e79f67690e6 sha256:b0ff330827bbbfe98830822b3c7e6d8801dba2579904744bbdf9630a6035db38
+1/12 check 1024 fresh cold 1: accepted
+2/12 release 1024 churned cold 1: accepted
+3/12 release 1024 fresh cold 1: accepted
+4/12 doctor 1024 fresh warm 1: accepted
+5/12 release 1024 fresh warm 1: accepted
+6/12 check 1024 churned warm 1: accepted
+7/12 release 1024 churned warm 1: accepted
+8/12 check 1024 fresh warm 1: accepted
+9/12 doctor 1024 churned cold 1: accepted
+10/12 check 1024 churned cold 1: accepted
+11/12 doctor 1024 fresh cold 1: accepted
+12/12 doctor 1024 churned warm 1: accepted
+devrun: exit 0; exports in /private/tmp/single-root-benchmark/comparison-operations/large: large-timing/method.json, large-timing/observations.jsonl

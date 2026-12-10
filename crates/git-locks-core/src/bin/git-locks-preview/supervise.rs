@@ -23,10 +23,10 @@
 //! - When the child stops on SIGTTIN or SIGTTOU while the wrapper's group
 //!   holds the foreground (a wrapper started with `&` and later brought to
 //!   the foreground), the wrapper hands it the terminal and continues it.
-//! - Any other stop (Ctrl-Z, SIGSTOP, or a terminal stop while the wrapper
-//!   is in the background) gives the terminal back to the wrapper's group
-//!   and stops the wrapper, with its reservations held, so the caller's
-//!   shell sees its job stopped and takes the terminal. When the wrapper is
+//! - Any other child stop (Ctrl-Z, SIGSTOP, or a terminal stop while the
+//!   wrapper is in the background), or TSTP to the wrapper, stops the whole
+//!   command group first. The terminal goes back to the wrapper's group
+//!   and the wrapper stops with its reservations held. When the wrapper is
 //!   continued it hands the terminal to the child only if its group holds
 //!   the foreground again (`fg`, not `bg`), then continues the group.
 //! - Every exit of supervision, failures included, gives the terminal back.
@@ -86,6 +86,9 @@ pub(crate) trait Supervised {
     ///
     /// The child's state could not be read.
     fn stopped(&mut self) -> io::Result<Option<Stop>>;
+
+    /// Consume a TSTP request sent to the wrapper itself.
+    fn take_stop_request(&mut self) -> bool;
 
     /// Stop the wrapper until it is continued.
     ///
@@ -221,7 +224,17 @@ fn run(
             }
         }
         let running = phase == Phase::Running && status.is_none() && signal.is_none() && !lost;
-        if running && let Some(stop) = target.stopped()? {
+        let stop = if running {
+            let child = target.stopped()?;
+            if target.take_stop_request() {
+                Some(Stop::Other)
+            } else {
+                child
+            }
+        } else {
+            None
+        };
+        if let Some(stop) = stop {
             // A wrapper brought to the foreground after its child stopped on
             // the terminal in the background hands over and goes on. A second
             // terminal stop finds the child's group in the foreground, and a
@@ -229,10 +242,9 @@ fn run(
             // suspending path: this never loops.
             let handed = stop == Stop::Terminal && target.owns_terminal() && target.hand_terminal();
             if !handed {
-                // Any other stop stops the wrapper too, with its reservations
-                // held and the terminal back with its caller; continuing the
-                // wrapper continues the command, in the foreground only if the
-                // wrapper was continued there.
+                // The leader may have stopped on its own, or the wrapper
+                // may have received TSTP while the group is still running.
+                target.signal_group(GroupSignal::Suspend)?;
                 target.reclaim_terminal();
                 target.suspend()?;
                 if target.owns_terminal() {
@@ -332,6 +344,8 @@ mod tests {
         Fails,
         /// The child stops this way at this turn.
         Stops(Stop),
+        /// Only the wrapper receives a stop request.
+        RequestStop,
     }
 
     /// Which group holds the terminal's foreground.
@@ -354,6 +368,11 @@ mod tests {
         Reclaim,
     }
 
+    enum PendingStop {
+        Child(Stop),
+        Wrapper,
+    }
+
     struct Script<'c> {
         clock: &'c Fake,
         steps: VecDeque<Step>,
@@ -363,7 +382,7 @@ mod tests {
         members: bool,
         sent: Vec<GroupSignal>,
         waited: bool,
-        stop: Option<Stop>,
+        stop: Option<PendingStop>,
         suspended: usize,
         /// The terminal's foreground.
         foreground: Holder,
@@ -379,7 +398,21 @@ mod tests {
 
     impl Supervised for Script<'_> {
         fn stopped(&mut self) -> io::Result<Option<Stop>> {
-            Ok(self.stop.take())
+            if let Some(PendingStop::Child(stop)) = self.stop {
+                self.stop = None;
+                Ok(Some(stop))
+            } else {
+                Ok(None)
+            }
+        }
+
+        fn take_stop_request(&mut self) -> bool {
+            if let Some(PendingStop::Wrapper) = self.stop {
+                self.stop = None;
+                true
+            } else {
+                false
+            }
         }
 
         fn suspend(&mut self) -> io::Result<()> {
@@ -446,7 +479,11 @@ mod tests {
                 }
                 Some(Step::Fails) => Err(io::Error::other("poll failed")),
                 Some(Step::Stops(stop)) => {
-                    self.stop = Some(stop);
+                    self.stop = Some(PendingStop::Child(stop));
+                    Ok(Vec::new())
+                }
+                Some(Step::RequestStop) => {
+                    self.stop = Some(PendingStop::Wrapper);
                     Ok(Vec::new())
                 }
             }
@@ -529,28 +566,30 @@ mod tests {
     }
 
     #[test]
-    fn a_signal_is_forwarded_then_the_group_is_stopped() {
-        let clock = clock();
-        let mut target = script(
-            &clock,
-            vec![Step::Signals(vec![Signal::Interrupt]), Step::Exits(130)],
-        );
-        let ended = supervise(&mut target, &clock, &mut Manual).unwrap();
-        assert_eq!(
-            ended,
-            Ended {
-                status: 130,
-                signal: Some(Signal::Interrupt)
-            }
-        );
-        assert_eq!(
-            target.sent,
-            [
-                GroupSignal::Forward(Signal::Interrupt),
-                GroupSignal::Forward(Signal::Interrupt),
-                GroupSignal::Continue
-            ]
-        );
+    fn parity_cancel_child_forwards_the_signal_then_stops_the_group() {
+        for (signal, status) in [(Signal::Interrupt, 130), (Signal::Terminate, 143)] {
+            let clock = clock();
+            let mut target = script(
+                &clock,
+                vec![Step::Signals(vec![signal]), Step::Exits(status)],
+            );
+            let ended = supervise(&mut target, &clock, &mut Manual).unwrap();
+            assert_eq!(
+                ended,
+                Ended {
+                    status,
+                    signal: Some(signal)
+                }
+            );
+            assert_eq!(
+                target.sent,
+                [
+                    GroupSignal::Forward(signal),
+                    GroupSignal::Forward(signal),
+                    GroupSignal::Continue
+                ]
+            );
+        }
     }
 
     #[test]
@@ -585,13 +624,39 @@ mod tests {
         let ended = supervise(&mut target, &clock, &mut Manual).unwrap();
         assert_eq!(ended.status, 4);
         assert_eq!(target.suspended, 1);
-        assert_eq!(target.sent.first(), Some(&GroupSignal::Continue));
+        assert_eq!(
+            target.acts[..3],
+            [
+                Act::Sent(GroupSignal::Suspend),
+                Act::Suspend,
+                Act::Sent(GroupSignal::Continue),
+            ]
+        );
         // Without a terminal nothing is handed or reclaimed.
         assert!(
             !target
                 .acts
                 .iter()
                 .any(|act| matches!(act, Act::Hand | Act::Reclaim))
+        );
+    }
+
+    #[test]
+    fn a_wrapper_stop_request_suspends_the_command_group_before_the_wrapper() {
+        let clock = clock();
+        let mut target = in_terminal(&clock, vec![Step::RequestStop, Step::Exits(4)]);
+        let ended = supervise(&mut target, &clock, &mut Manual).unwrap();
+        assert_eq!(ended.status, 4);
+        assert_eq!(ended.signal, None);
+        assert_eq!(
+            target.acts[..5],
+            [
+                Act::Sent(GroupSignal::Suspend),
+                Act::Reclaim,
+                Act::Suspend,
+                Act::Hand,
+                Act::Sent(GroupSignal::Continue),
+            ]
         );
     }
 
@@ -621,8 +686,9 @@ mod tests {
         // when the wrapper stops, and the child gets it before it continues.
         assert_eq!(target.held_at_suspend, [Holder::Wrapper]);
         assert_eq!(
-            target.acts[..4],
+            target.acts[..5],
             [
+                Act::Sent(GroupSignal::Suspend),
                 Act::Reclaim,
                 Act::Suspend,
                 Act::Hand,
@@ -639,8 +705,13 @@ mod tests {
         target.resumed_by = Holder::Shell;
         supervise(&mut target, &clock, &mut Manual).unwrap();
         assert_eq!(
-            target.acts[..3],
-            [Act::Reclaim, Act::Suspend, Act::Sent(GroupSignal::Continue)]
+            target.acts[..4],
+            [
+                Act::Sent(GroupSignal::Suspend),
+                Act::Reclaim,
+                Act::Suspend,
+                Act::Sent(GroupSignal::Continue),
+            ]
         );
         // The shell keeps the terminal when the child ends.
         assert!(!target.acts.contains(&Act::Hand));
@@ -684,8 +755,13 @@ mod tests {
         assert_eq!(target.suspended, 2);
         assert_eq!(target.held_at_suspend, [Holder::Shell, Holder::Wrapper]);
         assert_eq!(
-            target.acts[..3],
-            [Act::Suspend, Act::Hand, Act::Sent(GroupSignal::Continue)]
+            target.acts[..4],
+            [
+                Act::Sent(GroupSignal::Suspend),
+                Act::Suspend,
+                Act::Hand,
+                Act::Sent(GroupSignal::Continue),
+            ]
         );
     }
 
@@ -709,9 +785,10 @@ mod tests {
         assert_eq!(ended.status, 1);
         assert_eq!(target.suspended, 2);
         assert_eq!(
-            target.acts[..4],
+            target.acts[..5],
             [
                 Act::Hand,
+                Act::Sent(GroupSignal::Suspend),
                 Act::Suspend,
                 Act::Hand,
                 Act::Sent(GroupSignal::Continue)
