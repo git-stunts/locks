@@ -4,6 +4,7 @@ All notable changes to this project are recorded here. The format follows Keep a
 
 ## [Unreleased]
 
+- Retain repeated publication, cancellation, and stale-owner schedule results in the guarded Linux parity report (#173).
 - On Unix the Rust preview terminates the owned Git process group when a bounded call times out, before waiting for its pipes (#294).
 - Advance the wrapper lifecycle fixtures’ test clock atomically so readers always see a complete sample (#518).
 

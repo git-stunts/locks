@@ -6,6 +6,7 @@ PREFIX ?= $(HOME)/.local
 DEVRUN ?= $(HOME)/git/devcontainers/bin/devrun
 RUST_COMMIT ?= HEAD
 PARITY_IMPL ?= both
+PARITY_SCHEDULES ?= 0
 
 .PHONY: build lint lint-host lint-container lint-python lint-test-clocks test test-container test-docker check-fast check-fast-container push-verified rust-test rust-dev rust-container parity-linux parity-linux-floor study-observation test-observation-calibration install uninstall
 
@@ -146,11 +147,11 @@ rust-container: # inside the guarded runner or the CI rust image only; build out
 
 parity-linux: # the shared contract suites on the worker's Git
 	git diff --quiet HEAD --
-	python3 scripts/docker-run.py python3 scripts/linux-parity.py --revision "$$(git rev-parse --verify HEAD^{commit})" --git-profile worker --output /work/artifacts/parity-worker --implementation "$(PARITY_IMPL)"
+	python3 scripts/docker-run.py python3 scripts/linux-parity.py --revision "$$(git rev-parse --verify HEAD^{commit})" --git-profile worker --output /work/artifacts/parity-worker --implementation "$(PARITY_IMPL)" $(if $(filter 1,$(PARITY_SCHEDULES)),--schedules)
 
 parity-linux-floor: # the same suites on the pinned upstream Git floor
 	git diff --quiet HEAD --
-	python3 scripts/docker-run.py python3 scripts/git-compatibility.py parity --release 2.39.0 --revision "$$(git rev-parse --verify HEAD^{commit})" --implementation "$(PARITY_IMPL)"
+	python3 scripts/docker-run.py python3 scripts/git-compatibility.py parity --release 2.39.0 --revision "$$(git rev-parse --verify HEAD^{commit})" --implementation "$(PARITY_IMPL)" $(if $(filter 1,$(PARITY_SCHEDULES)),--schedules)
 
 # The study deliberately returns 1 if it exposes a production invariant hole.
 # Choose a fresh output directory; retained receipts are never overwritten.
