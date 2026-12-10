@@ -1,71 +1,71 @@
-#!/bin/bash
-# Use the system Bash to diagnose even a missing or older bash on PATH.
+#!/bin/sh
+# Run the diagnostics even when one of the tools under test is missing.
 export LC_ALL=C
 failures=0
 row() {
-  local found=$2
-  found=${found//$'\n'/ }
-  found=${found//$'\r'/ }
-  found=${found//$'\t'/ }
+  found=$(printf '%s' "$2" | command -p tr '\n\r\t' '   ')
   printf '%-13s %-42s %-15s %s\n' "$1" "${found:-unknown}" "$3" "$4"
-  if [[ $4 == fail ]]; then failures=$((failures + 1)); fi
+  if [ "$4" = fail ]; then failures=$((failures + 1)); fi
 }
 version() {
-  local name=$1 floor=$2 pattern=$3 output major minor status=fail
+  name=$1 floor=$2 pattern=$3 status=fail
   if ! command -v "${name}" >/dev/null; then
     row "${name}" missing "${floor}" fail
     return
   fi
-  if output=$("${name}" --version 2>&1) && [[ ${output} =~ ${pattern} ]]; then
-    major=${BASH_REMATCH[1]}
-    minor=${BASH_REMATCH[2]:-0}
-    if ((10#${major} > ${floor%%.*} || (10#${major} == ${floor%%.*} && 10#${minor} >= ${floor#*.}))); then status=ok; fi
-    if [[ ${name} == python3 && ${status} == ok ]] && ! python3 -IB -c 'import fcntl, subprocess' 2>/dev/null; then
-      status=fail
-      output+=" (runner imports unavailable)"
-    else
-      output=${major}.${minor}
+  if output=$("${name}" --version 2>&1); then
+    parsed=$(printf '%s\n' "${output}" | command -p sed -nE "1s/${pattern}/\1.\2/p")
+    if [ -n "${parsed}" ]; then
+      if command -p awk -v v="${parsed}" -v f="${floor}" 'BEGIN {
+        split(v,a,"[.]"); split(f,b,"[.]");
+        exit !(a[1]+0 > b[1]+0 || (a[1]+0 == b[1]+0 && a[2]+0 >= b[2]+0))
+      }'; then status=ok; fi
+      output=${parsed}
+      if [ "${name}" = python3 ] && [ "${status}" = ok ] && ! python3 -IB -c 'import fcntl, subprocess' 2>/dev/null; then
+        status=fail
+        output="${output} (runner imports unavailable)"
+      fi
     fi
   fi
   row "${name}" "${output}" "${floor}" "${status}"
 }
 # Query available bytes directly so device and mount names never enter the calculation.
 space() {
-  local name=$1 path=$2 available status=fail found=unknown
+  name=$1 path=$2 status=fail found=unknown
   shift 2
-  if available=$("$@" python3 -IB -c 'import shutil, sys; print(shutil.disk_usage(sys.argv[1]).free // 1024)' "${path}" 2>/dev/null) && [[ ${available} =~ ^[0-9]{1,18}$ ]]; then
+  if available=$("$@" python3 -IB -c 'import shutil, sys; print(shutil.disk_usage(sys.argv[1]).free // 1024)' "${path}" 2>/dev/null) && printf '%s\n' "${available}" | command -p grep -Eq '^[0-9]{1,18}$'; then
     found="${available} KiB"
-    if ((10#${available} >= 50 * 1024 * 1024)); then status=ok; fi
+    if [ "${available}" -ge 52428800 ]; then status=ok; fi
   fi
   row "${name}" "${found}" '50 GiB' "${status}"
 }
 printf '%-13s %-42s %-15s %s\n' prerequisite found required result
-version bash 4.4 '^GNU bash, version ([0-9]{1,9})\.([0-9]{1,9})([.( [:space:]]|$)'
-version git 2.39 '^git version ([0-9]{1,9})\.([0-9]{1,9})([.[:space:]]|$)'
-version python3 3.7 '^Python ([0-9]{1,9})\.([0-9]{1,9})([.[:space:]]|$)'
+version bash 4.4 '^GNU bash, version ([0-9]{1,9})\.([0-9]{1,9})([.( [:space:]]|$).*'
+version git 2.39 '^git version ([0-9]{1,9})\.([0-9]{1,9})([.[:space:]]|$).*'
+version python3 3.7 '^Python ([0-9]{1,9})\.([0-9]{1,9})([.[:space:]]|$).*'
 ps_status=fail
 if ! command -v ps >/dev/null; then
   groups=missing
-elif groups=$(ps -o pgid= -o tpgid= -p "$$" 2>/dev/null) && [[ ${groups} =~ ^[[:space:]]*[0-9]+[[:space:]]+-?[0-9]+[[:space:]]*$ ]]; then
+elif groups=$(ps -o pgid= -o tpgid= -p "$$" 2>/dev/null) && printf '%s\n' "${groups}" | command -p grep -Eq '^[[:space:]]*[0-9]+[[:space:]]+-?[0-9]+[[:space:]]*$'; then
   ps_status=ok
 fi
 row ps "${groups}" pgid+tpgid "${ps_status}"
 docker_status=fail
 if ! command -v docker >/dev/null; then
   daemon=missing
-elif daemon=$(docker info --format '{{.ServerVersion}}' 2>/dev/null) && [[ -n ${daemon} ]]; then
+elif daemon=$(docker info --format '{{.ServerVersion}}' 2>/dev/null) && [ -n "${daemon}" ]; then
   docker_status=ok
 else
   daemon=unavailable
 fi
 row docker "${daemon}" daemon "${docker_status}"
-space host-space "${BASH_SOURCE[0]}"
+space host-space "$0"
 worker=git-locks-tests
-if [[ -n ${GIT_LOCKS_DOCKER_SLOT+x} ]]; then worker+=-${GIT_LOCKS_DOCKER_SLOT}; fi
-if [[ ${docker_status} == ok && ${worker} =~ ^git-locks-tests(-[1-9])?$ ]] \
+if [ -n "${GIT_LOCKS_DOCKER_SLOT+x}" ]; then worker=${worker}-${GIT_LOCKS_DOCKER_SLOT}; fi
+if [ "${docker_status}" = ok ] && printf '%s\n' "${worker}" | command -p grep -Eq '^git-locks-tests(-[1-9])?$' \
   && identity=$(docker container inspect --format '{{index .Config.Labels "git-stunts.locks.tests"}} {{.Id}}' "${worker}" 2>/dev/null) \
-  && [[ ${identity} =~ ^1[[:space:]]([0-9a-f]{64})$ ]]; then
-  space docker-space / docker exec "${BASH_REMATCH[1]}"
+  && [ "${identity%% *}" = 1 ] && printf '%s\n' "${identity#* }" | command -p grep -Eq '^[0-9a-f]{64}$'; then
+  space docker-space / docker exec "${identity#* }"
 else
   row docker-space unknown '50 GiB' fail
 fi
@@ -73,9 +73,9 @@ prefix=${PREFIX-${HOME}/.local}
 prefix_bin=${prefix%"${prefix##*[!/]}"}/bin
 path_status=fail
 remaining=${PATH}:
-while [[ -n ${remaining} ]]; do
+while [ -n "${remaining}" ]; do
   entry=${remaining%%:*}
-  if [[ ${entry%"${entry##*[!/]}"} == "${prefix_bin}" || -d ${prefix_bin} && ${entry:-.} -ef ${prefix_bin} ]]; then
+  if [ "${entry%"${entry##*[!/]}"}" = "${prefix_bin}" ] || { [ -d "${prefix_bin}" ] && [ "${entry:-.}" -ef "${prefix_bin}" ]; }; then
     path_status=ok
     break
   fi
@@ -85,12 +85,12 @@ row prefix-bin "${prefix_bin}" 'on PATH' "${path_status}"
 for tool in shellcheck shfmt; do
   if ! command -v "${tool}" >/dev/null; then
     row "${tool}" missing 'host hooks' fail
-  elif output=$("${tool}" --version 2>/dev/null) && [[ -n ${output} ]]; then
-    if [[ ${output} =~ version:[[:space:]]+([^[:space:]]+) ]]; then output=${BASH_REMATCH[1]}; fi
+  elif output=$("${tool}" --version 2>/dev/null) && [ -n "${output}" ]; then
+    output=$(printf '%s\n' "${output}" | command -p sed -E 's/.*version:[[:space:]]+([^[:space:]]+).*/\1/')
     row "${tool}" "${output}" 'host hooks' ok
   else
     row "${tool}" unavailable 'host hooks' fail
   fi
 done
 printf '%d prerequisite(s) failed\n' "${failures}"
-((failures == 0))
+[ "${failures}" -eq 0 ]

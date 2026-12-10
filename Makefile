@@ -18,9 +18,7 @@ build: # assemble bin/git-locks from lib/*.sh and schema/git-locks.schema.json; 
 doctor-dev: SHELL := /bin/sh
 doctor-dev: export PREFIX := $(PREFIX)
 doctor-dev:
-	@if command -v bash >/dev/null 2>&1; then exec bash scripts/doctor-dev.sh; fi; \
-	if [ -x /bin/bash ]; then exec /bin/bash scripts/doctor-dev.sh; fi; \
-	printf "%-13s %-42s %-15s %s\n" bash missing 4.4 fail; exit 1
+	@/bin/sh scripts/doctor-dev.sh
 
 lint:
 	python3 scripts/docker-run.py make lint-container
