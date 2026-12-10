@@ -154,6 +154,7 @@ def reorder_slot_expiry(base, env):
     lines = data.splitlines(keepends=True)
     expiry, = [line for line in lines if line.startswith(b'expires: ')]
     lines.remove(expiry)
+    expiry = expiry.replace(b'expires: ', b'expires: 000', 1)
     reordered = b'\n'.join(line.rstrip(b'\n') for line in [*lines, expiry]) + b'\n'
     oid = subprocess.check_output([*git, 'hash-object', '-w', '--stdin'], input=reordered).decode().strip()
     subprocess.run([*git, 'read-tree', root], env=index_env, check=True)

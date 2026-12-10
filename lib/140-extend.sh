@@ -40,7 +40,7 @@ extend_args() { # parses extend arguments into JOB_ARG EA_TTL EA_ACQ; runs befor
 
 plan_guarded_slot_renewal() { # job acquisition observation-time expiry -> EXTENDED_SEMAPHORES
   local job="$1" acquisition="$2" at="$3" expires="$4" rows ref oid name slot_acq old_exp
-  local record new_oid quoted mref gref names='' sorted_names
+  local record line new_oid quoted mref gref names='' sorted_names
   local -a renewed_names=()
   rows="$(refs_under "${NS}/sem/")"
   while IFS=' ' read -r ref oid; do
@@ -51,11 +51,11 @@ plan_guarded_slot_renewal() { # job acquisition observation-time expiry -> EXTEN
     [[ "${slot_acq}" == "${acquisition}" ]] || renewal_refusal "${job}" superseded
     field_v old_exp "${oid}" expires
     ((old_exp > at)) || renewal_refusal "${job}" expired
-    record="${BLOB[${oid}]%$'\n'}"
-    # Sentinel newlines also delimit the first and last decoded header.
-    record=$'\n'"${record}"$'\n'
-    record="${record/$'\n'expires: "${old_exp}"$'\n'/$'\n'expires: "${expires}"$'\n'}"
-    record="${record#$'\n'}"
+    record=''
+    while IFS= read -r line; do
+      [[ ${line} == 'expires: '* ]] && line="expires: ${expires}"
+      record+="${line}"$'\n'
+    done <<<"${BLOB[${oid}]%$'\n'}"
     write_blob new_oid "${record%$'\n'}"
     plan_set "${ref}" "${oid}" "${new_oid}" || fail "${PLAN_CONFLICT}" 1
     mref="$(sem_meta_ref "${name}")"
