@@ -608,7 +608,7 @@ fn supervised_renewal_reports_the_last_of_two_hundred_lost_comparisons() {
         &mut FixedLease,
         &claimant,
         60,
-        clock.now() + Duration::from_secs(60),
+        clock.now() + Duration::from_mins(1),
     );
     assert_eq!(
         result,
