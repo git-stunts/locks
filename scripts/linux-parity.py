@@ -34,6 +34,7 @@ REFERENCE_ONLY = {
     'test/unicode-locale-calibration.sh': 'Unicode suite oracle calibration',
     'test/root-cas-calibration.py': 'Bash publication fault calibration (#173)',
     'test/directory-token-churn.sh': 'benchmark fixture calibration (#154)',
+    'test/observation/receipt-controls.py': 'mocked observation reporting',
     'test/observation/study.py': 'observation experiment (#173)',
 }
 TOPICS = {
@@ -82,6 +83,26 @@ UNAVAILABLE = re.compile(r'^([1-9][0-9]*) success fixtures are not available in 
 UNICODE_SKIP = re.compile(r'^[0-9]+ passed, 0 failed, [1-9][0-9]* skipped$', re.MULTILINE)
 CONTRACT = 'https://github.com/git-stunts/locks/blob/main/docs/contract.md#deliberate-differences-from-the-bash-reference'
 CELL_TIMEOUT = 300
+SCHEDULE_REPEATS = 50
+SCHEDULES = {
+    'root-conflict': ('test/state-coherence.py', ('--schedule', 'root-conflict'), 'root-conflict'),
+    'root-stale': ('test/state-coherence.py', ('--schedule', 'root-stale'), 'root-stale'),
+    'cancel-admission': ('test/wrapper-lifecycle.py', ('publication boundary cancel',), 'publication boundary cancel'),
+    'cancel-child': ('test/wrapper-lifecycle.py', ('forward signal 15',), 'forward signal 15'),
+    'cancel-cleanup': (
+        'test/wrapper-lifecycle.py', ('publication boundary cleanup-cancel',), 'publication boundary cleanup-cancel',
+    ),
+    'stale-acquisition': ('test/acquisition-identity.py', ('--case', 'stale-acquisition'), 'stale-acquisition'),
+    'family-child-wins': ('test/state-coherence.py', ('--schedule', 'family-child-wins'), 'family-child-wins'),
+    'family-replacement-wins': (
+        'test/state-coherence.py', ('--schedule', 'family-replacement-wins'), 'family-replacement-wins',
+    ),
+    'semaphore-contention': (
+        'test/wrapper-lifecycle.py',
+        ('weighted stale admission refuses late capacity',),
+        'weighted stale admission refuses late capacity',
+    ),
+}
 
 
 def digest(path):
@@ -143,6 +164,15 @@ def configuration_outcome(case, text, suite_outcome):
     label = case['witness']
     lines = text.splitlines()
     failure = f'FAIL {label}'
+    if 'schedule' in case['configuration']:
+        if any(line == failure or line.startswith((f'{failure} ', f'FAIL wrapper ({label}):')) for line in lines):
+            return 'failed', f'fixture reported a failed schedule: {label}'
+        if suite_outcome != 'passed':
+            return 'failed', f'schedule command outcome was {suite_outcome}'
+        count = lines.count(f'PASS {label}')
+        if count != 1:
+            return 'failed', f'expected one result for {label}, found {count}'
+        return 'passed', None
     if any(line == failure or line.startswith(f'{failure} ') for line in lines):
         return 'failed', f'fixture reported a failed case: {label}'
     if f'PASS {label}' in lines:
@@ -168,14 +198,13 @@ def shared_recipe(fixture, recipe, implementation):
     return recipe
 
 
-def run_cell(row, recipe, binary, directory, differences):
+def run_fixture(command, binary, log):
     env = dict(os.environ)
     env.pop('LOCKS_TEST_CANDIDATE', None)
     if binary is not None:
         env['LOCKS_TEST_CANDIDATE'] = str(binary)
-    log = directory / 'logs' / row['implementation'] / Path(row['fixture']).with_suffix('.log')
     log.parent.mkdir(parents=True, exist_ok=True)
-    with log.open('w') as stream, subprocess.Popen(['bash', '-c', recipe], cwd=ROOT, env=env, stdout=stream,
+    with log.open('w') as stream, subprocess.Popen(command, cwd=ROOT, env=env, stdout=stream,
                                                    stderr=subprocess.STDOUT, start_new_session=True) as process:
         try:
             code = process.wait(timeout=CELL_TIMEOUT)
@@ -184,7 +213,13 @@ def run_cell(row, recipe, binary, directory, differences):
                 os.killpg(process.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
-            code = None
+            return None
+    return code
+
+
+def run_cell(row, recipe, binary, directory, differences):
+    log = directory / 'logs' / row['implementation'] / Path(row['fixture']).with_suffix('.log')
+    code = run_fixture(['bash', '-c', recipe], binary, log)
     if code is None:
         outcome, reason = 'failed', f'fixture exceeded the {CELL_TIMEOUT}-second runner bound'
     else:
@@ -192,6 +227,52 @@ def run_cell(row, recipe, binary, directory, differences):
                                           log.read_text(errors='replace'), differences)
     row.update(outcome=outcome, reason=reason, log=log.relative_to(directory).as_posix())
     print(f'parity {row["implementation"]} {row["fixture"]}: {outcome}', flush=True)
+
+
+def run_schedule(row, arguments, binary, directory, checkpoint, repeats=SCHEDULE_REPEATS):
+    name = row['configuration']['schedule']
+    command = [sys.executable, row['fixture'], *arguments]
+    attempts = row['attempts']
+    for index in range(1, repeats + 1):
+        log = directory / 'logs' / 'schedules' / row['implementation'] / name / f'{index:02d}.log'
+        code = run_fixture(command, binary, log)
+        if code is None:
+            outcome, reason = 'failed', f'schedule exceeded the {CELL_TIMEOUT}-second runner bound'
+        elif code != 0:
+            outcome, reason = 'failed', f'schedule command exited {code}'
+        else:
+            outcome, reason = configuration_outcome(row, log.read_text(errors='replace'), 'passed')
+        attempts.append({
+            'iteration': index, 'outcome': outcome, 'reason': reason, 'exit_code': code,
+            'log': log.relative_to(directory).as_posix(),
+        })
+        if outcome == 'failed':
+            row.update(outcome=outcome, reason=f'repeat {index}: {reason}')
+        elif index == repeats:
+            row.update(outcome='passed', reason=None)
+        else:
+            row.update(outcome='unrun', reason=f'{index}/{repeats} repeats completed')
+        checkpoint()
+        if outcome == 'failed':
+            break
+    print(f'parity {row["implementation"]} schedule {name}: {row["outcome"]} ({len(attempts)}/{repeats})', flush=True)
+    return code is None
+
+
+def run_schedules(body, candidate, rust_ready, directory, report):
+    def checkpoint():
+        write_json(report, body)
+
+    for row in body.get('schedules', []):
+        if row['implementation'] == 'rust' and not rust_ready:
+            continue
+        binary = candidate if row['implementation'] == 'rust' else None
+        arguments = SCHEDULES[row['configuration']['schedule']][1]
+        timed_out = run_schedule(row, arguments, binary, directory, checkpoint)
+        if timed_out:
+            # The fixture may have launched candidates in another session.
+            # Leave teardown to the guarded container before running more work.
+            break
 
 
 def receipt(directory, revision, tools, recipes, report, input_dir, preview, implementation):
@@ -235,6 +316,7 @@ def main():
     parser.add_argument('--git-profile', choices=('worker', 'floor'), required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--implementation', choices=('bash', 'rust', 'both'), default='both')
+    parser.add_argument('--schedules', action='store_true', help='retain 50 guarded repeats of each race and cancellation schedule')
     args = parser.parse_args()
     if not re.fullmatch(r'[0-9a-f]{40}', args.revision):
         parser.error('--revision must be a full commit SHA')
@@ -288,6 +370,26 @@ def main():
     }
     configured_cells = [case for cases in configuration_rows.values() for case in cases]
     body['cells'] = [*cells, *configured_cells]
+    schedule_rows = []
+    if args.schedules:
+        schedule_rows = [
+            {
+                'source_commit': args.revision,
+                'implementation': implementation,
+                'fixture': fixture,
+                'configuration': {'platform': 'linux', 'git_profile': args.git_profile, 'schedule': name},
+                'tools': tools,
+                'executables_sha256': digests,
+                'witness': witness,
+                'outcome': 'unrun',
+                'reason': startup['reason'] if implementation == 'rust' and not rust_ready else 'schedule has not yet run',
+                'expected_repeats': SCHEDULE_REPEATS,
+                'attempts': [],
+            }
+            for implementation in implementations
+            for name, (fixture, _, witness) in SCHEDULES.items()
+        ]
+        body['schedules'] = schedule_rows
     write_json(report, body)
     catalogue = json.loads((ROOT / 'test/input-contract.json').read_text())['fixtures']
     differences = sorted({item for fixture in catalogue for item in fixture.get('bash', {}).get('differences', [])} - {'D7'})
@@ -312,8 +414,10 @@ def main():
         renewal_cells.append(row)
     body['rust_only']['cli_fixtures'] = renewal_cells
     write_json(report, body)
+    run_schedules(body, candidate, rust_ready, directory, report)
     receipt(directory, args.revision, tools, recipes, report, input_dir, preview, args.implementation)
-    return int(any(row['outcome'] == 'failed' for row in [startup, body['rust_only'], *body['cells'], *renewal_cells]))
+    failed = any(row['outcome'] == 'failed' for row in [startup, body['rust_only'], *body['cells'], *renewal_cells])
+    return int(failed or any(row['outcome'] != 'passed' for row in schedule_rows))
 
 
 if __name__ == '__main__':

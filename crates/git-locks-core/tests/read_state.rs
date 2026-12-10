@@ -1344,6 +1344,27 @@ fn path_that_is_not_a_repository_is_operational() {
 }
 
 #[test]
+fn recovery_opens_the_selected_subject_by_its_physical_git_directory() {
+    let fixture = Fixture::new("sha1");
+    let subject = fixture.base().join("subject");
+    let mut environment = clean_environment();
+    environment.push(("GIT_LOCKS_STORE".into(), "self".into()));
+    let selected = select_store(&environment, &subject).expect("select the subject");
+    assert!(selected.is_self());
+    let physical = fs::canonicalize(subject.join(".git")).expect("resolve the subject");
+    let store = selected
+        .into_recovery_store(&physical)
+        .expect("open the subject for recovery");
+    assert!(
+        store
+            .read_state()
+            .expect("read the empty subject")
+            .root
+            .is_none()
+    );
+}
+
+#[test]
 fn store_disappearing_after_selection_is_a_state_authority_error() {
     for format in FORMATS {
         let fixture = golden(format);
@@ -1354,8 +1375,8 @@ fn store_disappearing_after_selection_is_a_state_authority_error() {
         ));
         let selected =
             select_store(&environment, &fixture.base().join("subject")).expect("select live store");
-        assert_eq!(selected.path, fixture.store);
-        let store = Store::with_environment(selected.path, environment).selected();
+        assert_eq!(selected.path(), fixture.store);
+        let store = selected.into_store();
         let before = store.read_state().expect("read selected store");
         assert!(before.root.is_some(), "{format}: fixture has no state root");
 
