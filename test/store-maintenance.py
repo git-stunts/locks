@@ -478,6 +478,52 @@ def _():
         assert fixture.ok('list').stdout == listed
 
 
+@case('cancelling GC signals and reaps Git and its child and removes its scratch file')
+def _():
+    with tempfile.TemporaryDirectory(prefix='locks-maintenance-') as tmp:
+        fixture = Store(Path(tmp))
+        fixture.ok('claim', '--job', 'keep', '--holder', 'alice', 'dir/file')
+        ready = fixture.base / 'gc.ready'
+        status = fixture.base / 'gc.status'
+        os.mkfifo(ready)
+        # The Git stand-in records whether its child received TERM directly.
+        # USR1 lets the child report a missing TERM and exit even on the old CLI.
+        shim = f"""#!/usr/bin/env python3
+import os, signal, sys
+from pathlib import Path
+if 'gc' not in sys.argv[1:]:
+    os.execv({REAL_GIT!r}, [{REAL_GIT!r}, *sys.argv[1:]])
+signals = {{signal.SIGTERM, signal.SIGUSR1}}
+signal.pthread_sigmask(signal.SIG_BLOCK, signals)
+child = os.fork()
+if child == 0:
+    Path({str(ready)!r}).write_text('ready\\n')
+    received = signal.sigwait(signals)
+    delivered = received == signal.SIGTERM or signal.SIGTERM in signal.sigpending()
+    os._exit(0 if delivered else 1)
+signal.sigwait({{signal.SIGTERM}})
+os.kill(child, signal.SIGUSR1)
+_, outcome = os.waitpid(child, 0)
+Path({str(status)!r}).write_text(f'{{os.getpid()}} {{child}} {{os.waitstatus_to_exitcode(outcome)}}')
+"""
+        process = start(fixture, ['gc', '--offline'], fixture.shimmed('git', shim))
+        try:
+            until_ready(process, ready)
+            scratch, = fixture.base.glob('git-locks-gc.*')
+            os.kill(process.pid, signal.SIGTERM)
+            result = finish(process)
+        finally:
+            if process.poll() is None:
+                process.terminate()
+                process.communicate()
+        assert 'cancelled' in one_error(result, 'store-write')['detail']
+        leader, child, child_status = map(int, status.read_text().split())
+        assert child_status == 0, 'GC child did not receive TERM'
+        assert all(not Path('/proc', str(pid)).exists() for pid in (leader, child))
+        assert not scratch.exists(), scratch
+        doctor_reads(fixture)
+
+
 @case('a writer that moves the root before publication stops maintenance before any pruning')
 def _():
     with tempfile.TemporaryDirectory(prefix='locks-maintenance-') as tmp:
