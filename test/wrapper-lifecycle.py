@@ -721,15 +721,23 @@ with open(sys.argv[1]) as gate:
 
 def denied_terminal_exec_failure(base):
     parent = os.getpid()
-    waitpid = os.waitpid
+    waitpid, forkpty = os.waitpid, pty.fork
+    leader = None
     statuses = []
+
+    def fork():
+        nonlocal leader
+        leader, fd = forkpty()
+        return leader, fd
 
     def observe(pid, flags):
         result = waitpid(pid, flags)
-        statuses.append(os.waitstatus_to_exitcode(result[1]))
+        if pid == leader:
+            statuses.append(os.waitstatus_to_exitcode(result[1]))
         return result
 
-    with patch.object(os, 'execvpe', side_effect=OSError('injected exec failure')), \
+    with patch.object(pty, 'fork', side_effect=fork), \
+            patch.object(os, 'execvpe', side_effect=OSError('injected exec failure')), \
             patch.object(os, 'waitpid', side_effect=observe):
         try:
             ps_denied_terminal(base)
