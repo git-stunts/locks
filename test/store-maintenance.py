@@ -936,6 +936,11 @@ signal.pause()
                   os.fdopen(os.pidfd_open(process.pid), 'rb') as cli_exit):
                 try:
                     scratch, = fixture.base.glob('git-locks-gc.*')
+                    # The shim has no children and cannot resume itself.
+                    # Wait for the kernel's stop state before sending TERM.
+                    stat = Path('/proc', str(leader), 'stat')
+                    while stat.read_text().rsplit(')', 1)[1].split()[0] != 'T':
+                        os.sched_yield()
                     process.terminate()
                     detail = one_error(finish_gc(process, cli_exit), 'store-write')['detail']
                     assert 'did not exit after TERM; requested SIGKILL' in detail and not scratch.exists(), detail
