@@ -369,7 +369,7 @@ with_supervise() { # wrapper-pid work input-fd error-fd caller-shellopts command
         fi
         [[ "${interpreter}" == /* ]] || interpreter="./${interpreter}"
         # Linux follows nested script interpreters up to its recursion limit.
-        if [[ "${BASH_VERSINFO[5]}" == *linux* && -f "${interpreter}" && -x "${interpreter}" && -r "${interpreter}" ]] && ((${2:-0} < 4)); then
+        if [[ "${BASH_VERSINFO[5]}" == *linux* && -f "${interpreter}" && -x "${interpreter}" && -r "${interpreter}" ]] && ((${2:-0} < 5)); then
           _git_locks_missing_interpreter "${interpreter}" "$((${2:-0} + 1))"
           return "$?"
         fi

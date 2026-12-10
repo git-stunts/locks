@@ -463,6 +463,10 @@ def launch_diagnostic(base, label):
     (base / 'interpreted').write_text('#!/nonexistent/interpreter\n')
     (base / 'interpreted').chmod(0o755)
     env['OLDPWD'] = str(base)
+    for depth in range(6):
+        script = base / f'chain-{depth}'
+        script.write_text(f'#!./chain-{depth + 1}\n')
+        script.chmod(0o755)
     (base / 'nested-script').write_text('#!./interpreted\n')
     (base / 'nested-script').chmod(0o755)
     (base / 'dash-interpreter').write_text('#!-\n')
@@ -482,6 +486,7 @@ def launch_diagnostic(base, label):
         'symlink loop': ('./loop1', 'Too many levels of symbolic links'),
         'symlink loop in parent': ('./loop1/tool', 'Too many levels of symbolic links'),
         'dangling chain': ('./broken1', 'command not found'),
+        'missing interpreter in six scripts': ('./chain-0', 'No such file or directory'),
         'missing interpreter in nested script': ('./nested-script', 'No such file or directory'),
         'missing interpreter named dash': ('./dash-interpreter', 'No such file or directory'),
         'missing interpreter': ('./interpreted', 'No such file or directory'),
@@ -1667,7 +1672,7 @@ for kind in UNSTARTABLE:
     case(f'unstartable command {kind}', lambda base, k=kind: unstartable(base, k))
 for kind in ('long missing path', 'overlong component', 'symlink loop', 'symlink loop in parent',
              'dangling chain', 'missing interpreter', 'missing interpreter on PATH',
-             'missing interpreter with long argument', 'missing interpreter named dash', 'missing interpreter in nested script', 'unsearchable parent'):
+             'missing interpreter with long argument', 'missing interpreter named dash', 'missing interpreter in nested script', 'missing interpreter in six scripts', 'unsearchable parent'):
     case(f'launcher diagnostic {kind}', lambda base, k=kind: launch_diagnostic(base, k))
 if Path(CLI).samefile(REFERENCE):
     case('application command names on PATH', application_names_on_path)
