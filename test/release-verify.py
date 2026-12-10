@@ -543,15 +543,20 @@ with (patch.object(platform, 'machine', return_value='aarch64'),
                 self.assertFalse(destination.exists())
                 standalone = json.loads((output / 'signed/identity.json').read_bytes())
                 standalone['sha256'] = '0' * 64
+                altered_matrix = json.loads((output / 'matrix.json').read_bytes())
+                altered_matrix['rust_only']['cli_fixtures'] = [
+                    {'implementation': 'rust-only', 'fixture': 'test/input-contract.py',
+                     'source_commit': SOURCE, 'executable_sha256': '0' * 64, 'outcome': 'unrun'}]
                 for filename, changed_bytes, error in (
-                        ('verification.txt', b'changed after verification', 'verification.txt differs'),
-                        ('identity.json', json.dumps(standalone).encode(), 'candidate identity differs')):
-                    path = output / 'signed' / filename
+                        ('signed/verification.txt', b'changed after verification', 'verification.txt differs'),
+                        ('signed/identity.json', json.dumps(standalone).encode(), 'candidate identity differs'),
+                        ('matrix.json', json.dumps(altered_matrix).encode(), 'renewal fixture identity differs')):
+                    path = output / filename
                     original = path.read_bytes()
                     manifest = output / 'receipt.json'
                     original_manifest = manifest.read_bytes()
                     changed_receipt = json.loads(original_manifest)
-                    changed_receipt['artifacts']['signed/' + filename] = hashlib.sha256(changed_bytes).hexdigest()
+                    changed_receipt['artifacts'][filename] = hashlib.sha256(changed_bytes).hexdigest()
                     path.write_bytes(changed_bytes)
                     manifest.write_text(json.dumps(changed_receipt))
                     self.assertEqual(verify(output, 'receipt.json', '.')[1], [])

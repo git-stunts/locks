@@ -293,6 +293,14 @@ def export_artifacts(receipts, worker_name, destination=None, verification_sha25
                 identity = json.loads((staged / 'signed/identity.json').read_bytes())
                 if identity != expected or matrix.get('signed_candidate') != expected:
                     raise RuntimeError("exported candidate identity differs from host verification")
+                for row in (*matrix['cells'], *matrix.get('schedules', [])):
+                    if (row['source_commit'] != expected['source_commit']
+                            or row['executables_sha256']['rust'] != expected['sha256']):
+                        raise RuntimeError("exported fixture identity differs from host verification")
+                for row in matrix['rust_only'].get('cli_fixtures', []):
+                    if (row['source_commit'] != expected['source_commit']
+                            or row['executable_sha256'] != expected['sha256']):
+                        raise RuntimeError("exported renewal fixture identity differs from host verification")
             # The checkout lock serializes publication with every other worker.
             try:
                 os.stat(destination.name, dir_fd=parent, follow_symlinks=False)
