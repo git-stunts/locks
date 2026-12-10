@@ -829,6 +829,70 @@ os.execv({real_ps!r}, [{real_ps!r}, *sys.argv[1:]])
             stop(process)
 
 
+def rust_gc_exit_during_cancellation():
+    with tempfile.TemporaryDirectory(prefix='locks-maintenance-') as tmp:
+        fixture = Store(Path(tmp))
+        fixture.ok('claim', '--job', 'keep', '--holder', 'alice', 'dir/file')
+        before_wait = fixture.base / 'before-wait'
+        wait_ready = fixture.base / 'before-wait.ready'
+        helper_ready = fixture.base / 'helper-ready'
+        release_git = fixture.base / 'release-git'
+        term_received = fixture.base / 'helper-term'
+        for path in (wait_ready, helper_ready, release_git):
+            os.mkfifo(path)
+        env = fixture.shimmed('git', f"""#!/usr/bin/env python3
+import os, signal, sys
+from pathlib import Path
+if 'gc' not in sys.argv[1:]:
+    os.execv({REAL_GIT!r}, [{REAL_GIT!r}, *sys.argv[1:]])
+signal.pthread_sigmask(signal.SIG_BLOCK, {{signal.SIGTERM}})
+if os.fork() == 0:
+    Path({str(helper_ready)!r}).write_text(f'{{os.getppid()}} {{os.getpid()}}\\n')
+    signal.sigwait({{signal.SIGTERM}})
+    Path({str(term_received)!r}).touch()
+    os._exit(0)
+with open({str(release_git)!r}, 'rb', buffering=0) as gate:
+    assert gate.read(1) == b'x'
+os._exit(0)
+""")
+        env['GIT_LOCKS_PAUSE_BEFORE_GC_WAIT'] = str(before_wait)
+        with (os.fdopen(os.open(wait_ready, os.O_RDWR), 'rb', buffering=0) as paused,
+              os.fdopen(os.open(helper_ready, os.O_RDWR), 'rb', buffering=0) as identities,
+              os.fdopen(os.open(release_git, os.O_RDWR), 'wb', buffering=0) as git_gate):
+            process = start(fixture, ['gc', '--offline'], env)
+            try:
+                with os.fdopen(os.pidfd_open(process.pid), 'rb') as cli_exit:
+                    events = poll()
+                    events.register(identities, POLLIN)
+                    assert events.poll(30000), 'GC shim did not start'
+                    parent, helper = map(int, identities.readline().split())
+                    with (os.fdopen(os.pidfd_open(parent), 'rb') as git_exit,
+                          os.fdopen(os.pidfd_open(helper), 'rb') as helper_exit):
+                        try:
+                            events.unregister(identities)
+                            events.register(paused, POLLIN)
+                            assert events.poll(30000) and paused.readline() == b'ready\n', 'GC wait gate did not open'
+                            process.terminate()
+                            git_gate.write(b'x')
+                            await_gc_exit(git_exit, 'independently exiting Git leader')
+                            before_wait.touch()
+                            detail = one_error(finish_gc(process, cli_exit), 'store-write')['detail']
+                            assert 'cancelled' in detail and term_received.exists(), detail
+                            await_gc_exit(helper_exit, 'helper after independently exiting Git')
+                        finally:
+                            before_wait.touch()
+                            try:
+                                kill_gc_fixture(helper_exit)
+                            finally:
+                                kill_gc_fixture(git_exit)
+            finally:
+                stop(process)
+
+
+if CLI != REFERENCE:
+    case('Rust handles cancellation before reaping an independently exited Git leader')(rust_gc_exit_during_cancellation)
+
+
 @case('a writer that moves the root before publication stops maintenance before any pruning')
 def _():
     with tempfile.TemporaryDirectory(prefix='locks-maintenance-') as tmp:

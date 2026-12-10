@@ -37,7 +37,7 @@ use git_locks_core::{
     validate_relations,
 };
 
-use crate::claim::{Traced, test_gate_until};
+use crate::claim::{Traced, test_gate, test_gate_until};
 use crate::decision::{Decision, Reason, Stream};
 use crate::doctor::{self, Access, access};
 use crate::environment::{self, Environment};
@@ -666,7 +666,13 @@ fn prune(
                 "git gc exited 127; the store keeps its published root: {error}"
             )),
         })?;
+    if channel.received().is_none() {
+        test_gate(environment, "GIT_LOCKS_PAUSE_BEFORE_GC_WAIT");
+    }
     let status = loop {
+        // Observe exit first and sample cancellation while Git is still
+        // waitable. Reap only after deciding which path owns the group.
+        let exited = group.leader_exited();
         if channel.received().is_some() {
             let _ = group.signal(GroupSignal::Forward(Signal::Terminate));
             let observation = match settle_gc_group(group, child.id()) {
@@ -684,9 +690,13 @@ fn prune(
                 observation,
             ))));
         }
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) => {}
+        match exited {
+            Ok(true) => {
+                break child
+                    .wait()
+                    .map_err(|error| failed(&format!("cannot wait for git gc: {error}")))?;
+            }
+            Ok(false) => {}
             Err(error) => {
                 let _ = group.signal(GroupSignal::Kill);
                 let _ = child.wait();

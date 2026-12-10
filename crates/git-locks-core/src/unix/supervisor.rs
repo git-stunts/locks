@@ -925,6 +925,31 @@ impl Group {
         }
     }
 
+    /// Observe exit without reaping the leader and releasing the group's identity.
+    pub(crate) fn leader_exited(self) -> io::Result<bool> {
+        let id = libc::id_t::try_from(self.0).map_err(io::Error::other)?;
+        loop {
+            // SAFETY: waitid fills a zero-initialized siginfo_t. WNOWAIT leaves
+            // the direct child waitable and WNOHANG reports no event with PID 0.
+            unsafe {
+                let mut info: libc::siginfo_t = std::mem::zeroed();
+                if libc::waitid(
+                    libc::P_PID,
+                    id,
+                    &raw mut info,
+                    libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+                ) == 0
+                {
+                    return Ok(info.si_pid() != 0);
+                }
+            }
+            let error = io::Error::last_os_error();
+            if error.kind() != io::ErrorKind::Interrupted {
+                return Err(error);
+            }
+        }
+    }
+
     /// How the group's leader, the spawned child, has stopped since the
     /// last call, if it has; the stop is consumed. Its exit is left for
     /// `Child`.
