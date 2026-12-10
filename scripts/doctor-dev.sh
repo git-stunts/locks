@@ -69,13 +69,21 @@ if [ "${docker_status}" = ok ] && printf '%s\n' "${worker}" | command -p grep -E
 else
   row docker-space unknown '50 GiB' fail
 fi
+physical_directory() (
+  case $1 in
+    /*) directory=$1 ;;
+    *) directory=./$1 ;;
+  esac
+  CDPATH="" cd -P "${directory}" 2>/dev/null && printf '%s.' "${PWD}"
+)
 prefix=${PREFIX-${HOME}/.local}
 prefix_bin=${prefix%"${prefix##*[!/]}"}/bin
+physical_bin=$(physical_directory "${prefix_bin}") || physical_bin=''
 path_status=fail
 remaining=${PATH}:
 while [ -n "${remaining}" ]; do
   entry=${remaining%%:*}
-  if [ "${entry%"${entry##*[!/]}"}" = "${prefix_bin}" ] || { [ -d "${prefix_bin}" ] && [ "${entry:-.}" -ef "${prefix_bin}" ]; }; then
+  if [ "${entry%"${entry##*[!/]}"}" = "${prefix_bin}" ] || { [ -n "${physical_bin}" ] && entry_dir=$(physical_directory "${entry:-.}") && [ "${entry_dir}" = "${physical_bin}" ]; }; then
     path_status=ok
     break
   fi
