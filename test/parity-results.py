@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Check that the Linux parity runner preserves the evidence for skipped and failing cells."""
 import runpy
+import shlex
+import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -82,3 +85,27 @@ with tempfile.TemporaryDirectory() as scratch:
         raise AssertionError('accepted preview evidence from a different commit')
 
 print('parity reporting checks passed')
+
+# A stopped cell must leave no owned process for the following cell to observe.
+
+with tempfile.TemporaryDirectory() as tmp, subprocess.Popen([sys.executable, '-c', 'import signal; signal.pause()']) as sentinel:
+    try:
+        directory = Path(tmp)
+        pid_file = directory / 'child.pid'
+        fixture = directory / 'fixture.py'
+        fixture.write_text(
+            "import pathlib, subprocess, sys\n"
+            "child = subprocess.Popen([sys.executable, '-c', 'import signal; signal.pause()'], start_new_session=True)\n"
+            "pathlib.Path(sys.argv[1]).write_text(str(child.pid))\n"
+            "child.wait()\n"
+        )
+        row = {'implementation': 'bash', 'fixture': 'test/synthetic.py'}
+        recipe = shlex.join([sys.executable, str(fixture), str(pid_file)])
+        run_cell = runner['run_cell']
+        run_cell.__globals__['CELL_TIMEOUT'] = 2
+        run_cell(row, recipe, None, directory, [])
+        assert row['outcome'] == 'failed' and 'runner bound' in row['reason'], row
+        assert not Path('/proc', pid_file.read_text()).exists(), 'cell child still exists'
+        assert sentinel.poll() is None, 'unrelated process was terminated'
+    finally:
+        sentinel.terminate()
