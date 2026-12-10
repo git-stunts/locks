@@ -50,6 +50,9 @@ mod recovery;
 mod retry;
 mod selection;
 mod semaphore;
+#[cfg(unix)]
+#[path = "unix/group.rs"]
+mod unix_group;
 mod wait;
 
 pub use offline::ObjectInventory;
