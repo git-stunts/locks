@@ -434,6 +434,71 @@ def _():
         assert 'git rev-list' in one_error(fixture.run('store', '--objects'), 'store-read')['detail']
 
 
+@case('retiring the last directory token publishes the empty tree')
+def _():
+    with tempfile.TemporaryDirectory(prefix='locks-maintenance-') as tmp:
+        fixture = Store(Path(tmp))
+        fixture.ok('claim', '--job', 'job', '--holder', 'alice', 'dir/file')
+        fixture.ok('release', '--job', 'job')
+        tokens = fixture.entries()
+        assert tokens and all(path.startswith('dirs/') for path in tokens), tokens
+        old_root = git(fixture.store, 'rev-parse', 'refs/locks/state')
+        empty = git(fixture.store, 'hash-object', '-t', 'tree', '--stdin', data='')
+        assert old_root != empty
+        line = maintained(fixture, 'retire last directory token')
+        assert line['retired'] == len(tokens) and line['root'] == empty, line
+        assert fixture.entries() == {} and line['after']['packed'] == 1, line
+
+
+@case('maintenance preserves a readable family whose parent has expired')
+def _():
+    with tempfile.TemporaryDirectory(prefix='locks-maintenance-') as tmp:
+        fixture = Store(Path(tmp))
+        fixture.ok('claim', '--job', 'parent', '--holder', 'alice', '--ttl', '30', 'a.md')
+        fixture.ok('claim', '--job', 'child', '--holder', 'alice', '--parent', 'parent', '--ttl', '30', 'b.md')
+        fixture.env['GIT_LOCKS_NOW'] = str(NOW + 31)
+        listed = fixture.ok('list').stdout
+        root = git(fixture.store, 'rev-parse', 'refs/locks/state')
+        before = fixture.run('doctor')
+        assert before.returncode == 1 and not before.stderr, before
+        findings = [(row['check'], row['subject']) for row in rows(before.stdout) if row['event'] == 'finding']
+        assert findings == [('parent-expired', 'child')], findings
+        line, = rows(fixture.ok('gc', '--offline').stdout)
+        assert line['event'] == 'maintained' and line['root'] == root, line
+        assert fixture.ok('list').stdout == listed
+        after = fixture.run('doctor')
+        assert after.returncode == 1 and after.stdout == before.stdout and not after.stderr, after
+
+
+@case('store --objects in self mode counts project refs and dangling objects without writing')
+def _():
+    with tempfile.TemporaryDirectory(prefix='locks-maintenance-') as tmp:
+        fixture = Store(Path(tmp), self_mode=True)
+        live = git(fixture.store, 'hash-object', '-w', '--stdin', data='project content')
+        git(fixture.store, 'update-ref', 'refs/tags/project-content', live)
+        git(fixture.store, 'hash-object', '-w', '--stdin', data='dangling content')
+        before = tree_state(fixture.store)
+        line, = rows(fixture.ok('store', '--objects').stdout)
+        assert line['self'] is True and Path(line['store']).resolve() == fixture.store.resolve(), line
+        counts = line['objects']
+        assert (counts['loose'], counts['packed'], counts['unreachable']) == (2, 0, 1), counts
+        assert tree_state(fixture.store) == before
+
+
+for utility, output in [('du', 'invalid-size objects'), ('df', 'disk 100 1 invalid-size 1% /')]:
+    @case(f'malformed {utility} output refuses maintenance before any write')
+    def _(utility=utility, output=output):
+        with tempfile.TemporaryDirectory(prefix='locks-maintenance-') as tmp:
+            fixture = Store(Path(tmp))
+            fixture.ok('claim', '--job', 'job', '--holder', 'alice', 'dir/file')
+            fixture.ok('release', '--job', 'job')
+            before = tree_state(fixture.store)
+            env = fixture.shimmed(utility, f"#!/bin/sh\nprintf '%s\\n' '{output}'\n")
+            detail = one_error(fixture.gc(env=env), 'store-write')['detail']
+            assert f"{utility}: 'invalid-size'" in detail, detail
+            assert tree_state(fixture.store) == before
+
+
 @case('a stale lock file is refused before any write')
 def _():
     with tempfile.TemporaryDirectory(prefix='locks-maintenance-') as tmp:
