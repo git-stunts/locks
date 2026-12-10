@@ -235,7 +235,7 @@ def verdict(fixture, observed):
     """Problems for one fixture, each prefixed with its ID so a failure names the fixture. A candidate must meet
     the contract outcome; the Bash reference must meet it except where a register row permits a departure."""
     if CANDIDATE:
-        if fixture['contract']['kind'] == 'ok' and not_available(observed):
+        if fixture['contract']['kind'] == 'ok' and not fixture.get('required_in_preview') and not_available(observed):
             return []
         found = problems(fixture['contract'], observed, fixture['args'])
     else:
@@ -410,6 +410,10 @@ for fixture in fixtures:
         home = run_fixture(fixture, full_usage, home_only=True)
         check(f"{fixture['id']} leaves an absent GIT_LOCKS_HOME absent", not home['home_created'])
 if CANDIDATE:
+    refused_gc = {'rc': 2, 'stdout': [], 'store': 'unchanged', 'stderr': [
+        json.dumps({'event': 'error', 'reason': 'usage', 'detail': 'gc is not available in this preview'})]}
+    x20 = by_id['F-gc-store-dot-lock']
+    check('an unavailable gc fails the X20 witness', bool(verdict(x20, refused_gc)))
     print(f'{len(unavailable)} success fixtures are not available in this candidate yet: {" ".join(unavailable)}')
 
 # Keep the oversized argument in the invocation but omit it from the observed line.
