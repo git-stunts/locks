@@ -207,7 +207,7 @@ Rust callers can use [PublicationGuard](docs/development.md#repository-publicati
 
 - [Commands, release guards, paths, output, and examples](docs/usage.md)
 - [Public input contract: names, arguments, diagnostics, and version policy](docs/contract.md)
-- [Rust preview build and parity tests](docs/development.md#rust-preview-binary)
+- [Rust preview build and parity tests](docs/development.md#rust-preview-binary) and [local parity evidence directories](docs/testing.md#linux-cli-parity)
 - [Rust cutover migration guide: what changes when the Rust implementation replaces the Bash reference](docs/rust-cutover-migration.md)
 - [Wrapper lifetime and failure handling](docs/wrapper-lifetime.md)
 - [Store setup](docs/store-initialization.md), [trust](docs/store-trust.md), and [recovery](docs/state-integrity.md)
