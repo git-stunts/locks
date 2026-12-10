@@ -79,6 +79,7 @@ ELSEWHERE = {
     'test/child-setpgid-evidence.py': 'test/cli-suite-integrity.sh',
     'test/cli-harness.sh': 'shared setup sourced by the Bash CLI suites',
     'test/cooperating-workers.py': 'test/cli-suite-integrity.sh',
+    'test/doctor_diagnostic.py': 'shared assertions for doctor-findings.py and the Rust preview_doctor suite',
     'test/family-model.py': 'test/family-replacement.sh',
     'test/family-replacement.sh': 'sourced by test/cli-suite-integrity.sh',
     'test/git-compatibility.py': 'scripts/git-compatibility.py (git-compatibility job)',
