@@ -118,6 +118,8 @@ All notable changes to this project are recorded here. The format follows Keep a
 
 ### Changed
 
+- Require recorded author self-review, successful complete CI, and findings reconciliation for every merge to `main`. Safety-critical changes also require independent review of the exact head (#92).
+
 - The Rust relationship checker follows each parent chain once (#217). Mutation still refuses the first cycle member in byte order, and diagnosis reports every cycle member in that same order.
 
 - The Rust preview uses one serializer for semaphore acquisition and supervised slot renewal (#294). The renewal fixture checks that only the expiry field changes in both slot formats, and the relations scanner guards the renewal expiry comparison.
