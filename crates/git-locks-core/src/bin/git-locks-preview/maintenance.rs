@@ -569,11 +569,11 @@ fn ps_group_members(leader: u32) -> std::io::Result<Vec<u32>> {
     {
         let mut fields = row.split_whitespace();
         let pid = fields.next().and_then(|field| field.parse::<u32>().ok());
-        let pgid = fields.next().and_then(|field| field.parse::<u32>().ok());
-        let (Some(pid), Some(pgid), None) = (pid, pgid, fields.next()) else {
+        let process_group = fields.next().and_then(|field| field.parse::<u32>().ok());
+        let (Some(pid), Some(process_group), None) = (pid, process_group, fields.next()) else {
             return Err(std::io::Error::other("cannot read GC group membership"));
         };
-        if pgid == leader {
+        if process_group == leader {
             members.push(pid);
         }
     }
