@@ -560,9 +560,18 @@ enum GcGroup {
     Pending,
 }
 
+fn gc_ps(inspect_threads: bool) -> Command {
+    let mut ps = Command::new("ps");
+    // A Linux thread-group leader can be a zombie while a worker still runs.
+    if inspect_threads && cfg!(target_os = "linux") {
+        ps.arg("-L");
+    }
+    ps
+}
+
 /// POSIX ps supplies group membership on hosts without pgrep.
 fn ps_group_members(leader: u32, live_only: bool) -> std::io::Result<Vec<u32>> {
-    let output = Command::new("ps")
+    let output = gc_ps(live_only)
         .args(["-A", "-o", "pid=", "-o", "stat=", "-o", "pgid="])
         .output()?;
     if !output.status.success() || output.stdout.is_empty() {
@@ -633,7 +642,7 @@ fn observe_gc_group(group: Group, leader: u32, send_term: bool) -> std::io::Resu
         .map(u32::to_string)
         .collect::<Vec<_>>()
         .join(",");
-    let ps = Command::new("ps")
+    let ps = gc_ps(true)
         .args(["-p", &list, "-o", "pgid=", "-o", "stat="])
         .output()?;
     let mut running = false;

@@ -4955,9 +4955,19 @@ gc_retire_v() { # VAR: plan the removal of every dirs/ entry whose object no oth
   printf -v "$1" '%s' "${_gr_n}"
 }
 
+gc_ps() { # procps reports only the leader state unless threads are requested.
+  local mode="$1"
+  shift
+  if [[ "${mode}" == live && "${BASH_VERSINFO[5]}" == *linux* ]]; then
+    ps -L "$@"
+  else
+    ps "$@"
+  fi
+}
+
 gc_ps_members() { # PGID MODE: report group members, or only those still running
   local group="$1" mode="$2" table pid state pgid
-  table="$(ps -A -o pid= -o stat= -o pgid= 2>/dev/null)" || return 1
+  table="$(gc_ps "${mode}" -A -o pid= -o stat= -o pgid= 2>/dev/null)" || return 1
   [[ -n "${table}" ]] || return 1
   while IFS=$' \t' read -r pid state pgid; do
     [[ "${pid}" =~ ^[0-9]+$ && -n "${state}" && "${pgid}" =~ ^[0-9]+$ ]] || return 1
@@ -5020,7 +5030,7 @@ gc_wait_group() { # PGID: the Git leader may exit while a repack still handles T
       first=0
     fi
     readable=0
-    if processes="$(ps -p "${members//$'\n'/,}" -o pgid= -o stat= 2>/dev/null)"; then
+    if processes="$(gc_ps live -p "${members//$'\n'/,}" -o pgid= -o stat= 2>/dev/null)"; then
       readable=1
       while IFS=$' \t' read -r pid_group state; do
         [[ "${pid_group}" =~ ^[0-9]+$ && -n "${state}" ]] || return 1

@@ -913,18 +913,23 @@ import os, sys
 from pathlib import Path
 group = Path({str(group_id)!r})
 post = Path({str(after_kill)!r})
-if sys.argv[1:] == ['-A', '-o', 'pid=', '-o', 'stat=', '-o', 'pgid='] and group.exists():
+if '-A' in sys.argv and sys.argv[-6:] == ['-o', 'pid=', '-o', 'stat=', '-o', 'pgid='] and group.exists():
     # Hold one observation in the running state after escalation, then
     # return the real kernel table. CLI exit must follow both observations.
     with post.open('ab') as stream:
         stream.write(b'x')
     if post.stat().st_size == 1:
         leader = group.read_text()
-        print(leader, 'R', leader)
+        # A process-only snapshot contains just the exited thread-group leader.
+        print(leader, 'Z', leader)
+        if '-L' in sys.argv:
+            print(leader, 'R', leader)
         sys.exit(0)
 if sys.argv[-4:] == ['-o', 'pgid=', '-o', 'stat=']:
     if not group.exists():
-        group.write_text(str(os.getpgid(int(sys.argv[2].split(',')[0]))))
+        group.write_text(str(os.getpgid(int(sys.argv[sys.argv.index('-p') + 1].split(',')[0]))))
+    if '-L' in sys.argv:
+        Path({str(fixture.base / 'thread-observation')!r}).touch()
     count = Path({str(observations)!r})
     with count.open('ab') as stream:
         stream.write(b'x')
@@ -946,6 +951,7 @@ os.execv({real_ps!r}, [{real_ps!r}, *sys.argv[1:]])
                     assert 'did not exit after TERM; requested SIGKILL' in detail and not scratch.exists(), detail
                     assert after_kill.exists() and after_kill.stat().st_size >= 2, 'CLI skipped live state after SIGKILL'
                     assert observations.stat().st_size <= 50
+                    assert (fixture.base / 'thread-observation').exists(), 'GC polled only process leaders'
                     events = poll()
                     events.register(child_exit, POLLIN)
                     assert events.poll(0), 'CLI exited before the stopped child'
