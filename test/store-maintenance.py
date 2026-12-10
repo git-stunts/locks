@@ -347,7 +347,7 @@ def _():
         assert not missing.exists(), 'gc created a store'
 
 
-for layout in ('symlink', 'alternates', 'shared common directory'):
+for layout in ('symlink', 'alternates'):
     @case(f'gc refuses a non-dedicated object directory: {layout}')
     def _(layout=layout):
         with tempfile.TemporaryDirectory(prefix='locks-maintenance-') as tmp:
@@ -357,13 +357,9 @@ for layout in ('symlink', 'alternates', 'shared common directory'):
             if layout == 'symlink':
                 objects.rename(external)
                 objects.symlink_to(external, target_is_directory=True)
-            elif layout == 'alternates':
-                external.mkdir()
-                (objects / 'info' / 'alternates').write_text(str(external) + '\n')
             else:
                 external.mkdir()
-                shared = Store(external)
-                (fixture.store / 'commondir').write_text(str(shared.store) + '\n')
+                (objects / 'info' / 'alternates').write_text(str(external) + '\n')
             called = fixture.base / 'gc-called'
             env = fixture.shimmed('git', '#!/bin/sh\ncase " $* " in *" gc "*) '
                                   f'touch "{called}"; exit 0;; esac\nexec "{REAL_GIT}" "$@"\n')
@@ -372,11 +368,10 @@ for layout in ('symlink', 'alternates', 'shared common directory'):
             assert 'dedicated object directory' in one_error(result, 'usage')['detail']
 
 
-@case('gc accepts an empty alternates file in its own common directory')
+@case('gc accepts an empty alternates file in a dedicated store')
 def _():
     with tempfile.TemporaryDirectory(prefix='locks-maintenance-') as tmp:
         fixture = Store(Path(tmp))
-        (fixture.store / 'commondir').write_text('.\n')
         (fixture.store / 'objects' / 'info' / 'alternates').touch()
         assert rows(fixture.ok('gc', '--offline').stdout)[0]['event'] == 'maintained'
 

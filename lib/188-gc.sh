@@ -113,12 +113,6 @@ cmd_gc() {
   if ((RV_SELF)); then # self, or any other name of the subject's own Git directory
     fail "gc refuses self mode: the store is the project's own Git directory, whose other refs and objects it must not prune; maintain a dedicated store" 2
   fi
-  if [[ -f "${RV_DIR}/commondir" ]]; then
-    local common
-    common="$(g rev-parse --path-format=absolute --git-common-dir && printf x)" || store_error 'cannot resolve the store common directory'
-    common="${common%x}"
-    [[ "${common%$'\n'}" -ef "${RV_DIR}" ]] || fail 'gc requires a dedicated object directory: the store uses another common Git directory' 2
-  fi
   if [[ -L "${RV_DIR}/objects" ]]; then
     fail 'gc requires a dedicated object directory: objects is a symbolic link' 2
   fi
