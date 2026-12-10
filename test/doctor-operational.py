@@ -187,14 +187,20 @@ import sys
 from pathlib import Path
 
 if sys.argv[-4:] == ['config', '--path', '--get', 'core.hooksPath']:
+    try:
+        Path(os.environ['DOCTOR_TOKEN']).unlink()
+    except FileNotFoundError:
+        os.execv(os.environ['DOCTOR_REAL_GIT'], [os.environ['DOCTOR_REAL_GIT'], *sys.argv[1:]])
     Path(os.environ['DOCTOR_READY']).write_bytes(b'ready\\n')
     with open(os.environ['DOCTOR_RELEASE'], 'rb') as gate:
         assert gate.readline() == b'go\\n'
 os.execv(os.environ['DOCTOR_REAL_GIT'], [os.environ['DOCTOR_REAL_GIT'], *sys.argv[1:]])
 ''')
     wrapper.chmod(0o755)
+    token = s.base / 'doctor.token'
+    token.touch()
     environment = dict(s.env, PATH=str(shim) + os.pathsep + s.env['PATH'],
-                       DOCTOR_READY=str(ready), DOCTOR_RELEASE=str(release),
+                       DOCTOR_TOKEN=str(token), DOCTOR_READY=str(ready), DOCTOR_RELEASE=str(release),
                        DOCTOR_REAL_GIT=shutil.which('git'))
     with os.fdopen(os.open(ready, os.O_RDWR), 'rb', buffering=0) as events, \
             os.fdopen(os.open(release, os.O_RDWR), 'wb', buffering=0) as gate:
@@ -203,15 +209,21 @@ os.execv(os.environ['DOCTOR_REAL_GIT'], [os.environ['DOCTOR_REAL_GIT'], *sys.arg
         try:
             with os.fdopen(os.pidfd_open(doctor.pid), 'rb') as exited:
                 readable, _, _ = select.select([events, exited], [], [])
-            assert events in readable and events.readline() == b'ready\n', 'doctor exited before hook inspection'
+            if events not in readable:
+                stdout, stderr = doctor.communicate()
+                raise AssertionError(('doctor exited before hook inspection', doctor.returncode, stdout, stderr))
+            assert events.readline() == b'ready\n'
             assert s.authority() == original, 'doctor changed authority before the writers ran'
 
+            written = original
             for writer in ('bob', 'carol'):
                 result = subprocess.run([CLI, 'claim', '--job', writer, '--holder', writer, f'{writer}.md'],
                                         env=s.env, capture_output=True, check=False)
                 assert result.returncode == 0 and not result.stderr, result
-            written = s.authority()
-            assert written[0] != original[0] and written[1] != original[1], 'writers did not publish'
+                previous = written
+                written = s.authority()
+                assert written[0] != previous[0] and set(previous[1].splitlines()) < set(written[1].splitlines()), (
+                    writer, 'did not advance refs and objects', previous, written)
             with held_root_lock(s.store) as lock:
                 held = identity(lock)
 

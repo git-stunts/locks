@@ -105,11 +105,22 @@ with tempfile.TemporaryDirectory(prefix='locks-state-') as tmp:
         competing, result = competing_publication(action, ('claim', '--job', f'b{index}', '--holder', 'bob', winner_path))
         final = state()
         if conflict:
+            assert not result.stdout, result
+            refusal = json.loads(result.stderr)
+            VALIDATOR.validate(refusal)
+            assert (refusal['event'], refusal['path'], refusal['holder'], refusal['job']) == (
+                'refused', path, 'bob', f'b{index}'), refusal
             assert final == competing, 'the stale writer replaced the competing root'
         else:
             winner_entries = (f'jobs/b{index}', 'paths/' + git('hash-object', '--stdin', data=winner_path).strip())
             assert all(final[1].get(key) == competing[1][key] for key in winner_entries), 'the replan lost the competing claim'
             assert final[0] != competing[0], 'the replanned writer did not publish'
+        if name == 'root-stale':
+            owner = final[1][f'jobs/a{index}']
+            path_key = 'paths/' + git('hash-object', '--stdin', data=path).strip()
+            assert final[1][path_key] == owner, (path_key, owner, final[1])
+            header, paths = git('cat-file', 'blob', owner).split('\npaths:\n', 1)
+            assert f'job: a{index}' in header.splitlines() and path in paths.splitlines(), (header, paths)
         assert result.returncode == (1 if conflict else 0), result
         jobs = {row['job'] for row in map(json.loads, locks('list').stdout.splitlines())}
         assert f'b{index}' in jobs
