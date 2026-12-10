@@ -4,6 +4,7 @@ All notable changes to this project are recorded here. The format follows Keep a
 
 ## [Unreleased]
 
+- Bound Rust preview renewal publication by the earlier of the wrapper's cycle deadline and the observed members' earliest expiry (#305). A manual `extend` can shorten the same acquisition, so the wrapper's original TTL alone is insufficient. An elapsed bound stops publication at the gate and triggers a fresh read for loss reporting. An in-flight Git update can still commit before timeout is observed. The renewal tests cover a shortened lease and a competing acquisition, and record the Bash reference's snapshot-time behavior when no competing write changes the root.
 - Replace the installed Bash executable atomically after staging a complete copy. A failed copy leaves the previous executable in place (#357).
 - Preserve the evidence from each local Linux parity run in its own directory on both worker Git and the supported floor (#514).
 - Retain repeated publication, cancellation, and stale-owner schedule results in the guarded Linux parity report (#173).

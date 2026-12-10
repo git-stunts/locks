@@ -8,7 +8,11 @@
 //! the plan's record blobs, and publish the plan only over that root. A root
 //! that moved between the read and the publication is re-read and replanned,
 //! at most [`RetryPolicy::REPLAN`]'s attempts in all, so a refusal names what
-//! actually won. The Bash reference copies this loop into each writer
+//! actually won. A writer may also name a deadline ([`Planner::deadline`]):
+//! no publication starts or keeps running past it, and a plan whose
+//! publication gate is reached after it is not published; the root is read
+//! again for the writer to decide against (git-stunts/locks#305). The Bash
+//! reference copies this loop into each writer
 //! (git-stunts/locks#14); the preview has this one.
 //!
 //! Error classes, as the Bash reference reports them: an unreadable root, a
@@ -20,6 +24,7 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Instant;
 
 use crate::decode::decode_observed;
 use crate::predicates::ancestors;
@@ -197,6 +202,28 @@ pub trait Planner {
     /// Called at each [`Gate`]; does nothing unless the writer pauses there.
     fn gate(&mut self, _gate: Gate) {}
 
+    /// The instant on the commit's clock by which a publication must have
+    /// ended; `None`, the default, sets none. [`commit`] passes it to the
+    /// publication, which starts no Git call once it has passed and kills one
+    /// still running when it arrives. When it has passed at the
+    /// [`Gate::BeforeCommit`] gate, nothing is published: the root is read
+    /// again and [`Planner::plan`] decides against it, so the writer reports
+    /// what the store now shows. A writer that names a deadline refuses once
+    /// it has passed; one that asks to publish again is a `store-write`
+    /// error ([`CommitError::Write`]), and nothing is published.
+    fn deadline(&self) -> Option<Instant> {
+        None
+    }
+
+    /// Check the deadline and any additional time bound at the publication
+    /// gate. A true result triggers one final read for the writer's refusal.
+    ///
+    /// # Errors
+    /// The writer's error if a required clock cannot be read.
+    fn publication_late(&mut self, deadline_reached: bool) -> Result<bool, Self::Error> {
+        Ok(deadline_reached)
+    }
+
     /// Called before each replan after a lost root comparison, once the
     /// retry pause has ended; an error ends the commit with it. A waiting
     /// admission's deadline stops replans here ([`crate::Deadlined`]).
@@ -282,6 +309,10 @@ impl Hasher<'_> {
     }
 }
 
+/// The `store-write` detail of a writer that asks to publish again after its
+/// deadline passed ([`Planner::deadline`]).
+const LATE: &str = "the deadline passed before the state root could be published";
+
 /// The edits that publish `plan`: a write puts its blob, a delete of a
 /// present entry removes it, and a verify changes nothing (the root
 /// comparison enforces every expectation).
@@ -325,6 +356,9 @@ pub fn commit<P: Planner>(
     let hash = |bytes: &[u8]| hasher.hash(bytes);
     let requested = planner.paths();
     let mut backoff = Backoff::new(policy, random, clock.now());
+    // Whether a publication gate was already reached after the writer's
+    // deadline.
+    let mut late = false;
     loop {
         let snapshot = source.read_state().map_err(CommitError::Read)?;
         let now = planner.now().map_err(CommitError::Plan)?;
@@ -344,6 +378,9 @@ pub fn commit<P: Planner>(
             Pass::Refused(value) => return Ok(Committed::Refused(value)),
             Pass::Publish { plan, blobs, value } => (plan, blobs, value),
         };
+        if late {
+            return Err(CommitError::Write(LATE.into()));
+        }
         let mut resolved = BTreeMap::new();
         for (oid, bytes) in blobs {
             let written = backend
@@ -357,7 +394,22 @@ pub fn commit<P: Planner>(
             }
         }
         planner.gate(Gate::BeforeCommit);
-        let detail = match backend.publish(plan.observed_root(), &edits(&plan, &resolved), None) {
+        // A plan made in time can reach its publication late; a compare-and-
+        // swap proves only that the root did not move, not that no deadline
+        // passed meanwhile (git-stunts/locks#305).
+        let deadline = planner.deadline();
+        let deadline_reached = deadline.is_some_and(|deadline| clock.now() >= deadline);
+        if planner
+            .publication_late(deadline_reached)
+            .map_err(CommitError::Plan)?
+        {
+            late = true;
+            continue;
+        }
+        // The gate can tighten the budget after sampling the lease clock again.
+        let deadline = planner.deadline();
+        let detail = match backend.publish(plan.observed_root(), &edits(&plan, &resolved), deadline)
+        {
             Publication::Published(root) => return Ok(Committed::Published { root, value }),
             Publication::RootMismatch(detail) => detail,
             Publication::LockBusy(detail)

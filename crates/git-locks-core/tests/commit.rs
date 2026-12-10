@@ -3,7 +3,9 @@
 //! most 200 attempts in all, ending in a `transaction` refusal with Git's
 //! words; a refused blob or publication is `store-write` after one attempt;
 //! an unreadable root, a broken invariant or a failed hash is `store-read`
-//! before anything is written; and a refusal writes nothing. No test sleeps.
+//! before anything is written; a refusal writes nothing; and a plan whose
+//! publication gate is reached after its writer's deadline is never published
+//! (git-stunts/locks#305). No test sleeps.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
@@ -11,9 +13,9 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use git_locks_core::{
-    AdmissionRequest, Admitted, After, Backend, Clock, ClockFault, CommitError, Committed, Edit,
-    Gate, Lease, Pass, Plan, Planner, Publication, ReadError, RetryPolicy, Snapshot, Source,
-    SplitMix64, State, WaitClock, WriteError, admit, commit,
+    AdmissionRequest, Admitted, After, Backend, Claimant, Clock, ClockFault, CommitError,
+    Committed, Edit, Gate, Lease, Pass, Plan, Planner, Publication, ReadError, Renewed,
+    RetryPolicy, Snapshot, Source, SplitMix64, State, WaitClock, WriteError, admit, commit, renew,
 };
 
 mod support {
@@ -101,6 +103,7 @@ struct FakeBackend {
     answers: RefCell<VecDeque<Publication>>,
     writes: RefCell<Vec<Vec<u8>>>,
     publications: RefCell<Vec<(Option<String>, Vec<Edit>)>>,
+    deadlines: RefCell<Vec<Option<Instant>>>,
 }
 
 impl FakeBackend {
@@ -111,6 +114,7 @@ impl FakeBackend {
             answers: RefCell::new(answers.iter().cloned().collect()),
             writes: RefCell::new(Vec::new()),
             publications: RefCell::new(Vec::new()),
+            deadlines: RefCell::new(Vec::new()),
         }
     }
 }
@@ -129,11 +133,12 @@ impl Backend for FakeBackend {
         &self,
         expected: Option<&str>,
         edits: &[Edit],
-        _deadline: Option<Instant>,
+        deadline: Option<Instant>,
     ) -> Publication {
         self.publications
             .borrow_mut()
             .push((expected.map(str::to_owned), edits.to_vec()));
+        self.deadlines.borrow_mut().push(deadline);
         let mut answers = self.answers.borrow_mut();
         if answers.len() > 1 {
             answers.pop_front().expect("an answer")
@@ -635,6 +640,262 @@ fn a_path_batch_git_cannot_hash_is_store_read_before_the_read_gate() {
     assert!(backend.writes.borrow().is_empty());
 }
 
+/// A [`Writer`] with a deadline on `clock`, one second after the clock's
+/// start. At its first publication gate the clock moves on by `stall`, as a
+/// process paused between planning and publication would see it. When
+/// `heeds`, it refuses once the deadline has passed, as the renewal writer
+/// does (git-stunts/locks#305).
+struct Deadlined<'c> {
+    writer: Writer,
+    clock: &'c FakeClock,
+    deadline: Instant,
+    stall: Option<Duration>,
+    heeds: bool,
+    extend_on_reread: bool,
+}
+
+impl<'c> Deadlined<'c> {
+    fn new(clock: &'c FakeClock, stall: Duration, heeds: bool) -> Self {
+        Self {
+            writer: Writer::new(false),
+            clock,
+            deadline: clock.now() + Duration::from_secs(1),
+            stall: Some(stall),
+            heeds,
+            extend_on_reread: false,
+        }
+    }
+}
+
+impl Planner for Deadlined<'_> {
+    type Value = usize;
+    type Error = String;
+
+    fn now(&mut self) -> Result<u64, String> {
+        self.writer.now()
+    }
+
+    fn plan(
+        &mut self,
+        state: &State,
+        now: u64,
+        hash: &dyn Fn(&[u8]) -> String,
+    ) -> Result<Pass<usize>, String> {
+        if self.extend_on_reread && self.stall.is_none() {
+            self.deadline = self.clock.now() + Duration::from_secs(1);
+        }
+        if self.heeds && self.clock.now() >= self.deadline {
+            self.writer.events.push(format!("late at {now}"));
+            return Ok(Pass::Refused(0));
+        }
+        self.writer.plan(state, now, hash)
+    }
+
+    fn gate(&mut self, gate: Gate) {
+        self.writer.gate(gate);
+        if gate == Gate::BeforeCommit
+            && let Some(stall) = self.stall.take()
+        {
+            self.clock.sleep(stall);
+        }
+    }
+
+    fn deadline(&self) -> Option<Instant> {
+        Some(self.deadline)
+    }
+}
+
+#[test]
+fn a_publication_gate_reached_after_the_deadline_publishes_nothing_and_rereads() {
+    let source = FakeSource::empty();
+    let backend = FakeBackend::answering(&[Publication::Published("r".into())]);
+    let clock = FakeClock::new();
+    let mut writer = Deadlined::new(&clock, Duration::from_secs(1), true);
+    let result = commit(
+        &source,
+        &backend,
+        &clock,
+        RetryPolicy::REPLAN,
+        SplitMix64::new(12),
+        &mut writer,
+    );
+    assert_eq!(result, Ok(Committed::Refused(0)));
+    assert!(backend.publications.borrow().is_empty());
+    assert_eq!(*source.reads.borrow(), 2);
+    assert_eq!(
+        writer.writer.events,
+        [
+            "AfterRead",
+            "plan at 1000001",
+            "BeforeCommit",
+            "AfterRead",
+            "late at 1000002",
+        ]
+    );
+}
+
+#[test]
+fn renewal_cannot_publish_after_a_shortened_lease_expires() {
+    renewal_at_expiry(Gate::BeforeCommit, true, 2);
+}
+
+#[test]
+fn renewal_cannot_publish_after_the_lease_clock_steps_past_expiry() {
+    renewal_at_expiry(Gate::BeforeCommit, false, 2);
+}
+
+#[test]
+fn renewal_cannot_start_with_only_the_fractional_lease_second_remaining() {
+    renewal_at_expiry(Gate::BeforeCommit, false, 1);
+}
+
+#[test]
+fn renewal_classifies_a_member_expiring_during_planning_as_lost() {
+    renewal_at_expiry(Gate::AfterRead, true, 2);
+}
+
+fn renewal_at_expiry(advance_at: Gate, advance_monotonic: bool, step: u64) {
+    struct LeaseAtGate<'a> {
+        clock: &'a FakeClock,
+        advance_at: Gate,
+        wall: u64,
+        step: u64,
+        advance_monotonic: bool,
+    }
+
+    impl Lease for LeaseAtGate<'_> {
+        fn now(&mut self) -> Result<u64, String> {
+            Ok(self.wall)
+        }
+
+        fn generation(&mut self, _now: u64) -> String {
+            unreachable!("renewal preserves the acquisition and generation")
+        }
+
+        fn gate(&mut self, gate: Gate) {
+            if gate == self.advance_at {
+                self.wall += self.step;
+                if self.advance_monotonic {
+                    self.clock.sleep(Duration::from_secs(self.step));
+                }
+            }
+        }
+    }
+
+    // The wrapper's original deadline is five seconds away, but a manual
+    // extend has set this acquisition's stored expiry to two seconds away.
+    let source = FakeSource {
+        snapshot: Ok(one_lock()),
+        ..FakeSource::empty()
+    };
+    let backend = FakeBackend::answering(&[Publication::Published("r".into())]);
+    let clock = FakeClock::new();
+    let claimant = Claimant {
+        job: "a".into(),
+        acquisition: "a-a".into(),
+        paths: true,
+        semaphores: Vec::new(),
+    };
+    let result = renew(
+        &source,
+        &backend,
+        &clock,
+        &mut LeaseAtGate {
+            clock: &clock,
+            advance_at,
+            wall: 1_999_998,
+            advance_monotonic,
+            step,
+        },
+        &claimant,
+        9,
+        clock.now() + Duration::from_secs(5),
+    );
+
+    assert!(
+        backend.publications.borrow().is_empty(),
+        "published after the stored expiry: {result:?}"
+    );
+    if step == 1 {
+        assert!(matches!(result, Ok(Renewed::Late)));
+    } else {
+        assert!(
+            matches!(result, Ok(Renewed::Lost(losses)) if losses.len() == 1 && losses[0].semaphore.is_none() && losses[0].reason.as_str() == "expired")
+        );
+    }
+    assert_eq!(*source.reads.borrow(), 2);
+}
+
+#[test]
+fn a_writer_that_asks_again_after_its_deadline_is_store_write_and_publishes_nothing() {
+    let source = FakeSource::empty();
+    let backend = FakeBackend::answering(&[Publication::Published("r".into())]);
+    let clock = FakeClock::new();
+    let mut writer = Deadlined::new(&clock, Duration::from_secs(1), false);
+    writer.extend_on_reread = true;
+    let result = commit(
+        &source,
+        &backend,
+        &clock,
+        RetryPolicy::REPLAN,
+        SplitMix64::new(13),
+        &mut writer,
+    );
+    assert_eq!(
+        result,
+        Err(CommitError::Write(
+            "the deadline passed before the state root could be published".into()
+        ))
+    );
+    assert!(backend.publications.borrow().is_empty());
+    assert_eq!(*source.reads.borrow(), 2);
+}
+
+#[test]
+fn a_publication_gate_reached_in_time_publishes_under_the_writers_deadline() {
+    let source = FakeSource::empty();
+    let backend = FakeBackend::answering(&[Publication::Published("r".into())]);
+    let clock = FakeClock::new();
+    let mut writer = Deadlined::new(&clock, Duration::from_millis(999), true);
+    let deadline = writer.deadline;
+    let result = commit(
+        &source,
+        &backend,
+        &clock,
+        RetryPolicy::REPLAN,
+        SplitMix64::new(14),
+        &mut writer,
+    );
+    assert_eq!(
+        result,
+        Ok(Committed::Published {
+            root: "r".into(),
+            value: 1
+        })
+    );
+    assert_eq!(*backend.deadlines.borrow(), [Some(deadline)]);
+}
+
+#[test]
+fn a_writer_without_a_deadline_publishes_without_one() {
+    let source = FakeSource::empty();
+    let backend = FakeBackend::answering(&[Publication::Published("r".into())]);
+    let mut writer = Writer::new(false);
+    let result = commit(
+        &source,
+        &backend,
+        &FakeClock::new(),
+        RetryPolicy::REPLAN,
+        SplitMix64::new(15),
+        &mut writer,
+    );
+    assert!(
+        matches!(result, Ok(Committed::Published { .. })),
+        "{result:?}"
+    );
+    assert_eq!(*backend.deadlines.borrow(), [None]);
+}
+
 #[path = "support/parity_commit.rs"]
 mod parity;
 
@@ -645,7 +906,7 @@ fn supervised_renewal_reports_the_last_of_two_hundred_lost_comparisons() {
     struct FixedLease;
     impl Lease for FixedLease {
         fn now(&mut self) -> Result<u64, String> {
-            Ok(1_999_999) // one second before the stored lease expires
+            Ok(1_999_970) // room to attempt publication and still extend with a 60-second TTL
         }
 
         fn generation(&mut self, _: u64) -> String {

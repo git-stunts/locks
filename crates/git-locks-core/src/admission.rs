@@ -48,7 +48,7 @@ use crate::semaphore::{
     SemAcquire, SemClaim, SemDecision, SemPlanError, SemRefusal, SemRelease, SlotGrant,
     plan_sem_acquire, plan_sem_cleanup, rewrite_slot_expiry,
 };
-use crate::{Plan, PlanConflict, Record, State, is_live, lease_expiry, renewed_expiry};
+use crate::{Plan, PlanConflict, Record, State, is_live, lease_expiry, remaining, renewed_expiry};
 
 /// One acquisition's identity and members: the job, the acquisition ID
 /// allocated before admission, whether it holds paths, and the semaphores it
@@ -430,6 +430,8 @@ pub struct RenewalPlanned {
     pub decision: RenewalDecision,
     /// The bytes of every blob a planned write names, by object ID.
     pub blobs: BTreeMap<String, Vec<u8>>,
+    /// Whole seconds left on the first existing member to expire, at planning time.
+    pub shortest_remaining: Option<u64>,
 }
 
 /// Plan one supervised renewal of every member of `claimant` against `state`
@@ -458,6 +460,7 @@ pub fn plan_renewal(
         plan: Plan::new(state.root.clone()),
         decision,
         blobs: BTreeMap::new(),
+        shortest_remaining: None,
     };
     let losses = admission_losses(state, claimant, now);
     if !losses.is_empty() {
@@ -466,10 +469,13 @@ pub fn plan_renewal(
     let fresh = lease_expiry(now, ttl).ok_or(AdmissionError::Expiry { now, ttl })?;
     let mut plan = Plan::new(state.root.clone());
     let mut blobs = BTreeMap::new();
+    let mut shortest_remaining = u64::MAX;
     if claimant.paths {
         let Some(Record::Lock(lock)) = record_at(state, &job_entry(&claimant.job)) else {
             return Err(AdmissionError::Undecided);
         };
+        let seconds_left = remaining(lock.expires(), now);
+        shortest_remaining = shortest_remaining.min(seconds_left);
         if let Some(expires) = renewed_expiry(lock.expires(), fresh) {
             let view = View::new(state);
             let (record, bytes) = rewrite_expiry(&view, &mut plan, lock, expires, hash)
@@ -482,6 +488,8 @@ pub fn plan_renewal(
         else {
             return Err(AdmissionError::Undecided);
         };
+        let seconds_left = remaining(slot.expires(), now);
+        shortest_remaining = shortest_remaining.min(seconds_left);
         if let Some(expires) = renewed_expiry(slot.expires(), fresh) {
             let (record, bytes) = rewrite_slot_expiry(&mut plan, slot, expires, hash)
                 .map_err(AdmissionError::Semaphore)?;
@@ -495,6 +503,7 @@ pub fn plan_renewal(
         plan,
         decision: RenewalDecision::Renewed,
         blobs,
+        shortest_remaining: Some(shortest_remaining),
     })
 }
 

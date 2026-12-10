@@ -298,6 +298,16 @@ impl<P: Planner> Planner for Deadlined<'_, '_, '_, P> {
         self.planner.gate(gate);
     }
 
+    fn deadline(&self) -> Option<Instant> {
+        self.planner.deadline()
+    }
+
+    fn publication_late(&mut self, deadline_reached: bool) -> Result<bool, Self::Error> {
+        self.planner
+            .publication_late(deadline_reached)
+            .map_err(Stopped::Writer)
+    }
+
     fn replan(&mut self) -> Result<(), Self::Error> {
         if self.gate.replan() {
             self.planner.replan().map_err(Stopped::Writer)

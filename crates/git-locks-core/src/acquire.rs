@@ -24,7 +24,7 @@
 //! caller then releases by the request's [`crate::Claimant`] instead of
 //! running anything.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::admission::{
     AdmissionDecision, AdmissionError, AdmissionRefusal, AdmissionRequest, Claimant, Loss,
@@ -47,6 +47,14 @@ pub trait Lease {
     ///
     /// What is wrong with the clock, reported as a `clock` error.
     fn now(&mut self) -> Result<u64, String>;
+
+    /// Read lease time at the publication gate, separately from planning.
+    ///
+    /// # Errors
+    /// What is wrong with the clock, reported as a `clock` error.
+    fn publication_now(&mut self) -> Result<u64, String> {
+        self.now()
+    }
 
     /// A fresh token for one semaphore's generation entry at `now`.
     fn generation(&mut self, now: u64) -> String;
@@ -385,7 +393,11 @@ struct Renewal<'c, 'l> {
     ttl: u64,
     lease: &'l mut dyn Lease,
     monotonic: &'c dyn Clock,
-    deadline: Instant,
+    cycle_deadline: Instant,
+    sampled: Instant,
+    publication_deadline: Instant,
+    observed_lease: Option<(u64, u64)>,
+    missed_gate: bool,
 }
 
 impl Planner for Renewal<'_, '_> {
@@ -393,6 +405,7 @@ impl Planner for Renewal<'_, '_> {
     type Error = Fault;
 
     fn now(&mut self) -> Result<u64, Fault> {
+        self.sampled = self.monotonic.now();
         self.lease.now().map_err(Fault::Lease)
     }
 
@@ -411,7 +424,22 @@ impl Planner for Renewal<'_, '_> {
             RenewalDecision::Renewed => true,
             RenewalDecision::Unchanged => false,
         };
-        if self.monotonic.now() >= self.deadline {
+        if self.missed_gate {
+            return Ok(Pass::Refused(Renewed::Late));
+        }
+        self.publication_deadline = self.cycle_deadline;
+        self.observed_lease = planned
+            .shortest_remaining
+            .map(|seconds_left| (now, seconds_left));
+        if let Some(seconds_left) = planned.shortest_remaining {
+            // The lease sample has whole-second precision. Reserve up to
+            // one second for the fraction of that second already elapsed.
+            let budget = Duration::from_secs(seconds_left.saturating_sub(1));
+            if let Some(bound) = self.sampled.checked_add(budget) {
+                self.publication_deadline = self.cycle_deadline.min(bound);
+            }
+        }
+        if self.monotonic.now() >= self.publication_deadline {
             return Ok(Pass::Refused(Renewed::Late));
         }
         Ok(if publish {
@@ -428,22 +456,51 @@ impl Planner for Renewal<'_, '_> {
     fn gate(&mut self, gate: Gate) {
         self.lease.gate(gate);
     }
+
+    /// The earlier of the cycle deadline and the bound from the last plan.
+    fn deadline(&self) -> Option<Instant> {
+        Some(self.publication_deadline)
+    }
+
+    fn publication_late(&mut self, deadline_reached: bool) -> Result<bool, Fault> {
+        self.missed_gate = deadline_reached;
+        if !self.missed_gate
+            && let Some((planned_at, seconds_left)) = self.observed_lease
+        {
+            let sampled = self.monotonic.now();
+            let at_gate = self.lease.publication_now().map_err(Fault::Lease)?;
+            let remaining = seconds_left.saturating_sub(at_gate.saturating_sub(planned_at));
+            if let Some(bound) =
+                sampled.checked_add(Duration::from_secs(remaining.saturating_sub(1)))
+            {
+                self.publication_deadline = self.publication_deadline.min(bound);
+            }
+            self.missed_gate = self.monotonic.now() >= self.publication_deadline;
+        }
+        Ok(self.missed_gate)
+    }
 }
 
 /// Run one supervised renewal cycle of every member of `claimant` for `ttl`
 /// seconds, as `with --renew` runs it: read one root, plan
 /// [`plan_renewal`], and publish it with the root comparison every writer
 /// uses, replanning a lost comparison up to 200 attempts in all. The cycle
-/// must publish before `deadline` on `monotonic`; a cycle that reaches it
-/// first, or whose publication ends after it, is [`Renewed::Late`], unless
-/// the root it read last shows a loss. Nothing runs after this returns, so
-/// no renewal can publish once the caller has stopped calling it.
+/// uses the earlier of `deadline` on `monotonic` and a conservative bound
+/// from the earliest expiry in the observed records. A cycle that reaches
+/// that bound before it starts publication writes no root and is
+/// [`Renewed::Lost`] if its last read shows a loss, otherwise
+/// [`Renewed::Late`]. An in-flight Git call is subject to the deadline, but
+/// its ref update and the caller's deadline check are separate operations.
+/// If success is observed at or after the bound, the cycle is also late.
+/// Nothing runs after this returns, so no
+/// renewal can publish once the caller has stopped calling it.
 ///
 /// # Errors
 ///
-/// Returns an [`AdmitError`] when a root cannot be read, a write fails, the
-/// lease clock fails, or every attempt loses its root comparison
-/// ([`AdmitError::Transaction`]): each an operational failure of the cycle.
+/// Returns an [`AdmitError`] when a root cannot be read, a write fails (a
+/// publication killed at the deadline among them), the lease clock fails,
+/// or every attempt loses its root comparison ([`AdmitError::Transaction`]):
+/// each an operational failure of the cycle.
 pub fn renew(
     source: &dyn Source,
     backend: &dyn Backend,
@@ -459,7 +516,11 @@ pub fn renew(
         ttl,
         lease,
         monotonic,
-        deadline,
+        cycle_deadline: deadline,
+        sampled: monotonic.now(),
+        publication_deadline: deadline,
+        observed_lease: None,
+        missed_gate: false,
     };
     let outcome = commit(
         source,
@@ -470,9 +531,18 @@ pub fn renew(
         &mut renewal,
     );
     match outcome {
-        // A publication that ends after the deadline did not renew in time.
-        Ok(Committed::Published { .. }) if monotonic.now() > deadline => Ok(Renewed::Late),
+        Ok(Committed::Published { .. }) if monotonic.now() >= renewal.publication_deadline => {
+            Ok(Renewed::Late)
+        }
         Ok(Committed::Published { root, .. }) => Ok(Renewed::Renewed { root: Some(root) }),
+        // A pause after the snapshot's time sample can consume the budget
+        // during planning. Classify that loss against a fresh, read-only root.
+        Ok(Committed::Refused(Renewed::Late)) if !renewal.missed_gate => {
+            match reverify(source, monotonic, lease, claimant)? {
+                Reverified::Lost(losses) => Ok(Renewed::Lost(losses)),
+                Reverified::Owned(_) => Ok(Renewed::Late),
+            }
+        }
         Ok(Committed::Refused(value)) => Ok(value),
         Err(error) => Err(commit_error(error, watched.was_uncertain(), fault)),
     }

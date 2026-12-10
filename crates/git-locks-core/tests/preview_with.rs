@@ -2434,6 +2434,129 @@ fn a_command_that_exits_during_a_renewal_leaves_nothing_after_cleanup() {
     fixture.assert_empty();
 }
 
+/// A renewal cycle planned while every member was live, held at its
+/// publication gate until the clock reaches the members' expiry
+/// (git-stunts/locks#305). TTL 3 is under the 11 seconds
+/// git-stunts/locks#294 names. With `competitor`, bob takes `x.md` and the
+/// only `gpu` slot while the cycle waits. Renewal extends a continuously
+/// valid acquisition and cannot resurrect a dead one: the cycle publishes
+/// nothing, and the wrapper reports the members lost.
+fn late_renewal(competitor: bool) {
+    let fixture = Fixture::new().with_clock_file();
+    fixture.ok(&["sem", "create", "gpu", "--capacity", "1"]);
+    let mut announced = fixture.fifo("clock.ready");
+    let mut ready = fixture.fifo("ready");
+    let mut term = fixture.fifo("term");
+    let gate = fixture.fifo("gate");
+    let commit_gate = fixture.path("commit-gate");
+    let mut paused = fixture.fifo("commit-gate.ready");
+    let script = format!(
+        "trap 'echo term > \"{term}\"; read -r _ < \"{gate}\"; exit 143' TERM; \
+         echo ready > '{ready}'; while :; do sleep 300 & wait; done",
+        term = term.path.display(),
+        gate = gate.path.display(),
+        ready = ready.path.display()
+    );
+    let running = Fixture::watch(
+        fixture
+            .with(&renewal_args(true, &["--sem", "gpu", "x.md"], &script))
+            .env("GIT_LOCKS_PAUSE_BEFORE_COMMIT", &commit_gate),
+        &[&ready, &announced, &term, &paused],
+    );
+    // Admission's publication passes the gate; the renewal's waits at it.
+    assert_eq!(paused.line(), "ready");
+    fs::write(&commit_gate, "").expect("open the gate");
+    assert_eq!(ready.line(), "ready");
+    fs::remove_file(&commit_gate).expect("close the gate");
+    assert_eq!(announced.line(), (START + 1).to_string());
+    let admitted = fixture.root();
+    assert_eq!(fixture.expires(&admitted, "jobs/w"), START + 3);
+    fixture.set_clock(START + 1);
+    assert_eq!(
+        paused.line(),
+        "ready",
+        "the renewal did not reach its publication"
+    );
+    // The cycle planned at START + 1. Its members expire at START + 3
+    // (equality is expired) while it waits.
+    fixture.set_clock(START + 3);
+    if competitor {
+        fixture.ok(&["claim", "--job", "b", "--holder", "bob", "x.md"]);
+        fixture.ok(&["sem", "acquire", "gpu", "--job", "b", "--holder", "bob"]);
+    }
+    let before = fixture.root();
+    fs::write(&commit_gate, "").expect("open the gate");
+    assert_eq!(term.line(), "term");
+    // The command still runs and nothing has been cleaned up yet: whatever
+    // the store shows now is what the late cycle left.
+    let after = fixture.root();
+    assert!(
+        after == before,
+        "the late renewal published over an expired lease at {}: jobs/w now expires at {}",
+        START + 3,
+        fixture.expires(&after, "jobs/w")
+    );
+    let check = fixture.reference(&["check", "x.md"]);
+    let gpu = fixture.reference(&["sem", "show", "gpu"]);
+    if competitor {
+        assert!(
+            String::from_utf8_lossy(&check.stdout)
+                .starts_with(r#"{"path":"x.md","state":"held","holder":"bob","job":"b""#),
+            "{check:?}"
+        );
+        assert!(
+            String::from_utf8_lossy(&gpu.stdout).contains(r#""live":1"#),
+            "{gpu:?}"
+        );
+    } else {
+        assert!(
+            String::from_utf8_lossy(&check.stdout).contains(r#""state":"expired""#),
+            "{check:?}"
+        );
+        assert!(
+            String::from_utf8_lossy(&gpu.stdout).contains(r#""live":0"#),
+            "{gpu:?}"
+        );
+    }
+    gate.send("go");
+    fixture.end_grace(START + 3);
+    let output = running.output();
+    assert_eq!(output.status.code(), Some(125), "{output:?}");
+    assert!(
+        lines_with(&output, r#"{"event":"with-failed""#).is_empty(),
+        "{output:?}"
+    );
+    let reason = if competitor { "missing" } else { "expired" };
+    let lost = lines_with(&output, r#"{"event":"lost""#);
+    assert_eq!(lost.len(), 2, "{output:?}");
+    assert!(
+        lost.iter().all(|line| line.starts_with(&format!(
+            r#"{{"event":"lost","reason":"{reason}","job":"w""#
+        )) && line.contains(r#","command_status":143"#)),
+        "{lost:?}"
+    );
+    assert!(
+        lost.iter()
+            .any(|line| line.ends_with(r#","semaphore":"gpu"}"#)),
+        "{lost:?}"
+    );
+    if competitor {
+        assert_eq!(fixture.root(), before, "cleanup touched bob's acquisition");
+    } else {
+        fixture.assert_empty();
+    }
+}
+
+#[test]
+fn a_renewal_that_publishes_after_expiry_publishes_nothing_and_is_lost() {
+    late_renewal(false);
+}
+
+#[test]
+fn a_late_renewal_never_overwrites_an_acquisition_made_after_expiry() {
+    late_renewal(true);
+}
+
 #[test]
 fn term_during_renewal_publication_reaches_the_command_and_preserves_cancellation() {
     let fixture = Fixture::new().with_clock_file();
