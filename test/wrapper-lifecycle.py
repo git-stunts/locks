@@ -1094,39 +1094,46 @@ def reap_background_session(session):
 def terminal_background_incomplete_records(base):
     original_wait = await_ready
     primary = AssertionError('injected after command readiness')
-    owned = {}
+    with ExitStack() as handles:
+        owned = {}
+        session_pid = None
 
-    def interrupt(ready, session):
-        original_wait(ready, session)
-        owned.update(json.loads((base / 'identity').read_text()))
-        owned['session'] = session
-        owned['wrapper'] = int(Path(f'/proc/{session}/task/{session}/children').read_text())
-        (base / 'identity').write_text('{"group":')
-        (base / 'wrapper.pid').write_text('')
-        raise primary
+        def interrupt(ready, session):
+            nonlocal session_pid
+            session_pid = session
+            original_wait(ready, session)
+            identity = json.loads((base / 'identity').read_text())
+            wrapper = int(Path(f'/proc/{session}/task/{session}/children').read_text())
+            for name, pid in {'session': session, 'wrapper': wrapper, 'command': identity['pid'],
+                              'child': identity['child'], 'supervisor': identity['supervisor']}.items():
+                handle = os.pidfd_open(pid)
+                handles.callback(os.close, handle)
+                owned[name] = handle
+            (base / 'identity').write_text('{"group":')
+            (base / 'wrapper.pid').write_text('')
+            raise primary
 
-    try:
-        with patch.dict(globals(), await_ready=interrupt):
-            try:
-                terminal_background(base)
-            except AssertionError as error:
-                assert error is primary
-            else:
-                raise AssertionError('expected fixture interruption')
-        for name in ('pid', 'child', 'wrapper'):
-            path = Path(f'/proc/{owned[name]}/stat')
-            try:
-                state = path.read_text().rsplit(')', 1)[1].split()[0]
-            except FileNotFoundError:
-                continue
-            assert state == 'Z', (name, state)
-    finally:
-        if owned:
-            kill_fixture_groups(owned['group'], owned['supervisor'], owned['wrapper'], owned['session'])
-            try:
-                os.waitpid(owned['session'], 0)
-            except ChildProcessError:
-                pass
+        try:
+            with patch.dict(globals(), await_ready=interrupt):
+                try:
+                    terminal_background(base)
+                except AssertionError as error:
+                    assert error is primary
+                else:
+                    raise AssertionError('expected fixture interruption')
+            for name, handle in owned.items():
+                assert select.select([handle], [], [], 0)[0], f'{name} survived fixture cleanup'
+        finally:
+            for handle in owned.values():
+                try:
+                    signal.pidfd_send_signal(handle, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            if session_pid is not None:
+                try:
+                    os.waitpid(session_pid, 0)
+                except ChildProcessError:
+                    pass
 
 
 def exported_monitor(base):
