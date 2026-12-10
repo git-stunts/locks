@@ -516,7 +516,10 @@ fn existing(
         create(&path, environment, cwd, bootstrap)?;
     }
     let self_directory = if is_self {
-        Some(fs::canonicalize(&path).map_err(|_| read("cannot resolve the subject Git directory"))?)
+        Some(
+            fs::canonicalize(&path)
+                .map_err(|_| read("cannot resolve the subject Git directory"))?,
+        )
     } else {
         None
     };
