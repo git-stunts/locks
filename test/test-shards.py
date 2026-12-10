@@ -418,26 +418,31 @@ def ruff_policy_errors(source):
             for pattern, rules in settings.get(key, {}).items():
                 for rule in rules:
                     require(f'{pattern} {rule}', prefix + key)
-    labels = {subject for subject, settings in required.items() if len(settings) == 1}
-    labels.update(f'[{setting}] {subject}' for subject, settings in required.items() for setting in settings)
-    # A path may itself contain the delimiter. Attribute a comment to its longest matching label.
-    reasons = set()
+    labels = {}
+    preferred = {}
+    for subject, settings in required.items():
+        for setting in settings:
+            entry = (setting, subject)
+            label = f'[{setting}] {subject}'
+            labels[label] = entry
+            preferred[entry] = label
+    for subject, settings in required.items():
+        if len(settings) == 1 and subject not in labels:
+            entry = (next(iter(settings)), subject)
+            labels[subject] = entry
+            preferred[entry] = subject
+
+    # A path can contain the delimiter. Credit only the longest matching label.
+    unexplained = set(preferred)
+    ordered = sorted(labels, key=len, reverse=True)
     for comment in comments:
-        for label in sorted(labels, key=len, reverse=True):
+        for label in ordered:
             prefix = label + ': '
             if comment.startswith(prefix) and comment[len(prefix):].strip():
-                reasons.add(label)
+                unexplained.discard(labels[label])
                 break
-    missing = []
-    for subject, settings in sorted(required.items()):
-        if len(settings) == 1 and subject in reasons:
-            continue
-        for setting in sorted(settings):
-            qualified = f'[{setting}] {subject}'
-            if qualified not in reasons:
-                label = qualified if len(settings) > 1 else subject
-                missing.append(f'ruff.toml needs a comment: # {label}: reason')
-    return missing
+    return [f'ruff.toml needs a comment: # {label}: reason'
+            for label in sorted(preferred[entry] for entry in unexplained)]
 
 
 def cli_suite_errors(aggregate, complete):
@@ -500,6 +505,10 @@ with tempfile.TemporaryDirectory(prefix='git-locks-test-shards-') as tmp:
     qualified = collision.replace('# F401:', '# [exclude] F401:')
     assert len(ruff_policy_errors(qualified)) == 1
     assert not ruff_policy_errors(qualified + '# [lint.ignore] F401: imports register fixtures\n')
+    literal = qualified.replace('exclude = ["F401"]', 'exclude = ["F401", "[exclude] F401"]')
+    literal += '# [lint.ignore] F401: fixture imports\n'
+    assert ruff_policy_errors(literal) == ['ruff.toml needs a comment: # [exclude] [exclude] F401: reason']
+    assert not ruff_policy_errors(literal + '# [exclude] [exclude] F401: generated directory\n')
     scoped = policy + '\n[lint.per-file-ignores]\n"test/*.py" = ["E402"] # test/*.py E402: Guard runs before test imports\n'
     assert not ruff_policy_errors(scoped)
     expect(ruff_policy_errors(scoped.replace('"test/*.py"', '"*.py"')), '*.py E402')
