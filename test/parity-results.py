@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Check that the Linux parity runner preserves the evidence for skipped and failing cells."""
+import hashlib
 import json
 import runpy
+import shlex
+import subprocess
 import tempfile
 from pathlib import Path
 from unittest.mock import patch
@@ -167,4 +170,39 @@ assert calibration['if'] == "github.event_name == 'workflow_dispatch' && inputs.
 assert any('test/calibration/schedule-calibration.py' in step.get('run', '') for step in calibration['steps'])
 assert any(step.get('with', {}).get('name') == 'schedule-calibration' for step in calibration['steps'])
 
-print('parity reporting checks passed')
+
+# Exercise both public Make entry points. Model the exporter's exclusive
+# file creation in a temporary retained tree, without nesting a Docker worker.
+def target_output(target, fixed, schedules=False):
+    mode = f"PARITY_FIXED_OUTPUT={1 if fixed else ''}"
+    commands = subprocess.check_output(['make', '-s', '-n', target, mode, f'PARITY_SCHEDULES={int(schedules)}'], cwd=ROOT, text=True)
+    argv = shlex.split(next(line for line in commands.splitlines() if 'scripts/docker-run.py' in line))
+    assert ('--schedules' in argv) == schedules, argv
+    return Path(argv[argv.index('--output') + 1])
+
+
+with tempfile.TemporaryDirectory() as scratch:
+    retained = Path(scratch)
+    for target, profile in [('parity-linux', 'worker'), ('parity-linux-floor', 'floor')]:
+        for schedules_enabled in (False, True):
+            assert target_output(target, fixed=True, schedules=schedules_enabled) == Path(f'/work/artifacts/parity-{profile}')
+        snapshots = {}
+        for attempt in (1, 2):
+            destination = target_output(target, fixed=False)
+            relative = destination.relative_to('/work/artifacts')
+            assert relative.parts[0] == f'parity-{profile}', destination
+            exported = retained / relative
+            exported.mkdir(parents=True, exist_ok=True)
+            payload = f'{profile} run {attempt}'.encode()
+            with (exported / 'matrix.json').open('xb') as stream:
+                stream.write(payload)
+            checksum = hashlib.sha256(payload).hexdigest()
+            with (exported / 'receipt.json').open('x') as stream:
+                json.dump({'matrix.json': checksum}, stream)
+            snapshots[exported] = checksum
+        assert len(snapshots) == 2, snapshots
+        for exported, expected in snapshots.items():
+            assert hashlib.sha256((exported / 'matrix.json').read_bytes()).hexdigest() == expected
+            assert json.loads((exported / 'receipt.json').read_text()) == {'matrix.json': expected}
+
+print('parity reporting and consecutive evidence export checks passed')

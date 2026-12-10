@@ -2281,6 +2281,69 @@ fn after_kill_9_of_the_wrapper_the_root_stays_for_two_intervals() {
 }
 
 #[test]
+fn a_late_renewal_cycle_stops_the_child_while_its_lease_is_live() {
+    let fixture = Fixture::new().with_clock_file();
+    // A completed renewal announces its next due reading here. Have the
+    // child report TERM on the same FIFO so either outcome wakes the test.
+    let mut event = fixture.fifo("clock.ready");
+    let mut ready = fixture.fifo("ready");
+    let hold = fixture.fifo("hold");
+    let cleanup = fixture.fifo("cleanup");
+    let script = format!(
+        "trap 'echo term > \"{event}\"; read -r _ < \"{cleanup}\"; exit 143' TERM; \
+         echo ready > '{ready}'; read -r _ < '{hold}'",
+        event = event.path.display(),
+        cleanup = cleanup.path.display(),
+        ready = ready.path.display(),
+        hold = hold.path.display(),
+    );
+    let running = Fixture::watch(
+        &mut fixture.with(&renewal_args(true, &["x.md"], &script)),
+        &[&ready, &event],
+    );
+    assert_eq!(ready.line(), "ready");
+    assert_eq!(event.line(), (START + 1).to_string());
+    let admitted = fixture.root();
+    let expiry = fixture.expires(&admitted, "jobs/w");
+    assert_eq!(expiry, START + 3);
+
+    // Moving back preserves monotonic time. Wait for the revised due
+    // reading before advancing three seconds past the original reference.
+    fixture.set_clock(START - 2);
+    assert_eq!(event.line(), (START - 1).to_string());
+    let now = START + 1;
+    assert!(now < expiry);
+    fixture.set_clock(now);
+    assert_eq!(
+        event.line(),
+        "term",
+        "the live lease passed its cycle deadline"
+    );
+    assert_eq!(
+        fixture.root(),
+        admitted,
+        "renewal changed the admitted root"
+    );
+    cleanup.send("go");
+
+    let output = running.output();
+    assert_eq!(output.status.code(), Some(125), "{output:?}");
+    let lines = stderr_lines(&output);
+    assert_eq!(lines.len(), 3, "{lines:?}");
+    assert!(
+        lines[0].starts_with(r#"{"event":"claimed","job":"w""#),
+        "{lines:?}"
+    );
+    assert_eq!(lines[1], r#"{"event":"released","job":"w","paths":1}"#);
+    assert_eq!(
+        lines[2],
+        r#"{"event":"with-failed","reason":"renewal","job":"w","command_status":143}"#
+    );
+    assert_ne!(fixture.root(), admitted);
+    fixture.assert_empty();
+}
+
+#[test]
 fn a_wall_clock_step_back_keeps_renewal_running_and_shortens_nothing() {
     let fixture = Fixture::new().with_clock_file();
     let mut announced = fixture.fifo("clock.ready");
