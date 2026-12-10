@@ -376,6 +376,7 @@ fn maintain(environment: &Environment) -> Result<Decision, Decision> {
     };
     let physical = physical(environment, &selected)?;
     let store = Store::with_environment(&physical, environment.variables().iter().cloned());
+    check_object_directory(&physical, &store)?;
     foreign_refs(&store)?;
     no_lock_files(&physical)?;
     stop()?;
@@ -469,11 +470,27 @@ fn physical(environment: &Environment, selected: &SelectedStore) -> Result<PathB
             "gc refuses self mode: the store is the project's own Git directory, whose other refs and objects it must not prune; maintain a dedicated store",
         ));
     }
-    check_object_directory(&physical)?;
     Ok(physical)
 }
 
-fn check_object_directory(physical: &Path) -> Result<(), Decision> {
+fn check_object_directory(physical: &Path, store: &Store) -> Result<(), Decision> {
+    let output = store
+        .maintenance_directories()
+        .ok()
+        .filter(|output| output.status.success())
+        .ok_or_else(|| {
+            Decision::error(Reason::StoreRead, "cannot resolve the GC object directory")
+        })?;
+    let mut expected = physical.as_os_str().as_bytes().to_vec();
+    expected.push(b'\n');
+    expected.extend_from_slice(physical.join("objects").as_os_str().as_bytes());
+    expected.push(b'\n');
+    if output.stdout != expected {
+        return Err(Decision::error(
+            Reason::Usage,
+            "gc requires a dedicated object directory: Git resolves a different store layout",
+        ));
+    }
     let mut path = physical.to_owned();
     for name in ["objects", "info", "alternates"] {
         path.push(name);

@@ -378,6 +378,35 @@ for layout in ('symlink', 'alternates', 'alternates loop', 'dangling alternates'
                 assert 'dedicated object directory' in one_error(result, 'usage')['detail']
 
 
+@case('gc refuses a different resolved store layout before reaching Git GC')
+def _():
+    with tempfile.TemporaryDirectory(prefix='locks-maintenance-') as tmp:
+        fixture = Store(Path(tmp))
+        other_base = Path(tmp) / 'other'
+        other_base.mkdir()
+        other = Store(other_base)
+        # Isolate the path comparison: only the read-only discovery command
+        # consults the second empty store. Neither fixture shares storage.
+        gc_called = fixture.base / 'gc-called'
+        env = fixture.shimmed('git', '#!/bin/sh\ncase " $* " in\n'
+                              f'  *" --git-common-dir --git-path objects "*) exec "{REAL_GIT}" '
+                              f'--git-dir="{other.store}" rev-parse --path-format=absolute '
+                              '--git-common-dir --git-path objects;;\n'
+                              f'  *" gc "*) touch "{gc_called}"; exit 1;;\nesac\nexec "{REAL_GIT}" "$@"\n')
+        before = [tree_state(store) for store in (fixture.store, other.store)]
+        refused = one_error(fixture.gc(env=env), 'usage')
+        assert 'dedicated object directory' in refused['detail'], refused
+        assert not gc_called.exists()
+        assert [tree_state(store) for store in (fixture.store, other.store)] == before
+        env = fixture.shimmed('git', '#!/bin/sh\ncase " $* " in\n'
+                              '  *" --git-common-dir --git-path objects "*) echo unavailable >&2; exit 1;;\n'
+                              f'  *" gc "*) touch "{gc_called}"; exit 1;;\nesac\nexec "{REAL_GIT}" "$@"\n')
+        refused = one_error(fixture.gc(env=env), 'store-read')
+        assert 'cannot resolve the GC object directory' in refused['detail'], refused
+        assert not gc_called.exists()
+        assert [tree_state(store) for store in (fixture.store, other.store)] == before
+
+
 @case('gc accepts an empty alternates file in a dedicated store')
 def _():
     with tempfile.TemporaryDirectory(prefix='locks-maintenance-') as tmp:

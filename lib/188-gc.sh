@@ -107,7 +107,12 @@ gc_run() { # git gc with a prune horizon of now, in the background so a signal e
 }
 
 gc_check_object_directory() {
-  local parent="${RV_DIR}" name path entry
+  local parent="${RV_DIR}" name path entry layout
+  # Compare the paths Git will use with the dedicated store before any write.
+  layout="$(g rev-parse --path-format=absolute --git-common-dir --git-path objects 2>/dev/null && printf x)" \
+    || store_error 'cannot resolve the GC object directory'
+  [[ "${layout}" == "${RV_DIR}"$'\n'"${RV_DIR}/objects"$'\n'x ]] \
+    || fail 'gc requires a dedicated object directory: Git resolves a different store layout' 2
   for name in objects info alternates; do
     path="${parent}/${name}"
     if [[ "${name}" == objects && -L "${path}" ]]; then

@@ -56,6 +56,20 @@ impl Store {
         self.offline_runner().count_output_lines(args)
     }
 
+    /// Resolve Git's common and object directories using the maintenance environment.
+    ///
+    /// # Errors
+    /// Returns an I/O error if Git cannot run or its output cannot be read.
+    pub fn maintenance_directories(&self) -> io::Result<Output> {
+        self.offline_runner().run(&[
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-common-dir",
+            "--git-path",
+            "objects",
+        ])
+    }
+
     /// List the names of every ref in the store.
     ///
     /// # Errors
