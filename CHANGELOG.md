@@ -5,6 +5,7 @@ All notable changes to this project are recorded here. The format follows Keep a
 ## [Unreleased]
 
 - Register the Bash fallback differences for offline GC on a store named with a `.lock` suffix (X20) and for shell builtins passed to `with` (X43) in the executable input catalogue (#285).
+- Preserve the evidence from each local Linux parity run in its own directory on both worker Git and the supported floor (#514).
 - Retain repeated publication, cancellation, and stale-owner schedule results in the guarded Linux parity report (#173).
 - On Unix the Rust preview terminates the owned Git process group when a bounded call times out, before waiting for its pipes (#294).
 - Advance the wrapper lifecycle fixtures’ test clock atomically so readers always see a complete sample (#518).
