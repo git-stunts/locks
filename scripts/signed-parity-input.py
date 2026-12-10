@@ -198,7 +198,8 @@ def main():
             inputs = [(bundle / name, stage / name) for name in ASSETS if (bundle / name).is_file()]
             inputs.append((trust, frozen_root))
             stage_inputs(inputs, SOURCE_LIMIT - committed_bytes - LOG_LIMIT - RECORD_LIMIT)
-            for name in ('README.md', 'bin/git-locks', 'schema/git-locks.schema.json', 'Cargo.lock', 'scripts/docker-run.py'):
+            for name in ('README.md', 'bin/git-locks', 'schema/git-locks.schema.json', 'Cargo.lock',
+                         'scripts/docker-run.py', 'scripts/evidence_integrity.py', 'schema/evidence-receipt.schema.json'):
                 path = controls / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(subprocess.check_output(['git', 'cat-file', 'blob', f'{revision}:{name}'],

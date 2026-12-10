@@ -148,7 +148,8 @@ class ReleaseVerification(unittest.TestCase):
     def test_signed_launcher_admits_only_clean_source_and_stages_download_mode(self):
         checkout = self.home / "checkout"
         for name in ("scripts/signed-parity-input.py", "README.md", "bin/git-locks",
-                     "schema/git-locks.schema.json", "Cargo.lock"):
+                     "schema/git-locks.schema.json", "Cargo.lock", "scripts/evidence_integrity.py",
+                     "schema/evidence-receipt.schema.json"):
             dest = checkout / name
             dest.parent.mkdir(exist_ok=True, parents=True)
             shutil.copyfile(ROOT / name, dest)
@@ -186,6 +187,29 @@ class ReleaseVerification(unittest.TestCase):
             "    from unittest.mock import patch\n"
             "    relocated = controls / 'scripts/real-driver.py'\n"
             "    shutil.copyfile('scripts/archive.py', relocated)\n"
+            "    driver = runpy.run_path(str(relocated))\n"
+            "    verify = driver['verify_exported_receipt']\n"
+            "    verify.__globals__['ROOT'] = pathlib.Path.cwd()\n"
+            "    evidence = controls / 'probe'\n"
+            "    evidence.mkdir()\n"
+            "    (evidence / 'log').write_bytes(b'ok')\n"
+            "    files = {'log': hashlib.sha256(b'ok').hexdigest()}\n"
+            "    receipt = dict(schema='git-locks-evidence-receipt/1', implementation='rust-candidate', source=dict(revision=rev, files=files), scripts={}, tools={}, fixture_seed=0, environment={}, artifacts=files)\n"
+            "    manifest = evidence / 'receipt.json'\n"
+            "    live = [pathlib.Path('scripts/evidence_integrity.py'), pathlib.Path('schema/evidence-receipt.schema.json')]\n"
+            "    original = [path.read_bytes() for path in live]\n"
+            "    try:\n"
+            "        live[0].write_text(\"raise AssertionError('used live verifier')\")\n"
+            "        live[1].write_text('{}')\n"
+            "        manifest.write_text(json.dumps(receipt))\n"
+            "        try: verify(evidence)\n"
+            "        except RuntimeError as error: assert 'command' in str(error)\n"
+            "        else: raise AssertionError('accepted invalid receipt')\n"
+            "        receipt['command'] = ['test']\n"
+            "        manifest.write_text(json.dumps(receipt))\n"
+            "        verify(evidence)\n"
+            "    finally:\n"
+            "        for path, data in zip(live, original): path.write_bytes(data)\n"
             "    original_run = subprocess.run\n"
             "    class ReachedDocker(Exception): pass\n"
             "    def intercept(args, *a, **kw):\n"

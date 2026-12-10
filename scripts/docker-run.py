@@ -233,6 +233,13 @@ def retain_evidence(receipts, tar, used, destination=None, staging=None):
                     shutil.copyfileobj(tar.extractfile(member), output)
 
 
+def verify_exported_receipt(staged):
+    verifier = runpy.run_path(str(Path(__file__).resolve().with_name('evidence_integrity.py')))
+    _, failures = verifier['verify'](staged, 'receipt.json', '.')
+    if failures:
+        raise RuntimeError("exported receipt inventory differs: " + failures[0])
+
+
 def export_artifacts(receipts, worker_name, destination=None, verification_sha256=None):
     """Retain explicitly named evidence, never overwrite an earlier receipt."""
     used = retained_usage(receipts)
@@ -305,10 +312,7 @@ def export_artifacts(receipts, worker_name, destination=None, verification_sha25
                     if (row['source_commit'] != expected['source_commit']
                             or row['executable_sha256'] != expected['sha256']):
                         raise RuntimeError("exported renewal fixture identity differs from host verification")
-                verifier = runpy.run_path(str(ROOT / 'scripts/evidence_integrity.py'))
-                _, failures = verifier['verify'](staged, 'receipt.json', '.')
-                if failures:
-                    raise RuntimeError("exported receipt inventory differs: " + failures[0])
+                verify_exported_receipt(staged)
             # The checkout lock serializes publication with every other worker.
             try:
                 os.stat(destination.name, dir_fd=parent, follow_symlinks=False)
