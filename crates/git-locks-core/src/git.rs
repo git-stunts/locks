@@ -267,6 +267,11 @@ impl Runner {
                 Some(reader)
             }
         };
+        #[cfg(unix)]
+        if bound.is_some() {
+            use std::os::unix::process::CommandExt as _;
+            command.process_group(0);
+        }
         let mut child = command.spawn().map_err(Bounded::Spawn)?;
         // Closing the command's copy lets the reader observe EOF after Git exits.
         drop(command);
@@ -299,31 +304,37 @@ impl Runner {
                     return Err(Bounded::Io(error));
                 }
             },
-            Some((deadline, clock)) => loop {
-                match child.try_wait() {
-                    Ok(Some(status)) => break status,
-                    Ok(None) => {}
+            Some((deadline, clock)) => {
+                let io_finished = || {
+                    writer.is_finished()
+                        && stdout.is_finished()
+                        && stderr.as_ref().is_none_or(thread::JoinHandle::is_finished)
+                };
+                match wait_for_completion(
+                    &mut child,
+                    deadline,
+                    clock,
+                    io_finished,
+                    std::process::Child::try_wait,
+                    kill_bounded_group,
+                ) {
+                    Ok(Some(status)) => status,
+                    Ok(None) => {
+                        child.wait().map_err(Bounded::Io)?;
+                        let _ = (
+                            writer.join(),
+                            stdout.join(),
+                            stderr.map(thread::JoinHandle::join),
+                        );
+                        return Err(Bounded::Deadline);
+                    }
                     Err(error) => {
-                        // Never leave an owned child behind.
                         let _ = child.kill();
                         let _ = child.wait();
                         return Err(Bounded::Io(error));
                     }
                 }
-                let now = clock.now();
-                if now >= deadline {
-                    // The child is ours: kill it and reap it so that none remains.
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    let _ = (
-                        writer.join(),
-                        stdout.join(),
-                        stderr.map(thread::JoinHandle::join),
-                    );
-                    return Err(Bounded::Deadline);
-                }
-                clock.sleep(POLL.min(deadline - now));
-            },
+            }
         };
         let joined = |reader: thread::JoinHandle<io::Result<Vec<u8>>>| {
             reader
@@ -367,6 +378,50 @@ impl Runner {
             )),
         })
     }
+}
+
+// Only collect an exit status once every pipe worker can be joined. Until
+// then even an exited leader reserves the ID used to signal its group.
+fn wait_for_completion<C, T>(
+    child: &mut C,
+    deadline: Instant,
+    clock: &dyn Clock,
+    io_finished: impl Fn() -> bool,
+    mut reap: impl FnMut(&mut C) -> io::Result<Option<T>>,
+    terminate: impl FnOnce(&mut C) -> io::Result<()>,
+) -> io::Result<Option<T>> {
+    loop {
+        if let Some(status) = completed_status(io_finished(), || reap(child))? {
+            return Ok(Some(status));
+        }
+        let now = clock.now();
+        if now >= deadline {
+            terminate(child)?;
+            return Ok(None);
+        }
+        clock.sleep(POLL.min(deadline - now));
+    }
+}
+
+fn completed_status<T>(
+    io_finished: bool,
+    reap: impl FnOnce() -> io::Result<Option<T>>,
+) -> io::Result<Option<T>> {
+    if io_finished { reap() } else { Ok(None) }
+}
+
+#[cfg(unix)]
+fn kill_bounded_group(child: &mut std::process::Child) -> io::Result<()> {
+    let id = i32::try_from(child.id()).map_err(io::Error::other)?;
+    match crate::unix_group::signal_private_group(id, libc::SIGKILL) {
+        Err(error) if error.raw_os_error() == Some(libc::ESRCH) => Ok(()),
+        result => result,
+    }
+}
+
+#[cfg(not(unix))]
+fn kill_bounded_group(child: &mut std::process::Child) -> io::Result<()> {
+    child.kill()
 }
 
 /// How long a bounded run waits between checks of its child and its deadline.
@@ -541,3 +596,6 @@ mod invocation_tests {
         );
     }
 }
+
+#[cfg(all(test, unix))]
+mod bounded_tests;
