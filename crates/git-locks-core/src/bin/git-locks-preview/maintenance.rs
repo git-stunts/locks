@@ -540,18 +540,29 @@ fn check_object_directory(physical: &Path, store: &Store) -> Result<(), Decision
         } else if !metadata.is_dir() {
             return Err(unreadable());
         } else if relative == "objects" {
+            let linked_bucket = || {
+                Decision::error(
+                    Reason::Usage,
+                    "gc requires a dedicated object directory: a loose-object directory is a symbolic link",
+                )
+            };
+            for bucket in 0..=u8::MAX {
+                match fs::symlink_metadata(path.join(format!("{bucket:02x}"))) {
+                    Ok(metadata) if metadata.is_symlink() => return Err(linked_bucket()),
+                    Ok(_) => (),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+                    Err(_) => return Err(unreadable()),
+                }
+            }
             for entry in fs::read_dir(&path).map_err(|_| unreadable())? {
                 let entry = entry.map_err(|_| unreadable())?;
                 let name = entry.file_name();
                 let bytes = name.as_encoded_bytes();
                 if bytes.len() == 2
-                    && bytes.iter().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
+                    && bytes.iter().all(u8::is_ascii_hexdigit)
                     && entry.file_type().map_err(|_| unreadable())?.is_symlink()
                 {
-                    return Err(Decision::error(
-                        Reason::Usage,
-                        "gc requires a dedicated object directory: a loose-object directory is a symbolic link",
-                    ));
+                    return Err(linked_bucket());
                 }
             }
         }

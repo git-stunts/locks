@@ -107,7 +107,7 @@ gc_run() { # git gc with a prune horizon of now, in the background so a signal e
 }
 
 gc_check_object_directory() {
-  local parent name relative path entry layout
+  local parent name relative path entry layout bucket
   # Compare the paths Git will use with the dedicated store before any write.
   layout="$(g rev-parse --path-format=absolute --git-common-dir --git-path objects 2>/dev/null && printf x)" \
     || store_error 'cannot resolve the GC object directory'
@@ -135,9 +135,14 @@ gc_check_object_directory() {
     else
       [[ -d "${path}" && -x "${path}" ]] || store_error "cannot inspect the GC object layout at ${path}"
       if [[ "${relative}" == objects ]]; then
-        entry="$(LC_ALL=C find "${path}" -mindepth 1 -maxdepth 1 -name '[0-9a-f][0-9a-f]' -type l -print -quit)" \
+        entry="$(LC_ALL=C find "${path}" -mindepth 1 -maxdepth 1 -name '[0-9a-fA-F][0-9a-fA-F]' -type l -print -quit)" \
           || store_error "cannot inspect the GC object layout at ${path}"
         [[ -z "${entry}" ]] || fail 'gc requires a dedicated object directory: a loose-object directory is a symbolic link' 2
+        # Ask the filesystem to resolve the canonical names Git opens as well.
+        for ((bucket = 0; bucket < 256; bucket++)); do
+          printf -v name '%02x' "${bucket}"
+          [[ ! -L "${path}/${name}" ]] || fail 'gc requires a dedicated object directory: a loose-object directory is a symbolic link' 2
+        done
       fi
     fi
   done
