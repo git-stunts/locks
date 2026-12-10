@@ -1139,10 +1139,16 @@ fn rust_files(directory: &Path) -> Vec<PathBuf> {
 #[test]
 fn only_the_unix_boundary_uses_or_enables_unsafe_code() {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let boundary = source.join("bin/git-locks-preview/unix.rs");
+    let boundary = [
+        source.join("unix/supervisor.rs"),
+        source.join("unix/group.rs"),
+    ];
     let files = rust_files(&source);
-    assert!(files.contains(&boundary), "the Unix boundary is missing");
-    for path in files.into_iter().filter(|path| path != &boundary) {
+    assert!(
+        boundary.iter().all(|path| files.contains(path)),
+        "the Unix boundary is missing"
+    );
+    for path in files.into_iter().filter(|path| !boundary.contains(path)) {
         let text = fs::read_to_string(&path).expect("read a source file");
         let code = code_only(&text);
         let forbidden = code
