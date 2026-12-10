@@ -11,7 +11,7 @@ gate's readiness FIFO, a shim's FIFO and process exit. Nothing here sleeps or bo
 """
 import subprocess
 from pathlib import Path
-from select import poll, POLLIN
+from select import POLLIN, poll
 
 ROOT = Path(__file__).resolve().parents[1]
 subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
@@ -533,6 +533,8 @@ def leader_first_cancellation(mode):
         os.mkfifo(ready)
         identity = fixture.base / 'child.pid'
         late_identity = fixture.base / 'late.pid'
+        git_identity = fixture.base / 'git.group'
+        missing_anchor = fixture.base / 'missing.anchor'
         os.mkfifo(release)
         # The child keeps only its release pipe. Its parent's exit and the
         # closing of stdout/stderr cannot stand in for finishing cancellation.
@@ -541,6 +543,7 @@ import os, signal, sys
 from pathlib import Path
 if 'gc' not in sys.argv[1:]:
     os.execv({REAL_GIT!r}, [{REAL_GIT!r}, *sys.argv[1:]])
+Path({str(git_identity)!r}).write_text(f'{{os.getpid()}} {{os.getpgrp()}}')
 signal.pthread_sigmask(signal.SIG_BLOCK, {{signal.SIGTERM}})
 if os.fork():
     signal.sigwait({{signal.SIGTERM}})
@@ -572,6 +575,24 @@ import os, sys
 from pathlib import Path
 from select import POLLIN, poll
 if sys.argv[-4:] == ['-o', 'pgid=', '-o', 'stat=']:
+    # Wait for Git's exit before checking that the group leader's ID is
+    # still reserved throughout cancellation. No PID reuse is necessary.
+    git_pid, group = map(int, Path({str(git_identity)!r}).read_text().split())
+    try:
+        handle = os.pidfd_open(git_pid)
+    except ProcessLookupError:
+        pass
+    else:
+        with os.fdopen(handle, 'rb') as git_exit:
+            events = poll()
+            events.register(git_exit, POLLIN)
+            events.poll()
+    try:
+        anchored = os.getpgid(group) == group
+    except ProcessLookupError:
+        anchored = False
+    if not anchored:
+        Path({str(missing_anchor)!r}).touch()
     if Path({str(observed)!r}).exists():
         Path({str(release)!r}).write_bytes(b'r')
     else:
@@ -626,6 +647,7 @@ os.execv({real_ps!r}, [{real_ps!r}, *sys.argv[1:]])
                     process.communicate()
         # Releasing an unsignalled child would let it finish its handler.
         assert exited.exists() == (mode != 'unreadable')
+        assert not missing_anchor.exists(), 'GC group lost its ownership anchor during cancellation'
 
 
 @case('GC cancellation waits for a child that handles TERM after Git exits')

@@ -4956,7 +4956,15 @@ gc_retire_v() { # VAR: plan the removal of every dirs/ entry whose object no oth
 }
 
 gc_group_members() { # PGID: pgrep status 1 means the group has no visible members
-  pgrep -g "$1" '.*' 2>/dev/null || [[ $? == 1 ]]
+  local members pid
+  members="$(pgrep -g "$1" '.*' 2>/dev/null)" || {
+    [[ $? == 1 ]]
+    return
+  }
+  while IFS= read -r pid; do
+    # The coprocess leader stays alive until the coordinator closes its pipe.
+    [[ -z "${pid}" || "${pid}" == "$1" ]] || printf '%s\n' "${pid}"
+  done <<<"${members}"
 }
 
 gc_wait_group() { # PGID: the Git leader may exit while a repack still handles TERM
@@ -4974,7 +4982,7 @@ gc_wait_group() { # PGID: the Git leader may exit while a repack still handles T
     readable=0
     if processes="$(ps -p "${members//$'\n'/,}" -o pgid= -o stat= 2>/dev/null)"; then
       readable=1
-      while read -r pid_group state; do
+      while IFS=$' \t' read -r pid_group state; do
         [[ "${pid_group}" =~ ^[0-9]+$ && -n "${state}" ]] || return 1
         if [[ "${pid_group}" == "${group}" && "${state}" != Z* ]]; then
           sleep 0.02
@@ -4997,35 +5005,64 @@ gc_cancel() { # INT or TERM: end a running git gc, then fail closed
   trap '' INT TERM
   if [[ -n "${GC_PID}" ]]; then
     kill -TERM -- "-${GC_PID}" 2>/dev/null
-    wait "${GC_PID}" 2>/dev/null
     if ! gc_wait_group "${GC_PID}"; then
       kill -KILL -- "-${GC_PID}" 2>/dev/null
       observation='could not inspect the remaining GC group; requested SIGKILL; '
     fi
+    gc_release_anchor
   fi
   [[ -z "${scratch}" ]] || rm -f -- "${scratch}"
   store_write_error "maintenance was cancelled by a signal; ${observation}the store keeps its published root and may still hold unreachable objects: run git locks doctor, then git locks gc --offline again"
 }
 
-gc_run() { # git gc with a prune horizon of now, in the background so a signal ends it
-  local scratch rc detail=''
+gc_release_anchor() { # discard the signal target before allowing its process to exit
+  local anchor="${GC_PID}"
+  GC_PID=''
+  exec {anchor_input}>&-
+  wait "${anchor}" 2>/dev/null || true
+}
+
+gc_run() { # a private group leader holds its identity until all cancellation signals have been sent
+  local scratch rc detail='' anchor_input anchor_output started
   scratch="$(mktemp "${TMPDIR:-/tmp}/git-locks-gc.XXXXXX")" || store_write_error 'cannot create a temporary file'
-  # The subshell becomes Git, so the PID is Git's. A kept or largest pack would keep unreachable objects.
   ((cancel_requested == 0)) || gc_cancel
-  # Job control gives the background Git leader a private process group.
   set -m
-  (
+  coproc GC_ANCHOR {
     set +m
-    store_git_exec -c core.hooksPath=/dev/null -c core.fsmonitor=false -c gc.keepLargestPack=false \
-      -c gc.bigPackThreshold=0 --git-dir="${STORE}" gc --prune=now --quiet
-  ) </dev/null >"${scratch}" 2>&1 &
+    # The command inherits normal signal handling. The anchor ignores group
+    # signals only after it has launched Git, and before it declares readiness.
+    (store_git_exec -c core.hooksPath=/dev/null -c core.fsmonitor=false -c gc.keepLargestPack=false \
+      -c gc.bigPackThreshold=0 --git-dir="${STORE}" gc --prune=now --quiet) </dev/null >"${scratch}" 2>&1 &
+    git_pid=$!
+    trap '' INT TERM
+    printf 'ready\n'
+    wait "${git_pid}" 2>/dev/null
+    printf '%s\n' "$?"
+    # EOF is the parent's acknowledgement, including on a normal exit.
+    IFS= read -r _ || true
+  }
   GC_PID=$!
   set +m
+  anchor_input="${GC_ANCHOR[1]}"
+  anchor_output="${GC_ANCHOR[0]}"
+  while ! IFS= read -r -u "${anchor_output}" started; do
+    # A deferred signal can interrupt read before the ready record arrives.
+    if [[ -z "${GC_ANCHOR_PID:-}" ]]; then
+      gc_release_anchor
+      rm -f -- "${scratch}"
+      store_write_error 'the GC group exited before launch acknowledgement'
+    fi
+  done
   trap gc_cancel INT TERM
   ((cancel_requested == 0)) || gc_cancel
-  wait "${GC_PID}"
-  rc=$?
-  GC_PID=''
+  rc=1
+  if [[ "${started}" == ready ]]; then
+    IFS= read -r -u "${anchor_output}" rc || rc=1
+  fi
+  trap 'cancel_requested=1' INT TERM
+  gc_release_anchor
+  trap gc_cancel INT TERM
+  ((cancel_requested == 0)) || gc_cancel
   IFS= read -r -d '' detail <"${scratch}"
   rm -f -- "${scratch}"
   while [[ "${detail}" == *$'\n' ]]; do detail="${detail%$'\n'}"; done

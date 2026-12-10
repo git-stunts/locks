@@ -413,8 +413,8 @@ fn maintain(environment: &Environment) -> Result<Decision, Decision> {
     );
     stop()?;
     let next = published(outcome, planner.root.clone())?;
-    prune(environment, &store, &channel)?;
-    stop()?;
+    let pruned = prune(environment, &store, &channel);
+    finish_prune(pruned, stop)?;
     let verified = (|| {
         let snapshot = source
             .read_state()
@@ -619,13 +619,29 @@ fn settle_gc_group(group: Group, leader: u32) -> std::io::Result<()> {
     }
 }
 
+enum PruneOutcome {
+    Finished,
+    Cancelled(Decision),
+}
+
+fn finish_prune(
+    result: Result<PruneOutcome, Decision>,
+    stop: impl FnOnce() -> Result<(), Decision>,
+) -> Result<(), Decision> {
+    if let Ok(PruneOutcome::Cancelled(detail)) = result {
+        return Err(detail);
+    }
+    stop()?;
+    result.map(|_| ())
+}
+
 /// `gc_run`: `git gc --prune=now` with no kept or largest pack, in a process
 /// group of its own, so INT or TERM ends it before maintenance fails closed.
 fn prune(
     environment: &Environment,
     store: &Store,
     channel: &SignalChannel,
-) -> Result<(), Decision> {
+) -> Result<PruneOutcome, Decision> {
     let failed = |detail: &str| Decision::error(Reason::StoreWrite, detail);
     let scratch =
         Scratch::create(environment).map_err(|()| failed("cannot create a temporary file"))?;
@@ -651,13 +667,13 @@ fn prune(
                 let _ = group.signal(GroupSignal::Kill);
             }
             let _ = child.wait();
-            return Err(if observed.is_ok() {
+            return Ok(PruneOutcome::Cancelled(if observed.is_ok() {
                 cancelled()
             } else {
                 failed(&cancellation_detail(
                     "could not inspect the remaining GC group; requested SIGKILL; ",
                 ))
-            });
+            }));
         }
         match child.try_wait() {
             Ok(Some(status)) => break status,
@@ -683,7 +699,7 @@ fn prune(
             detail.trim_end_matches('\n')
         )));
     }
-    Ok(())
+    Ok(PruneOutcome::Finished)
 }
 
 /// A private file for `git gc`'s output, removed when dropped.
@@ -852,5 +868,19 @@ impl Planner for Maintenance<'_> {
         };
         let channel = self.channel;
         test_gate_until(self.environment, name, &|| channel.received().is_some());
+    }
+}
+
+#[cfg(test)]
+mod cancellation_ordering {
+    use super::*;
+
+    #[test]
+    fn pending_signal_precedes_an_ordinary_prune_error() {
+        let failed = Decision::error(Reason::StoreWrite, "git gc exited 1");
+        assert_eq!(
+            finish_prune(Err(failed), || Err(cancelled())),
+            Err(cancelled())
+        );
     }
 }
