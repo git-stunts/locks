@@ -35,7 +35,7 @@ CONTRACT_DOC = ROOT / 'docs/contract.md'
 SCHEMA = json.loads((ROOT / 'schema/git-locks.schema.json').read_text())
 VALIDATOR = jsonschema.Draft202012Validator(SCHEMA)
 BASE = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
-KINDS = {'ok', 'usage-error', 'usage-object', 'help'}
+KINDS = {'ok', 'usage-error', 'usage-object', 'help', 'store-write', 'command-not-found'}
 OUTCOME_KEYS = {'kind', 'names', 'store', 'fields', 'stdout_lines'}
 DIAGNOSTIC_LIMIT = 512  # bytes, besides any argument value the diagnostic quotes
 # Acceptance of #169: the catalogue must keep these boundary names and argument errors.
@@ -77,7 +77,10 @@ def run_fixture(fixture, full_usage, home_only=False):
         base = Path(tmp)
         subject = base / 'subject'
         subject.mkdir()
-        store = base / 'store.git'
+        store_name = fixture.get('store_name', 'store.git')
+        if not store_name or store_name in ('.', '..') or Path(store_name).name != store_name:
+            raise ValueError(f'invalid fixture store name: {store_name!r}')
+        store = base / store_name
         locks_home = base / 'locks-home'
         env = dict(BASE, HOME=str(base), GIT_LOCKS_STORE=str(store), GIT_LOCKS_TEST_HOOKS='1',
                    GIT_LOCKS_NOW='1000000', LC_ALL='C')
@@ -144,6 +147,12 @@ def problems(expected, observed, args):
         return [f"setup {observed['setup_failed']} failed: {observed['detail']}"]
     found = []
     rc, out, err = observed['rc'], observed['stdout'], observed['stderr']
+    kind = expected['kind']
+    if kind == 'command-not-found':
+        diagnostics = [line for line in err if parse(line) is None]
+        if len(diagnostics) != 1:
+            found.append(f'{len(diagnostics)} launcher diagnostics, expected 1 on stderr')
+        err = [line for line in err if parse(line) is not None]
     rows = [parse(line) for line in out + err]
     if any(row is None for row in rows):
         found.append('an output line is not a JSON object')
@@ -156,12 +165,17 @@ def problems(expected, observed, args):
                 VALIDATOR.validate(row)
             except jsonschema.ValidationError as error:
                 found.append(f'schema: {error.message}')
-    kind = expected['kind']
     if kind == 'ok':
         if rc != 0:
             found.append(f'exit {rc}, expected 0')
         if any(row and row.get('event') in ('error', 'usage') for row in rows):
             found.append('an error or usage line')
+    elif kind == 'store-write':
+        if rc != 2 or out or len(err) != 1 or not matches({'event': 'error', 'reason': kind}, parse(err[0])):
+            found.append('expected exit 2 and one store-write error on stderr')
+    elif kind == 'command-not-found':
+        if rc != 127 or out:
+            found.append('expected exit 127 and empty stdout')
     elif kind in ('usage-error', 'usage-object'):
         if rc != 2:
             found.append(f'exit {rc}, expected 2')
@@ -313,9 +327,9 @@ def document_checks(fixtures, register, synopses):
         check(f'{heading} has rule rows', bool(rows))
         for row in rows:
             check(f'{heading} rule cites a fixture: {row[:60]}', bool(re.search(r'`F-[a-z0-9-]+`', row)))
-    documented = {re.match(r'\| (D\d+) \|', row).group(1)
+    documented = {re.match(r'\| ([DX]\d+) \|', row).group(1)
                   for row in table_rows(bodies['Deliberate differences from the Bash reference'])
-                  if re.match(r'\| (D\d+) \|', row)}
+                  if re.match(r'\| ([DX]\d+) \|', row)}
     check('the register table lists exactly the catalogue rows', documented == set(register))
     for row in table_rows(bodies['Deliberate differences from the Bash reference']):
         cells = [cell.strip() for cell in row.strip('|').split('|')]
@@ -361,6 +375,8 @@ check('catalogue is well formed', not catalogue_shape(fixtures, register))
 for fid in REQUIRED:
     check(f'catalogue has {fid}', fid in by_id)
 check('F-job-256-bytes uses a 256-byte name', len(by_id['F-job-256-bytes']['args'][-1].encode()) == 256)
+for fid, difference in [('F-gc-store-dot-lock', 'X20'), ('F-with-shell-builtin', 'X43')]:
+    check(f'{fid} exercises {difference}', difference in by_id.get(fid, {}).get('bash', {}).get('differences', []))
 for command in ('claim', 'release', 'show', 'ttl', 'extend', 'with', 'sem'):
     check(f'catalogue has a missing value for {command}', any(
         f['id'].startswith(f'F-{command}-') and f['id'].endswith('-missing-value') for f in fixtures))
@@ -385,7 +401,7 @@ for fixture in fixtures:
     check(fixture['id'], not found)
     if CANDIDATE and not_available(observed[fixture['id']]):
         unavailable.append(fixture['id'])
-    if CANDIDATE and 'setup' not in fixture and (fixture['contract']['kind'] != 'ok' or not_available(
+    if CANDIDATE and 'setup' not in fixture and (fixture['contract']['kind'] not in ('ok', 'command-not-found') or not_available(
             observed[fixture['id']])):
         home = run_fixture(fixture, full_usage, home_only=True)
         check(f"{fixture['id']} leaves an absent GIT_LOCKS_HOME absent", not home['home_created'])
