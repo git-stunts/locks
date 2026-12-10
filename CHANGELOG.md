@@ -4,6 +4,8 @@ All notable changes to this project are recorded here. The format follows Keep a
 
 ## [Unreleased]
 
+- Check for ShellCheck 0.9.0 and shfmt 3.6.0 in the host hooks and guarded CI shell lint (#249).
+
 - Wake a budgeted Bash publication when Git closes its completion pipe, avoiding a forked sleep between polls on the normal publication path (#229).
 - Report the attempted acquisition ID when a Bash semaphore admission times out during publication, so a caller can release a possibly committed slot using its acquisition guard (#228).
 - Compare authoritative Rust claim and batch record bytes, verify exactly one refusal per racing claimant, and cover a failed root update and read-only object store in Rust CI (#236). Ignore local `preview-candidate/` exports.

@@ -21,8 +21,7 @@ lint-host: # host shellcheck and shfmt without Docker, as the git hooks run them
 lint-container: lint-python
 	$(MAKE) lint-test-clocks
 	node scripts/require-docker.mjs
-	shellcheck -S style -o all $(SCRIPTS)
-	shfmt -d -i 2 -ci -bn $(SCRIPTS)
+	bash scripts/hooks/lint-host.sh
 	python3 test/test-shards.py
 
 # ruff check over every tracked Python file outside scripts/vendor/ (ruff.toml), in the guarded worker only. The

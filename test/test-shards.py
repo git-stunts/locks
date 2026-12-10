@@ -178,6 +178,14 @@ HOOK_STATEMENTS = {
     'pre-push': (*HOOK_SETUP, HOST_LINT, 'python3 scripts/roadmap.py --check'),
     'lint-host.sh': (
         'set -euo pipefail',
+        'required_shellcheck=0.9.0',
+        'required_shfmt=3.6.0',
+        "sc_version=$(shellcheck --version | sed -n 's/^version: //p')",
+        'fmt_version=$(shfmt --version)',
+        'if [[ ${sc_version} != "${required_shellcheck}" || ${fmt_version#v} != "${required_shfmt}" ]]; then',
+        'printf \'lint-host: require ShellCheck %s and shfmt %s, found ShellCheck %s and shfmt %s\\n\' "${required_shellcheck}" "${required_shfmt}" "${sc_version:-unknown}" "${fmt_version:-unknown}" >&2',
+        'exit 1',
+        'fi',
         'list=$(sed -n \'s/^SCRIPTS := //p\' Makefile)',
         'read -r -a scripts <<<"${list}"',
         '((${#scripts[@]})) || {',
@@ -313,6 +321,8 @@ def check(makefile, workflow, tests, hooks=None):
         if name not in runs:
             errors.append(f'{name} is in no shard')
     errors.extend(fast_tier(makefile, workflow, hooks or HOOKS, set(runs)))
+    if 'bash scripts/hooks/lint-host.sh' not in recipe(makefile, 'lint-container'):
+        errors.append('lint-container does not run the version-checked shell lint')
     if 'python3 test/test-shards.py' not in recipe(makefile, 'lint-container'):
         errors.append('lint-container does not run test/test-shards.py')
     errors.extend(python_lint(makefile))
@@ -409,6 +419,24 @@ assert errors == [], '\n'.join(errors)
 
 with tempfile.TemporaryDirectory(prefix='git-locks-test-shards-') as tmp:
     scratch = Path(tmp)
+    host_only = mutated(scratch, 'host-only.mk', MAKEFILE, '\n\tbash scripts/hooks/lint-host.sh\n\tpython3 test/test-shards.py', '\n\tpython3 test/test-shards.py')
+    expect(check(host_only, WORKFLOW, TESTS), 'lint-container does not run the version-checked shell lint')
+
+    # A different ShellCheck or shfmt can accept files that fail in the guarded worker.
+    for tool, label, required in [('shellcheck', 'ShellCheck', '0.9.0'), ('shfmt', 'shfmt', '3.6.0')]:
+        case = scratch / f'mismatched-{tool}'
+        case.mkdir()
+        (case / 'Makefile').write_text('SCRIPTS := clean.sh\n')
+        (case / 'clean.sh').write_text('#!/bin/sh\nexit 0\n')
+        shim = case / tool
+        version_line = 'version: 99.0' if tool == 'shellcheck' else 'v99.0'
+        shim.write_text(f'#!/bin/sh\nif [ "$1" = --version ]; then echo "{version_line}"; else exit 0; fi\n')
+        shim.chmod(0o755)
+        env = dict(os.environ, PATH=f"{case}:{os.environ['PATH']}")
+        result = subprocess.run(['bash', str(HOOKS / 'lint-host.sh')], cwd=case, env=env,
+                                capture_output=True, text=True, check=False)
+        assert result.returncode and label in result.stderr and required in result.stderr and '99.0' in result.stderr, result
+
     # A suite dropped from every shard is reported.
     dropped = mutated(scratch, 'dropped.mk', MAKEFILE, '\tpython3 test/capacity.py\n', '')
     expect(check(dropped, WORKFLOW, TESTS), 'test/capacity.py is in no shard')
