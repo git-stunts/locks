@@ -92,6 +92,18 @@ def packed_store_checks(base):
         entry.unlink()
 
 
+def linked_worktree_config(base):
+    store, env = setup(base)
+    git(store, 'config', 'extensions.worktreeConfig', 'true')
+    before = refs(store)
+    config = base / 'worktree-config'
+    config.write_text('[fixture]\n    marker = present\n')
+    (store / 'config.worktree').symlink_to(config)
+    result = wrap(store, env, sys.executable, '-c', 'print("unexpected launch")')
+    assert result.returncode == 2 and not result.stdout and refs(store) == before, result
+    assert 'symbolic links' in result.stderr, result
+
+
 def refused_redirected_reflog(base):
     store, env = setup(base)
     before = refs(store)
@@ -181,6 +193,7 @@ def main():
     for name, case in (
         ('healthy', successful_wrapper),
         ('packed-store', packed_store_checks),
+        ('linked-worktree-config', linked_worktree_config),
         ('refused-initial-path', refused_path_never_initializes_a_store),
         ('refused-redirected-refs', refused_redirected_refs),
         ('refused-redirected-reflog', refused_redirected_reflog),

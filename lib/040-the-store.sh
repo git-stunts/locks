@@ -171,12 +171,12 @@ bind_existing_store() {
 
 bound_store_layout() {
   local entry linked
-  for entry in ./HEAD ./config ./packed-refs; do
+  for entry in ./HEAD ./config ./config.worktree ./packed-refs ./shallow; do
     [[ ! -L "${entry}" ]] || store_error '--existing-store requires Git metadata without symbolic links'
   done
   # Inspect the metadata Git will read, including loose objects, pack indexes and reftable files.
   # Physical traversal leaves links untouched and works with pathname expansion disabled.
-  for entry in ./refs ./objects ./logs ./reftable; do
+  for entry in ./refs ./objects ./logs ./reftable ./info; do
     [[ -e "${entry}" || -L "${entry}" ]] || continue
     linked="$(find -P "${entry}" -type l -print -quit)" || store_error '--existing-store cannot inspect Git metadata'
     [[ -z "${linked}" ]] || store_error '--existing-store requires Git metadata without symbolic links'
