@@ -965,12 +965,17 @@ snapshot() {
   NOW_CACHED='' # a lost publication or a new wait attempt needs a fresh lease clock
   local -A refs=() blobs=()
   local rows ref oid oids=() rc mode kind path symref root_target
-  rows="$(g for-each-ref --format='%(refname) %(objectname) %(symref)' "${NS}/" 2>&1)"
+  # A Git helper can outlive its parent. Keep bounded calls' stdout and
+  # stderr on a regular file so an inherited writer cannot hold this
+  # command substitution open after the budgeted Git process is reaped.
+  local read_git=(g)
+  ((GIT_ADMISSION_BUDGET == 0)) || read_git=(capture_text g)
+  rows="$("${read_git[@]}" for-each-ref --format='%(refname) %(objectname) %(symref)' "${NS}/" 2>&1)"
   rc=$?
   ((rc == 0)) || store_error "for-each-ref exited ${rc}: ${rows}"
   # Enumeration omits dangling and cyclic symbolic refs. Inspect the root
   # itself without following it before treating an omitted root as absent.
-  root_target="$(g symbolic-ref --quiet --no-recurse "${STATE_REF}" 2>&1)"
+  root_target="$("${read_git[@]}" symbolic-ref --quiet --no-recurse "${STATE_REF}" 2>&1)"
   rc=$?
   ((rc != 0)) || store_error 'state authority must use a direct ref, not a symbolic ref'
   [[ ${rc} == 1 && -z "${root_target}" ]] || store_error "cannot inspect state root: ${root_target}"
@@ -990,9 +995,9 @@ snapshot() {
   done <<<"${rows}"
   if [[ -n "${STATE_OID}" ]]; then
     ((${#refs[@]} == 0)) || store_error 'state root and legacy refs coexist; restore the store before use'
-    kind="$(g cat-file -t "${STATE_OID}" 2>&1)" || store_error "cannot read state root: ${kind}"
+    kind="$("${read_git[@]}" cat-file -t "${STATE_OID}" 2>&1)" || store_error "cannot read state root: ${kind}"
     [[ "${kind}" == tree ]] || store_error 'state root is not a tree'
-    rows="$(g ls-tree -r "${STATE_OID}" 2>&1)" || store_error "cannot read state tree: ${rows}"
+    rows="$("${read_git[@]}" ls-tree -r "${STATE_OID}" 2>&1)" || store_error "cannot read state tree: ${rows}"
     local line meta
     # Split on the first tab only: ls-tree does not quote spaces, so reading
     # the name as an IFS field would strip leading and trailing spaces and

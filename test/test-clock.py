@@ -9,6 +9,7 @@ stops the CLI from announcing makes the case fail when the process exits first;
 one that leaves it blocked is ended by the test runner's job limit, not by a deadline
 in the case.
 """
+import contextlib
 import subprocess
 from pathlib import Path
 
@@ -727,8 +728,19 @@ def stalled_wrapper_read(base, phase):
     waiter = Run(shim, 'with', '--job', 'w', '--holder', 'bob', 'x.md', '--', 'touch', str(marker))
     pid = waiter.ready(base / 'stall.ready').strip()
     assert pid.isdecimal(), pid
-    set_clock(clock, T + 10)
-    result = waiter.finish()
+    # Keep writable references to the Git capture open across wrapper exit.
+    # Only retain regular files. A pipe is already a failed isolation check.
+    with contextlib.ExitStack() as held:
+        captured = []
+        if Path(CLI) == ROOT / 'bin/git-locks':
+            for fd in (1, 2):
+                path = Path(f'/proc/{pid}/fd/{fd}')
+                if path.is_file():
+                    captured.append(held.enter_context(path.open('ab')))
+        set_clock(clock, T + 10)
+        result = waiter.finish()
+        if Path(CLI) == ROOT / 'bin/git-locks':
+            assert len(captured) == 2 and all(not stream.closed for stream in captured), captured
     assert result.returncode == 125 and not result.stdout, result
     rows = lines(result.stderr)
     assert any(row.get('reason') == 'store-read' and '10-second budget' in row['detail'] for row in rows), rows
