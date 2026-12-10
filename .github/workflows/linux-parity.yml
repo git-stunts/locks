@@ -78,6 +78,7 @@ jobs:
       - name: Run the selected executable in the guarded worker
         env:
           GIT_PROFILE: ${{ matrix.git }}
+          PARITY_FIXED_OUTPUT: "1"
           PARITY_IMPLEMENTATION: ${{ matrix.implementation }}
         run: |
           set -euo pipefail

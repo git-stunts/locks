@@ -87,14 +87,20 @@ with tempfile.TemporaryDirectory() as scratch:
 
 # Exercise both public Make entry points. Model the exporter's exclusive
 # file creation in a temporary retained tree, without nesting a Docker worker.
+def target_output(target, fixed):
+    mode = f"PARITY_FIXED_OUTPUT={1 if fixed else ''}"
+    commands = subprocess.check_output(['make', '-s', '-n', target, mode], cwd=ROOT, text=True)
+    argv = shlex.split(next(line for line in commands.splitlines() if 'scripts/docker-run.py' in line))
+    return Path(argv[argv.index('--output') + 1])
+
+
 with tempfile.TemporaryDirectory() as scratch:
     retained = Path(scratch)
     for target, profile in [('parity-linux', 'worker'), ('parity-linux-floor', 'floor')]:
+        assert target_output(target, fixed=True) == Path(f'/work/artifacts/parity-{profile}')
         snapshots = {}
         for attempt in (1, 2):
-            commands = subprocess.check_output(['make', '-s', '-n', target], cwd=ROOT, text=True)
-            argv = shlex.split(next(line for line in commands.splitlines() if 'scripts/docker-run.py' in line))
-            destination = Path(argv[argv.index('--output') + 1])
+            destination = target_output(target, fixed=False)
             relative = destination.relative_to('/work/artifacts')
             assert relative.parts[0] == f'parity-{profile}', destination
             exported = retained / relative

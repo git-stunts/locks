@@ -4,6 +4,8 @@ All notable changes to this project are recorded here. The format follows Keep a
 
 ## [Unreleased]
 
+- Preserve the evidence from each local Linux parity run in its own directory on both worker Git and the supported floor (#514).
+
 - Wake a budgeted Bash publication when Git closes its completion pipe, avoiding a forked sleep between polls on the normal publication path (#229).
 - Report the attempted acquisition ID when a Bash semaphore admission times out during publication, so a caller can release a possibly committed slot using its acquisition guard (#228).
 - Compare authoritative Rust claim and batch record bytes, verify exactly one refusal per racing claimant, and cover a failed root update and read-only object store in Rust CI (#236). Ignore local `preview-candidate/` exports.

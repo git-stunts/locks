@@ -49,8 +49,11 @@ parser.add_argument('--sources', type=Path, default=ROOT / 'git-compat-input')
 parser.add_argument('--suite-target', default='test-container',
                     help='the make target the contract suite runs: test-container (every suite) or one shard of its TEST_SHARDS')
 parser.add_argument('--revision', help='source commit for the parity receipt')
+parser.add_argument('--output', help='directory for parity evidence inside the guarded worker')
 parser.add_argument('--implementation', choices=('bash', 'rust', 'both'), default='both')
 args = parser.parse_args()
+if args.output is not None and args.operation != 'parity':
+    parser.error('--output applies only to parity')
 DIGEST, SIZE, REJECTS, FULL_SUITE = SOURCES[args.release]
 ARCHIVE = args.sources / f'git-{args.release}.tar.xz'
 # A shard's receipt carries the shard name, so shard jobs never write the same receipt.
@@ -219,7 +222,7 @@ def parity():
         selected = build(Path(scratch))
         env = dict(os.environ, PATH=str(selected) + os.pathsep + os.environ['PATH'])
         result = subprocess.run([sys.executable, 'scripts/linux-parity.py', '--revision', args.revision,
-                                 '--git-profile', 'floor', '--output', '/work/artifacts/parity-floor',
+                                 '--git-profile', 'floor', '--output', args.output or '/work/artifacts/parity-floor',
                                  '--implementation', args.implementation],
                                 cwd=ROOT, env=env, check=False)
         return result.returncode
