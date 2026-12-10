@@ -102,24 +102,16 @@ fn store_command(
         .map_err(|detail| Decision::error(Reason::Usage, &detail))?;
     match request {
         Request::Store { objects } => store(environment, *objects),
-        Request::Migrate => Ok(migrate::run(environment, &selected(environment)?.path)),
+        Request::Migrate => Ok(migrate::run(environment, selected(environment)?.path())),
         Request::Recover { backup } => Ok(recover::run(environment, backup, clocks.lease)),
         Request::Gc => Ok(maintenance::gc(environment)),
         Request::Claim(one) => Ok(claim::run(
             std::slice::from_ref(one),
             environment,
-            selected(environment)?.path,
+            selected(environment)?,
         )),
-        Request::Batch => Ok(claim::run(
-            &records,
-            environment,
-            selected(environment)?.path,
-        )),
-        Request::Sem(semaphore) => Ok(sem::run(
-            semaphore,
-            environment,
-            selected(environment)?.path,
-        )),
+        Request::Batch => Ok(claim::run(&records, environment, selected(environment)?)),
+        Request::Sem(semaphore) => Ok(sem::run(semaphore, environment, selected(environment)?)),
         Request::Extend {
             job,
             ttl,
@@ -131,19 +123,22 @@ fn store_command(
                 acquisition: acquisition.as_deref(),
             },
             environment,
-            selected(environment)?.path,
+            selected(environment)?.into_path(),
         )),
         Request::Release(jobs) => Ok(lifecycle::run(
             lifecycle::Lifecycle::Release(jobs),
             environment,
-            selected(environment)?.path,
+            selected(environment)?.into_path(),
         )),
-        Request::Sweep => Ok(lifecycle::sweep(environment, selected(environment)?.path)),
-        Request::Doctor => Ok(doctor::run(environment, &selected(environment)?.path)),
+        Request::Sweep => Ok(lifecycle::sweep(
+            environment,
+            selected(environment)?.into_path(),
+        )),
+        Request::Doctor => Ok(doctor::run(environment, selected(environment)?.path())),
         Request::Check(paths) => Ok(inspect::run(
             inspect::Inspect::Check(paths),
             environment,
-            selected(environment)?.path,
+            selected(environment)?,
         )),
         Request::List { no_init } => {
             let store = if *no_init {
@@ -151,23 +146,23 @@ fn store_command(
             } else {
                 selected(environment)?
             };
-            Ok(inspect::run(
-                inspect::Inspect::List,
-                environment,
-                store.path,
-            ))
+            Ok(inspect::run(inspect::Inspect::List, environment, store))
         }
         Request::Show { job } => Ok(inspect::run(
             inspect::Inspect::Show(job),
             environment,
-            selected(environment)?.path,
+            selected(environment)?,
         )),
         Request::Ttl { job } => Ok(inspect::run(
             inspect::Inspect::Ttl(job),
             environment,
-            selected(environment)?.path,
+            selected(environment)?,
         )),
-        Request::With(request) => Ok(with::run(request, environment, selected(environment)?.path)),
+        Request::With(request) => Ok(with::run(
+            request,
+            environment,
+            selected(environment)?.into_path(),
+        )),
     }
 }
 
@@ -218,16 +213,16 @@ fn store(environment: &Environment, objects: bool) -> Result<Decision, Decision>
         // Opt-in: counting reads every object, which in self mode is the
         // whole project.
         let store =
-            Store::with_environment(&selected.path, environment.variables().iter().cloned());
+            Store::with_environment(selected.path(), environment.variables().iter().cloned());
         format!(",\"objects\":{}", maintenance::objects(&store)?)
     } else {
         String::new()
     };
     Ok(Decision::output(format!(
         "{{\"store\":{},\"source\":\"{}\",\"self\":{}{counts}}}",
-        text::json_string(&text::display(selected.path.as_os_str().as_bytes())),
-        selected.source.as_str(),
-        selected.is_self
+        text::json_string(&text::display(selected.path().as_os_str().as_bytes())),
+        selected.source().as_str(),
+        selected.is_self()
     )))
 }
 
