@@ -5,6 +5,7 @@ All notable changes to this project are recorded here. The format follows Keep a
 ## [Unreleased]
 
 - Keep guarded Python lint silent on success and disable its on-disk cache (#307).
+- Replace the installed Bash executable atomically after staging a complete copy. A failed copy leaves the previous executable in place (#357).
 - Preserve the evidence from each local Linux parity run in its own directory on both worker Git and the supported floor (#514).
 - Retain repeated publication, cancellation, and stale-owner schedule results in the guarded Linux parity report (#173).
 - On Unix the Rust preview terminates the owned Git process group when a bounded call times out, before waiting for its pipes (#294).
@@ -117,6 +118,8 @@ All notable changes to this project are recorded here. The format follows Keep a
 - Freeze the public output contract (#74). Every line shape in `schema/git-locks.schema.json` now has a `title` and the annotations `x-stream` and `x-exit`: for each command that prints it, the stream it uses (inside `with`, every lifecycle line is on stderr and the command owns stdout) and the exit statuses that command can end with. Validators ignore the annotations. `error` lines are split into the exit-2 reasons and `failed` (exit 1); the set of valid lines is unchanged. `$defs/acquisition` states the accepted text rule (one nonempty line with no carriage return, line feed or NUL, compared byte for byte) without the generator's pattern, and `$defs/record` says a record id is neither a reservation lifetime nor a fencing token. `test/output-contract.py`, run by `make test`, runs fixtures for every command outcome against `bin/git-locks` in scratch stores, checks each line's schema branch, stream and exit status, and fails when a line shape, a command that prints it, a documented field, or a `reason`, `state` or `detail` value has no fixture. `sweep` now reports `{"event":"skipped","job":...,"reason":"changed underneath"}` on stderr for an expired lock it saw but could not delete, because it was removed, replaced, or every publication lost to concurrent writers; before, it dropped such a lock silently. The exit status stays 0. `docs/state-protocol.md` states the stored record formats field by field, including `git-locks-slot/1` and `git-locks-slot/2`, and that stored numbers with leading zeros, such as `count: 02`, read as the decimal they spell.
 
 ### Changed
+
+- Require recorded author self-review, successful complete CI, and findings reconciliation for every merge to `main`. Safety-critical changes also require independent review of the exact head (#92).
 
 - The Rust relationship checker follows each parent chain once (#217). Mutation still refuses the first cycle member in byte order, and diagnosis reports every cycle member in that same order.
 
