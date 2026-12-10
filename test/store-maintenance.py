@@ -754,7 +754,8 @@ if child == 0:
     os._exit(1)
 _, status = os.waitpid(child, os.WUNTRACED)
 assert os.WIFSTOPPED(status) and os.WSTOPSIG(status) == signal.SIGSTOP
-Path({str(ready)!r}).write_text(str(child) + '\\n')
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+Path({str(ready)!r}).write_text(f'{{os.getpid()}} {{child}}' + '\\n')
 signal.pause()
 """)
         # A broken poller reaches the 51st observation, where an inspection
@@ -776,8 +777,9 @@ os.execv({real_ps!r}, [{real_ps!r}, *sys.argv[1:]])
         process = start(fixture, ['gc', '--offline'], env)
         try:
             with ready.open() as message:
-                child = int(message.readline())
-            with os.fdopen(os.pidfd_open(child), 'rb') as child_exit:
+                parent, child = map(int, message.readline().split())
+            with (os.fdopen(os.pidfd_open(parent), 'rb') as parent_exit,
+                  os.fdopen(os.pidfd_open(child), 'rb') as child_exit):
                 events = poll()
                 events.register(child_exit, POLLIN)
                 try:
@@ -786,10 +788,15 @@ os.execv({real_ps!r}, [{real_ps!r}, *sys.argv[1:]])
                     detail = one_error(finish(process), 'store-write')['detail']
                     assert 'did not exit after TERM; requested SIGKILL' in detail and not scratch.exists(), detail
                     assert observations.stat().st_size <= 50
-                    events.poll()
+                    # The readiness witness and observation count decide escalation.
+                    # This watchdog bounds only a failure to exit after the CLI returns.
+                    assert events.poll(30000), 'stopped child survived SIGKILL'
                 finally:
-                    if not events.poll(0):
-                        signal.pidfd_send_signal(child_exit.fileno(), signal.SIGKILL)
+                    for owned in (child_exit, parent_exit):
+                        try:
+                            signal.pidfd_send_signal(owned.fileno(), signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
         finally:
             stop(process)
 
