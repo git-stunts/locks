@@ -535,6 +535,14 @@ pub fn renew(
             Ok(Renewed::Late)
         }
         Ok(Committed::Published { root, .. }) => Ok(Renewed::Renewed { root: Some(root) }),
+        // A pause after the snapshot's time sample can consume the budget
+        // during planning. Classify that loss against a fresh, read-only root.
+        Ok(Committed::Refused(Renewed::Late)) if !renewal.missed_gate => {
+            match reverify(source, monotonic, lease, claimant)? {
+                Reverified::Lost(losses) => Ok(Renewed::Lost(losses)),
+                Reverified::Owned(_) => Ok(Renewed::Late),
+            }
+        }
         Ok(Committed::Refused(value)) => Ok(value),
         Err(error) => Err(commit_error(error, watched.was_uncertain(), fault)),
     }

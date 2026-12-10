@@ -736,22 +736,28 @@ fn a_publication_gate_reached_after_the_deadline_publishes_nothing_and_rereads()
 
 #[test]
 fn renewal_cannot_publish_after_a_shortened_lease_expires() {
-    renewal_at_expiry(true, 2);
+    renewal_at_expiry(Gate::BeforeCommit, true, 2);
 }
 
 #[test]
 fn renewal_cannot_publish_after_the_lease_clock_steps_past_expiry() {
-    renewal_at_expiry(false, 2);
+    renewal_at_expiry(Gate::BeforeCommit, false, 2);
 }
 
 #[test]
 fn renewal_cannot_start_with_only_the_fractional_lease_second_remaining() {
-    renewal_at_expiry(false, 1);
+    renewal_at_expiry(Gate::BeforeCommit, false, 1);
 }
 
-fn renewal_at_expiry(advance_monotonic: bool, step: u64) {
+#[test]
+fn renewal_classifies_a_member_expiring_during_planning_as_lost() {
+    renewal_at_expiry(Gate::AfterRead, true, 2);
+}
+
+fn renewal_at_expiry(advance_at: Gate, advance_monotonic: bool, step: u64) {
     struct LeaseAtGate<'a> {
         clock: &'a FakeClock,
+        advance_at: Gate,
         wall: u64,
         step: u64,
         advance_monotonic: bool,
@@ -767,7 +773,7 @@ fn renewal_at_expiry(advance_monotonic: bool, step: u64) {
         }
 
         fn gate(&mut self, gate: Gate) {
-            if gate == Gate::BeforeCommit {
+            if gate == self.advance_at {
                 self.wall += self.step;
                 if self.advance_monotonic {
                     self.clock.sleep(Duration::from_secs(self.step));
@@ -796,6 +802,7 @@ fn renewal_at_expiry(advance_monotonic: bool, step: u64) {
         &clock,
         &mut LeaseAtGate {
             clock: &clock,
+            advance_at,
             wall: 1_999_998,
             advance_monotonic,
             step,
@@ -812,7 +819,9 @@ fn renewal_at_expiry(advance_monotonic: bool, step: u64) {
     if step == 1 {
         assert!(matches!(result, Ok(Renewed::Late)));
     } else {
-        assert!(matches!(result, Ok(Renewed::Lost(losses)) if losses.len() == 1));
+        assert!(
+            matches!(result, Ok(Renewed::Lost(losses)) if losses.len() == 1 && losses[0].semaphore.is_none() && losses[0].reason.as_str() == "expired")
+        );
     }
     assert_eq!(*source.reads.borrow(), 2);
 }
@@ -897,7 +906,7 @@ fn supervised_renewal_reports_the_last_of_two_hundred_lost_comparisons() {
     struct FixedLease;
     impl Lease for FixedLease {
         fn now(&mut self) -> Result<u64, String> {
-            Ok(1_999_999) // one second before the stored lease expires
+            Ok(1_999_970) // room to attempt publication and still extend with a 60-second TTL
         }
 
         fn generation(&mut self, _: u64) -> String {
