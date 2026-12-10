@@ -589,6 +589,27 @@ Path({str(status)!r}).write_text(f'{{os.getpid()}} {{child}} {{os.waitstatus_to_
         doctor_reads(fixture)
 
 
+def await_gc_exit(handle, name):
+    # Readiness and process identity order the fixtures. A watchdog contains
+    # a broken implementation before Docker's 30-minute workload limit.
+    events = poll()
+    events.register(handle, POLLIN)
+    assert events.poll(30000), f'{name} did not exit'
+
+
+def kill_gc_fixture(handle):
+    try:
+        signal.pidfd_send_signal(handle.fileno(), signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    await_gc_exit(handle, 'fixture process after teardown')
+
+
+def finish_gc(process, handle):
+    await_gc_exit(handle, 'cancelled GC CLI')
+    return finish(process)
+
+
 def leader_first_cancellation(mode):
     with tempfile.TemporaryDirectory(prefix='locks-maintenance-') as tmp:
         fixture = Store(Path(tmp))
@@ -675,22 +696,21 @@ if sys.argv[-4:] == ['-o', 'pgid=', '-o', 'stat=']:
             sys.exit(0)
 os.execv({real_ps!r}, [{real_ps!r}, *sys.argv[1:]])
 """)
-        with (os.fdopen(os.open(release, os.O_RDWR), 'wb', buffering=0) as gate,
+        with (os.fdopen(os.open(release, os.O_RDWR), 'wb', buffering=0),
               os.fdopen(os.open(git_exited, os.O_RDWR), 'wb', buffering=0) as exit_ack):
             process = start(fixture, ['gc', '--offline'], env)
             try:
                 until_ready(process, ready)
-                with os.fdopen(os.pidfd_open(int(identity.read_text())), 'rb') as child_exit:
+                with (os.fdopen(os.pidfd_open(int(identity.read_text())), 'rb') as child_exit,
+                      os.fdopen(os.pidfd_open(process.pid), 'rb') as cli_exit):
                     try:
                         scratch, = fixture.base.glob('git-locks-gc.*')
                         git_pid, group = map(int, git_identity.read_text().split())
                         with os.fdopen(os.pidfd_open(git_pid), 'rb') as git_exit:
-                            events = poll()
-                            events.register(git_exit, POLLIN)
                             process.terminate()
-                            events.poll()
+                            await_gc_exit(git_exit, 'Git leader')
                             exit_ack.write(b'x')
-                        detail = one_error(finish(process), 'store-write')['detail']
+                        detail = one_error(finish_gc(process, cli_exit), 'store-write')['detail']
                         assert 'cancelled' in detail and not scratch.exists(), detail
                         if mode == 'unreadable':
                             assert 'could not inspect' in detail and 'SIGKILL' in detail, detail
@@ -698,22 +718,17 @@ os.execv({real_ps!r}, [{real_ps!r}, *sys.argv[1:]])
                             assert exited.exists(), 'CLI returned while a group member was still running'
                             assert 'SIGKILL' not in detail, detail
                     finally:
-                        # An older runner can return before the late child has
-                        # finished. Release it and wait so its tempdir stays valid.
-                        if late_identity.exists() and not exited.exists():
-                            with os.fdopen(os.pidfd_open(int(late_identity.read_text())), 'rb') as late:
-                                late_events = poll()
-                                late_events.register(late, POLLIN)
-                                gate.write(b'x')
-                                late_events.poll()
-                        gate.write(b'x')
-                        child_events = poll()
-                        child_events.register(child_exit, POLLIN)
-                        child_events.poll()
+                        # Functional checks above already consumed their evidence.
+                        # A broken CLI may leave a helper in sigwait; a FIFO byte
+                        # cannot wake that helper. Signal only the owned identities.
+                        try:
+                            if late_identity.exists() and not exited.exists():
+                                with os.fdopen(os.pidfd_open(int(late_identity.read_text())), 'rb') as late:
+                                    kill_gc_fixture(late)
+                        finally:
+                            kill_gc_fixture(child_exit)
             finally:
-                if process.poll() is None:
-                    process.terminate()
-                    process.communicate()
+                stop(process)
         # Releasing an unsignalled child would let it finish its handler.
         assert exited.exists() == (mode != 'unreadable')
         if CLI == REFERENCE:
@@ -779,24 +794,20 @@ os.execv({real_ps!r}, [{real_ps!r}, *sys.argv[1:]])
             with ready.open() as message:
                 parent, child = map(int, message.readline().split())
             with (os.fdopen(os.pidfd_open(parent), 'rb') as parent_exit,
-                  os.fdopen(os.pidfd_open(child), 'rb') as child_exit):
-                events = poll()
-                events.register(child_exit, POLLIN)
+                  os.fdopen(os.pidfd_open(child), 'rb') as child_exit,
+                  os.fdopen(os.pidfd_open(process.pid), 'rb') as cli_exit):
                 try:
                     scratch, = fixture.base.glob('git-locks-gc.*')
                     process.terminate()
-                    detail = one_error(finish(process), 'store-write')['detail']
+                    detail = one_error(finish_gc(process, cli_exit), 'store-write')['detail']
                     assert 'did not exit after TERM; requested SIGKILL' in detail and not scratch.exists(), detail
                     assert observations.stat().st_size <= 50
-                    # The readiness witness and observation count decide escalation.
-                    # This watchdog bounds only a failure to exit after the CLI returns.
-                    assert events.poll(30000), 'stopped child survived SIGKILL'
+                    await_gc_exit(child_exit, 'stopped child after SIGKILL')
                 finally:
-                    for owned in (child_exit, parent_exit):
-                        try:
-                            signal.pidfd_send_signal(owned.fileno(), signal.SIGKILL)
-                        except ProcessLookupError:
-                            pass
+                    try:
+                        kill_gc_fixture(child_exit)
+                    finally:
+                        kill_gc_fixture(parent_exit)
         finally:
             stop(process)
 
