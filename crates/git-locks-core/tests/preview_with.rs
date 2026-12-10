@@ -2290,6 +2290,54 @@ fn a_command_that_exits_during_a_renewal_leaves_nothing_after_cleanup() {
 }
 
 #[test]
+fn term_during_renewal_publication_reaches_the_command_and_preserves_cancellation() {
+    let fixture = Fixture::new().with_clock_file();
+    let mut announced = fixture.fifo("clock.ready");
+    let mut ready = fixture.fifo("command-ready");
+    let block = fixture.fifo("command-block");
+    let observed = fixture.path("command-signal");
+    let commit_gate = fixture.path("commit-gate");
+    let mut paused = fixture.fifo("commit-gate.ready");
+    let script = format!(
+        "trap 'echo TERM > \"{observed}\"; exit 42' TERM; \
+         exec 3<>'{block}'; echo ready > '{ready}'; read -r line <&3",
+        observed = observed.display(),
+        block = block.path.display(),
+        ready = ready.path.display()
+    );
+    let running = Fixture::watch(
+        fixture
+            .with(&renewal_args(true, &["x.md"], &script))
+            .env("GIT_LOCKS_PAUSE_BEFORE_COMMIT", &commit_gate),
+        &[&ready, &announced, &paused],
+    );
+    assert_eq!(paused.line(), "ready", "await admission publication");
+    fs::write(&commit_gate, "").expect("permit admission");
+    assert_eq!(ready.line(), "ready");
+    fs::remove_file(&commit_gate).expect("hold renewal publication");
+    assert_eq!(announced.line(), (START + 1).to_string());
+    fixture.set_clock(START + 1);
+    assert_eq!(paused.line(), "ready", "await renewal publication");
+
+    running.signal("TERM");
+    fs::write(&commit_gate, "").expect("permit the in-flight renewal to finish");
+    let output = running.output();
+    assert_eq!(
+        fs::read_to_string(observed).expect("child observed TERM"),
+        "TERM\n"
+    );
+    assert_eq!(output.status.code(), Some(143), "{output:?}");
+    let lines = stderr_lines(&output);
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(
+        lines[0].starts_with(r#"{"event":"claimed","job":"w""#),
+        "{lines:?}"
+    );
+    assert_eq!(lines[1], r#"{"event":"released","job":"w","paths":1}"#);
+    fixture.assert_empty();
+}
+
+#[test]
 fn renew_needs_a_ttl_of_three_seconds() {
     let fixture = Fixture::new();
     let output = fixture
