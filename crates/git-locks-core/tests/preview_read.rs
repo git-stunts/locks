@@ -20,6 +20,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::fs;
+use std::io;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -85,6 +86,7 @@ fn git(args: &[&str], cwd: &Path, index: Option<&Path>, input: Option<&[u8]>) ->
 /// when dropped.
 struct Fixture {
     root: PathBuf,
+    use_default_store: bool,
 }
 
 impl Drop for Fixture {
@@ -131,7 +133,10 @@ impl Fixture {
         ));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("subject")).expect("create the subject");
-        let fixture = Self { root };
+        let fixture = Self {
+            root,
+            use_default_store: false,
+        };
         let init = git(
             &["init", "-q", "-b", "main"],
             &fixture.subject(),
@@ -171,8 +176,13 @@ impl Fixture {
             .env_clear()
             .envs(base_environment())
             .env("GIT_LOCKS_TEST_HOOKS", "1")
-            .env("GIT_LOCKS_NOW", now.to_string())
-            .env("GIT_LOCKS_STORE", self.store())
+            .env("GIT_LOCKS_NOW", now.to_string());
+        if self.use_default_store {
+            command.env("HOME", self.root.join("home"));
+        } else {
+            command.env("GIT_LOCKS_STORE", self.store());
+        }
+        command
             .envs(extra.iter().map(|(name, value)| (*name, *value)))
             .args(args)
             .current_dir(self.subject())
@@ -321,6 +331,11 @@ const NFD: &str = "docs/cafe\u{301}.md";
 
 fn fixture_store() -> Fixture {
     let fixture = Fixture::new();
+    seed_store(&fixture);
+    fixture
+}
+
+fn seed_store(fixture: &Fixture) {
     // An expired prefix, claimed earlier.
     fixture.reference(
         &[
@@ -382,7 +397,6 @@ fn fixture_store() -> Fixture {
     ] {
         fixture.reference(args, CLAIMED);
     }
-    fixture
 }
 
 /// Every path the fixture asks `check` about, with what it is at `NOW`.
@@ -540,6 +554,55 @@ fn each_command_reads_one_root() {
     }
 }
 
+fn append_quoted_path(script: &mut Vec<u8>, path: &Path) {
+    script.push(b'\'');
+    for &byte in path.as_os_str().as_encoded_bytes() {
+        if byte == b'\'' {
+            // Close the quoted word, write one escaped apostrophe, and reopen it.
+            script.extend_from_slice(b"'\\''");
+        } else {
+            script.push(byte);
+        }
+    }
+    script.push(b'\'');
+}
+
+fn write_git_count_shim(shim: &Path, count: &Path, real: &Path) {
+    let mut script = b"#!/bin/sh\nprintf 1 >> ".to_vec();
+    append_quoted_path(&mut script, count);
+    script.extend_from_slice(b"\nexec ");
+    append_quoted_path(&mut script, real);
+    script.extend_from_slice(b" \"$@\"\n");
+    fs::write(shim, script).expect("write the git shim");
+    fs::set_permissions(shim, fs::Permissions::from_mode(0o755)).expect("chmod the git shim");
+}
+
+#[test]
+fn the_git_count_shim_uses_literal_paths() {
+    let fixture = Fixture::new();
+    let count = fixture.root.join("owner's count");
+    let real = fixture.root.join("owner's git");
+    let shim = fixture.root.join("git");
+    fs::write(&real, "#!/bin/sh\nprintf '%s\\n' \"$@\"\n").expect("write the fixture delegate");
+    fs::set_permissions(&real, fs::Permissions::from_mode(0o755)).expect("chmod the delegate");
+    write_git_count_shim(&shim, &count, &real);
+
+    let output = Command::new(&shim)
+        .current_dir(&fixture.root)
+        .args(["path with spaces", "owner's object"])
+        .output()
+        .expect("run the git shim");
+    assert!(
+        output.status.success() && output.stderr.is_empty(),
+        "{output:?}"
+    );
+    assert_eq!(
+        output.stdout, b"path with spaces\nowner's object\n",
+        "the shim did not forward arguments to the literal delegate path"
+    );
+    assert_eq!(fs::read(count).expect("read the literal count path"), b"1");
+}
+
 /// The Git processes `program ARGS` starts, counted by a `git` shim first on
 /// `PATH`, as `git_count` in `test/test.sh` counts them.
 fn git_processes(fixture: &Fixture, program: Program, args: &[&str]) -> usize {
@@ -551,14 +614,7 @@ fn git_processes(fixture: &Fixture, program: Program, args: &[&str]) -> usize {
             .find(|candidate| candidate.is_file())
             .expect("git is on PATH");
         fs::create_dir(&shim).expect("create the shim directory");
-        let script = format!(
-            "#!/bin/sh\nprintf 1 >> '{}'\nexec '{}' \"$@\"\n",
-            count.display(),
-            real.display()
-        );
-        fs::write(shim.join("git"), script).expect("write the git shim");
-        fs::set_permissions(shim.join("git"), fs::Permissions::from_mode(0o755))
-            .expect("chmod the git shim");
+        write_git_count_shim(&shim.join("git"), &count, &real);
     }
     let _ = fs::remove_file(&count);
     let mut path = shim.into_os_string();
@@ -569,7 +625,61 @@ fn git_processes(fixture: &Fixture, program: Program, args: &[&str]) -> usize {
         output.status.code().is_some_and(|code| code < 2),
         "{program:?} {args:?}: {output:?}"
     );
-    fs::read(&count).map_or(0, |bytes| bytes.len())
+    read_git_process_count(&count).unwrap_or_else(|error| {
+        panic!(
+            "cannot read Git process count at {}: {error}",
+            count.display()
+        )
+    })
+}
+
+fn read_git_process_count(count: &Path) -> io::Result<usize> {
+    match fs::read(count) {
+        Ok(bytes) if bytes.is_empty() => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Git process count file is empty",
+        )),
+        Ok(bytes) => Ok(bytes.len()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(0),
+        Err(error) => Err(error),
+    }
+}
+
+fn assert_git_process_budget(args: &[&str], preview: usize, reference: usize, budget: usize) {
+    assert!(
+        reference > 0 && preview <= reference && preview <= budget,
+        "{args:?}: the preview starts {preview} Git processes, the reference starts {reference} Git processes, the budget is {budget}"
+    );
+}
+
+#[test]
+fn a_missing_git_process_count_means_zero() {
+    let fixture = Fixture::new();
+    let count = fixture.root.join("missing-count");
+    assert_eq!(
+        read_git_process_count(&count).expect("the count is absent"),
+        0
+    );
+}
+
+#[test]
+fn a_present_empty_git_process_count_is_an_error() {
+    let fixture = Fixture::new();
+    let count = fixture.root.join("empty-count");
+    fs::write(&count, "").expect("create an empty count file");
+    read_git_process_count(&count).expect_err("a present empty file is invalid evidence");
+}
+
+#[test]
+fn an_unreadable_git_process_count_is_an_error() {
+    let fixture = Fixture::new();
+    read_git_process_count(&fixture.root).expect_err("reading a directory is not a missing count");
+}
+
+#[test]
+#[should_panic(expected = "the reference starts 0 Git processes")]
+fn the_git_process_budget_rejects_a_zero_reference() {
+    assert_git_process_budget(&["list"], 0, 0, 9);
 }
 
 /// `list`, `check` of three known paths, `show` and `sem show` start no more
@@ -578,7 +688,32 @@ fn git_processes(fixture: &Fixture, program: Program, args: &[&str]) -> usize {
 #[test]
 fn read_commands_fit_the_git_process_budget() {
     const BUDGET: usize = 9;
-    let fixture = fixture_store();
+    // An explicit store skips the Git configuration lookup that test.sh counts.
+    let mut fixture = Fixture::new();
+    fixture.use_default_store = true;
+    seed_store(&fixture);
+    let subject = fixture.subject();
+    let relative_subject = subject.strip_prefix("/").expect("an absolute subject path");
+    let default_store = fixture
+        .root
+        .join("home/.git-stunts/locks")
+        .join(relative_subject);
+    let authority = git(
+        &[
+            "--git-dir",
+            default_store.to_str().expect("UTF-8 store"),
+            "rev-parse",
+            "--verify",
+            "refs/locks/state",
+        ],
+        &subject,
+        None,
+        None,
+    );
+    assert!(
+        authority.status.success(),
+        "the default store must have a seeded state root: {authority:?}"
+    );
     for args in [
         &["list"][..],
         &["check", "src/a.md", "fam/p.md", "dist/"],
@@ -587,10 +722,7 @@ fn read_commands_fit_the_git_process_budget() {
     ] {
         let preview = git_processes(&fixture, Program::Preview, args);
         let reference = git_processes(&fixture, Program::Reference, args);
-        assert!(
-            preview <= reference && preview <= BUDGET,
-            "{args:?}: the preview starts {preview} Git processes, the reference {reference}, the budget is {BUDGET}"
-        );
+        assert_git_process_budget(args, preview, reference, BUDGET);
     }
 }
 

@@ -10,11 +10,13 @@ import fnmatch
 import json
 import os
 import pty
+import runpy
 import select
 import signal
 import sys
 import tempfile
 from contextlib import ExitStack
+from unittest.mock import Mock, patch
 
 import jsonschema
 from candidate import CLI, REFERENCE  # bin/git-locks, or LOCKS_TEST_CANDIDATE
@@ -70,21 +72,91 @@ def release_command(gate):
         stream.write(b'go\n')
 
 
+def kill_fixture_groups(*groups):
+    """Signal only the groups created by the fixture, tolerating independent exits."""
+    caller = os.getpgrp()
+    for group in dict.fromkeys(groups):
+        if group <= 1 or group == caller:
+            continue
+        try:
+            os.killpg(group, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
+
 def stop(process, base):
-    # Only process groups explicitly created by this fixture. The old wrapper
-    # shares its test session; the new wrapper also owns a separate child group.
+    # The old wrapper shares its test session; the new wrapper also owns a separate child group.
     if process.poll() is None:
-        os.killpg(process.pid, signal.SIGKILL)
+        kill_fixture_groups(process.pid)
         process.wait()
     identity = base / 'identity'
     if identity.exists():
         data = json.loads(identity.read_text())
-        for pgid in {data['group'], data['supervisor'], process.pid}:
-            if pgid != os.getpgrp():
+        kill_fixture_groups(data['group'], data['supervisor'], process.pid)
+
+
+def cleanup_after_wrapper_exit(base):
+    (base / 'identity').write_text(json.dumps({'group': 3102, 'supervisor': 3103}))
+    process = Mock(pid=3101)
+    process.poll.return_value = None
+
+    def kill(group, signum):
+        assert signum == signal.SIGKILL
+        if group == process.pid:
+            raise ProcessLookupError
+
+    with patch.object(os, 'getpgrp', return_value=3103), patch.object(os, 'killpg', side_effect=kill) as sent:
+        stop(process, base)
+    assert {call.args[0] for call in sent.call_args_list} == {3101, 3102}
+    process.wait.assert_called_once_with()
+
+
+def probe_ready_or_exit(base):
+    probe = runpy.run_path(str(ROOT / 'docs/studies/child-setpgid/probe.py'))
+    fifo = base / 'launch.ready'
+    os.mkfifo(fifo)
+    with ExitStack() as owned:
+        for payload in (b'RC-127\r\n', b''):
+            descriptor, writer = os.pipe()
+            owned.callback(os.close, descriptor)
+            with os.fdopen(writer, 'wb') as transcript:
+                transcript.write(payload)
+            with os.fdopen(os.open(fifo, os.O_RDWR), 'rb', buffering=0) as readiness:
+                terminal = probe['Term'](descriptor)
+                expected = 'wrapper exited before the launch gate' if payload else 'terminal closed before the launch gate'
                 try:
-                    os.killpg(pgid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
+                    terminal.await_launch_ready(readiness.fileno())
+                except AssertionError as error:
+                    assert expected in str(error), error
+                else:
+                    raise AssertionError('an absent gate was accepted')
+        descriptor, writer = os.pipe()
+        owned.callback(os.close, descriptor)
+        owned.callback(os.close, writer)
+        with os.fdopen(os.open(fifo, os.O_RDWR), 'r+b', buffering=0) as readiness:
+            readiness.write(b'closed\n')
+            probe['Term'](descriptor).await_launch_ready(readiness.fileno())
+
+        # Exercise the actual failed-launch coordination using a pipe as the transcript.
+        descriptor, writer = os.pipe()
+        owned.callback(os.close, descriptor)
+        with os.fdopen(writer, 'wb') as transcript:
+            transcript.write(b'RC-127\r\n')
+        terminal = probe['Term'](descriptor)
+        terminal.send = Mock()
+        run = Mock(base=base / 'failed-launch')
+        run.base.mkdir()
+        probe['LAYOUT']['roles'] = ('command', 'wrapper')
+        try:
+            probe['failed_launch'](run, {}, terminal, 0, descriptor, 'reference -- nonexistent')
+        except AssertionError as error:
+            assert 'wrapper exited before the launch gate' in str(error), error
+        else:
+            raise AssertionError('the failed-launch probe accepted an absent gate')
+        finally:
+            while probe['GATES']:
+                os.close(probe['GATES'].pop())
+        terminal.send.assert_called_once()
 
 
 def start(base, env, kind='path', code=0, stubborn=False, wait_ready=True, background=False):
@@ -99,7 +171,9 @@ signal.signal(signal.SIGINT, signal.SIG_DFL)
 if sys.argv[3] == 'stubborn':
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
 child = subprocess.Popen([sys.executable, '-c', 'import signal; signal.pause()'])
-(base / 'identity').write_text(json.dumps({'pid': os.getpid(), 'child': child.pid, 'group': os.getpgrp(), 'supervisor': os.getppid()}))
+ownership = base / 'identity.next'
+ownership.write_text(json.dumps({'pid': os.getpid(), 'child': child.pid, 'group': os.getpgrp(), 'supervisor': os.getppid()}))
+ownership.replace(base / 'identity')
 with os.fdopen(os.open(base / 'gate', os.O_RDWR), 'rb') as release:
     (base / 'ready').write_bytes(b'ready\\n')
     release.readline()
@@ -258,6 +332,50 @@ def pass_through(base):
     assert result.returncode == 17 and result.stdout == 'preserve input\n', result
     rows(result.stderr)
     assert not invoke(env, 'list').stdout
+
+
+
+def caller_shell_options(base, exported, nounset, pipefail):
+    env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_') and k not in {
+        'BASH_ENV', 'SHELLOPTS', 'LOCKS_TEST_UNSET',
+    }}
+    env.update(GIT_LOCKS_STORE=str(base / 'store.git'), GIT_LOCKS_TEST_HOOKS='1', GIT_LOCKS_NOW='100')
+    caller = '; '.join([
+        'set -f',
+        'set -u' if nounset else 'set +u',
+        'set -o pipefail' if pipefail else 'set +o pipefail',
+        'export SHELLOPTS' if exported else 'export -n SHELLOPTS',
+        '"$@"',
+    ])
+    probe = (
+        'case $- in *f*) echo "noglob:on";; *) echo "noglob:off";; esac\n'
+        'false | true; printf "pipeline:%s\n" "$?"\n'
+        'printf "unset:<%s>\n" "$LOCKS_TEST_UNSET"'
+    )
+    shell = ['bash', '--noprofile', '--norc', '-c']
+    child = [*shell, probe, 'locks-option-probe']
+    direct = subprocess.run([*shell, caller, 'caller', *child],
+                            env=env, text=True, capture_output=True, check=False)
+    command = [CLI, 'with', '--job', 'w', '--holder', 'alice', 'x.md', '--', *child]
+    wrapped = subprocess.run([*shell, caller, 'caller', *command],
+                             env=env, text=True, capture_output=True, check=False)
+
+    pipeline = int(exported and pipefail)
+    unset = '' if exported and nounset else 'unset:<>\n'
+    glob = 'on' if exported else 'off'
+    assert direct.stdout == f'noglob:{glob}\npipeline:{pipeline}\n{unset}', direct
+    assert (wrapped.returncode, wrapped.stdout) == (direct.returncode, direct.stdout), (direct, wrapped)
+    events = []
+    diagnostics = []
+    for line in wrapped.stderr.splitlines():
+        if line.startswith('{'):
+            events.extend(rows(line))
+        else:
+            diagnostics.append(line)
+    assert diagnostics == direct.stderr.splitlines(), (direct, wrapped)
+    assert [entry['event'] for entry in events] == ['claimed', 'released'], events
+    listed = subprocess.run([CLI, 'list'], env=env, text=True, capture_output=True, check=False)
+    assert listed.returncode == 0 and not listed.stdout, listed
 
 
 
@@ -495,7 +613,10 @@ def ps_denied_terminal(base):
     identity = base / 'command-group'
     script.write_text('''import os, sys
 from pathlib import Path
-Path(sys.argv[2]).write_text(str(os.getpgrp()))
+identity = Path(sys.argv[2])
+staged = identity.with_suffix('.next')
+staged.write_text(str(os.getpgrp()))
+staged.replace(identity)
 print('COMMAND READY', flush=True)
 with open(sys.argv[1]) as gate:
     gate.read()
@@ -506,6 +627,7 @@ with open(sys.argv[1]) as gate:
                          'python3', str(script), str(release), str(identity)], env)
     output = b''
     status = None
+    finished = False
     try:
         # Synchronize on the command's own output, not on time.
         while b'COMMAND READY' not in output:
@@ -530,16 +652,16 @@ with open(sys.argv[1]) as gate:
         assert os.waitstatus_to_exitcode(status) == 0, (status, output)
         assert b'with-failed' not in output, output
         assert not invoke(env, 'list').stdout
+        finished = True
     finally:
-        if status is None:
-            # Unblock a command still opening the gate, then stop the wrapper.
-            os.close(os.open(release, os.O_RDWR))
-            try:
-                os.killpg(pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            os.waitpid(pid, 0)
-        os.close(fd)
+        try:
+            if not finished:
+                groups = (pid, int(identity.read_text())) if identity.exists() else (pid,)
+                kill_fixture_groups(*groups)
+                if status is None:
+                    os.waitpid(pid, 0)
+        finally:
+            os.close(fd)
 
 
 
@@ -1078,8 +1200,27 @@ sys.exit(result.returncode)
     ready = base / 'publication.ready'
     os.mkfifo(gate)
     os.mkfifo(ready)
-    during_cleanup = mode in ('cleanup', 'slot-cleanup')
-    cancelled = mode in ('cancel', 'group-cancel', 'empty-receipt-cancel')
+    cleanup_cancel = mode == 'cleanup-cancel'
+    during_cleanup = mode in ('cleanup', 'slot-cleanup', 'cleanup-cancel')
+    cancelled = mode in ('cancel', 'group-cancel', 'empty-receipt-cancel', 'cleanup-cancel')
+    if cleanup_cancel:
+        unrelated = invoke(env, 'claim', '--job', 'unrelated', '--holder', 'bob', 'unrelated.md')
+        assert unrelated.returncode == 0, unrelated
+        tree_command = [env['REAL_GIT'], '--git-dir=' + env['GIT_LOCKS_STORE'], 'ls-tree', '-rz', 'refs/locks/state']
+
+        def authority_entries():
+            # The directory tokens remember touched paths even after cleanup.
+            entries = {}
+            for entry in subprocess.check_output(tree_command).split(b'\0'):
+                if entry:
+                    metadata, name = entry.split(b'\t', 1)
+                    if not name.startswith(b'dirs/'):
+                        entries[name] = metadata
+            return entries
+
+        unrelated_authority = authority_entries()
+        generation = b'sem/gpu/gen'
+        unrelated_authority.pop(generation)
     paused = dict(env, PUBLICATION_GATE=str(gate), PUBLICATION_TARGET='2' if during_cleanup else '1',
                   PUBLICATION_PHASE='before' if during_cleanup else 'after', PUBLICATION_COUNT=str(base / 'count'))
     executable = CLI
@@ -1111,8 +1252,8 @@ sys.exit(result.returncode)
     try:
         with open_ready(ready) as events:
             await_ready(events, process.pid)
-        # The first publication already owns BOTH resources even while the
-        # parent has not yet received its acquisition receipt.
+        # Admission has published both resources. In the cleanup cases, its
+        # second publication is held before Git can remove them.
         tree = subprocess.check_output([env['REAL_GIT'], '--git-dir=' + env['GIT_LOCKS_STORE'],
                                         'ls-tree', '-r', '--name-only', 'refs/locks/state'], text=True).splitlines()
         assert 'jobs/w' in tree and 'sem/gpu/slots/w' in tree, tree
@@ -1133,6 +1274,10 @@ sys.exit(result.returncode)
         elif mode == 'group-cancel':
             os.killpg(process.pid, signal.SIGTERM)
         assert ran.exists() == during_cleanup
+        if cleanup_cancel:
+            assert process.poll() is None, 'wrapper exited before cleanup was released'
+            admitted_generation = authority_entries()[generation]
+            process.send_signal(signal.SIGTERM)
         os.write(release.fileno(), b'go\n')
         out, err = process.communicate()
         assert process.returncode == (143 if cancelled else 125) and not out, (process.returncode, out, err)
@@ -1141,6 +1286,16 @@ sys.exit(result.returncode)
         events = rows(err)
         if mode == 'empty-receipt-cancel':
             assert [row['event'] for row in events] == ['released', 'released'], events
+        if cleanup_cancel:
+            releases = [row for row in events if row['event'] == 'released']
+            assert len(releases) == 2 and all(row['job'] == 'w' for row in releases), events
+            assert {row.get('semaphore') for row in releases} == {None, 'gpu'}, events
+            assert all(row['event'] in ('acquired', 'claimed', 'released') for row in events), events
+            after_cleanup = authority_entries()
+            assert after_cleanup.pop(generation) != admitted_generation, 'cleanup did not advance the semaphore generation'
+            assert after_cleanup == unrelated_authority, (unrelated_authority, after_cleanup)
+            doctor = invoke(env, 'doctor')
+            assert doctor.returncode == 0 and rows(doctor.stdout)[-1]['healthy'], doctor
         if not cancelled:
             losses = [row for row in events if row['event'] == 'lost']
             assert len(losses) == (2 if mode == 'expired' else 1), events
@@ -1156,7 +1311,7 @@ sys.exit(result.returncode)
             assert json.loads(invoke(env, 'sem', 'show', 'auxiliary').stdout)['live'] == 0
         if mode in ('superseded', 'cleanup'):
             assert json.loads(invoke(env, 'show', '--job', 'w').stdout)['holder'] == 'bob'
-        else:
+        elif not cleanup_cancel:
             assert not invoke(env, 'list').stdout
     finally:
         stop(process, base)
@@ -1265,6 +1420,8 @@ def case(label, body):
         print(f'FAIL wrapper ({label}): {error}', flush=True)
 
 
+case('fixture cleanup after wrapper exit', cleanup_after_wrapper_exit)
+case('probe readiness or wrapper exit', probe_ready_or_exit)
 for kind in ('path', 'sem'):
     for mode in ('expired', 'missing', 'superseded'):
         case(f'{kind} lost {mode}', lambda base, k=kind, m=mode: lost(base, k, m))
@@ -1281,6 +1438,10 @@ case('atomic resources while waiting', atomic_wait)
 for kind in ('path', 'sem', 'both', 'weighted'):
     case(f'stale admission race {kind}', lambda base, k=kind: admission_race(base, k))
 case('stdin and command status', pass_through)
+for nounset, pipefail in ((False, False), (True, False), (False, True), (True, True)):
+    case(f'exported SHELLOPTS nounset={nounset} pipefail={pipefail}',
+         lambda base, n=nounset, p=pipefail: caller_shell_options(base, True, n, p))
+case('unexported SHELLOPTS leaves command defaults', lambda base: caller_shell_options(base, False, True, True))
 case('command exit statuses', command_statuses)
 for kind in UNSTARTABLE:
     case(f'unstartable command {kind}', lambda base, k=kind: unstartable(base, k))
@@ -1303,7 +1464,7 @@ case('interactive ctrl-z then fg', lambda base: interactive_job(base, 'suspend')
 case('interactive background then fg', lambda base: interactive_job(base, 'background'))
 case('child setpgid warning: ctrl-z and fg keep the shell terminal', suspended_shell_keeps_terminal)
 case('exported SHELLOPTS monitor keeps the command in the foreground', exported_monitor)
-for mode in ('expired', 'superseded', 'cancel', 'group-cancel', 'cleanup'):
+for mode in ('expired', 'superseded', 'cancel', 'group-cancel', 'cleanup', 'cleanup-cancel'):
     case(f'publication boundary {mode}', lambda base, m=mode: publication_boundary(base, m))
 case('publication boundary cancelled with an empty receipt', lambda base: publication_boundary(base, 'empty-receipt-cancel'))
 for mode in ('slot-superseded', 'cancel', 'slot-cleanup'):

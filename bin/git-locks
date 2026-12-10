@@ -62,6 +62,8 @@
 # GIT_LOCKS_TRACE=<file> appends one line per store read. Tests force
 # interleavings and count reads with them. GIT_LOCKS_DOCTOR_APPEND=<file> adds
 # its lines to the doctor output recover classifies.
+# Capture the options Bash received from the caller before enabling our own.
+W_CALLER_SHELLOPTS=":${SHELLOPTS}:"
 set -uo pipefail
 if ((BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4))); then
   # Older Bash treats empty arrays as unset under nounset. Reject before any
@@ -829,6 +831,12 @@ create_store() ( # private initialization; publish a complete directory on this 
 g() {
   local runner=store_git
   ((GIT_ADMISSION_BUDGET == 0)) || runner=admission_git_within_budget
+  store_git_with_options "${runner}" "$@"
+}
+
+store_git_with_options() {
+  local runner="$1"
+  shift
   "${runner}" -c core.hooksPath=/dev/null -c core.fsmonitor=false --git-dir="${STORE}" "$@"
 }
 # ------------------------------------------------------- immutable state trees
@@ -1489,8 +1497,8 @@ git_budget_start_v() { # VAR -> the starting test epoch, empty if unreadable
   fi
 }
 
-wait_for_budgeted_git() { # pid start -> Git's status or 2 with GIT_BUDGET_DETAIL set
-  local pid="$1" start="$2" now=0 polls=0 try
+wait_for_budgeted_git() { # pid start [completion_fd] -> Git's status or 2 with GIT_BUDGET_DETAIL set
+  local pid="$1" start="$2" completion_fd="${3:-}" now=0 polls=0 try
   # Use the test clock in whole seconds, or count 10 ms polls on the host.
   # A wall-clock step cannot shorten those relative intervals.
   while kill -0 "${pid}" 2>/dev/null; do
@@ -1501,7 +1509,16 @@ wait_for_budgeted_git() { # pid start -> Git's status or 2 with GIT_BUDGET_DETAI
       [[ -z "${start}" ]] || clock_file_v now || now=''
     fi
     if [[ -n "${now}" ]] && ((now - start < GIT_BUDGET)); then
-      sleep 0.01
+      if [[ -z "${completion_fd}" ]]; then
+        sleep 0.01
+      elif IFS= read -r -t 0.01 -u "${completion_fd}" _; then
+        : # the completion pipe carries no data
+      elif (($? == 1)); then
+        # EOF wakes us immediately. Check the PID again: even a Git shim
+        # that closes its inherited descriptor early must keep its budget.
+        completion_fd=''
+        continue
+      fi
       polls=$((polls + 1))
       continue
     fi
@@ -1540,18 +1557,22 @@ admission_git_within_budget() { # store Git args -> its output and status, with 
 }
 
 publish_within_budget() { # input [acquisition] -> update-ref status or an uncertain publication error
-  local pid start rc detail GIT_BUDGET_DETAIL=''
+  local pid start rc detail completion_fd GIT_BUDGET_DETAIL=''
   git_budget_start_v start
   # The subshell becomes Git, so the PID below is Git's. An asynchronous command ignores INT;
   # restore it so a group INT ends this publication as it ends a foreground one.
-  (
+  # Git inherits the completion pipe on fd 3, with its output still captured separately.
+  # wait_for_budgeted_git collects the process substitution's exit status below.
+  # shellcheck disable=SC2312
+  exec {completion_fd}< <(
     trap - INT QUIT
-    store_git_exec -c core.hooksPath=/dev/null -c core.fsmonitor=false --git-dir="${STORE}" \
-      -c core.filesRefLockTimeout=0 -c core.packedRefsTimeout=0 update-ref --no-deref --stdin
-  ) < <(printf '%s' "$1") >"${PUBLISH_SCRATCH}" 2>&1 &
+    store_git_with_options store_git_exec -c core.filesRefLockTimeout=0 -c core.packedRefsTimeout=0 \
+      update-ref --no-deref --stdin 3>&1 < <(printf '%s' "$1") >"${PUBLISH_SCRATCH}" 2>&1
+  )
   pid=$!
-  wait_for_budgeted_git "${pid}" "${start}"
+  wait_for_budgeted_git "${pid}" "${start}" "${completion_fd}"
   rc=$?
+  exec {completion_fd}<&-
   if [[ -n "${GIT_BUDGET_DETAIL}" ]]; then
     : >"${PUBLISH_SCRATCH}.uncertain" # with cleans up by acquisition identity
     detail="could not publish the state root: ${GIT_BUDGET_DETAIL}; whether it published is unknown"
@@ -2883,7 +2904,7 @@ cmd_with() {
         # the caller's group lets fg restore the terminal to that same group.
         trap - INT TERM TSTP
         exec env BASH_ENV=/dev/null "${BASH}" --noprofile --norc -c "${supervisor_body}; with_supervise \"\$@\"" \
-          git-locks-supervisor "$$" "${work}" "${input_fd}" "${error_fd}" "${command[@]}" 2>/dev/null
+          git-locks-supervisor "$$" "${work}" "${input_fd}" "${error_fd}" "${W_CALLER_SHELLOPTS}" "${command[@]}" 2>/dev/null
       ) &
       W_SUPERVISOR=$!
       exec {input_fd}<&-
@@ -2934,9 +2955,9 @@ cmd_with() {
   return "${status}"
 }
 
-with_supervise() { # wrapper-pid work input-fd error-fd command...; fresh Bash
-  local parent_pid="$1" work="$2" input_fd="$3" error_fd="$4"
-  shift 4
+with_supervise() { # wrapper-pid work input-fd error-fd caller-shellopts command...; fresh Bash
+  local parent_pid="$1" work="$2" input_fd="$3" error_fd="$4" caller_shellopts="$5"
+  shift 5
   exec 2>&"${error_fd}"
   exec {error_fd}>&-
   local command=("$@")
@@ -2954,7 +2975,8 @@ with_supervise() { # wrapper-pid work input-fd error-fd command...; fresh Bash
     set +m
     input_fd="$1"
     work="$2"
-    shift 2
+    caller_shellopts="$3"
+    shift 3
     exec {input_fd}<&-
     trap '\''result=$?; printf "%s\n" "${result}" >"${work}/status"'\'' EXIT
     trap '\''exit 130'\'' INT
@@ -3029,8 +3051,14 @@ with_supervise() { # wrapper-pid work input-fd error-fd command...; fresh Bash
       [[ "${_git_locks_reason}" == "command not found" ]] && exit 127
       exit 126
     fi
+    # Bash exports its current options. Restore the caller settings for the
+    # two options the wrapper enabled if SHELLOPTS is exported.
+    if [[ ${SHELLOPTS@a} == *x* ]]; then
+      [[ "${caller_shellopts}" == *:nounset:* ]] || set +u
+      [[ "${caller_shellopts}" == *:pipefail:* ]] || set +o pipefail
+    fi
     { "$@" 2>&"${command_error}" {command_error}>&-; } 2>/dev/null
-  ' git-locks-command "${input_fd}" "${work}" "${command[@]}" <&"${input_fd}" &
+  ' git-locks-command "${input_fd}" "${work}" "${caller_shellopts}" "${command[@]}" <&"${input_fd}" &
   local command_pid=$!
   exec {input_fd}<&-
   # The command cannot finish before fg: only foregrounding resumes this stop.
@@ -3840,8 +3868,6 @@ cmd_sem() {
 # opened, judged by age or removed, and no write is attempted.
 
 DOC_FINDINGS=0
-DOC_HOOKS=() # executable hooks doctor_hook_policy saw, for the operational pass
-DOC_HOOK_DIR=''
 DOC_CHECKS='"record-decodes","job-ref-name","path-ref-missing","path-ref-elsewhere","path-ref-orphan","path-ref-stray","path-overlap","parent-missing","parent-expired","parent-holder","family-cycle","sem-meta","sem-gen","sem-record","sem-capacity","unknown-ref"'
 
 finding() { # check subject detail -> one finding line on stdout
@@ -3960,7 +3986,8 @@ doctor_operational() { # VAR -> the JSON array of operational observations; read
 
 cmd_doctor() {
   ensure_snapshot
-  local rows ref oid job name rest at refs_n=0 recs_n="${#BLOB[@]}" hook_policy
+  local rows ref oid job name rest at refs_n=0 recs_n="${#BLOB[@]}" hook_policy DOC_HOOK_DIR=''
+  local -a DOC_HOOKS=() # executable hooks this call reports in its operational findings
   doctor_hook_policy hook_policy
   local -A JOB_OID=() OID_JOBS=() PATHREF_OID=() EXPECTED_PATHREF=() JOB_OK=() LOCK_OK=()
   local -A SEM_META=() SEM_BARE_META=() SEM_GEN=() SEM_SLOT_OIDS=() SEM_SLOT_JOBS=() SEM_NAMES=()
