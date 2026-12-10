@@ -153,7 +153,7 @@ def retained_usage(receipts):
 
 
 @contextmanager
-def evidence_directory(receipts, components, charge=None):
+def evidence_directory(receipts, components, charge=None, protected=()):
     """Walk without following links. With a budget, create and charge missing directories."""
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     current = os.open(receipts, flags)
@@ -170,6 +170,10 @@ def evidence_directory(receipts, components, charge=None):
                 child = os.open(name, flags, dir_fd=current)
             os.close(current)
             current = child
+            if protected:
+                opened = os.fstat(current)
+                if (opened.st_dev, opened.st_ino) in protected:
+                    raise RuntimeError("cannot export into a retained receipt")
             if charge is None:
                 try:
                     marker = os.stat("receipt.json", dir_fd=current, follow_symlinks=False)
@@ -186,9 +190,10 @@ def evidence_directory(receipts, components, charge=None):
 def retain_evidence(receipts, tar, used):
     # Snapshot before extraction: a new receipt can precede its own files in the tar.
     protected = {
-        marker.parent.relative_to(receipts)
+        (directory.st_dev, directory.st_ino)
         for marker in (receipts / "artifacts").rglob("receipt.json")
         if not stat.S_ISDIR(marker.lstat().st_mode)
+        for directory in (marker.parent.stat(),)
     }
 
     def charge(amount):
@@ -201,14 +206,12 @@ def retain_evidence(receipts, tar, used):
         relative = Path(member.name)
         if relative.is_absolute() or '..' in relative.parts or relative.parts[:1] != ('artifacts',):
             raise RuntimeError("unsafe evidence archive path")
-        if any(parent in protected for parent in relative.parents):
-            raise RuntimeError(f"cannot export into a retained receipt: {relative}")
         if not (member.isdir() or member.isfile()):
             raise RuntimeError(f"evidence is not new regular data: {relative}")
         if member.isfile():
             charge(max(4096, (member.size + 4095) // 4096 * 4096))
         parents = relative.parts if member.isdir() else relative.parts[:-1]
-        with evidence_directory(receipts, parents, charge) as directory:
+        with evidence_directory(receipts, parents, charge, protected) as directory:
             if member.isfile():
                 flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
                 fd = os.open(relative.name, flags, 0o666, dir_fd=directory)

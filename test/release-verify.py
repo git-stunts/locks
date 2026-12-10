@@ -388,6 +388,16 @@ class ReleaseVerification(unittest.TestCase):
         self.assertEqual(verify(first, 'receipt.json', '.'), (1, []))
         with self.assertRaisesRegex(RuntimeError, 'retained receipt'):
             export('parity-worker/run-ordinary')
+        # Model a case-insensitive lookup on the Linux worker. The descriptor
+        # returned below names the actual retained directory.
+        from unittest.mock import patch
+        open_path = os.open
+
+        def open_alias(name, *args, **kwargs):
+            return open_path('parity-worker' if name == 'PARITY-WORKER' else name, *args, **kwargs)
+
+        with patch.object(os, 'open', open_alias), self.assertRaisesRegex(RuntimeError, 'retained receipt'):
+            export('PARITY-WORKER/ordinary')
         self.assertEqual(verify(first, 'receipt.json', '.'), (1, []))
         export('plain')
         self.assertEqual((artifacts / 'plain/fresh/result.txt').read_bytes(), b'ok')
