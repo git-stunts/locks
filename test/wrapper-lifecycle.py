@@ -16,6 +16,7 @@ import signal
 import sys
 import tempfile
 from contextlib import ExitStack
+from unittest import TestCase
 from unittest.mock import Mock, patch
 
 import jsonschema
@@ -201,6 +202,12 @@ sys.exit(int(sys.argv[2]))
     return process, gate
 
 
+def advance_clock(clock, value):
+    staged = clock.with_name(clock.name + '.next')
+    staged.write_text(str(value))
+    staged.replace(clock)
+
+
 def lost(base, kind, mode, code=0):
     env = setup(base)
     # The test clock file exercises expiry inside the wrapper's own process.
@@ -211,7 +218,7 @@ def lost(base, kind, mode, code=0):
     process, gate = start(base, env, kind, code=code)
     try:
         if mode == 'expired':
-            clock.write_text('105')
+            advance_clock(clock, 105)
         elif mode == 'missing':
             args = ('release', '--job', 'w') if kind == 'path' else ('sem', 'release', 'gpu', '--job', 'w')
             assert invoke(env, *args).returncode == 0
@@ -314,9 +321,7 @@ def atomic_wait(base):
             await_ready(events, process.pid, b'101\n')
             assert json.loads(invoke(env, 'sem', 'show', 'gpu').stdout)['live'] == 0, 'path wait acquired a slot early'
             assert invoke(env, 'release', '--job', 'blocker').returncode == 0
-            next_clock = base / 'clock.next'
-            next_clock.write_text('101')
-            next_clock.replace(clock)
+            advance_clock(clock, 101)
             out, err = process.communicate()
         assert process.returncode == 0 and not out, (process.returncode, out, err)
         acquired = [row for row in rows(err) if row['event'] in ('claimed', 'acquired')]
@@ -1160,6 +1165,10 @@ sys.exit(17)
         os.close(fd)
 
 
+def check_cleanup_generation(baseline, admitted, released):
+    assert released not in (baseline, admitted), (baseline, admitted, released)
+
+
 def publication_boundary(base, mode, weighted=False):
     env = setup(base, weighted)
     shim = base / 'shim'
@@ -1220,7 +1229,7 @@ sys.exit(result.returncode)
 
         unrelated_authority = authority_entries()
         generation = b'sem/gpu/gen'
-        unrelated_authority.pop(generation)
+        baseline_generation = unrelated_authority.pop(generation)
     paused = dict(env, PUBLICATION_GATE=str(gate), PUBLICATION_TARGET='2' if during_cleanup else '1',
                   PUBLICATION_PHASE='before' if during_cleanup else 'after', PUBLICATION_COUNT=str(base / 'count'))
     executable = CLI
@@ -1261,7 +1270,11 @@ sys.exit(result.returncode)
             assert 'sem/auxiliary/slots/w' in tree, tree
             assert json.loads(invoke(env, 'sem', 'show', 'gpu').stdout)['live'] == 2
         if mode == 'expired':
-            clock.write_text('105')
+            # A reader opened before publication still owns the complete earlier sample.
+            with clock.open() as earlier:
+                advance_clock(clock, 105)
+                assert earlier.read() == '100', 'updating the test clock changed an already-open sample'
+            assert clock.read_text() == '105', 'a new reader did not see the complete next clock sample'
         elif mode in ('superseded', 'cleanup'):
             assert invoke(env, 'claim', '--job', 'w', '--holder', 'bob', 'x.md').returncode == 0
         elif mode in ('slot-superseded', 'slot-cleanup'):
@@ -1292,7 +1305,11 @@ sys.exit(result.returncode)
             assert {row.get('semaphore') for row in releases} == {None, 'gpu'}, events
             assert all(row['event'] in ('acquired', 'claimed', 'released') for row in events), events
             after_cleanup = authority_entries()
-            assert after_cleanup.pop(generation) != admitted_generation, 'cleanup did not advance the semaphore generation'
+            released_generation = after_cleanup.pop(generation)
+            for reused in ('baseline', 'admitted'):
+                with TestCase().assertRaises(AssertionError):
+                    check_cleanup_generation('baseline', 'admitted', reused)
+            check_cleanup_generation(baseline_generation, admitted_generation, released_generation)
             assert after_cleanup == unrelated_authority, (unrelated_authority, after_cleanup)
             doctor = invoke(env, 'doctor')
             assert doctor.returncode == 0 and rows(doctor.stdout)[-1]['healthy'], doctor
