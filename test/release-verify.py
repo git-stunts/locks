@@ -147,9 +147,23 @@ class ReleaseVerification(unittest.TestCase):
             dest = checkout / name
             dest.parent.mkdir(exist_ok=True, parents=True)
             shutil.copyfile(ROOT / name, dest)
+        fixture = checkout / 'fixture.py'
+        fixture.write_text('committed fixture\n')
+        shutil.copyfile(ROOT / 'scripts/docker-run.py', checkout / 'scripts/archive.py')
         (checkout / ".gitignore").write_text(".test-results/\n")
         (checkout / "scripts/docker-run.py").write_text(
-            "import hashlib, json, pathlib, sys, os\n"
+            "import hashlib, io, json, os, pathlib, runpy, sys, tarfile\n"
+            "_, rev, stage = sys.argv[1:4]\n"
+            "assert sys.argv[1] == '--signed-source'\n"
+            "fixture = pathlib.Path('fixture.py')\n"
+            "fixture.write_text('later edit\\n')\n"
+            "try:\n"
+            "    payload = runpy.run_path('scripts/archive.py')['signed_source_archive'](rev, stage)\n"
+            "    with tarfile.open(fileobj=io.BytesIO(payload)) as archive:\n"
+            "        assert archive.extractfile('source/fixture.py').read() == b'committed fixture\\n'\n"
+            "        assert archive.extractfile(f'source/{stage}/verification.json').read()\n"
+            "finally:\n"
+            "    fixture.write_text('committed fixture\\n')\n"
             "bundle = pathlib.Path(sys.argv[sys.argv.index('--signed-bundle') + 1])\n"
             "candidate = bundle / 'git-locks-preview-x86_64-unknown-linux-gnu'\n"
             "print(json.dumps([os.access(candidate, os.X_OK), hashlib.sha256(candidate.read_bytes()).hexdigest(), sys.argv[sys.argv.index('--output') + 1]]))\n"

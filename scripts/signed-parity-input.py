@@ -166,7 +166,8 @@ def main():
             record = stage / 'verification.json'
             record.write_text(json.dumps(identity, indent=2) + '\n')
             return subprocess.run([
-                sys.executable, 'scripts/docker-run.py', 'python3', 'scripts/linux-parity.py', '--revision', revision,
+                sys.executable, 'scripts/docker-run.py', '--signed-source', revision, stage.name,
+                'python3', 'scripts/linux-parity.py', '--revision', revision,
                 '--git-profile', 'worker', '--output', str(output), '--implementation', args.implementation,
                 '--signed-bundle', str(stage.relative_to(ROOT)), '--signed-verification-sha256', digest(record),
             ], cwd=ROOT, check=False).returncode

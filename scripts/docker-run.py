@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -64,6 +65,57 @@ def source_archive():
             info.uname = info.gname = "node"
             with source.open("rb") as stream:
                 tar.addfile(info, stream)
+    return archive.getvalue()
+
+
+def signed_source_archive(revision, stage):
+    """Read committed blobs and overlay only the verified bundle's flat staging directory."""
+    if not re.fullmatch(r'[0-9a-f]{40}', revision) or not re.fullmatch(r'parity-signed\.[A-Za-z0-9_-]+', stage):
+        raise RuntimeError("invalid signed parity source selection")
+    env = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
+    env.update(GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull, GIT_NO_REPLACE_OBJECTS='1')
+    listing = subprocess.check_output(['git', 'ls-tree', '-rlz', revision], cwd=ROOT, env=env)
+    entries = []
+    total = 0
+    for row in listing.split(b'\0'):
+        if not row:
+            continue
+        metadata, name = row.split(b'\t', 1)
+        mode, kind, oid, size = metadata.split()
+        parts = Path(os.fsdecode(name)).parts
+        if (kind != b'blob' or mode not in (b'100644', b'100755') or parts[0] == stage
+                or any(part in ('/', '..', '.git', 'node_modules', '__pycache__', '.test-results') for part in parts)):
+            raise RuntimeError(f"unsafe committed source entry: {name!r}")
+        total += int(size)
+        if total > SOURCE_LIMIT:
+            raise RuntimeError("source snapshot exceeds 64 MiB")
+        entries.append((os.fsdecode(name), int(mode, 8) & 0o777, oid, int(size)))
+    records = subprocess.check_output(['git', 'cat-file', '--batch'], cwd=ROOT, env=env,
+                                      input=b''.join(oid + b'\n' for _, _, oid, _ in entries))
+    archive = io.BytesIO()
+    with io.BytesIO(records) as blobs, tarfile.open(fileobj=archive, mode='w') as tar:
+        for name, mode, oid, size in entries:
+            if blobs.readline().split() != [oid, b'blob', str(size).encode()]:
+                raise RuntimeError("invalid committed blob response")
+            info = tarfile.TarInfo('source/' + name)
+            info.mode, info.size = mode, size
+            info.uid = info.gid = 1000
+            tar.addfile(info, blobs)
+            if blobs.read(1) != b'\n':
+                raise RuntimeError("incomplete committed blob response")
+        directory = ROOT / stage
+        if directory.is_symlink() or not directory.is_dir():
+            raise RuntimeError("signed parity requires a regular staging directory")
+        for path in sorted(directory.iterdir()):
+            if path.is_symlink() or not path.is_file():
+                raise RuntimeError("invalid signed parity staging entry")
+            info = tar.gettarinfo(str(path), arcname=f'source/{stage}/{path.name}')
+            total += info.size
+            if total > SOURCE_LIMIT:
+                raise RuntimeError("source snapshot exceeds 64 MiB")
+            info.uid = info.gid = 1000
+            with path.open('rb') as data:
+                tar.addfile(info, data)
     return archive.getvalue()
 
 
@@ -181,7 +233,12 @@ def main():
         if retained > ARTIFACT_LIMIT - 16 * 1024**2:
             raise RuntimeError("retained evidence leaves less than 16 MiB export reserve; archive owned evidence before running")
         (receipts / "result.json").write_text(json.dumps({"exit_code": None, "state": "preparing"}) + "\n")
-        payload = source_archive()
+        command = sys.argv[1:] or ["make", "test-container"]
+        if command[:1] == ['--signed-source'] and len(command) >= 4:
+            _, revision, stage, *command = command
+            payload = signed_source_archive(revision, stage)
+        else:
+            payload = source_archive()
         recipe = ROOT / "scripts/docker/Dockerfile"
         fingerprint = hashlib.sha256(recipe.read_bytes()).hexdigest()
         image = inspect("image", IMAGE)
@@ -228,7 +285,6 @@ def main():
             raise RuntimeError("worker isolation or resource configuration differs from the required boundary")
         receipts = ROOT / ".test-results"
         receipts.mkdir(exist_ok=True)
-        command = sys.argv[1:] or ["make", "test-container"]
         isolation = {
             "image": image["Id"], "source_archive_sha256": hashlib.sha256(payload).hexdigest(),
             "source_archive_bytes": len(payload), "host_config": config,
