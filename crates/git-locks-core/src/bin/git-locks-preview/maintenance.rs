@@ -607,12 +607,13 @@ fn settle_gc_group(group: Group, leader: u32) -> std::io::Result<GcGroup> {
             for row in states.lines() {
                 let mut fields = row.split_whitespace();
                 let pid = fields.next().and_then(|pid| pid.parse::<u32>().ok());
-                let pgid = fields.next().and_then(|pgid| pgid.parse::<u32>().ok());
+                let process_group = fields.next().and_then(|value| value.parse::<u32>().ok());
                 let state = fields.next();
-                let (Some(pid), Some(pgid), Some(state)) = (pid, pgid, state) else {
+                let (Some(pid), Some(process_group), Some(state)) = (pid, process_group, state)
+                else {
                     return Err(std::io::Error::other("cannot read GC group state"));
                 };
-                if pgid == leader && !state.starts_with('Z') {
+                if process_group == leader && !state.starts_with('Z') {
                     running = true;
                     cleaning |= signalled.binary_search(&pid).is_ok();
                 }
