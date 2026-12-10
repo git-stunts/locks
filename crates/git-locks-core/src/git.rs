@@ -305,7 +305,12 @@ impl Runner {
                 }
             },
             Some((deadline, clock)) => loop {
-                match child.try_wait() {
+                match completed_status(
+                    writer.is_finished()
+                        && stdout.is_finished()
+                        && stderr.as_ref().is_none_or(thread::JoinHandle::is_finished),
+                    || child.try_wait(),
+                ) {
                     Ok(Some(status)) => break status,
                     Ok(None) => {}
                     Err(error) => {
@@ -377,6 +382,13 @@ impl Runner {
             )),
         })
     }
+}
+
+fn completed_status<T>(
+    _io_finished: bool,
+    reap: impl FnOnce() -> io::Result<Option<T>>,
+) -> io::Result<Option<T>> {
+    reap()
 }
 
 #[cfg(unix)]

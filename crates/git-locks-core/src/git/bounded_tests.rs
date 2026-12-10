@@ -97,3 +97,29 @@ with socket.create_connection(("127.0.0.1", int(os.environ["PORT"])), timeout=10
     assert!(matches!(result, Err(Bounded::Deadline)));
     assert!(!survived, "owned helper answered after deadline cleanup");
 }
+
+// Finite lifecycle control: an exited leader remains waitable while a helper
+// holds a writer. A premature reap returns immediately, even in the RED case.
+#[test]
+fn leader_exit_before_eof_preserves_ownership_at_deadline() {
+    let mut reaped = false;
+    let status = super::completed_status(false, || {
+        reaped = true;
+        Ok(Some(7))
+    })
+    .unwrap();
+    assert_eq!(status, None, "leader exit alone completed the call");
+    assert!(!reaped, "group identity released before deadline cleanup");
+}
+
+#[test]
+fn eof_before_leader_exit_preserves_status() {
+    assert_eq!(
+        super::completed_status(true, || Ok(None::<i32>)).unwrap(),
+        None
+    );
+    assert_eq!(
+        super::completed_status(true, || Ok(Some(7))).unwrap(),
+        Some(7)
+    );
+}
