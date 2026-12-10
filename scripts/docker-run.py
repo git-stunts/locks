@@ -290,7 +290,8 @@ def export_artifacts(receipts, worker_name, destination=None, verification_sha25
                 signature['log'] = 'signed/verification.txt'
                 expected['inventory_log'] = 'signed/inventory.log'
                 matrix = json.loads((staged / 'matrix.json').read_bytes())
-                if matrix.get('signed_candidate') != expected:
+                identity = json.loads((staged / 'signed/identity.json').read_bytes())
+                if identity != expected or matrix.get('signed_candidate') != expected:
                     raise RuntimeError("exported candidate identity differs from host verification")
             # The checkout lock serializes publication with every other worker.
             try:

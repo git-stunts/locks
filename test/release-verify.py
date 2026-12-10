@@ -541,21 +541,30 @@ with (patch.object(platform, 'machine', return_value='aarch64'),
                 with self.assertRaisesRegex(RuntimeError, 'verification record differs'):
                     finish(receipts, 'worker', destination, process_result.returncode, False, '0' * 64)
                 self.assertFalse(destination.exists())
-                changed_log = b'changed after verification'
-                (output / 'signed/verification.txt').write_bytes(changed_log)
-                manifest = output / 'receipt.json'
-                changed_receipt = json.loads(manifest.read_text())
-                changed_receipt['artifacts']['signed/verification.txt'] = hashlib.sha256(changed_log).hexdigest()
-                manifest.write_text(json.dumps(changed_receipt))
-                self.assertEqual(verify(output, 'receipt.json', '.')[1], [])
-                changed = io.BytesIO()
-                with tarfile.open(fileobj=changed, mode='w') as tar:
-                    tar.add(output, arcname='artifacts/run')
-                changed.seek(0)
-                process.stdout = changed
-                with self.assertRaisesRegex(RuntimeError, 'verification.txt differs'):
-                    finish(receipts, 'worker', destination, process_result.returncode, False, pinned)
-                self.assertFalse(destination.exists())
+                standalone = json.loads((output / 'signed/identity.json').read_bytes())
+                standalone['sha256'] = '0' * 64
+                for filename, changed_bytes, error in (
+                        ('verification.txt', b'changed after verification', 'verification.txt differs'),
+                        ('identity.json', json.dumps(standalone).encode(), 'candidate identity differs')):
+                    path = output / 'signed' / filename
+                    original = path.read_bytes()
+                    manifest = output / 'receipt.json'
+                    original_manifest = manifest.read_bytes()
+                    changed_receipt = json.loads(original_manifest)
+                    changed_receipt['artifacts']['signed/' + filename] = hashlib.sha256(changed_bytes).hexdigest()
+                    path.write_bytes(changed_bytes)
+                    manifest.write_text(json.dumps(changed_receipt))
+                    self.assertEqual(verify(output, 'receipt.json', '.')[1], [])
+                    changed = io.BytesIO()
+                    with tarfile.open(fileobj=changed, mode='w') as tar:
+                        tar.add(output, arcname='artifacts/run')
+                    changed.seek(0)
+                    process.stdout = changed
+                    with self.assertRaisesRegex(RuntimeError, error):
+                        finish(receipts, 'worker', destination, process_result.returncode, False, pinned)
+                    self.assertFalse(destination.exists())
+                    path.write_bytes(original)
+                    manifest.write_bytes(original_manifest)
                 process.stdout = io.BytesIO(archive_bytes)
                 finish(receipts, 'worker', destination, process_result.returncode, False, pinned)
             self.assertEqual(json.loads((receipts / 'result.json').read_text())['exit_code'], 1)
