@@ -442,6 +442,37 @@ fn slot_entry(name: &str, job: &str) -> Vec<u8> {
     format!("sem/{name}/slots/{job}").into_bytes()
 }
 
+/// Fields of the slot record written by acquisition and renewal.
+struct NewSlot<'a> {
+    semaphore: &'a str,
+    job: &'a str,
+    holder: &'a str,
+    claimed: u64,
+    expires: u64,
+    acquisition: &'a str,
+    count: Option<u64>,
+}
+
+impl NewSlot<'_> {
+    fn blob(&self, hash: &dyn Fn(&[u8]) -> String) -> Result<(String, Vec<u8>), SemPlanError> {
+        let (schema, count_line) = match self.count {
+            Some(count) => (WEIGHTED_SLOT_SCHEMA, format!("\ncount: {count}")),
+            None => (SLOT_SCHEMA, String::new()),
+        };
+        let bytes = format!(
+            "schema: {schema}\nsemaphore: {}\njob: {}\nholder: {}\nclaimed: {}\nexpires: {}\nacquisition: {}{count_line}\n",
+            self.semaphore, self.job, self.holder, self.claimed, self.expires, self.acquisition
+        )
+        .into_bytes();
+        let record = hash(&bytes);
+        slot_record(record.clone(), bytes.clone()).map_err(|problem| SemPlanError::Record {
+            semaphore: self.semaphore.to_owned(),
+            problem,
+        })?;
+        Ok((record, bytes))
+    }
+}
+
 /// The planning state of one command: the plan and the blobs it writes.
 struct Planning<'h> {
     hash: &'h dyn Fn(&[u8]) -> String,
@@ -625,19 +656,17 @@ fn acquire_one(
         Some(slot) if own_live > 0 => slot.acquisition().as_str(),
         _ => request.acquisition.as_str(),
     };
-    let (schema, count_line) = if count > 1 {
-        (WEIGHTED_SLOT_SCHEMA, format!("\ncount: {count}"))
-    } else {
-        (SLOT_SCHEMA, String::new())
-    };
-    let (record, bytes) = planning.blob(&format!(
-        "schema: {schema}\nsemaphore: {name}\njob: {job}\nholder: {}\nclaimed: {now}\nexpires: {}\nacquisition: {acquisition}{count_line}",
-        request.holder, request.expires
-    ));
-    slot_record(record.clone(), bytes).map_err(|problem| SemPlanError::Record {
-        semaphore: name.to_owned(),
-        problem,
-    })?;
+    let (record, bytes) = NewSlot {
+        semaphore: name,
+        job,
+        holder: &request.holder,
+        claimed: now,
+        expires: request.expires,
+        acquisition,
+        count: (count > 1).then_some(count),
+    }
+    .blob(planning.hash)?;
+    planning.blobs.insert(record.clone(), bytes);
     semaphore.evict_expired(&mut planning.plan, job, now)?;
     planning.plan.set(
         &slot_entry(name, job),
@@ -673,23 +702,16 @@ pub(crate) fn rewrite_slot_expiry(
 ) -> Result<(String, Vec<u8>), SemPlanError> {
     let name = slot.semaphore();
     let job = slot.job();
-    let (schema, count_line) = match slot.count() {
-        Some(count) => (WEIGHTED_SLOT_SCHEMA, format!("\ncount: {count}")),
-        None => (SLOT_SCHEMA, String::new()),
-    };
-    // As `Planning::blob` writes it: the text and the newline `write_blob` adds.
-    let bytes = format!(
-        "schema: {schema}\nsemaphore: {name}\njob: {job}\nholder: {}\nclaimed: {}\nexpires: {expires}\nacquisition: {}{count_line}\n",
-        slot.holder(),
-        slot.claimed(),
-        slot.acquisition().as_str(),
-    )
-    .into_bytes();
-    let record = hash(&bytes);
-    slot_record(record.clone(), bytes.clone()).map_err(|problem| SemPlanError::Record {
-        semaphore: name.to_owned(),
-        problem,
-    })?;
+    let (record, bytes) = NewSlot {
+        semaphore: name,
+        job,
+        holder: slot.holder(),
+        claimed: slot.claimed(),
+        expires,
+        acquisition: slot.acquisition().as_str(),
+        count: slot.count(),
+    }
+    .blob(hash)?;
     plan.set(
         &slot_entry(name, job),
         Some(slot.raw().oid()),

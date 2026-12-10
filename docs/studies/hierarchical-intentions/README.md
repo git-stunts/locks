@@ -51,7 +51,16 @@ The [launch contract](launch-contract.md) records admission, quotas, and the
 matching reused toolchain. Choose a new export name for each run; the runner
 refuses to overwrite earlier artifacts. Existing evidence remains preserved.
 
-**Historical, as recorded:** the files under [evidence](evidence/), including `source-manifest.json` and `upstream-manifest.json`, describe the run that produced them; they are not re-executed. **Current validation:** `test/observation/verify-evidence.py`, run by `make test`, checks that those six files still match [evidence/sha256.json](evidence/sha256.json) and that the directory holds nothing else.
+**Historical, as recorded.** The files under [evidence](evidence/), including
+`source-manifest.json` and `upstream-manifest.json`, describe the recorded run.
+The [archived source](evidence/source/) contains the exact bytes of both tested
+scripts from commit `188aade`, stored as text. The runnable copies above that
+directory include later lint edits.
+
+**Current validation.** The verifier run by `make test` checks the evidence
+directory against [sha256.json](evidence/sha256.json), then checks the two archived
+scripts against [source-manifest.json](evidence/source-manifest.json). These
+integrity checks read the retained files without executing the archived scripts.
 
 The [result](evidence/result.json) records 400 seeded updates, 34,000 comparisons
 with an independent flat overlap predicate, and 6,800 prior-snapshot query checks.

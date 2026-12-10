@@ -217,7 +217,7 @@ cmd_with() {
         # the caller's group lets fg restore the terminal to that same group.
         trap - INT TERM TSTP
         exec env BASH_ENV=/dev/null "${BASH}" --noprofile --norc -c "${supervisor_body}; with_supervise \"\$@\"" \
-          git-locks-supervisor "$$" "${work}" "${input_fd}" "${error_fd}" "${command[@]}" 2>/dev/null
+          git-locks-supervisor "$$" "${work}" "${input_fd}" "${error_fd}" "${W_CALLER_SHELLOPTS}" "${command[@]}" 2>/dev/null
       ) &
       W_SUPERVISOR=$!
       exec {input_fd}<&-
@@ -268,9 +268,9 @@ cmd_with() {
   return "${status}"
 }
 
-with_supervise() { # wrapper-pid work input-fd error-fd command...; fresh Bash
-  local parent_pid="$1" work="$2" input_fd="$3" error_fd="$4"
-  shift 4
+with_supervise() { # wrapper-pid work input-fd error-fd caller-shellopts command...; fresh Bash
+  local parent_pid="$1" work="$2" input_fd="$3" error_fd="$4" caller_shellopts="$5"
+  shift 5
   exec 2>&"${error_fd}"
   exec {error_fd}>&-
   local command=("$@")
@@ -288,7 +288,8 @@ with_supervise() { # wrapper-pid work input-fd error-fd command...; fresh Bash
     set +m
     input_fd="$1"
     work="$2"
-    shift 2
+    caller_shellopts="$3"
+    shift 3
     exec {input_fd}<&-
     trap '\''result=$?; printf "%s\n" "${result}" >"${work}/status"'\'' EXIT
     trap '\''exit 130'\'' INT
@@ -363,8 +364,14 @@ with_supervise() { # wrapper-pid work input-fd error-fd command...; fresh Bash
       [[ "${_git_locks_reason}" == "command not found" ]] && exit 127
       exit 126
     fi
+    # Bash exports its current options. Restore the caller settings for the
+    # two options the wrapper enabled if SHELLOPTS is exported.
+    if [[ ${SHELLOPTS@a} == *x* ]]; then
+      [[ "${caller_shellopts}" == *:nounset:* ]] || set +u
+      [[ "${caller_shellopts}" == *:pipefail:* ]] || set +o pipefail
+    fi
     { "$@" 2>&"${command_error}" {command_error}>&-; } 2>/dev/null
-  ' git-locks-command "${input_fd}" "${work}" "${command[@]}" <&"${input_fd}" &
+  ' git-locks-command "${input_fd}" "${work}" "${caller_shellopts}" "${command[@]}" <&"${input_fd}" &
   local command_pid=$!
   exec {input_fd}<&-
   # The command cannot finish before fg: only foregrounding resumes this stop.

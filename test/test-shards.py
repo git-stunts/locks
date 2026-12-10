@@ -18,6 +18,13 @@ import tempfile
 import textwrap
 from unittest.mock import patch
 
+import yaml
+
+# The verifier and the runner must identify the same suite for a recipe line.
+tier_spec = importlib.util.spec_from_file_location('test_tier', ROOT / 'scripts/test-tier.py')
+tier = importlib.util.module_from_spec(tier_spec)
+tier_spec.loader.exec_module(tier)
+
 GUARD = 'node scripts/require-docker.mjs'
 FLOOR = re.search(r"^FLOOR = '([^']+)'$", (ROOT / 'scripts/git-compatibility.py').read_text(), re.MULTILINE).group(1)
 # The lint-and-test step script, exactly: any edit, such as `|| true` after the test, could let a shard fail unseen.
@@ -35,7 +42,23 @@ GATE_ENV = (
     '          SUITE_RESULT: ${{ needs.suite.result }}\n'
     '          PARITY_RESULT: ${{ needs.linux-parity.result }}\n'
 )
+GATE_HEADER = '  lint-and-test:'
 GATE_NEEDS = '    needs: [suite, linux-parity]'
+GATE_ALWAYS = '    if: always()'
+GATE_STEP = '      - name: Require the Docker suites and Linux parity to have succeeded'
+# Pin the entire job. A valid shell gate does nothing if Actions skips the step
+# or treats its failure as success, so checking just the shell is insufficient.
+GATE_JOB = (
+    f'{GATE_NEEDS}\n'
+    f'{GATE_ALWAYS}\n'
+    '    runs-on: ubuntu-latest\n'
+    '    steps:\n'
+    f'{GATE_STEP}\n'
+    f'{GATE_ENV}'
+    '        run: |\n'
+    f'{textwrap.indent(GATE_SCRIPT, " " * 10)}'
+)
+GATE_ERROR = 'lint-and-test differs from the required job and step'
 PARITY_CALL = '    uses: ./.github/workflows/linux-parity.yml'
 PARITY_CONDITION = "    if: github.event_name != 'workflow_dispatch'"
 # The Python lint, exactly, after its Docker guard: ruff must be on PATH (the toolchain image pins it), or the
@@ -52,14 +75,16 @@ ELSEWHERE = {
     'test/bash-input-integrity.py': 'scripts/bash-compatibility.py (bash-compatibility job)',
     'test/candidate.py': 'a module the suites import',
     'test/candidate.sh': 'a module the Bash suites source',
-    'test/child-setpgid-evidence.py': 'test/test.sh',
-    'test/cooperating-workers.py': 'test/test.sh',
+    'test/child-setpgid-evidence.py': 'test/cli-suite-integrity.sh',
+    'test/cli-harness.sh': 'shared setup sourced by the Bash CLI suites',
+    'test/cooperating-workers.py': 'test/cli-suite-integrity.sh',
     'test/family-model.py': 'test/family-replacement.sh',
-    'test/family-replacement.sh': 'sourced by test/test.sh',
+    'test/family-replacement.sh': 'sourced by test/cli-suite-integrity.sh',
     'test/git-compatibility.py': 'scripts/git-compatibility.py (git-compatibility job)',
     'test/publication-guard-artifact.py': 'make rust-container (rust-core job)',
     'test/store-fixture.py': 'a module the suites import',
     'test/test-shards.py': 'make lint-container',
+    'test/test.sh': 'aggregate Linux parity entry',
     'test/unicode-missing-locale.sh': 'the unicode-without-en-us job',
 }
 
@@ -91,22 +116,51 @@ def matrix(job_text, key):
     return [item.strip() for item in match.group(1).split(',')] if match else None
 
 
-def suite_file(line):
-    """The file one recipe line runs (python3 <file> ... or bash <file> ...), or None for any other line."""
-    words = line.split()
-    return words[1] if len(words) > 1 and words[0] in ('python3', 'bash') else None
-
-
-def run_script(job_text):
-    """The run: | block of a job's single step, dedented, or None when the job has no such block."""
-    match = re.search(r'^        run: \|\n((?:          .*\n|\n)*)', job_text, re.MULTILINE)
-    return textwrap.dedent(match.group(1)).strip('\n') if match else None
+suite_file = tier.suite_file
 
 
 def floor_targets(job_text):
-    """The suite targets of the git-compatibility matrix entries for the floor release, in order."""
-    entries = re.findall(r"^\s+- \{release: '([^']+)'(?:, target: ([\w-]+))?\}$", job_text, re.MULTILINE)
-    return [target for release, target in entries if release == FLOOR]
+    """Read the floor release's matrix rows as YAML values in declared order."""
+    strategy = mapping(job_yaml(job_text).get('strategy'))
+    entries = mapping(strategy.get('matrix')).get('include')
+    if not isinstance(entries, list):
+        return []
+    return [
+        entry.get('target') for entry in entries
+        if isinstance(entry, dict) and entry.get('release') == FLOOR
+    ]
+
+
+def mapping(value):
+    return value if isinstance(value, dict) else {}
+
+
+def job_yaml(job_text):
+    try:
+        return mapping(yaml.safe_load(job_text))
+    except yaml.YAMLError:
+        return {}
+
+
+def steps(job_text):
+    defined = job_yaml(job_text).get('steps')
+    return [step for step in defined if isinstance(step, dict)] if isinstance(defined, list) else []
+
+
+def has_run_binding(job_steps, command, variable):
+    return any(
+        isinstance(step.get('run'), str) and step['run'].strip() == command
+        and mapping(step.get('env')).get(variable[0]) == variable[1]
+        for step in job_steps
+    )
+
+
+def has_upload_name(job_steps, name):
+    return any(
+        isinstance(step.get('uses'), str) and step['uses'].startswith('actions/upload-artifact@')
+        and mapping(step.get('with')).get('name') == name
+        for step in job_steps
+    )
 
 
 # Require the host steps and their control flow in order. Comments and blank
@@ -247,17 +301,16 @@ def check(makefile, workflow, tests, hooks=None):
     for file, owners in sorted(runs.items()):
         if len(owners) > 1:
             errors.append(f'{file} runs more than once: in {owners}')
-    commands = ' '.join(union).split()
     for name in sorted(ELSEWHERE):
         if not (tests / name.removeprefix('test/')).is_file():
             errors.append(f'{name} is listed in ELSEWHERE but does not exist')
     for entry in sorted([*tests.glob('*.py'), *tests.glob('*.sh')]):
         name = f'test/{entry.name}'
         if name in ELSEWHERE:
-            if name in commands:
+            if name in runs:
                 errors.append(f'{name} is listed as running elsewhere but is in a shard')
             continue
-        if name not in commands:
+        if name not in runs:
             errors.append(f'{name} is in no shard')
     errors.extend(fast_tier(makefile, workflow, hooks or HOOKS, set(runs)))
     if 'python3 test/test-shards.py' not in recipe(makefile, 'lint-container'):
@@ -268,26 +321,27 @@ def check(makefile, workflow, tests, hooks=None):
     suite = job(text, 'suite')
     if matrix(suite, 'target') != ['lint-container', *shards]:
         errors.append(f'the suite job matrix is not lint-container plus TEST_SHARDS: {matrix(suite, "target")}')
-    if 'python3 scripts/docker-run.py make "$TARGET"' not in suite or 'TARGET: ${{ matrix.target }}' not in suite:
+    suite_steps = steps(suite)
+    if not has_run_binding(suite_steps, 'python3 scripts/docker-run.py make "$TARGET"',
+                           ('TARGET', '${{ matrix.target }}')):
         errors.append('the suite job does not run its matrix target through the guarded Docker runner')
-    if 'name: test-docker-receipts-${{ matrix.target }}' not in suite:
+    if not has_upload_name(suite_steps, 'test-docker-receipts-${{ matrix.target }}'):
         errors.append('the suite job does not upload receipts under one artifact name per target')
     parity = job(text, 'linux-parity')
     if PARITY_CALL not in parity.splitlines() or PARITY_CONDITION not in parity.splitlines():
         errors.append('complete CI does not call Linux parity except on staging dispatches')
-    gate = job(text, 'lint-and-test')
-    if GATE_NEEDS not in gate.splitlines():
-        errors.append('lint-and-test does not need both suite and Linux parity jobs')
-    if not re.search(r'^    if: always\(\)$', gate, re.MULTILINE):
-        errors.append('lint-and-test does not run with if: always(), so a failed or cancelled shard could skip it')
-    if GATE_ENV not in gate or run_script(gate) != GATE_SCRIPT:
-        errors.append('lint-and-test does not require successful suite and parity results with the staging exception')
+    gate = job(text, 'lint-and-test').rstrip('\n')
+    if text.splitlines().count(GATE_HEADER) != 1 or gate != GATE_JOB:
+        errors.append(GATE_ERROR)
     bash = job(text, 'bash-compatibility')
     if matrix(bash, 'shard') != shards:
         errors.append(f'the bash-compatibility matrix is not TEST_SHARDS: {matrix(bash, "shard")}')
-    if '--suite-target "$SHARD"' not in bash or 'SHARD: ${{ matrix.shard }}' not in bash:
+    bash_steps = steps(bash)
+    bash_command = ('python3 scripts/docker-run.py python3 scripts/bash-compatibility.py test '
+                    '--interpreters bash-interpreters --full --suite-target "$SHARD"')
+    if not has_run_binding(bash_steps, bash_command, ('SHARD', '${{ matrix.shard }}')):
         errors.append('the bash-compatibility job does not run its shard through Bash 4.4')
-    if 'name: bash-compatibility-${{ matrix.shard }}-receipts' not in bash:
+    if not has_upload_name(bash_steps, 'bash-compatibility-${{ matrix.shard }}-receipts'):
         errors.append('the bash-compatibility job does not upload receipts under one artifact name per shard')
     interpreters = job(text, 'bash-interpreters')
     if ('--save-interpreters /work/artifacts/bash-interpreters' not in interpreters
@@ -299,7 +353,9 @@ def check(makefile, workflow, tests, hooks=None):
     git = job(text, 'git-compatibility')
     if floor_targets(git) != shards:
         errors.append(f'the git-compatibility floor entries are not TEST_SHARDS: {floor_targets(git)}')
-    if '${TARGET:+--suite-target "$TARGET"}' not in git or 'TARGET: ${{ matrix.target }}' not in git:
+    floor_command = ('python3 scripts/docker-run.py python3 scripts/git-compatibility.py test '
+                     '--release "$RELEASE" ${TARGET:+--suite-target "$TARGET"}')
+    if not has_run_binding(steps(git), floor_command, ('TARGET', '${{ matrix.target }}')):
         errors.append('the git-compatibility job does not run its floor shard')
     if 'name: git-compatibility-${{ matrix.release }}-${{ matrix.target || \'inventory\' }}-receipts' not in git:
         errors.append('the git-compatibility job does not upload receipts under one artifact name per entry')
@@ -324,7 +380,31 @@ TESTS = ROOT / 'test'
 HOOKS = ROOT / 'scripts/hooks'
 CHECK_FAST = ROOT / 'scripts/check-fast.py'
 
-errors = check(MAKEFILE, WORKFLOW, TESTS) + modes(ROOT)
+def cli_suite_errors(aggregate, complete):
+    """The aggregate parity entry and complete tier run the same named CLI suites."""
+    delegates = re.findall(r'^source "\$\{HERE\}/(cli-suite-[a-z-]+\.sh)"$', aggregate, re.MULTILINE)
+    if not delegates:
+        return ['test/test.sh does not delegate to any CLI suites']
+    registered = [
+        path.removeprefix('test/') for line in complete if (path := suite_file(line))
+        and path.startswith('test/cli-suite-')
+    ]
+    errors = []
+    calls = re.findall(r'^run_cli_suite_([a-z]+)$', aggregate, re.MULTILINE)
+    if (
+        len(delegates) != len(set(delegates))
+        or sorted(delegates) != sorted(registered)
+        or delegates != [f'cli-suite-{name}.sh' for name in calls]
+    ):
+        errors.append('parity and the complete tier must each run every CLI suite once')
+    if any(suite_file(line) == 'test/test.sh' for line in complete):
+        errors.append('test/test.sh is a parity entry and must not duplicate the sharded CLI cases')
+    return errors
+
+
+cli_aggregate = (TESTS / 'test.sh').read_text()
+complete = recipe(MAKEFILE, 'test-container')
+errors = check(MAKEFILE, WORKFLOW, TESTS) + modes(ROOT) + cli_suite_errors(cli_aggregate, complete)
 assert errors == [], '\n'.join(errors)
 
 with tempfile.TemporaryDirectory(prefix='git-locks-test-shards-') as tmp:
@@ -332,16 +412,26 @@ with tempfile.TemporaryDirectory(prefix='git-locks-test-shards-') as tmp:
     # A suite dropped from every shard is reported.
     dropped = mutated(scratch, 'dropped.mk', MAKEFILE, '\tpython3 test/capacity.py\n', '')
     expect(check(dropped, WORKFLOW, TESTS), 'test/capacity.py is in no shard')
-    # A suite in two shards is reported (test.sh and capacity.py are in different shards).
+    # A suite in two shards is reported (the CLI smoke and capacity suites are in different shards).
     shards = re.search(r'^TEST_SHARDS := (.+)$', MAKEFILE.read_text(), re.MULTILINE).group(1).split()
-    twice = mutated(scratch, 'twice.mk', MAKEFILE, '\tbash test/test.sh\n', '\tbash test/test.sh\n\tpython3 test/capacity.py\n')
+    twice = mutated(scratch, 'twice.mk', MAKEFILE, '\tbash test/cli-suite-smoke.sh\n', '\tbash test/cli-suite-smoke.sh\n\tpython3 test/capacity.py\n')
     expect(check(twice, WORKFLOW, TESTS), 'test/capacity.py runs more than once')
     # The same suite file in two shards with different arguments is reported too, not only an identical line.
-    varied = mutated(scratch, 'varied.mk', MAKEFILE, '\tbash test/test.sh\n', '\tbash test/test.sh\n\tpython3 test/capacity.py --again\n')
+    varied = mutated(scratch, 'varied.mk', MAKEFILE, '\tbash test/cli-suite-smoke.sh\n', '\tbash test/cli-suite-smoke.sh\n\tpython3 test/capacity.py --again\n')
     expect(check(varied, WORKFLOW, TESTS), 'test/capacity.py runs more than once')
     # A recipe line that runs no suite file the check can name is reported.
-    opaque = mutated(scratch, 'opaque.mk', MAKEFILE, '\tbash test/test.sh\n', '\tbash test/test.sh\n\tsh -c true\n')
+    opaque = mutated(scratch, 'opaque.mk', MAKEFILE, '\tbash test/cli-suite-smoke.sh\n', '\tbash test/cli-suite-smoke.sh\n\tsh -c true\n')
     expect(check(opaque, WORKFLOW, TESTS), "'sh -c true' in test-shard-1 does not run a suite file")
+    # A sourced fixture that the parity entry never calls is reported.
+    omitted_delegate = cli_aggregate.replace('run_cli_suite_smoke\n', '')
+    assert omitted_delegate != cli_aggregate
+    assert cli_suite_errors(omitted_delegate, complete) == [
+        'parity and the complete tier must each run every CLI suite once',
+    ]
+    # Calling the old aggregate in the complete tier would repeat every case.
+    assert cli_suite_errors(cli_aggregate, [*complete, 'bash test/test.sh']) == [
+        'test/test.sh is a parity entry and must not duplicate the sharded CLI cases',
+    ]
     # A new test file that no shard runs is reported.
     tests = scratch / 'test'
     shutil.copytree(TESTS, tests)
@@ -356,10 +446,25 @@ with tempfile.TemporaryDirectory(prefix='git-locks-test-shards-') as tmp:
     expect(unrun_errors, 'the suite job matrix is not lint-container plus TEST_SHARDS')
     expect(unrun_errors, 'the bash-compatibility matrix is not TEST_SHARDS')
     # A gate that could miss a failed or cancelled dependency is reported.
-    skippable = mutated(scratch, 'skippable.yml', WORKFLOW, GATE_NEEDS + '\n    if: always()\n', GATE_NEEDS + '\n')
-    expect(check(MAKEFILE, skippable, TESTS), 'lint-and-test does not run with if: always()')
+    skippable = mutated(scratch, 'skippable.yml', WORKFLOW, f'{GATE_NEEDS}\n{GATE_ALWAYS}\n', GATE_NEEDS + '\n')
+    expect(check(MAKEFILE, skippable, TESTS), GATE_ERROR)
     missing_parity = mutated(scratch, 'missing-parity.yml', WORKFLOW, GATE_NEEDS, '    needs: suite')
-    expect(check(MAKEFILE, missing_parity, TESTS), 'lint-and-test does not need both suite and Linux parity jobs')
+    expect(check(MAKEFILE, missing_parity, TESTS), GATE_ERROR)
+    # These are inert workflow fixtures. Do not execute the modified jobs.
+    gate_step = GATE_STEP + '\n'
+    job_always = f'{GATE_NEEDS}\n{GATE_ALWAYS}\n'
+    for name, old, new in (
+        ('job-continue-on-error', job_always, job_always + '    continue-on-error: true\n'),
+        ('job-skips', job_always, GATE_NEEDS + '\n    if: false\n'),
+        ('job-without-runner', job_always + '    runs-on: ubuntu-latest\n', job_always),
+        ('step-continue-on-error', gate_step, gate_step + '        continue-on-error: true\n'),
+        ('step-skips', gate_step, gate_step + '        if: false\n'),
+    ):
+        changed_gate = mutated(scratch, f'{name}.yml', WORKFLOW, old, new)
+        expect(check(MAKEFILE, changed_gate, TESTS), GATE_ERROR)
+    duplicate_gate = mutated(scratch, 'duplicate-gate.yml', WORKFLOW, f'{GATE_HEADER}\n',
+                             f'{GATE_HEADER}\n{GATE_JOB}\n\n{GATE_HEADER}\n')
+    expect(check(MAKEFILE, duplicate_gate, TESTS), GATE_ERROR)
     wrong_trigger = mutated(scratch, 'wrong-parity-trigger.yml', WORKFLOW, PARITY_CONDITION,
                             "    if: github.event_name == 'push'")
     expect(check(MAKEFILE, wrong_trigger, TESTS), 'complete CI does not call Linux parity except on staging dispatches')
@@ -371,7 +476,7 @@ with tempfile.TemporaryDirectory(prefix='git-locks-test-shards-') as tmp:
         ('wide-exception', '[ "$EVENT" = workflow_dispatch ]', '[ "$EVENT" != push ]'),
     ):
         changed_gate = mutated(scratch, f'{name}.yml', WORKFLOW, old, new)
-        expect(check(MAKEFILE, changed_gate, TESTS), 'lint-and-test does not require successful suite and parity results')
+        expect(check(MAKEFILE, changed_gate, TESTS), GATE_ERROR)
     for event in ('pull_request', 'push', 'workflow_dispatch'):
         for suite in ('success', 'failure', 'cancelled', 'skipped'):
             for parity in ('success', 'failure', 'cancelled', 'skipped'):
@@ -382,6 +487,56 @@ with tempfile.TemporaryDirectory(prefix='git-locks-test-shards-') as tmp:
     # A bash-compatibility shard that builds its own interpreters again is reported.
     rebuilt = mutated(scratch, 'rebuilt.yml', WORKFLOW, ' --interpreters bash-interpreters', '')
     expect(check(MAKEFILE, rebuilt, TESTS), 'the bash-compatibility shards do not reuse the interpreters')
+    # Equivalent YAML values and interpreter flags are meaningful coverage.
+    failed_fixtures = []
+    floor_entry = f"          - {{release: '{FLOOR}', target: {shards[0]}}}\n"
+    for name, alternate in (
+        ('flow-floor', f'          - {{target: "{shards[0]}", "release": {FLOOR}}} # same entry\n'),
+        ('block-floor', f"          - target: '{shards[0]}'\n            release: \"{FLOOR}\"\n"),
+    ):
+        alternate_floor = mutated(scratch, f'{name}.yml', WORKFLOW, floor_entry, alternate)
+        if check(MAKEFILE, alternate_floor, TESTS):
+            failed_fixtures.append(name)
+
+    for line, expected_path in (
+        ('python3 -u -B test/example.py', 'test/example.py'),
+        ('bash -e -- test/example.sh --fixture', 'test/example.sh'),
+        ('python3 scripts/roadmap.py --check', 'scripts/roadmap.py'),
+        ('python3 scripts/other.py test/example.py', None),
+        ('python3 -c "pass" test/example.py', None),
+        ('bash -n test/example.sh', None),
+        ('python3 -O test/example.py', None),
+        ('bash test/../scripts/other.sh', None),
+    ):
+        if suite_file(line) != expected_path:
+            failed_fixtures.append(line)
+
+    # Keep the old declaration in an inert comment. The active value is wrong.
+    for name, old, changed, error in (
+        ('suite-target', '          TARGET: ${{ matrix.target }}',
+         '          TARGET: other', 'the suite job does not run its matrix target'),
+        ('suite-command', '        run: python3 scripts/docker-run.py make "$TARGET"',
+         '        run: make "$TARGET"', 'the suite job does not run its matrix target'),
+        ('suite-receipt', '          name: test-docker-receipts-${{ matrix.target }}',
+         '          name: test-docker-receipts-shared', 'the suite job does not upload receipts'),
+        ('bash-target-command',
+         '        run: python3 scripts/docker-run.py python3 scripts/bash-compatibility.py test --interpreters bash-interpreters --full --suite-target "$SHARD"',
+         '        run: python3 scripts/docker-run.py python3 scripts/bash-compatibility.py test --interpreters bash-interpreters --full',
+         'the bash-compatibility job does not run its shard'),
+        ('bash-receipt', '          name: bash-compatibility-${{ matrix.shard }}-receipts',
+         '          name: bash-compatibility-shared-receipts', 'the bash-compatibility job does not upload receipts'),
+        ('floor-target', '          TARGET: ${{ matrix.target }}', '          TARGET: other',
+         'the git-compatibility job does not run its floor shard'),
+    ):
+        job_name = {'suite': 'suite', 'bash': 'bash-compatibility', 'floor': 'git-compatibility'}[name.split('-')[0]]
+        original = job(WORKFLOW.read_text(), job_name)
+        assert original.count(old + '\n') == 1, (name, old)
+        changed_job = original.replace(old + '\n', changed + f' # {old.strip()}\n', 1)
+        altered = mutated(scratch, f'{name}.yml', WORKFLOW, original, changed_job)
+        if not any(error in detail for detail in check(MAKEFILE, altered, TESTS)):
+            failed_fixtures.append(name)
+    assert not failed_fixtures, f'unhandled shard fixtures: {failed_fixtures}'
+
     # A floor shard the git-compatibility job does not run is reported.
     floorless = mutated(scratch, 'floorless.yml', WORKFLOW, f"          - {{release: '{FLOOR}', target: {shards[-1]}}}\n", '')
     expect(check(MAKEFILE, floorless, TESTS), 'the git-compatibility floor entries are not TEST_SHARDS')
@@ -403,7 +558,8 @@ with tempfile.TemporaryDirectory(prefix='git-locks-test-shards-') as tmp:
     doubled = mutated(scratch, 'doubled.mk', MAKEFILE, 'FAST_TIER := ', f'FAST_TIER := {fast[0]} ')
     expect(check(doubled, WORKFLOW, TESTS), f'{fast[0]} is in the fast tier more than once')
     # A complete-tier suite dropped from every shard is reported even when the fast tier still runs it.
-    unshard = mutated(scratch, 'unshard.mk', MAKEFILE, f'\tpython3 {fast[0]}\n', '')
+    first_fast_command = next(line for line in complete if suite_file(line) == fast[0])
+    unshard = mutated(scratch, 'unshard.mk', MAKEFILE, f'\t{first_fast_command}\n', '')
     expect(check(unshard, WORKFLOW, TESTS), f'{fast[0]} is in no shard')
     # A fast tier wired to CI is reported.
     wired = mutated(scratch, 'wired.yml', WORKFLOW, '[lint-container, ', '[lint-container, check-fast, ')

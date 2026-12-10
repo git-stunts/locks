@@ -38,8 +38,8 @@ fn root(
     selected: bool,
     legacy: bool,
 ) -> Result<(Option<String>, Vec<Entry>), ReadError> {
-    // Only a path Git recognizes as a repository has state authority to judge:
-    // a missing path, a plain file or a non-repository directory is operational.
+    // Direct reads first verify that Git recognizes the repository. An
+    // unrecognized path at this stage is an operational error.
     if !selected {
         let recognized = run(git, &["rev-parse", "--git-dir"])?;
         if !recognized.status.success() {
@@ -57,7 +57,8 @@ fn root(
             NAMESPACE,
         ],
     )?;
-    // Git fails enumeration on a malformed packed-refs file, for example.
+    // A failed enumeration is a state authority error. Git can fail here if
+    // packed-refs is malformed or the repository disappeared after selection.
     if !listing.status.success() {
         return Err(ReadError::Authority(format!(
             "cannot enumerate state refs: {}",

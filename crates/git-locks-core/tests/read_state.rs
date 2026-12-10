@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use git_locks_core::{
     After, ClaimRequest, Clock, Decision, Entry, ExtendDecision, ExtendRequest, GIT_BUDGET,
     ReadError, Record, STATE_REF, Snapshot, Store, Violation, decode, diagnose_relations,
-    plan_claim, plan_extend, validate_relations,
+    plan_claim, plan_extend, select_store, validate_relations,
 };
 
 mod support {
@@ -1340,6 +1340,43 @@ fn path_that_is_not_a_repository_is_operational() {
             operational,
             label,
         );
+    }
+}
+
+#[test]
+fn store_disappearing_after_selection_is_a_state_authority_error() {
+    for format in FORMATS {
+        let fixture = golden(format);
+        let mut environment = clean_environment();
+        environment.push((
+            "GIT_LOCKS_STORE".into(),
+            fixture.store.clone().into_os_string(),
+        ));
+        let selected =
+            select_store(&environment, &fixture.base().join("subject")).expect("select live store");
+        assert_eq!(selected.path, fixture.store);
+        let store = Store::with_environment(selected.path, environment).selected();
+        let before = store.read_state().expect("read selected store");
+        assert!(before.root.is_some(), "{format}: fixture has no state root");
+
+        let moved = fixture.base().join("moved.git");
+        fs::rename(&fixture.store, &moved).expect("move the store after selection");
+        let error = store.read_state().expect_err("the selected store is gone");
+        assert!(authority(&error), "{format}: {error}");
+        assert_eq!(error.reason(), "store-read", "{format}: {error}");
+        assert!(
+            error
+                .to_string()
+                .starts_with("state authority: cannot enumerate state refs:"),
+            "{format}: {error}"
+        );
+        assert!(
+            !fixture.store.exists(),
+            "{format}: read recreated the store"
+        );
+
+        fs::rename(&moved, &fixture.store).expect("restore the selected store");
+        assert_eq!(store.read_state().expect("read restored store"), before);
     }
 }
 
