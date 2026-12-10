@@ -570,3 +570,51 @@ fn a_path_batch_git_cannot_hash_is_store_read_before_the_read_gate() {
 
 #[path = "support/parity_commit.rs"]
 mod parity;
+
+#[test]
+fn supervised_renewal_reports_the_last_of_two_hundred_lost_comparisons() {
+    use git_locks_core::{AdmitError, Claimant, Lease, renew};
+
+    struct FixedLease;
+    impl Lease for FixedLease {
+        fn now(&mut self) -> Result<u64, String> {
+            Ok(1_999_999) // one second before the stored lease expires
+        }
+
+        fn generation(&mut self, _: u64) -> String {
+            unreachable!("renewing a path needs no semaphore generation")
+        }
+    }
+
+    let source = FakeSource {
+        snapshot: Ok(one_lock()),
+        ..FakeSource::empty()
+    };
+    let answers: Vec<_> = (1..=200)
+        .map(|attempt| Publication::RootMismatch(format!("root moved on attempt {attempt}")))
+        .collect();
+    let backend = FakeBackend::answering(&answers);
+    let clock = FakeClock::new();
+    let claimant = Claimant {
+        job: "a".into(),
+        acquisition: "a-a".into(),
+        paths: true,
+        semaphores: Vec::new(),
+    };
+    let result = renew(
+        &source,
+        &backend,
+        &clock,
+        &mut FixedLease,
+        &claimant,
+        60,
+        clock.now() + Duration::from_secs(60),
+    );
+    assert_eq!(
+        result,
+        Err(AdmitError::Transaction("root moved on attempt 200".into()))
+    );
+    assert_eq!(backend.publications.borrow().len(), 200);
+    assert_eq!(*source.reads.borrow(), 200);
+    assert_eq!(clock.pauses().len(), 199);
+}
