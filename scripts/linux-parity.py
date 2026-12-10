@@ -23,6 +23,8 @@ REFERENCE_ONLY = {
     'test/docker-boundary.py': 'Docker isolation guard',
     'test/docker-resources.py': 'Docker resource limits',
     'test/docker-slots.py': 'Docker slot admission',
+    'test/release-verify.py': 'release verifier and signed-input harness',
+    'test/release-intent.py': 'release workflow and tag policy',
     'test/evidence-verifier.py': 'evidence verifier',
     'test/parity-results.py': 'parity reporting and evidence classification',
     'test/build-help.py': 'generated Bash script help',
@@ -188,6 +190,10 @@ def configuration_outcome(case, text, suite_outcome):
     if suite_outcome == 'passed':
         return 'failed', f'fixture omitted its expected case result: {label}'
     return 'unrun', f'no result for {label}; suite outcome was {suite_outcome}'
+
+
+def shared_recipes(recipes):
+    return {name: recipe for name, recipe in recipes.items() if name not in REFERENCE_ONLY}
 
 
 def shared_recipe(fixture, recipe, implementation):
@@ -365,7 +371,7 @@ def main():
                else {'outcome': 'unrun', 'reason': 'this run selected the Bash executable', 'log': None})
     rust_ready = startup['outcome'] == 'passed'
     recipes = runpy.run_path(str(ROOT / 'scripts/test-tier.py'))['complete_tier']()
-    shared = {name: recipe for name, recipe in recipes.items() if name not in REFERENCE_ONLY}
+    shared = shared_recipes(recipes)
     git = subprocess.check_output(['git', '--version'], text=True).strip()
     bash = subprocess.check_output(['bash', '-c', 'printf "%s" "$BASH_VERSION"'], text=True)
     tools = {'git': git, 'bash': bash, 'python': sys.version.split()[0]}

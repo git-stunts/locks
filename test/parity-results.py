@@ -21,6 +21,12 @@ absent = '1 success fixtures are not available in this candidate yet: F-claim\n'
 # Preserve aggregate evidence and give the same labels only to the split suites
 # with family, slot and acquisition witnesses.
 topics = runner['TOPICS']
+recipes = runpy.run_path(str(ROOT / 'scripts/test-tier.py'))['complete_tier']()
+shared = runner['shared_recipes'](recipes)
+for harness in ('test/release-verify.py', 'test/release-intent.py'):
+    assert harness in recipes and harness not in shared, harness
+assert 'test/release-guards.py' in shared  # invokes the selected CLI to release a lock
+
 expected_cli_topics = ['families', 'semaphore-slots', 'acquisition-identity']
 for suite in ('test/test.sh', 'test/cli-suite-concurrency.sh', 'test/cli-suite-integrity.sh'):
     assert topics.get(suite) == expected_cli_topics, (suite, topics.get(suite))
