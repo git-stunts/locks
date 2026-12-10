@@ -11,13 +11,11 @@ ROOT = Path(__file__).resolve().parents[1]
 subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
 
 import importlib.util
-import io
 import os
 import re
 import shutil
 import tempfile
 import textwrap
-import tokenize
 import tomllib
 from unittest.mock import patch
 
@@ -389,11 +387,16 @@ def ruff_policy_errors(source):
     """Check explicit ignores, path exclusions, and overrides of default rule or file selection."""
     config = tomllib.loads(source)
     reasons = set()
-    for token in tokenize.generate_tokens(io.StringIO(source).readline):
-        if token.type == tokenize.COMMENT:
-            subject, separator, reason = token.string[1:].partition(': ')
-            if separator and reason.strip():
-                reasons.add(subject.strip())
+    # In valid TOML, a hash is either inside a string or starts a comment.
+    # Inserting text after it changes the parsed value only in the former case.
+    for line in re.finditer(r'[^\n]+', source):
+        for mark in re.finditer('#', line.group()):
+            offset = line.start() + mark.end()
+            if tomllib.loads(source[:offset] + 'marker' + source[offset:]) == config:
+                subject, separator, reason = line.group()[mark.end():].partition(': ')
+                if separator and reason.strip():
+                    reasons.add(subject.strip())
+                break
 
     exclusions = {key for key in ('include', 'extend', 'select') if key in config}
     if 'select' in config.get('lint', {}):
@@ -452,6 +455,9 @@ with tempfile.TemporaryDirectory(prefix='git-locks-test-shards-') as tmp:
         expect(ruff_policy_errors(changed), subject)
         assert not ruff_policy_errors(changed + f'# {subject}: Coverage is maintained by the shared policy\n')
     assert not ruff_policy_errors(policy)
+    indented = 'line-length = 88\n  force-exclude = true\n exclude = ["third#party"] # third#party: vendored files\n'
+    assert not ruff_policy_errors(indented)
+    expect(ruff_policy_errors(indented.split(' # ')[0]), 'third#party')
     scoped = policy + '\n[lint.per-file-ignores]\n"test/*.py" = ["E402"] # test/*.py E402: Guard runs before test imports\n'
     assert not ruff_policy_errors(scoped)
     expect(ruff_policy_errors(scoped.replace('"test/*.py"', '"*.py"')), '*.py E402')
