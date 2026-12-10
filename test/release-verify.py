@@ -380,6 +380,15 @@ class ReleaseVerification(unittest.TestCase):
         with self.assertRaises(OSError):
             export('linked')
         self.assertEqual(list(other.iterdir()), [])
+        first = artifacts / 'parity-worker'
+        first.mkdir()
+        (first / 'matrix.json').write_bytes(b'first matrix')
+        (first / 'receipt.json').write_text(json.dumps({'matrix.json': hashlib.sha256(b'first matrix').hexdigest()}))
+        verify = runpy.run_path(str(ROOT / 'test/observation/verify-evidence.py'))['verify']
+        self.assertEqual(verify(first, 'receipt.json', '.'), (1, []))
+        with self.assertRaisesRegex(RuntimeError, 'retained receipt'):
+            export('parity-worker/run-ordinary')
+        self.assertEqual(verify(first, 'receipt.json', '.'), (1, []))
         export('plain')
         self.assertEqual((artifacts / 'plain/fresh/result.txt').read_bytes(), b'ok')
         with self.assertRaises(FileExistsError):

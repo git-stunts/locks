@@ -184,6 +184,13 @@ def evidence_directory(receipts, components, charge=None):
 
 
 def retain_evidence(receipts, tar, used):
+    # Snapshot before extraction: a new receipt can precede its own files in the tar.
+    protected = {
+        marker.parent.relative_to(receipts)
+        for marker in (receipts / "artifacts").rglob("receipt.json")
+        if not stat.S_ISDIR(marker.lstat().st_mode)
+    }
+
     def charge(amount):
         nonlocal used
         if used + amount > ARTIFACT_LIMIT:
@@ -194,6 +201,8 @@ def retain_evidence(receipts, tar, used):
         relative = Path(member.name)
         if relative.is_absolute() or '..' in relative.parts or relative.parts[:1] != ('artifacts',):
             raise RuntimeError("unsafe evidence archive path")
+        if any(parent in protected for parent in relative.parents):
+            raise RuntimeError(f"cannot export into a retained receipt: {relative}")
         if not (member.isdir() or member.isfile()):
             raise RuntimeError(f"evidence is not new regular data: {relative}")
         if member.isfile():
