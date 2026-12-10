@@ -438,7 +438,7 @@ assert errors == [], '\n'.join(errors)
 with tempfile.TemporaryDirectory(prefix='git-locks-test-shards-') as tmp:
     scratch = Path(tmp)
     # An explanation for one entry must not excuse any other rule or path.
-    policy = (ROOT / 'ruff.toml').read_text()
+    policy = 'exclude = ["scripts/vendor"] # scripts/vendor: Third-party fixtures are tested separately\n'
     for sample, unexplained in (
             (policy.replace('"scripts/vendor"', '"scripts/vendor", "crates"'), 'crates'),
             (policy + '\n[lint]\nignore = ["F401", "F841"] # F401: fixture imports register cases\n', 'F841'),
