@@ -11,11 +11,14 @@ ROOT = Path(__file__).resolve().parents[1]
 subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
 
 import importlib.util
+import io
 import os
 import re
 import shutil
 import tempfile
 import textwrap
+import tokenize
+import tomllib
 from unittest.mock import patch
 
 import yaml
@@ -380,6 +383,26 @@ TESTS = ROOT / 'test'
 HOOKS = ROOT / 'scripts/hooks'
 CHECK_FAST = ROOT / 'scripts/check-fast.py'
 
+def ruff_policy_errors(source):
+    """Require a named reason for each Ruff rule or path removed from lint coverage."""
+    config = tomllib.loads(source)
+    reasons = set()
+    for token in tokenize.generate_tokens(io.StringIO(source).readline):
+        if token.type == tokenize.COMMENT:
+            subject, separator, reason = token.string[1:].partition(': ')
+            if separator and reason.strip():
+                reasons.add(subject.strip())
+
+    exclusions = set()
+    for settings in (config, config.get('lint', {})):
+        for key in ('ignore', 'extend-ignore', 'exclude', 'extend-exclude'):
+            exclusions.update(settings.get(key, []))
+        for key in ('per-file-ignores', 'extend-per-file-ignores'):
+            for pattern, rules in settings.get(key, {}).items():
+                exclusions.update(f'{pattern} {rule}' for rule in rules)
+    return [f'ruff.toml needs a reason for {item}' for item in sorted(exclusions - reasons)]
+
+
 def cli_suite_errors(aggregate, complete):
     """The aggregate parity entry and complete tier run the same named CLI suites."""
     delegates = re.findall(r'^source "\$\{HERE\}/(cli-suite-[a-z-]+\.sh)"$', aggregate, re.MULTILINE)
@@ -405,10 +428,23 @@ def cli_suite_errors(aggregate, complete):
 cli_aggregate = (TESTS / 'test.sh').read_text()
 complete = recipe(MAKEFILE, 'test-container')
 errors = check(MAKEFILE, WORKFLOW, TESTS) + modes(ROOT) + cli_suite_errors(cli_aggregate, complete)
+errors += ruff_policy_errors((ROOT / 'ruff.toml').read_text())
 assert errors == [], '\n'.join(errors)
 
 with tempfile.TemporaryDirectory(prefix='git-locks-test-shards-') as tmp:
     scratch = Path(tmp)
+    # An explanation for one entry must not excuse any other rule or path.
+    policy = (ROOT / 'ruff.toml').read_text()
+    for sample, unexplained in (
+            (policy.replace('"scripts/vendor"', '"scripts/vendor", "crates"'), 'crates'),
+            (policy + '\n[lint]\nignore = ["F401", "F841"] # F401: fixture imports register cases\n', 'F841'),
+            (policy + '\n[lint.per-file-ignores]\n"test/*.py" = ["E402"]\n', 'E402')):
+        expect(ruff_policy_errors(sample), unexplained)
+    assert not ruff_policy_errors(policy)
+    scoped = policy + '\n[lint.per-file-ignores]\n"test/*.py" = ["E402"] # test/*.py E402: Guard runs before test imports\n'
+    assert not ruff_policy_errors(scoped)
+    expect(ruff_policy_errors(scoped.replace('"test/*.py"', '"*.py"')), '*.py E402')
+    assert not ruff_policy_errors(policy + '\n[lint]\nignore = ["F401"] # F401: fixture imports register cases\n')
     # A suite dropped from every shard is reported.
     dropped = mutated(scratch, 'dropped.mk', MAKEFILE, '\tpython3 test/capacity.py\n', '')
     expect(check(dropped, WORKFLOW, TESTS), 'test/capacity.py is in no shard')
@@ -770,7 +806,7 @@ with (receipts / '.run.lock').open('a') as lock:
         else:
             ruff.write_text(f'#!/bin/sh\nprintf "%s\\n" "$*" >>"{calls}"\nexit {status}\n')
             ruff.chmod(0o755)
-        return subprocess.run([make, '-f', str(MAKEFILE), 'lint-python'], cwd=ROOT, env=dict(os.environ, PATH=str(tools)),
+        return subprocess.run([make, '--no-print-directory', '-f', str(MAKEFILE), 'lint-python'], cwd=ROOT, env=dict(os.environ, PATH=str(tools)),
                               text=True, capture_output=True, check=False)
 
     missing = lint_python()
