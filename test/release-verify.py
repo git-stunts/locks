@@ -541,6 +541,21 @@ with (patch.object(platform, 'machine', return_value='aarch64'),
                 with self.assertRaisesRegex(RuntimeError, 'verification record differs'):
                     finish(receipts, 'worker', destination, process_result.returncode, False, '0' * 64)
                 self.assertFalse(destination.exists())
+                changed_log = b'changed after verification'
+                (output / 'signed/verification.txt').write_bytes(changed_log)
+                manifest = output / 'receipt.json'
+                changed_receipt = json.loads(manifest.read_text())
+                changed_receipt['artifacts']['signed/verification.txt'] = hashlib.sha256(changed_log).hexdigest()
+                manifest.write_text(json.dumps(changed_receipt))
+                self.assertEqual(verify(output, 'receipt.json', '.')[1], [])
+                changed = io.BytesIO()
+                with tarfile.open(fileobj=changed, mode='w') as tar:
+                    tar.add(output, arcname='artifacts/run')
+                changed.seek(0)
+                process.stdout = changed
+                with self.assertRaisesRegex(RuntimeError, 'verification.txt differs'):
+                    finish(receipts, 'worker', destination, process_result.returncode, False, pinned)
+                self.assertFalse(destination.exists())
                 process.stdout = io.BytesIO(archive_bytes)
                 finish(receipts, 'worker', destination, process_result.returncode, False, pinned)
             self.assertEqual(json.loads((receipts / 'result.json').read_text())['exit_code'], 1)

@@ -280,7 +280,14 @@ def export_artifacts(receipts, worker_name, destination=None, verification_sha25
                 if hashlib.sha256(record).hexdigest() != verification_sha256:
                     raise RuntimeError("exported verification record differs from host verification")
                 expected = json.loads(record)
-                expected['signature']['log'] = 'signed/verification.txt'
+                signature = expected['signature']
+                hashes = dict(signature['inventory_sha256'])
+                hashes['verification.txt'] = signature['verification_log_sha256']
+                hashes['trusted_root.json'] = signature['trusted_root_sha256']
+                for filename, checksum in hashes.items():
+                    if hashlib.sha256((staged / 'signed' / filename).read_bytes()).hexdigest() != checksum:
+                        raise RuntimeError(f"exported {filename} differs from host verification")
+                signature['log'] = 'signed/verification.txt'
                 expected['inventory_log'] = 'signed/inventory.log'
                 matrix = json.loads((staged / 'matrix.json').read_bytes())
                 if matrix.get('signed_candidate') != expected:
