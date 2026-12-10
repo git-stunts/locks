@@ -6,6 +6,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
 
+import ctypes
 import fnmatch
 import json
 import os
@@ -15,7 +16,7 @@ import select
 import signal
 import sys
 import tempfile
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from unittest.mock import Mock, patch
 
 import jsonschema
@@ -1036,6 +1037,11 @@ sys.exit(17)
 def terminal_background(base):
     env = setup(base)
     command_fifos(base)
+    with adopt_fixture_orphans():
+        run_background_terminal(base, env)
+
+
+def run_background_terminal(base, env):
     pid, fd = pty.fork()
     if pid == 0:
         process, _ = start(base, env, background=True, wait_ready=False)
@@ -1059,36 +1065,94 @@ def terminal_background(base):
             os.close(fd)
 
 
+@contextmanager
+def adopt_fixture_orphans():
+    # Linux reparents a dying process's descendants to the nearest subreaper.
+    # Save this process-wide setting before launching the isolated PTY fixture.
+    prctl = ctypes.CDLL(None, use_errno=True).prctl
+    set_subreaper, get_subreaper = 36, 37
+    previous = ctypes.c_int()
+
+    def configure(operation, arg):
+        if prctl(operation, arg, 0, 0, 0) == -1:
+            err = ctypes.get_errno()
+            raise OSError(err, os.strerror(err))
+
+    configure(get_subreaper, ctypes.byref(previous))
+    configure(set_subreaper, 1)
+    try:
+        yield
+    finally:
+        configure(set_subreaper, previous.value)
+
+
 def reap_background_session(session):
-    # pty.fork created this session. The unreaped direct child reserves its
-    # ID throughout cleanup, even when the wrapper's records are incomplete.
+    # Hold the PTY leader's zombie until the caller reaps it. This reserves
+    # the session ID even while descendants are being adopted and reaped.
+    os.kill(session, signal.SIGKILL)
+    os.waitid(os.P_PID, session, os.WEXITED | os.WNOWAIT)
+    children = Path('/proc/thread-self/children')
     while True:
-        with ExitStack() as handles:
-            signalled = []
-            for entry in Path('/proc').iterdir():
-                if not entry.name.isdecimal():
-                    continue
-                pid = int(entry.name)
-                try:
-                    if os.getsid(pid) != session:
-                        continue
-                    handle = os.pidfd_open(pid)
-                    handles.callback(os.close, handle)
-                    if os.getsid(pid) != session:
-                        continue
-                    exited = select.poll()
-                    exited.register(handle, select.POLLIN)
-                    if exited.poll(0):
-                        continue
-                    signal.pidfd_send_signal(handle, signal.SIGKILL)
-                    signalled.append(handle)
-                except ProcessLookupError:
-                    continue
-            if not signalled:
-                return
-            for handle in signalled:
-                select.select([handle], [], [])
-            # Re-scan for children forked before a signalled parent exited.
+        owned = [pid for pid in map(int, children.read_text().split())
+                 if pid != session and os.getsid(pid) == session]
+        if not owned:
+            return
+        # These are our direct children. Their IDs remain reserved until we
+        # reap them; any children they forked are adopted before wait returns.
+        for pid in owned:
+            os.kill(pid, signal.SIGKILL)
+            os.waitpid(pid, 0)
+
+
+def terminal_background_late_fork(_base):
+    # The first adopted parent exits during cleanup, leaving a child that
+    # wasn't present when the reaper discovered that parent.
+    with ExitStack() as stack:
+        stack.enter_context(adopt_fixture_orphans())
+        release, writer = os.pipe()
+        events, publish = os.pipe()
+        for fd in (writer, events):
+            stack.callback(os.close, fd)
+        session = os.fork()
+        if session == 0:
+            os.close(writer)
+            os.close(events)
+            os.setsid()
+            if os.fork() == 0:
+                os.write(publish, b'ready')
+                os.read(release, 1)
+                child = os.fork()
+                if child == 0:
+                    os.close(publish)
+                    signal.pause()
+                else:
+                    os.write(publish, child.to_bytes(4, 'big'))
+                os._exit(0)
+            os._exit(0)
+
+        os.close(release)
+        os.close(publish)
+        late_child = None
+        kill = os.kill
+
+        def fork_during_cleanup(pid, sig):
+            nonlocal late_child
+            if pid != session and late_child is None:
+                os.write(writer, b'!')
+                child = int.from_bytes(os.read(events, 4), 'big')
+                late_child = os.pidfd_open(child)
+                stack.callback(os.close, late_child)
+                os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT)
+            kill(pid, sig)
+
+        try:
+            assert os.read(events, 5) == b'ready'
+            with patch.object(os, 'kill', side_effect=fork_during_cleanup):
+                reap_background_session(session)
+            assert late_child is not None and select.select([late_child], [], [], 0)[0]
+        finally:
+            reap_background_session(session)
+            os.waitpid(session, 0)
 
 
 def terminal_background_incomplete_records(base):
@@ -1524,6 +1588,7 @@ case('missing ps still runs the command', lambda base: ps_denied_runs(base, 'exi
 case('denied ps preserves the terminal ownership contract', ps_denied_terminal)
 case('denied ps preserves command status', ps_denied_status)
 case('denied ps still forwards INT', ps_denied_interrupt)
+case('terminal background late fork', terminal_background_late_fork)
 case('terminal background incomplete records', terminal_background_incomplete_records)
 case('terminal background ownership', terminal_background)
 for mode in ('input', 'interrupt', 'terminate', 'suspend', 'caller', 'redirected'):
