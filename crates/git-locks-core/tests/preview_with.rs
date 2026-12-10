@@ -2128,6 +2128,8 @@ fn a_stalled_git_read_in_a_renewal_ends_at_its_budget_and_stops_the_command() {
 
 #[test]
 fn after_kill_9_of_the_wrapper_the_root_stays_for_two_intervals() {
+    use std::os::unix::process::ExitStatusExt as _;
+
     let fixture = Fixture::new().with_clock_file();
     let mut announced = fixture.fifo("clock.ready");
     let mut ready = fixture.fifo("ready");
@@ -2181,7 +2183,7 @@ fn after_kill_9_of_the_wrapper_the_root_stays_for_two_intervals() {
 
     running.signal("KILL");
     let output = running.output();
-    assert_eq!(output.status.code(), None, "{output:?}");
+    assert_eq!(output.status.signal(), Some(libc::SIGKILL), "{output:?}");
     for at in [START + 2, START + 3] {
         fixture.set_clock(at);
         assert_eq!(observe(at), renewed, "renewal after wrapper exit");
