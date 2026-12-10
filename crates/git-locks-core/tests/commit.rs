@@ -809,3 +809,6 @@ fn a_writer_without_a_deadline_publishes_without_one() {
     );
     assert_eq!(*backend.deadlines.borrow(), [None]);
 }
+
+#[path = "support/parity_commit.rs"]
+mod parity;

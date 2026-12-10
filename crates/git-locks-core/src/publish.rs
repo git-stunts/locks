@@ -10,6 +10,7 @@
 //! is a `store-write` failure, and a transaction killed at the caller's
 //! deadline has an unknown outcome.
 
+use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
 use std::fmt;
@@ -21,7 +22,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
-use crate::git::{Bounded, Runner};
+use crate::git::{Bounded, Capture, Runner, UPDATE_REF};
 use crate::read::valid_name;
 use crate::retry::{Backoff, Clock, Random, RetryPolicy, SplitMix64, SystemClock};
 use crate::{STATE_REF, Store};
@@ -89,8 +90,8 @@ pub enum Migration {
     /// The transaction that creates the root and deletes the legacy refs
     /// could not start or failed with Git's message; no ref moved.
     Transaction(String),
-    /// Contact with the transaction was lost, or it was terminated at its
-    /// budget, after Git started: it may have committed.
+    /// After Git started, contact was lost or the process terminated without
+    /// a conclusive result. The transaction may have committed.
     Uncertain(String),
 }
 
@@ -139,12 +140,55 @@ pub trait Backend {
     ) -> Publication;
 }
 
+/// Observe whether a publication had an unknown outcome while delegating all
+/// writes to the underlying backend.
+pub struct PublicationWatch<'b> {
+    backend: &'b dyn Backend,
+    uncertain: Cell<bool>,
+}
+
+impl<'b> PublicationWatch<'b> {
+    /// Create a watch for an operation whose backend outcomes matter.
+    pub const fn new(backend: &'b dyn Backend) -> Self {
+        Self {
+            backend,
+            uncertain: Cell::new(false),
+        }
+    }
+
+    /// Whether the watched backend returned [`Publication::Uncertain`].
+    #[must_use]
+    pub fn was_uncertain(&self) -> bool {
+        self.uncertain.get()
+    }
+}
+
+impl Backend for PublicationWatch<'_> {
+    fn write_blob(&self, bytes: &[u8], deadline: Option<Instant>) -> Result<String, WriteError> {
+        self.backend.write_blob(bytes, deadline)
+    }
+
+    fn publish(
+        &self,
+        expected: Option<&str>,
+        edits: &[Edit],
+        deadline: Option<Instant>,
+    ) -> Publication {
+        let publication = self.backend.publish(expected, edits, deadline);
+        if matches!(publication, Publication::Uncertain(_)) {
+            self.uncertain.set(true);
+        }
+        publication
+    }
+}
+
 /// The Git CLI backend for one store.
 pub struct GitCli {
     git: Runner,
     temp: PathBuf,
     clock: Arc<dyn Clock>,
     lock_retry: RetryPolicy,
+    offline_publication: bool,
     budget: Option<Duration>,
     seeds: Mutex<SplitMix64>,
     /// The object ID length of the store's object format, once Git has
@@ -173,6 +217,7 @@ impl fmt::Debug for GitCli {
         f.debug_struct("GitCli")
             .field("temp", &self.temp)
             .field("lock_retry", &self.lock_retry)
+            .field("offline_publication", &self.offline_publication)
             .field("budget", &self.budget)
             .finish_non_exhaustive()
     }
@@ -190,10 +235,25 @@ impl GitCli {
             temp: temp_dir(store),
             clock: Arc::new(SystemClock),
             lock_retry: RetryPolicy::LOCK_BUSY,
+            offline_publication: false,
             budget: None,
             seeds: Mutex::new(SplitMix64::from_entropy()),
             width: OnceLock::new(),
             written: Mutex::new(BTreeSet::new()),
+        }
+    }
+
+    /// Publish during offline maintenance. A held lock stops the command
+    /// immediately and errors contain Git's combined transaction output.
+    #[must_use]
+    pub fn for_offline_maintenance(store: &Store) -> Self {
+        Self {
+            offline_publication: true,
+            lock_retry: RetryPolicy {
+                attempts: 1,
+                ..RetryPolicy::LOCK_BUSY
+            },
+            ..Self::new(store)
         }
     }
 
@@ -239,6 +299,17 @@ impl GitCli {
         input: &[u8],
         deadline: Option<Instant>,
     ) -> Result<Output, (Bounded, Killed)> {
+        self.run_capture(args, env, input, deadline, Capture::Separate)
+    }
+
+    fn run_capture(
+        &self,
+        args: &[&str],
+        env: &[(&str, &OsStr)],
+        input: &[u8],
+        deadline: Option<Instant>,
+        capture: Capture,
+    ) -> Result<Output, (Bounded, Killed)> {
         let budget = self
             .budget
             .and_then(|budget| self.clock.now().checked_add(budget));
@@ -249,8 +320,17 @@ impl GitCli {
         };
         let bound = bound.map(|bound| (bound, &*self.clock));
         self.git
-            .run_bounded(args, env, input, bound)
+            .run_bounded(args, env, input, bound, capture)
             .map_err(|error| (error, killed))
+    }
+
+    fn run_transaction(
+        &self,
+        input: &[u8],
+        deadline: Option<Instant>,
+        capture: Capture,
+    ) -> Result<Output, (Bounded, Killed)> {
+        self.run_capture(UPDATE_REF, &[], input, deadline, capture)
     }
 
     /// What a budget kill reports.
@@ -403,9 +483,9 @@ impl GitCli {
     /// Returns [`Migration::Tree`] when the root cannot be built and
     /// [`Migration::Transaction`] when the transaction cannot start or Git
     /// reports its failure; then no ref has moved. Returns
-    /// [`Migration::Uncertain`] when contact is lost or the call is
-    /// terminated at its budget after Git started; then it may have
-    /// committed.
+    /// [`Migration::Uncertain`] when contact is lost, Git terminates without
+    /// an exit code, or the Git call reaches its budget after starting. The
+    /// transaction may have committed in these cases.
     pub fn migrate(
         &self,
         entries: &[Edit],
@@ -423,20 +503,7 @@ impl GitCli {
         }
         script.push_str("prepare\ncommit\n");
         let output = self
-            .run(
-                &[
-                    "-c",
-                    "core.filesRefLockTimeout=0",
-                    "-c",
-                    "core.packedRefsTimeout=0",
-                    "update-ref",
-                    "--no-deref",
-                    "--stdin",
-                ],
-                &[],
-                script.as_bytes(),
-                None,
-            )
+            .run_transaction(script.as_bytes(), None, Capture::Combined)
             .map_err(|(error, _)| match error {
                 Bounded::Spawn(error) => {
                     Migration::Transaction(format!("cannot run git update-ref: {error}"))
@@ -450,10 +517,14 @@ impl GitCli {
                     self.budget_words()
                 )),
             })?;
-        if !output.status.success() {
-            return Err(Migration::Transaction(text(&output.stderr)));
+        match output.status.code() {
+            Some(0) => Ok(next),
+            Some(_) => Err(Migration::Transaction(transaction_text(&output.stdout))),
+            None => Err(Migration::Uncertain(format!(
+                "git update-ref terminated without an exit code ({})",
+                output.status
+            ))),
         }
-        Ok(next)
     }
 
     fn seed(&self) -> u64 {
@@ -525,6 +596,11 @@ impl Backend for GitCli {
             Some(old) => format!("start\nupdate {STATE_REF} {next} {old}\nprepare\ncommit\n"),
             None => format!("start\ncreate {STATE_REF} {next}\nprepare\ncommit\n"),
         };
+        let capture = if self.offline_publication {
+            Capture::Combined
+        } else {
+            Capture::Separate
+        };
         // Git does not identify a .lock file's owner. Retry the SAME candidate
         // to let an active publisher finish; never delete its lock.
         let mut backoff = Backoff::new(
@@ -538,20 +614,7 @@ impl Backend for GitCli {
                     "the deadline passed before the state root could be published".into(),
                 );
             }
-            let output = match self.run(
-                &[
-                    "-c",
-                    "core.filesRefLockTimeout=0",
-                    "-c",
-                    "core.packedRefsTimeout=0",
-                    "update-ref",
-                    "--no-deref",
-                    "--stdin",
-                ],
-                &[],
-                script.as_bytes(),
-                deadline,
-            ) {
+            let output = match self.run_transaction(script.as_bytes(), deadline, capture) {
                 Ok(output) => output,
                 Err((Bounded::Spawn(error), _)) => {
                     return Publication::Failed(format!("cannot run git update-ref: {error}"));
@@ -578,20 +641,26 @@ impl Backend for GitCli {
             if output.status.success() {
                 return Publication::Published(next);
             }
-            let error = text(&output.stderr);
+            let error = if self.offline_publication {
+                transaction_text(&output.stdout)
+            } else {
+                text(&output.stderr)
+            };
             if conflict(&error, expected) {
                 return Publication::RootMismatch(error);
             }
-            if !lock_busy(&error) {
-                return Publication::Failed(format!("could not publish the state root: {error}"));
+            let busy = lock_busy(&error);
+            let detail = if self.offline_publication {
+                error
+            } else {
+                format!("could not publish the state root: {error}")
+            };
+            if !busy {
+                return Publication::Failed(detail);
             }
             match backoff.next_delay(self.clock.now(), deadline) {
                 Some(delay) => self.clock.sleep(delay),
-                None => {
-                    return Publication::LockBusy(format!(
-                        "could not publish the state root: {error}"
-                    ));
-                }
+                None => return Publication::LockBusy(detail),
             }
         }
     }
@@ -627,6 +696,12 @@ fn oid_of_width(oid: &str, width: usize) -> bool {
 
 fn text(output: &[u8]) -> String {
     String::from_utf8_lossy(output).trim_end().to_owned()
+}
+
+fn transaction_text(output: &[u8]) -> String {
+    String::from_utf8_lossy(output)
+        .trim_end_matches('\n')
+        .to_owned()
 }
 
 /// Where a store's private scratch directories go: the store environment's

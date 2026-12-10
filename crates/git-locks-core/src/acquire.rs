@@ -18,13 +18,12 @@
 //! Every Git call of the backend should carry the 10-second budget
 //! ([`crate::GitCli::with_budget`], [`crate::GIT_BUDGET`]); the snapshot read
 //! and the planner's hashing through the [`crate::Source`] are bounded only
-//! when the source is a [`crate::Store::with_read_budget`] store, as every
-//! renewal cycle's is. A publication killed at its budget, or whose Git process could
+//! when the source is a [`crate::Store::with_read_budget`] store, as the
+//! preview uses during admission and renewal. A publication killed at its budget, or whose Git process could
 //! not be talked to, may have committed; [`AdmitError::Write`] says so in `uncertain`, and the
 //! caller then releases by the request's [`crate::Claimant`] instead of
 //! running anything.
 
-use std::cell::Cell;
 use std::time::{Duration, Instant};
 
 use crate::admission::{
@@ -34,7 +33,7 @@ use crate::admission::{
 use crate::claim::Grant;
 use crate::commit::{CommitError, Committed, Gate, Pass, Planner, Source, commit};
 use crate::lifecycle::ReleaseDecision;
-use crate::publish::{Backend, Edit, Publication, WriteError};
+use crate::publish::{Backend, Edit, Publication, PublicationWatch, WriteError};
 use crate::retry::{Clock, RetryPolicy, SplitMix64};
 use crate::semaphore::{SemDecision, SlotGrant};
 use crate::wait::{ClockFault, Deadlined, PassEnd, Stopped, WaitClock, Waited, acquire_and_wait};
@@ -156,31 +155,6 @@ pub struct Released {
     pub losses: Vec<Loss>,
 }
 
-/// A backend that remembers whether a publication's outcome was unknown.
-struct Watched<'b> {
-    backend: &'b dyn Backend,
-    uncertain: Cell<bool>,
-}
-
-impl Backend for Watched<'_> {
-    fn write_blob(&self, bytes: &[u8], deadline: Option<Instant>) -> Result<String, WriteError> {
-        self.backend.write_blob(bytes, deadline)
-    }
-
-    fn publish(
-        &self,
-        expected: Option<&str>,
-        edits: &[Edit],
-        deadline: Option<Instant>,
-    ) -> Publication {
-        let publication = self.backend.publish(expected, edits, deadline);
-        if matches!(publication, Publication::Uncertain(_)) {
-            self.uncertain.set(true);
-        }
-        publication
-    }
-}
-
 /// The writer's own failures.
 enum Fault {
     Lease(String),
@@ -271,10 +245,7 @@ pub fn admit(
     request: &AdmissionRequest,
     wait: u64,
 ) -> Result<Admitted, AdmitError> {
-    let watched = Watched {
-        backend,
-        uncertain: Cell::new(false),
-    };
+    let watched = PublicationWatch::new(backend);
     let mut writer = Admission { request, lease };
     let waited = acquire_and_wait(wait, clock, monotonic, |deadline| {
         let mut gated = Deadlined::new(&mut writer, deadline);
@@ -305,7 +276,7 @@ pub fn admit(
                 PassEnd::Refused(Ok(Admitted::Refused(Refused::Transaction(detail))))
             }
             Err(error) => {
-                PassEnd::Failed(Err(commit_error(error, watched.uncertain.get(), stopped)))
+                PassEnd::Failed(Err(commit_error(error, watched.was_uncertain(), stopped)))
             }
         }
     });
@@ -528,10 +499,7 @@ pub fn renew(
     ttl: u64,
     deadline: Instant,
 ) -> Result<Renewed, AdmitError> {
-    let watched = Watched {
-        backend,
-        uncertain: Cell::new(false),
-    };
+    let watched = PublicationWatch::new(backend);
     let mut renewal = Renewal {
         claimant,
         ttl,
@@ -557,7 +525,7 @@ pub fn renew(
         }
         Ok(Committed::Published { root, .. }) => Ok(Renewed::Renewed { root: Some(root) }),
         Ok(Committed::Refused(value)) => Ok(value),
-        Err(error) => Err(commit_error(error, watched.uncertain.get(), fault)),
+        Err(error) => Err(commit_error(error, watched.was_uncertain(), fault)),
     }
 }
 
@@ -625,10 +593,7 @@ pub fn release(
     lease: &mut dyn Lease,
     claimant: &Claimant,
 ) -> Result<Released, AdmitError> {
-    let watched = Watched {
-        backend,
-        uncertain: Cell::new(false),
-    };
+    let watched = PublicationWatch::new(backend);
     let mut cleanup = Cleanup { claimant, lease };
     let outcome = commit(
         source,
@@ -644,6 +609,6 @@ pub fn release(
             ..value
         }),
         Ok(Committed::Refused(value)) => Ok(value),
-        Err(error) => Err(commit_error(error, watched.uncertain.get(), fault)),
+        Err(error) => Err(commit_error(error, watched.was_uncertain(), fault)),
     }
 }

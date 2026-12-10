@@ -1,0 +1,14 @@
+{
+  "peak_tmpfs_bytes": {
+    "/work": 9347072,
+    "/tmp": 491520,
+    "/home/node": 0,
+    "/evidence": 20480,
+    "/dev/shm": 0
+  },
+  "minimum_vm_free_bytes": 251839086592,
+  "stdout_bytes": 1735,
+  "guard_error": null,
+  "peak_generated_nonobject_bytes": 110592,
+  "runtime_log_budget_bytes": 115343360
+}

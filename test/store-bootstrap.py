@@ -8,11 +8,12 @@ subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
 
 import json
 import os
+import select
 import shutil
 import signal
 import tempfile
-import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, contextmanager
 
 import jsonschema
 from candidate import CLI  # bin/git-locks, or LOCKS_TEST_CANDIDATE
@@ -29,21 +30,51 @@ def environment(base):
     return env
 
 
-def locks(env, *args):
+@contextmanager
+def lock_process(env, *args):
     process = subprocess.Popen([CLI, *args], env=env, text=True, stdout=subprocess.PIPE,
                                stderr=subprocess.PIPE, start_new_session=True)
     try:
-        out, err = process.communicate(timeout=10)
+        yield process
     finally:
         if process.poll() is None:
             os.killpg(process.pid, signal.SIGKILL)
-            process.wait()
+            process.communicate()
+
+
+def finish_lock(process):
+    out, err = process.communicate()
     for line in (out + err).splitlines():
         try:
             VALIDATOR.validate(json.loads(line))
         except (ValueError, jsonschema.ValidationError) as error:
-            raise AssertionError((args, process.returncode, out, err)) from error
-    return subprocess.CompletedProcess(args, process.returncode, out, err)
+            raise AssertionError((process.args, process.returncode, out, err)) from error
+    return subprocess.CompletedProcess(process.args[1:], process.returncode, out, err)
+
+
+def locks(env, *args):
+    with lock_process(env, *args) as process:
+        return finish_lock(process)
+
+
+@contextmanager
+def gated_claim(base, env, job, path):
+    ready, gate = base / f'{job}.ready', base / f'{job}.gate'
+    os.mkfifo(ready)
+    os.mkfifo(gate)
+    env = dict(env, CLAIM_READY=str(ready), CLAIM_GATE=str(gate))
+    with (os.fdopen(os.open(ready, os.O_RDWR), 'rb', buffering=0) as events,
+          os.fdopen(os.open(gate, os.O_RDWR), 'wb', buffering=0) as release,
+          lock_process(env, 'claim', '--job', job, '--holder', 'worker', path) as process):
+        yield process, events, release
+
+
+def await_ready(process, ready):
+    with os.fdopen(os.pidfd_open(process.pid), 'rb') as exited:
+        readable, _, _ = select.select([ready, exited], [], [])
+    if ready not in readable:
+        raise AssertionError(('racer exited before gate', finish_lock(process)))
+    assert ready.read(6) == b'ready\n'
 
 
 def assert_clean(base):
@@ -67,22 +98,23 @@ def races(base):
     print('concurrent first use: 60/60 independent claims succeeded in 15 fresh stores')
 
 
-def gated_init(base, fail=False):
+def gated_init(base, fail=False, exit_early=False):
     env = environment(base)
     shim = base / 'shim'
     shim.mkdir()
-    gate = base / 'gate'
-    log = base / 'ready'
     script = '''#!/usr/bin/python3
-import os, subprocess, sys, time
+import os, subprocess, sys
 from pathlib import Path
 args = sys.argv[1:]
 if 'init' not in args:
     os.execv(os.environ['REAL_GIT'], [os.environ['REAL_GIT'], *args])
+if os.environ.get('INIT_EXIT_EARLY'):
+    print('fatal: init racer exited before readiness', file=sys.stderr)
+    sys.exit(128)
 result = subprocess.run([os.environ['REAL_GIT'], *args])
-Path(os.environ['INIT_READY']).write_text(args[-1])
-while not Path(os.environ['INIT_GATE']).exists():
-    time.sleep(0.01)
+Path(os.environ['CLAIM_READY']).write_text('ready\\n')
+with Path(os.environ['CLAIM_GATE']).open('rb') as stream:
+    stream.read(1)
 if os.environ.get('INIT_FAIL'):
     print('fatal: injected initialization failure', file=sys.stderr)
     sys.exit(128)
@@ -91,18 +123,12 @@ sys.exit(result.returncode)
     (shim / 'git').write_text(script)
     (shim / 'git').chmod(0o755)
     env.update(PATH=str(shim) + os.pathsep + env['PATH'], REAL_GIT=GIT,
-               INIT_READY=str(log), INIT_GATE=str(gate), INIT_FAIL='1' if fail else '')
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        result = pool.submit(locks, env, 'claim', '--job', 'j', '--holder', 'worker', 'x.md')
-        try:
-            deadline = time.monotonic() + 5
-            while not log.exists():
-                assert time.monotonic() < deadline and not result.done()
-                time.sleep(0.01)
-            assert not Path(env['GIT_LOCKS_STORE']).exists(), 'the store was exposed before git init completed'
-        finally:
-            gate.touch()
-        completed = result.result()
+               INIT_FAIL='1' if fail else '', INIT_EXIT_EARLY='1' if exit_early else '')
+    with gated_claim(base, env, 'j', 'x.md') as (process, ready, release):
+        await_ready(process, ready)
+        assert not Path(env['GIT_LOCKS_STORE']).exists(), 'the store was exposed before git init completed'
+        release.write(b'1')
+        completed = finish_lock(process)
     if fail:
         assert completed.returncode == 2 and not completed.stdout, completed
         assert json.loads(completed.stderr)['reason'] == 'store-write'
@@ -111,6 +137,16 @@ sys.exit(result.returncode)
         assert completed.returncode == 0 and not completed.stderr, completed
         assert locks(env, 'doctor').returncode == 0
     assert_clean(base)
+
+
+def early_exit(base):
+    try:
+        gated_init(base, exit_early=True)
+    except AssertionError as error:
+        detail = str(error)
+        assert 'exited before gate' in detail and 'init racer exited before readiness' in detail, repr(detail)
+    else:
+        raise AssertionError('early init exit went undetected')
 
 
 def occupied(base, kind):
@@ -153,27 +189,25 @@ def publish_race(base):
     env = environment(base)
     shim = base / 'shim'
     shim.mkdir()
-    markers = base / 'markers'
-    markers.mkdir()
     script = '''#!/usr/bin/python3
-import os, sys, time
+import os, sys
 from pathlib import Path
-markers = Path(os.environ['MV_MARKERS'])
-(markers / str(os.getpid())).touch()
-deadline = time.monotonic() + 5
-while len(list(markers.iterdir())) != 4:
-    if time.monotonic() >= deadline:
-        sys.exit(77)
-    time.sleep(0.01)
+Path(os.environ['CLAIM_READY']).write_text('ready\\n')
+with Path(os.environ['CLAIM_GATE']).open('rb') as stream:
+    stream.read(1)
 os.execv(os.environ['REAL_MV'], [os.environ['REAL_MV'], *sys.argv[1:]])
 '''
     (shim / 'mv').write_text(script)
     (shim / 'mv').chmod(0o755)
-    env.update(PATH=str(shim) + os.pathsep + env['PATH'], REAL_MV=shutil.which('mv'), MV_MARKERS=str(markers))
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        results = list(pool.map(lambda i: locks(env, 'claim', '--job', f'j{i}', '--holder', 'worker', f'{i}.md'), range(4)))
+    env.update(PATH=str(shim) + os.pathsep + env['PATH'], REAL_MV=shutil.which('mv'))
+    with ExitStack() as stack:
+        racers = [stack.enter_context(gated_claim(base, env, f'j{i}', f'{i}.md')) for i in range(4)]
+        for process, ready, _ in racers:
+            await_ready(process, ready)
+        for _, _, release in racers:
+            release.write(b'1')
+        results = [finish_lock(process) for process, _, _ in racers]
     assert all(result.returncode == 0 and not result.stderr for result in results), results
-    assert len(list(markers.iterdir())) == 4, 'did not force four concurrent directory publications'
     assert len(locks(env, 'list').stdout.splitlines()) == 4
     assert_clean(base)
 
@@ -205,6 +239,7 @@ def case(label, body):
 case('concurrent initialization', races)
 case('simultaneous directory publication', publish_race)
 case('private preparation', gated_init)
+case('early init exit reports racer output', early_exit)
 case('failed private preparation', lambda base: gated_init(base, True))
 for kind in ('empty', 'nonempty', 'fake', 'file'):
     case(f'occupied destination: {kind}', lambda base, k=kind: occupied(base, k))

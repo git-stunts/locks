@@ -211,26 +211,7 @@ fn file_hashes(store: &Store, directory: &Path, files: &[&[u8]]) -> io::Result<S
     if files.is_empty() {
         return Ok(String::new());
     }
-    let mut child = store
-        .git_command(&["hash-object", "--no-filters", "--stdin-paths"])
-        .current_dir(directory)
-        .stdin(Stdio::piped())
-        .spawn()?;
-    let input = child.stdin.take();
-    let (output, sent) = std::thread::scope(|scope| {
-        let sender = scope.spawn(|| {
-            let mut input = input.ok_or_else(|| io::Error::other("missing hash-object stdin"))?;
-            for name in files {
-                input.write_all(name)?;
-                input.write_all(b"\n")?;
-            }
-            Ok::<_, io::Error>(())
-        });
-        let output = child.wait_with_output();
-        (output, sender.join())
-    });
-    sent.map_err(|_| io::Error::other("backup hash input worker failed"))??;
-    let output = output?;
+    let output = store.hash_files_in(directory, files)?;
     if !output.status.success() || !output.stderr.is_empty() {
         return Err(io::Error::other("Git could not hash a backup file"));
     }

@@ -20,7 +20,7 @@ FAKE_CLOCK = {'GIT_LOCKS_TEST_HOOKS': '1', 'GIT_LOCKS_NOW': '1000000'}
 
 
 def run(env, *args):
-    result = subprocess.run([CLI, *args], env=env, capture_output=True, text=True, timeout=10, check=False)
+    result = subprocess.run([CLI, *args], env=env, capture_output=True, text=True, check=False)
     for line in (result.stdout + result.stderr).splitlines():
         VALIDATOR.validate(json.loads(line))
     return result
@@ -28,7 +28,7 @@ def run(env, *args):
 
 def state(env):
     return subprocess.check_output(['git', '--git-dir=' + env['GIT_LOCKS_STORE'],
-                                    'rev-parse', 'refs/locks/state'], timeout=10)
+                                    'rev-parse', 'refs/locks/state'])
 
 
 def exercise(base, kind, value):

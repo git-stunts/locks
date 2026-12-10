@@ -6,24 +6,40 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
 
+import argparse
 import json
 import os
+import select
 import signal
 import tempfile
-import time
 
 import jsonschema
 from candidate import CLI  # bin/git-locks, or LOCKS_TEST_CANDIDATE
 
 VALIDATOR = jsonschema.Draft202012Validator(json.loads((ROOT / 'schema/git-locks.schema.json').read_text()))
+ROOT_SCHEDULES = ('root-conflict', 'root-stale', 'root-sem-create')
+FAMILY_SCHEDULES = ('family-child-wins', 'family-replacement-wins')
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument('--schedule', choices=(*ROOT_SCHEDULES, *FAMILY_SCHEDULES))
+schedule = parser.parse_args().schedule
+
+
+def await_ready(racer, ready):
+    # The Linux worker can signal process exit without polling either the process or the FIFO.
+    with os.fdopen(os.pidfd_open(racer.pid), 'rb') as exited:
+        readable, _, _ = select.select([ready, exited], [], [])
+    if ready not in readable:
+        raise AssertionError(('racer exited before gate', racer.communicate()))
+    assert ready.read(6) == b'ready\n'
 
 with tempfile.TemporaryDirectory(prefix='locks-state-') as tmp:
     store = Path(tmp) / 'store.git'
     env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
-    env.update(GIT_LOCKS_STORE=str(store), GIT_LOCKS_TEST_HOOKS='1', GIT_LOCKS_NOW='1000000')
+    env.update(GIT_LOCKS_STORE=str(store), GIT_LOCKS_TEST_HOOKS='1', GIT_LOCKS_NOW='1000000', GIT_DEFAULT_HASH='sha1')
 
     def locks(*args, expected=0):
-        result = subprocess.run([CLI, *args], cwd=tmp, env=env, text=True, capture_output=True, timeout=20, check=False)
+        result = subprocess.run([CLI, *args], cwd=tmp, env=env, text=True, capture_output=True, check=False)
         assert result.returncode == expected, (args, result.returncode, result.stdout, result.stderr)
         for line in (result.stdout + result.stderr).splitlines():
             VALIDATOR.validate(json.loads(line))
@@ -53,6 +69,98 @@ with tempfile.TemporaryDirectory(prefix='locks-state-') as tmp:
     def witness():
         return state()[0]
 
+    def competing_publication(action, compete):
+        observed = witness()
+        gate = Path(tmp) / 'publication-gate'
+        ready = gate.with_suffix('.ready')
+        os.mkfifo(ready)
+        racer_env = dict(env, GIT_LOCKS_PAUSE_BEFORE_COMMIT=str(gate))
+        racer = subprocess.Popen([CLI, *action], cwd=tmp, env=racer_env, text=True,
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+        try:
+            # A replan can announce another pass on this same FIFO.
+            with os.fdopen(os.open(ready, os.O_RDWR), 'rb', buffering=0) as events:
+                await_ready(racer, events)
+                assert witness() == observed, 'the paused writer published before its gate opened'
+                locks(*compete)
+                competing = state()
+                assert competing[0] != observed, 'the competing writer did not advance the root'
+                gate.touch()
+                stdout, stderr = racer.communicate()
+        finally:
+            if racer.poll() is None:
+                os.killpg(racer.pid, signal.SIGKILL)
+                racer.wait()
+            ready.unlink()
+            gate.unlink(missing_ok=True)
+        return competing, subprocess.CompletedProcess(action, racer.returncode, stdout, stderr)
+
+    def root_schedule(name, index):
+        conflict = name == 'root-conflict'
+        create_sem = name == 'root-sem-create'
+        path = f'race-{index}.md'
+        winner_path = path if conflict else f'other-{index}.md'
+        action = ('sem', 'create', 'new-sem', '--capacity', '1') if create_sem else (
+            'claim', '--job', f'a{index}', '--holder', 'alice', path)
+        competing, result = competing_publication(action, ('claim', '--job', f'b{index}', '--holder', 'bob', winner_path))
+        final = state()
+        if conflict:
+            assert final == competing, 'the stale writer replaced the competing root'
+        else:
+            winner_entries = (f'jobs/b{index}', 'paths/' + git('hash-object', '--stdin', data=winner_path).strip())
+            assert all(final[1].get(key) == competing[1][key] for key in winner_entries), 'the replan lost the competing claim'
+            assert final[0] != competing[0], 'the replanned writer did not publish'
+        assert result.returncode == (1 if conflict else 0), result
+        jobs = {row['job'] for row in map(json.loads, locks('list').stdout.splitlines())}
+        assert f'b{index}' in jobs
+        if create_sem:
+            locks('sem', 'show', 'new-sem')
+        else:
+            assert (f'a{index}' in jobs) == (not conflict)
+
+    def family_schedule(name):
+        parent = ('claim', '--job', 'P', '--holder', 'alice', 'p.md')
+        replacement = ('claim', '--job', 'P', '--holder', 'bob', 'p.md')
+        child = ('claim', '--job', 'C', '--holder', 'alice', '--parent', 'P', 'c.md')
+        original = json.loads(locks(*parent).stdout)['acquisition']
+        child_wins = name == 'family-child-wins'
+        competing, result = competing_publication(replacement if child_wins else child, child if child_wins else replacement)
+        assert state() == competing, 'the refused family writer changed the competing root'
+        assert result.returncode == 1 and not result.stdout, result
+        refusal = json.loads(result.stderr)
+        VALIDATOR.validate(refusal)
+        assert (refusal['event'], refusal['reason'], refusal['parent']) == ('refused', 'parent', 'P'), refusal
+        assert (refusal['job'], refusal['detail']) == (('P', 'descendants') if child_wins else ('C', 'holder')), refusal
+        published_parent = json.loads(locks('show', '--job', 'P').stdout)
+        if child_wins:
+            assert (published_parent['holder'], published_parent['acquisition']) == ('alice', original), published_parent
+            published_child = json.loads(locks('show', '--job', 'C').stdout)
+            assert (published_child['holder'], published_child['parent']) == ('alice', 'P'), published_child
+        else:
+            assert published_parent['holder'] == 'bob' and published_parent['acquisition'] != original, published_parent
+            locks('show', '--job', 'C', expected=1)
+        diagnosis = json.loads(locks('doctor').stdout)
+        assert diagnosis['healthy'] and diagnosis['findings'] == 0, diagnosis
+        locks('release', '--job', 'P', '--acquisition', published_parent['acquisition'])
+        assert not any(key.startswith(('jobs/', 'paths/')) for key in state()[1])
+
+    def run_schedule(name, *, seed=False):
+        try:
+            if name in ROOT_SCHEDULES:
+                if seed:
+                    locks('claim', '--job', 'seed', '--holder', 'alice', 'seed.md')
+                root_schedule(name, ROOT_SCHEDULES.index(name))
+            else:
+                family_schedule(name)
+        except Exception as error:
+            print('FAIL', name, error, flush=True)
+            raise
+        print('PASS', name, flush=True)
+
+    if schedule is not None:
+        run_schedule(schedule, seed=True)
+        raise SystemExit(0)
+
     locks('claim', '--job', 'parent', '--holder', 'alice', 'src/a.md')
     first = witness()
     locks('claim', '--job', 'child', '--holder', 'alice', '--parent', 'parent', 'src/b.md')
@@ -80,34 +188,8 @@ with tempfile.TemporaryDirectory(prefix='locks-state-') as tmp:
 
     # Two plans from one root: conflicting claims cannot both win; independent
     # ones must replan and preserve both updates. No timing-based race guesses.
-    for index, mode in enumerate(('conflict', 'disjoint', 'sem-create')):
-        conflict = mode == 'conflict'
-        gate = Path(tmp) / f'gate-{index}'
-        racer_env = dict(env, GIT_LOCKS_PAUSE_BEFORE_COMMIT=str(gate))
-        path = f'race-{index}.md'
-        action = ['sem', 'create', 'new-sem', '--capacity', '1'] if mode == 'sem-create' else ['claim', '--job', f'a{index}', '--holder', 'alice', path]
-        racer = subprocess.Popen([CLI, *action],
-                                 cwd=tmp, env=racer_env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        try:
-            deadline = time.monotonic() + 10
-            while not Path(str(gate) + '.ready').exists():
-                assert racer.poll() is None, racer.communicate()
-                assert time.monotonic() < deadline, 'publication gate not reached'
-                time.sleep(0.02)
-            locks('claim', '--job', f'b{index}', '--holder', 'bob', path if conflict else f'other-{index}.md')
-            gate.touch()
-            stdout, stderr = racer.communicate(timeout=20)
-            assert racer.returncode == (1 if conflict else 0), (stdout, stderr)
-            jobs = {row['job'] for row in map(json.loads, locks('list').stdout.splitlines())}
-            assert f'b{index}' in jobs
-            if mode == 'sem-create':
-                locks('sem', 'show', 'new-sem')
-            else:
-                assert (f'a{index}' in jobs) == (not conflict)
-        finally:
-            if racer.poll() is None:
-                racer.kill()
-                racer.wait()
+    for root_name in ROOT_SCHEDULES:
+        run_schedule(root_name)
 
     # A legacy store cannot be silently imported from a potentially torn scan.
     root, current = state()
@@ -135,6 +217,7 @@ with tempfile.TemporaryDirectory(prefix='locks-state-') as tmp:
     assert state() == (old_root, old_entries)
     assert json.loads(locks('migrate', '--offline').stdout) == imported
     locks('doctor')
+    print('PASS offline migration preserved object identity', flush=True)
     # A symbolic authority must never redirect writes into an unrelated ref.
     git('update-ref', 'refs/private/other', old_root)
     git('symbolic-ref', 'refs/locks/state', 'refs/private/other')
@@ -148,7 +231,7 @@ with tempfile.TemporaryDirectory(prefix='locks-state-') as tmp:
     # before planning. It must emit a structured read error and preserve authority.
     result = subprocess.run([CLI, 'claim', '--job', 'failed', '--holder', 'alice', 'failed.md'],
                             cwd=tmp, env=dict(env, TMPDIR=str(Path(tmp) / 'missing-dir')),
-                            text=True, capture_output=True, timeout=10, check=False)
+                            text=True, capture_output=True, check=False)
     assert result.returncode == 2 and not result.stdout, result
     error = json.loads(result.stderr)
     VALIDATOR.validate(error)
@@ -160,18 +243,17 @@ with tempfile.TemporaryDirectory(prefix='locks-state-') as tmp:
     scratch = Path(tmp) / 'index-scratch'
     scratch.mkdir()
     gate = Path(tmp) / 'index-gate'
+    ready = gate.with_suffix('.ready')
+    os.mkfifo(ready)
     racer = subprocess.Popen([CLI, 'claim', '--job', 'failed-index', '--holder', 'alice', 'failed.md'],
                              cwd=tmp, env=dict(env, TMPDIR=str(scratch), GIT_LOCKS_PAUSE_AFTER_READ=str(gate)),
                              text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
     try:
-        deadline = time.monotonic() + 10
-        while not Path(str(gate) + '.ready').exists():
-            assert racer.poll() is None, racer.communicate()
-            assert time.monotonic() < deadline, 'snapshot gate not reached'
-            time.sleep(.02)
-        scratch.chmod(0o555)
-        gate.touch()
-        out, err = racer.communicate(timeout=10)
+        with os.fdopen(os.open(ready, os.O_RDWR), 'rb', buffering=0) as events:
+            await_ready(racer, events)
+            scratch.chmod(0o555)
+            gate.touch()
+            out, err = racer.communicate()
         assert racer.returncode == 2 and not out, (out, err)
         error = json.loads(err)
         VALIDATOR.validate(error)
@@ -187,6 +269,9 @@ with tempfile.TemporaryDirectory(prefix='locks-state-') as tmp:
     git('gc', '--prune=now')
     locks('doctor')
     assert state() == (old_root, old_entries)
+
+    assert len(state()[0]) == 40
+    print('PASS SHA-1 state publication', flush=True)
 
     # Git's other supported object format needs the same publication/deletion
     # behavior; a hard-coded forty-zero index deletion is not sufficient.
@@ -204,4 +289,5 @@ with tempfile.TemporaryDirectory(prefix='locks-state-') as tmp:
     locks('claim', '--job', 'case', '--holder', 'bob', 'two.md')
     assert set(state()[1]) >= {'jobs/Case', 'jobs/case'}
     locks('doctor')
+    print('PASS SHA-256 state publication', flush=True)
 print('state root: writers, structural sharing, conflicting/disjoint races, legacy and type refusal passed')

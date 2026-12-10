@@ -19,3 +19,11 @@ CANDIDATE = os.path.abspath(os.environ['LOCKS_TEST_CANDIDATE']) if os.environ.ge
 if CANDIDATE and not (os.path.isfile(CANDIDATE) and os.access(CANDIDATE, os.X_OK)):
     raise SystemExit(f'LOCKS_TEST_CANDIDATE is not an executable file: {CANDIDATE}')
 CLI = CANDIDATE or REFERENCE
+
+
+def common_with_help(actual, reference, *, candidate):
+    """Map the exact D7 short help extension to the shared synopsis."""
+    extended = reference.replace(' [--sem ', ' [--renew] [--sem ', 1)
+    if candidate and actual == extended:
+        return reference
+    return actual

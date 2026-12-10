@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Lint must pass cleanly before a commit: host shellcheck with every optional check, and shfmt.
+# Lint must pass cleanly before a commit: shellcheck, shfmt, and the test clock check.
 # No Docker here: the Docker lint and test suite run in CI, which gates the merge.
 set -euo pipefail
 hooks="$(cd "${BASH_SOURCE[0]%/*}" && pwd)"
@@ -8,3 +8,4 @@ unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_PREFIX
 top="$(git rev-parse --show-toplevel)"
 cd "${top}"
 bash "${hooks}/lint-host.sh"
+python3 scripts/lint-test-clocks.py

@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Synthetic opaque identities survive offline migration and record rewrites."""
+"""Acquisition identities survive record rewrites and fence superseded owners."""
 import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
 
+import argparse
 import json
 import os
 import stat
@@ -24,11 +25,11 @@ def exercise(directory, kind, identity):
 
     def git(*args, data=None):
         return subprocess.check_output(['git', '--git-dir=' + str(store), *args],
-                                       input=data, env=git_env, timeout=10)
+                                       input=data, env=git_env)
 
     def locks(*args):
         result = subprocess.run([CLI, *args], env=env,
-                                capture_output=True, text=True, timeout=10, check=False)
+                                capture_output=True, text=True, check=False)
         assert result.returncode == 0 and not result.stderr, (args, result)
         return [json.loads(line) for line in result.stdout.splitlines()]
 
@@ -72,7 +73,7 @@ def exercise(directory, kind, identity):
         # Renewal compares the stored identity too; a glob-shaped stored value must stay literal.
         for mismatch in mismatches:
             refused = subprocess.run([CLI, 'extend', '--job', 'owner', '--acquisition',
-                                      mismatch, '--ttl', '600'], env=env, capture_output=True, text=True, timeout=10,
+                                      mismatch, '--ttl', '600'], env=env, capture_output=True, text=True,
                                      check=False)
             assert refused.returncode == 1 and not refused.stdout, (mismatch, refused)
             assert json.loads(refused.stderr)['reason'] == 'superseded', (mismatch, refused)
@@ -94,14 +95,15 @@ def exercise(directory, kind, identity):
     locks('doctor')
 
 
-# Glob-shaped stored identities: semaphore release and renewal put the stored value on the
-# pattern side of their comparisons, so '*-other' must not match a stored '*' or '?*'.
-for kind in ('path', 'semaphore'):
-    for identity in ('*', '?*', 'opaque-legacy-owner', 'owner-e\u0301-雪'):
-        with tempfile.TemporaryDirectory(prefix='locks-opaque-identity-') as temporary:
-            exercise(Path(temporary), kind, identity)
-        print('PASS', kind, repr(identity), flush=True)
-print('opaque acquisition identity: 8 migration/rewrite/release cases passed')
+def opaque_identities():
+    # Glob-shaped stored identities: semaphore release and renewal put the stored value on the
+    # pattern side of their comparisons, so '*-other' must not match a stored '*' or '?*'.
+    for kind in ('path', 'semaphore'):
+        for identity in ('*', '?*', 'opaque-legacy-owner', 'owner-e\u0301-雪'):
+            with tempfile.TemporaryDirectory(prefix='locks-opaque-identity-') as temporary:
+                exercise(Path(temporary), kind, identity)
+            print('PASS', kind, repr(identity), flush=True)
+    print('opaque acquisition identity: 8 migration/rewrite/release cases passed')
 
 
 def fixture(directory, kind):
@@ -112,11 +114,12 @@ def fixture(directory, kind):
 
     def git(*args, data=None):
         return subprocess.check_output(['git', '--git-dir=' + str(store), *args],
-                                       input=data, env=git_env, timeout=10)
+                                       input=data, env=git_env)
 
-    def run(*args):
-        return subprocess.run([CLI, *args], env=env,
-                              capture_output=True, timeout=10, check=False)
+    def run(*args, now=None):
+        clock = env if now is None else dict(env, GIT_LOCKS_NOW=str(now))
+        return subprocess.run([CLI, *args], env=clock,
+                              capture_output=True, check=False)
 
     if kind == 'path':
         result = run('claim', '--job', 'owner', '--holder', 'alice', 'held')
@@ -125,6 +128,52 @@ def fixture(directory, kind):
         result = run('sem', 'acquire', 'gpu', '--job', 'owner', '--holder', 'alice')
     assert result.returncode == 0 and not result.stderr, result
     return run, git, json.loads(result.stdout)
+
+
+def stale_acquisition(directory):
+    """An expired owner cannot release or renew its live replacement."""
+    run, git, old = fixture(directory, 'path')
+    old_root = git('rev-parse', 'refs/locks/state')
+    expiry = old['expires']
+    expired = run('check', 'held', now=expiry)
+    assert expired.returncode == 0 and not expired.stderr, expired
+    assert json.loads(expired.stdout) == {
+        'path': 'held', 'state': 'expired', 'holder': 'alice', 'job': 'owner',
+        'expires': expiry, 'remaining': 0,
+    }, expired
+    assert git('rev-parse', 'refs/locks/state') == old_root, expired
+
+    acquired = run('claim', '--job', 'owner', '--holder', 'bob', '--ttl', '60', 'held', now=expiry)
+    assert acquired.returncode == 0 and not acquired.stderr, acquired
+    replacement = json.loads(acquired.stdout)
+    assert replacement == {
+        'event': 'claimed', 'job': 'owner', 'holder': 'bob', 'paths': ['held'],
+        'claimed': expiry, 'expires': expiry + 60,
+        'record': replacement['record'], 'acquisition': replacement['acquisition'],
+    }, replacement
+    assert replacement['acquisition'] != old['acquisition'], replacement
+    assert replacement['record'] != old['record'], replacement
+    replacement_root = git('rev-parse', 'refs/locks/state')
+    assert replacement_root != old_root, replacement
+    replacement_record = (replacement['record'] + '\n').encode()
+    assert git('rev-parse', 'refs/locks/state:jobs/owner') == replacement_record, replacement
+
+    for operation, options in (('release', ()), ('extend', ('--ttl', '120'))):
+        stale = run(operation, '--job', 'owner', '--acquisition', old['acquisition'],
+                    *options, now=expiry)
+        assert git('rev-parse', 'refs/locks/state') == replacement_root, (
+            operation, 'stale acquisition changed the replacement root', stale)
+        assert git('rev-parse', 'refs/locks/state:jobs/owner') == replacement_record, (operation, stale)
+        if operation == 'release':
+            assert stale.returncode == 0 and not stale.stderr, stale
+            assert json.loads(stale.stdout) == {
+                'event': 'nothing', 'job': 'owner', 'reason': 'superseded',
+            }, stale
+        else:
+            assert stale.returncode == 1 and not stale.stdout, stale
+            assert json.loads(stale.stderr) == {
+                'event': 'refused', 'job': 'owner', 'reason': 'superseded',
+            }, stale
 
 
 def stored_acquisition(directory, kind, raw):
@@ -188,18 +237,19 @@ def renewal_guards(directory):
     assert git('rev-parse', 'refs/locks/state').decode().strip() == before
 
 
-cases = 0
-for kind in ('path', 'semaphore'):
-    for raw in (b'', b'bad\rvalue', b'bad-\x80', b'nu\0l'):
-        with tempfile.TemporaryDirectory(prefix='locks-stored-acquisition-') as temporary:
-            stored_acquisition(Path(temporary), kind, raw)
-        cases += 1
-        print('PASS stored acquisition', kind, repr(raw), flush=True)
-with tempfile.TemporaryDirectory(prefix='locks-renewal-guard-') as temporary:
-    renewal_guards(Path(temporary))
-cases += 1
-print('PASS renewal guards', flush=True)
-print(f'acquisition guard contract: {cases} stored-authority/renewal cases passed')
+def acquisition_guards():
+    cases = 0
+    for kind in ('path', 'semaphore'):
+        for raw in (b'', b'bad\rvalue', b'bad-\x80', b'nu\0l'):
+            with tempfile.TemporaryDirectory(prefix='locks-stored-acquisition-') as temporary:
+                stored_acquisition(Path(temporary), kind, raw)
+            cases += 1
+            print('PASS stored acquisition', kind, repr(raw), flush=True)
+    with tempfile.TemporaryDirectory(prefix='locks-renewal-guard-') as temporary:
+        renewal_guards(Path(temporary))
+    cases += 1
+    print('PASS renewal guards', flush=True)
+    print(f'acquisition guard contract: {cases} stored-authority/renewal cases passed')
 
 
 def store_tree(store):
@@ -282,11 +332,28 @@ def root_migration(directory, kind):
     assert git('rev-parse', 'refs/locks/state').decode().strip() == damaged
 
 
-for kind in ('path', 'semaphore'):
-    with tempfile.TemporaryDirectory(prefix='locks-legacy-migration-') as temporary:
-        legacy_migration(Path(temporary), kind)
-    print('PASS legacy migration hint', kind, flush=True)
-    with tempfile.TemporaryDirectory(prefix='locks-root-migration-') as temporary:
-        root_migration(Path(temporary), kind)
-    print('PASS root migration hint', kind, flush=True)
-print('migration hints: 4 legacy and root store cases passed')
+def migration_hints():
+    for kind in ('path', 'semaphore'):
+        with tempfile.TemporaryDirectory(prefix='locks-legacy-migration-') as temporary:
+            legacy_migration(Path(temporary), kind)
+        print('PASS legacy migration hint', kind, flush=True)
+        with tempfile.TemporaryDirectory(prefix='locks-root-migration-') as temporary:
+            root_migration(Path(temporary), kind)
+        print('PASS root migration hint', kind, flush=True)
+    print('migration hints: 4 legacy and root store cases passed')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--case', choices=('stale-acquisition',), help='run only the named schedule')
+    if parser.parse_args().case is None:
+        opaque_identities()
+        acquisition_guards()
+        migration_hints()
+    with tempfile.TemporaryDirectory(prefix='locks-stale-acquisition-') as temporary:
+        stale_acquisition(Path(temporary))
+    print('PASS stale-acquisition', flush=True)
+
+
+if __name__ == '__main__':
+    main()

@@ -15,6 +15,7 @@ import os
 import platform
 import pty
 import re
+import select
 import shlex
 import shutil
 import signal
@@ -145,6 +146,28 @@ class Term:
                 raise AssertionError(f'terminal closed before {pattern!r}')
             self.data += chunk
 
+    def await_launch_ready(self, ready):
+        """Wait for the gate notice or the caller's wrapper-exit marker."""
+        announced = b''
+        status = re.compile(rb'(?:^|[\r\n])RC-\d+\r?\n')
+        while not announced.endswith(b'\n'):
+            if status.search(self.data[self.mark:]):
+                raise AssertionError('wrapper exited before the launch gate announced readiness')
+            readable, _, _ = select.select([self.fd, ready], [], [])
+            if self.fd in readable:
+                try:
+                    chunk = os.read(self.fd, 65536)
+                except OSError:
+                    chunk = b''
+                if not chunk:
+                    raise AssertionError('terminal closed before the launch gate announced readiness')
+                self.data += chunk
+                if status.search(self.data[self.mark:]):
+                    raise AssertionError('wrapper exited before the launch gate announced readiness')
+            if ready in readable:
+                announced += os.read(ready, 64)
+        assert announced == b'closed\n', f'unexpected launch gate notification: {announced!r}'
+
     def drain(self):
         try:
             while True:
@@ -218,21 +241,17 @@ def failed_launch(run, report, term, shell, fd, line):
     gated = LAYOUT['roles'] == ('command', 'wrapper')
     if gated:
         gate = run.base / 'launch'
+        readiness = run.base / 'launch.ready'
         os.mkfifo(gate)
-        os.mkfifo(run.base / 'launch.ready')
+        os.mkfifo(readiness)
         writer = os.open(gate, os.O_RDWR)  # never blocks; the wrapper's open of the gate for reading then succeeds
         GATES.append(writer)
+        ready = os.open(readiness, os.O_RDWR)  # keep the wait selectable even before a writer arrives
+        GATES.append(ready)
         line = f'GIT_LOCKS_TEST_HOOKS=1 GIT_LOCKS_PAUSE_IN_LAUNCH={gate} {line}'
     term.send('bash --norc --noprofile -c ' + shlex.quote(f'{line}; echo RC-$?; {OWNER}') + '\n')
     if gated:
-        ready = os.open(run.base / 'launch.ready', os.O_RDONLY)  # waits for the wrapper's open for writing
-        GATES.append(ready)
-        announced = b''
-        while not announced.endswith(b'\n'):
-            chunk = os.read(ready, 64)
-            if not chunk:
-                raise AssertionError('the launch gate never closed')
-            announced += chunk
+        term.await_launch_ready(ready)
         rows = descendants(shell)
         holder = foreground(fd)
         leader = next((row for row in rows if row['pid'] == holder), None)

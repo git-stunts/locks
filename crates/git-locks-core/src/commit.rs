@@ -30,7 +30,7 @@ use crate::decode::decode_observed;
 use crate::predicates::ancestors;
 use crate::retry::{Backoff, Clock, Random, RetryPolicy};
 use crate::{
-    After, Backend, Edit, Plan, Publication, ReadError, Record, Snapshot, State, Store,
+    After, Backend, Edit, Plan, Publication, ReadError, Record, Snapshot, State, Store, WriteError,
     validate_relations,
 };
 
@@ -55,7 +55,8 @@ pub enum Pass<T> {
     Publish {
         /// The transitions, against the root the writer was given.
         plan: Plan,
-        /// The bytes of every blob a planned write names, by object ID.
+        /// The bytes of every blob a planned write names, keyed by object ID
+        /// or a temporary name resolved through [`Planner::accept_blob_write`].
         blobs: BTreeMap<String, Vec<u8>>,
         /// What the writer reports once the plan is published.
         value: T,
@@ -177,6 +178,27 @@ pub trait Planner {
         Vec::new()
     }
 
+    /// Confirm the ID of a blob written for a granted plan. A writer using
+    /// temporary names may accept Git's ID here and update its report.
+    ///
+    /// # Errors
+    ///
+    /// By default, returns a write error if the IDs differ.
+    fn accept_blob_write(
+        &self,
+        planned: &str,
+        written: &str,
+        _value: &mut Self::Value,
+    ) -> Result<(), WriteError> {
+        if written == planned {
+            Ok(())
+        } else {
+            Err(WriteError(format!(
+                "Git wrote {written} where {planned} was planned"
+            )))
+        }
+    }
+
     /// Called at each [`Gate`]; does nothing unless the writer pauses there.
     fn gate(&mut self, _gate: Gate) {}
 
@@ -294,14 +316,14 @@ const LATE: &str = "the deadline passed before the state root could be published
 /// The edits that publish `plan`: a write puts its blob, a delete of a
 /// present entry removes it, and a verify changes nothing (the root
 /// comparison enforces every expectation).
-fn edits(plan: &Plan) -> Vec<Edit> {
+fn edits(plan: &Plan, written: &BTreeMap<String, String>) -> Vec<Edit> {
     plan.transitions()
         .filter_map(|(entry, transition)| {
             let path = String::from_utf8_lossy(entry).into_owned();
             match &transition.after {
                 After::Write(blob) => Some(Edit::Put {
                     path,
-                    blob: blob.clone(),
+                    blob: written.get(blob).unwrap_or(blob).clone(),
                 }),
                 After::Delete => transition.before.is_some().then_some(Edit::Delete { path }),
                 After::Verify => None,
@@ -352,21 +374,23 @@ pub fn commit<P: Planner>(
         planner.gate(Gate::AfterRead);
         let pass = planner.plan(&state, now, &hash);
         hasher.check().map_err(CommitError::Read)?;
-        let (plan, blobs, value) = match pass.map_err(CommitError::Plan)? {
+        let (plan, blobs, mut value) = match pass.map_err(CommitError::Plan)? {
             Pass::Refused(value) => return Ok(Committed::Refused(value)),
             Pass::Publish { plan, blobs, value } => (plan, blobs, value),
         };
         if late {
             return Err(CommitError::Write(LATE.into()));
         }
-        for (oid, bytes) in &blobs {
+        let mut resolved = BTreeMap::new();
+        for (oid, bytes) in blobs {
             let written = backend
-                .write_blob(bytes, None)
+                .write_blob(&bytes, None)
                 .map_err(|error| CommitError::Write(error.to_string()))?;
-            if written != *oid {
-                return Err(CommitError::Write(format!(
-                    "could not write the record: Git wrote {written} where {oid} was planned"
-                )));
+            planner
+                .accept_blob_write(&oid, &written, &mut value)
+                .map_err(|error| CommitError::Write(error.to_string()))?;
+            if written != oid {
+                resolved.insert(oid, written);
             }
         }
         planner.gate(Gate::BeforeCommit);
@@ -382,7 +406,7 @@ pub fn commit<P: Planner>(
             late = true;
             continue;
         }
-        let detail = match backend.publish(plan.observed_root(), &edits(&plan), deadline) {
+        let detail = match backend.publish(plan.observed_root(), &edits(&plan, &resolved), deadline) {
             Publication::Published(root) => return Ok(Committed::Published { root, value }),
             Publication::RootMismatch(detail) => detail,
             Publication::LockBusy(detail)

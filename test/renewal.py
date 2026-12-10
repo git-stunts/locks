@@ -20,7 +20,7 @@ VALIDATOR = jsonschema.Draft202012Validator(json.loads((ROOT / 'schema/git-locks
 
 
 def run(env, *args):
-    result = subprocess.run([CLI, *args], env=env, text=True, capture_output=True, timeout=10, check=False)
+    result = subprocess.run([CLI, *args], env=env, text=True, capture_output=True, check=False)
     for line in (result.stdout + result.stderr).splitlines():
         VALIDATOR.validate(json.loads(line))
     return result
@@ -116,7 +116,7 @@ def race(base, mode):
                 assert winner.returncode == 0, winner
             before = state(env)
             gate.touch()
-            out, err = child.communicate(timeout=10)
+            out, err = child.communicate()
             result = subprocess.CompletedProcess([], child.returncode, out, err)
             if mode == 'no-competitor':
                 # Manual extend checks liveness at its snapshot. With no

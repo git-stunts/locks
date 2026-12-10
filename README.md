@@ -47,6 +47,8 @@ Installation copies a snapshot. Repeat the command to upgrade.
 
 For releases that include signed checksums, download `git-locks`, `git-locks.schema.json`, `release-manifest.json`, `SHA256SUMS`, and `SHA256SUMS.sigstore.json` into one directory. Install [Cosign](https://docs.sigstore.dev/cosign/system_config/installation/) and Python 3, then save this block as `verify-git-locks.sh` in that directory.
 
+For a set that includes Rust candidates, download the candidate binaries alongside the Bash files. The candidate names use `x86_64-unknown-linux-gnu` for Linux x86-64 and `aarch64-apple-darwin` for Apple silicon. The same verification command checks the whole set. The Bash script remains the default and fallback.
+
 <!-- begin release verification -->
 ```sh
 set -eu
@@ -61,17 +63,19 @@ import json
 from pathlib import Path
 import re
 
-names = ("git-locks", "git-locks.schema.json", "release-manifest.json")
-data = {name: Path(name).read_bytes() for name in names}
-expected = "".join(
-    f"{hashlib.sha256(data[name]).hexdigest()}  {name}\n" for name in names
-).encode()
-if Path("SHA256SUMS").read_bytes() != expected:
-    raise SystemExit("release checksum mismatch")
+def checksum(name, data):
+    return f"{hashlib.sha256(data).hexdigest()}  {name}\n".encode()
 
-manifest = json.loads(data["release-manifest.json"])
-versions = re.findall(rb"^VERSION='([^'\n]+)'$", data["git-locks"], re.MULTILINE)
-sources = re.findall(rb"^# git-locks-release-source: ([0-9a-f]+)$", data["git-locks"], re.MULTILINE)
+manifest_name = "release-manifest.json"
+sums = Path("SHA256SUMS").read_bytes()
+manifest_bytes = Path(manifest_name).read_bytes()
+if sums.splitlines(keepends=True).count(checksum(manifest_name, manifest_bytes)) != 1:
+    raise SystemExit("release manifest checksum mismatch")
+
+manifest = json.loads(manifest_bytes)
+program = Path("git-locks").read_bytes()
+versions = re.findall(rb"^VERSION='([^'\n]+)'$", program, re.MULTILINE)
+sources = re.findall(rb"^# git-locks-release-source: ([0-9a-f]+)$", program, re.MULTILINE)
 source = manifest.get("source_commit", "")
 if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", source) or sources != [source.encode()]:
     raise SystemExit("release source commit mismatch")
@@ -81,6 +85,32 @@ if (manifest.get("format"), manifest.get("bash_floor"), manifest.get("build_comm
     "git-locks-release/1", "4.4", "make build"
 ):
     raise SystemExit("unsupported release manifest")
+
+targets = ("x86_64-unknown-linux-gnu", "aarch64-apple-darwin")
+entries = manifest.get("rust_candidates", [])
+if not isinstance(entries, list) or ("rust_candidates" in manifest and not entries):
+    raise SystemExit("invalid Rust candidate inventory")
+payloads = {"git-locks": program, "git-locks.schema.json": Path("git-locks.schema.json").read_bytes(),
+            manifest_name: manifest_bytes}
+fields = {"filename", "target", "source_commit", "rustc_version", "cargo_lock_sha256", "build_command"}
+for entry in entries:
+    if not isinstance(entry, dict) or entry.keys() != fields or not all(isinstance(item, str) for item in entry.values()):
+        raise SystemExit("invalid Rust candidate manifest entry")
+    target = entry["target"]
+    if target not in targets:
+        raise SystemExit(f"unsupported Rust candidate platform: {target}")
+    name = f"git-locks-preview-{target}"
+    if entry["filename"] != name:
+        raise SystemExit(f"unsupported Rust candidate filename: {entry['filename']} for {target}")
+    if (name in payloads or entry["source_commit"] != source
+            or not re.fullmatch(r"rustc [^\r\n]+", entry["rustc_version"])
+            or not re.fullmatch(r"[0-9a-f]{64}", entry["cargo_lock_sha256"])
+            or entry["build_command"] != f"cargo build --release --locked --bin git-locks-preview --target {target}"):
+        raise SystemExit(f"invalid Rust candidate manifest entry for {target}")
+    payloads[name] = Path(name).read_bytes()
+
+if sums != b"".join(checksum(name, data) for name, data in payloads.items()):
+    raise SystemExit("release checksum mismatch")
 print(f"Verified git-locks v{manifest['version']} from {source}")
 PYVERIFY
 ```

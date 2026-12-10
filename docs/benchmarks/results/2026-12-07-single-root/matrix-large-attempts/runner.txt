@@ -1,0 +1,43 @@
+devrun: run 8587b9a66644, container locks-dev-run-8587b9a66644
+devrun: source commit 98a261b64e86a23bd170549d93087e79f67690e6 sha256:b0ff330827bbbfe98830822b3c7e6d8801dba2579904744bbdf9630a6035db38
+1/40 family 1024 fresh cold 4: accepted
+2/40 overlap 1024 churned warm 4: accepted
+3/40 disjoint 1024 fresh cold 1: accepted
+4/40 disjoint 1024 fresh cold 4: accepted
+5/40 family 1024 fresh cold 1: accepted
+6/40 overlap 1024 fresh cold 4: accepted
+7/40 semaphore 1024 churned cold 1: accepted
+8/40 family 1024 churned cold 1: accepted
+9/40 overlap 1024 churned cold 1: accepted
+10/40 family 1024 churned warm 4: accepted
+11/40 disjoint 1024 churned warm 1: accepted
+12/40 semaphore 1024 fresh cold 4: accepted
+13/40 family 1024 fresh warm 1: accepted
+14/40 family 1024 churned cold 4: accepted
+15/40 semaphore 1024 fresh warm 4: accepted
+16/40 semaphore 1024 churned warm 1: accepted
+17/40 prefix 1024 churned warm 4: accepted
+18/40 prefix 1024 fresh warm 1: accepted
+19/40 family 1024 fresh warm 4: accepted
+20/40 prefix 1024 fresh cold 4: accepted
+21/40 overlap 1024 fresh warm 4: accepted
+22/40 prefix 1024 fresh cold 1: accepted
+23/40 prefix 1024 churned cold 1: accepted
+24/40 semaphore 1024 fresh warm 1: accepted
+25/40 prefix 1024 churned cold 4: accepted
+26/40 semaphore 1024 churned cold 4: accepted
+27/40 semaphore 1024 fresh cold 1: accepted
+28/40 disjoint 1024 fresh warm 4: accepted
+29/40 disjoint 1024 churned cold 1: accepted
+30/40 family 1024 churned warm 1: accepted
+31/40 overlap 1024 fresh warm 1: accepted
+32/40 disjoint 1024 churned warm 4: accepted
+33/40 prefix 1024 churned warm 1: accepted
+34/40 prefix 1024 fresh warm 4: accepted
+35/40 overlap 1024 churned cold 4: accepted
+36/40 overlap 1024 fresh cold 1: accepted
+37/40 disjoint 1024 fresh warm 1: accepted
+38/40 semaphore 1024 churned warm 4: accepted
+39/40 overlap 1024 churned warm 1: accepted
+40/40 disjoint 1024 churned cold 4: accepted
+devrun: exit 0; exports in /private/tmp/single-root-benchmark/large-publication/raw: large-ref-attempts/method.json, large-ref-attempts/observations.jsonl

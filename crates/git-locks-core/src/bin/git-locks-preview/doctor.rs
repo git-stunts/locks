@@ -56,18 +56,19 @@ fn diagnosis(environment: &Environment, path: &Path) -> Result<Decision, Decisio
     let snapshot = source
         .read_diagnostic_state()
         .map_err(|error| read_error(&error))?;
-    report(environment, path, &store, &snapshot)
+    report(environment, path, &store, &snapshot).map(|(decision, _)| decision)
 }
 
 /// `doctor`'s lines and exit status for `snapshot`, a read of `store` at
 /// `path`: what `cmd_doctor` prints for the snapshot its caller loaded, as
-/// `migrate` runs it on a legacy store.
+/// `migrate` runs it on a legacy store. Return the lease clock with the
+/// report so the caller can validate the same snapshot at the same epoch.
 pub(crate) fn report(
     environment: &Environment,
     path: &Path,
     store: &Store,
     snapshot: &Snapshot,
-) -> Result<Decision, Decision> {
+) -> Result<(Decision, u64), Decision> {
     let hooks = store.hook_policy().map_err(|error| read_error(&error))?;
     let directory = PathBuf::from(OsStr::from_bytes(&hooks.directory));
     let files: Vec<(&str, PathBuf)> = HOOKS
@@ -102,10 +103,13 @@ pub(crate) fn report(
             &operational,
         ),
     ));
-    Ok(Decision {
-        lines,
-        exit: u8::from(!findings.is_empty()),
-    })
+    Ok((
+        Decision {
+            lines,
+            exit: u8::from(!findings.is_empty()),
+        },
+        now,
+    ))
 }
 
 fn finding_line(finding: &Finding) -> String {
@@ -180,9 +184,8 @@ fn operational(
             ));
         }
     }
-    // Writers create files in these directories (objects, the root ref and
-    // its lock); a missing refs/locks is created under refs.
-    let directories: Vec<(&str, PathBuf)> = [".", "objects", "refs", "refs/locks"]
+    // Writers create files in these directories and in existing object fan-out directories.
+    let mut directories: Vec<(String, PathBuf)> = [".", "objects", "refs", "refs/locks"]
         .into_iter()
         .map(|relative| {
             let path = if relative == "." {
@@ -190,10 +193,26 @@ fn operational(
             } else {
                 store.join(relative)
             };
-            (relative, path)
+            (relative.to_owned(), path)
         })
         .filter(|(_, path)| std::fs::metadata(path).is_ok_and(|meta| meta.is_dir()))
         .collect();
+    if let Ok(entries) = std::fs::read_dir(store.join("objects")) {
+        let mut fan_out = Vec::new();
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            let path = entry.path();
+            if name.len() == 2 && name.bytes().all(|byte| byte.is_ascii_hexdigit()) && path.is_dir()
+            {
+                fan_out.push((format!("objects/{name}"), path));
+            }
+        }
+        fan_out.sort_unstable_by(|left, right| left.0.cmp(&right.0));
+        directories.extend(fan_out);
+    }
     let paths: Vec<&Path> = directories.iter().map(|(_, path)| path.as_path()).collect();
     let allowed = access(Access::Create, &paths)?;
     for ((relative, _), allowed) in directories.iter().zip(allowed) {

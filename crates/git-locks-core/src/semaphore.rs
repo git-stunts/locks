@@ -48,7 +48,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use crate::decode::{meta_record, slot_record};
+use crate::decode::{meta_record, slot_record, valid_job};
 use crate::{
     After, Plan, PlanConflict, Record, RecordProblem, SEMAPHORE_SCHEMA, SLOT_COUNT_MAX,
     SLOT_SCHEMA, SemaphoreMeta, SlotRecord, State, WEIGHTED_SLOT_SCHEMA, has_room, is_live,
@@ -227,6 +227,10 @@ pub struct SemPlanned {
 /// command, not a refusal.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SemPlanError {
+    /// An acquisition does not name a semaphore.
+    EmptyAcquisition,
+    /// A semaphore name does not match the identifier grammar.
+    InvalidName(String),
     /// Two statements about one entry contradict each other.
     Conflict(PlanConflict),
     /// An acquisition names one semaphore twice.
@@ -262,6 +266,11 @@ impl From<PlanConflict> for SemPlanError {
 impl fmt::Display for SemPlanError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::EmptyAcquisition => f.write_str("sem acquire needs a <name>"),
+            Self::InvalidName(semaphore) => write!(
+                f,
+                "semaphore name '{semaphore}' must match [A-Za-z0-9][A-Za-z0-9._-]*"
+            ),
             Self::Conflict(conflict) => write!(f, "{conflict}"),
             Self::Duplicate(semaphore) => write!(f, "duplicate semaphore name '{semaphore}'"),
             Self::Count { semaphore, count } => write!(
@@ -285,6 +294,14 @@ impl fmt::Display for SemPlanError {
 }
 
 impl std::error::Error for SemPlanError {}
+
+fn validate_name(name: &str) -> Result<(), SemPlanError> {
+    if valid_job(name) {
+        Ok(())
+    } else {
+        Err(SemPlanError::InvalidName(name.to_owned()))
+    }
+}
 
 /// One live slot, as `sem show` lists it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -425,6 +442,37 @@ fn slot_entry(name: &str, job: &str) -> Vec<u8> {
     format!("sem/{name}/slots/{job}").into_bytes()
 }
 
+/// Fields of the slot record written by acquisition and renewal.
+struct NewSlot<'a> {
+    semaphore: &'a str,
+    job: &'a str,
+    holder: &'a str,
+    claimed: u64,
+    expires: u64,
+    acquisition: &'a str,
+    count: Option<u64>,
+}
+
+impl NewSlot<'_> {
+    fn blob(&self, hash: &dyn Fn(&[u8]) -> String) -> Result<(String, Vec<u8>), SemPlanError> {
+        let (schema, count_line) = match self.count {
+            Some(count) => (WEIGHTED_SLOT_SCHEMA, format!("\ncount: {count}")),
+            None => (SLOT_SCHEMA, String::new()),
+        };
+        let bytes = format!(
+            "schema: {schema}\nsemaphore: {}\njob: {}\nholder: {}\nclaimed: {}\nexpires: {}\nacquisition: {}{count_line}\n",
+            self.semaphore, self.job, self.holder, self.claimed, self.expires, self.acquisition
+        )
+        .into_bytes();
+        let record = hash(&bytes);
+        slot_record(record.clone(), bytes.clone()).map_err(|problem| SemPlanError::Record {
+            semaphore: self.semaphore.to_owned(),
+            problem,
+        })?;
+        Ok((record, bytes))
+    }
+}
+
 /// The planning state of one command: the plan and the blobs it writes.
 struct Planning<'h> {
     hash: &'h dyn Fn(&[u8]) -> String,
@@ -480,8 +528,9 @@ impl<'h> Planning<'h> {
 ///
 /// # Errors
 ///
-/// Returns [`SemPlanError::Record`] when the metadata would be invalid, as
-/// for a zero capacity, one above `INTEGER_MAX` or an invalid name.
+/// Returns [`SemPlanError::InvalidName`] when the name is invalid, or
+/// [`SemPlanError::Record`] when the metadata would be invalid, as for a
+/// zero capacity or one above `INTEGER_MAX`.
 pub fn plan_sem_create(
     state: &State,
     request: &SemCreate,
@@ -489,6 +538,7 @@ pub fn plan_sem_create(
     hash: impl Fn(&[u8]) -> String,
 ) -> Result<SemPlanned, SemPlanError> {
     let name = request.semaphore.as_str();
+    validate_name(name)?;
     let semaphore = Semaphore::read(state, name);
     let mut planning = Planning::new(state, &hash);
     if semaphore.meta.is_some() {
@@ -529,17 +579,22 @@ pub fn plan_sem_create(
 ///
 /// # Errors
 ///
-/// Returns a [`SemPlanError`] when a semaphore is named twice, a count is out
-/// of range, the generation token is not fresh, a slot record would be
-/// invalid, or the root's live slots overflow.
+/// Returns a [`SemPlanError`] when the request names no semaphores, an
+/// invalid name, or a duplicate name, or when a count is out of range, the
+/// generation token is not fresh, a slot record would be invalid, or the
+/// root's live slots overflow.
 pub fn plan_sem_acquire(
     state: &State,
     request: &SemAcquire,
     now: u64,
     hash: impl Fn(&[u8]) -> String,
 ) -> Result<SemPlanned, SemPlanError> {
+    if request.semaphores.is_empty() {
+        return Err(SemPlanError::EmptyAcquisition);
+    }
     let mut seen = BTreeSet::new();
     for claim in &request.semaphores {
+        validate_name(&claim.semaphore)?;
         if !seen.insert(claim.semaphore.as_str()) {
             return Err(SemPlanError::Duplicate(claim.semaphore.clone()));
         }
@@ -601,19 +656,17 @@ fn acquire_one(
         Some(slot) if own_live > 0 => slot.acquisition().as_str(),
         _ => request.acquisition.as_str(),
     };
-    let (schema, count_line) = if count > 1 {
-        (WEIGHTED_SLOT_SCHEMA, format!("\ncount: {count}"))
-    } else {
-        (SLOT_SCHEMA, String::new())
-    };
-    let (record, bytes) = planning.blob(&format!(
-        "schema: {schema}\nsemaphore: {name}\njob: {job}\nholder: {}\nclaimed: {now}\nexpires: {}\nacquisition: {acquisition}{count_line}",
-        request.holder, request.expires
-    ));
-    slot_record(record.clone(), bytes).map_err(|problem| SemPlanError::Record {
-        semaphore: name.to_owned(),
-        problem,
-    })?;
+    let (record, bytes) = NewSlot {
+        semaphore: name,
+        job,
+        holder: &request.holder,
+        claimed: now,
+        expires: request.expires,
+        acquisition,
+        count: (count > 1).then_some(count),
+    }
+    .blob(planning.hash)?;
+    planning.blobs.insert(record.clone(), bytes);
     semaphore.evict_expired(&mut planning.plan, job, now)?;
     planning.plan.set(
         &slot_entry(name, job),
@@ -649,23 +702,16 @@ pub(crate) fn rewrite_slot_expiry(
 ) -> Result<(String, Vec<u8>), SemPlanError> {
     let name = slot.semaphore();
     let job = slot.job();
-    let (schema, count_line) = match slot.count() {
-        Some(count) => (WEIGHTED_SLOT_SCHEMA, format!("\ncount: {count}")),
-        None => (SLOT_SCHEMA, String::new()),
-    };
-    // As `Planning::blob` writes it: the text and the newline `write_blob` adds.
-    let bytes = format!(
-        "schema: {schema}\nsemaphore: {name}\njob: {job}\nholder: {}\nclaimed: {}\nexpires: {expires}\nacquisition: {}{count_line}\n",
-        slot.holder(),
-        slot.claimed(),
-        slot.acquisition().as_str(),
-    )
-    .into_bytes();
-    let record = hash(&bytes);
-    slot_record(record.clone(), bytes.clone()).map_err(|problem| SemPlanError::Record {
-        semaphore: name.to_owned(),
-        problem,
-    })?;
+    let (record, bytes) = NewSlot {
+        semaphore: name,
+        job,
+        holder: slot.holder(),
+        claimed: slot.claimed(),
+        expires,
+        acquisition: slot.acquisition().as_str(),
+        count: slot.count(),
+    }
+    .blob(hash)?;
     plan.set(
         &slot_entry(name, job),
         Some(slot.raw().oid()),
@@ -682,8 +728,8 @@ pub(crate) fn rewrite_slot_expiry(
 ///
 /// # Errors
 ///
-/// Returns a [`SemPlanError`] when the generation token is not fresh or the
-/// root's live slots overflow.
+/// Returns a [`SemPlanError`] when the name is invalid, the generation token
+/// is not fresh, or the root's live slots overflow.
 pub fn plan_sem_release(
     state: &State,
     request: &SemRelease,
@@ -717,6 +763,7 @@ fn plan_sem_release_with(
     expired: ExpiredSlots,
 ) -> Result<SemPlanned, SemPlanError> {
     let name = request.semaphore.as_str();
+    validate_name(name)?;
     let job = request.job.as_str();
     let semaphore = Semaphore::read(state, name);
     let mut planning = Planning::new(state, &hash);
@@ -772,13 +819,15 @@ fn plan_sem_release_with(
 ///
 /// # Errors
 ///
-/// Returns a [`SemPlanError`] when the root's live slots overflow.
+/// Returns a [`SemPlanError`] when the name is invalid or the root's live
+/// slots overflow.
 pub fn plan_sem_delete(
     state: &State,
     semaphore: &str,
     now: u64,
 ) -> Result<SemPlanned, SemPlanError> {
     let name = semaphore;
+    validate_name(name)?;
     let semaphore = Semaphore::read(state, name);
     let mut plan = Plan::new(state.root.clone());
     let decided = |plan, decision| SemPlanned {
@@ -819,8 +868,10 @@ pub fn plan_sem_delete(
 ///
 /// # Errors
 ///
-/// Returns [`SemPlanError::Overflow`] when its live slots overflow.
+/// Returns [`SemPlanError::InvalidName`] when the name is invalid or
+/// [`SemPlanError::Overflow`] when its live slots overflow.
 pub fn view_sem(state: &State, name: &str, now: u64) -> Result<Option<SemView>, SemPlanError> {
+    validate_name(name)?;
     let semaphore = Semaphore::read(state, name);
     let Some(meta) = semaphore.meta else {
         return Ok(None);

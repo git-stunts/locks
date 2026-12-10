@@ -1,0 +1,20 @@
+devrun: run 2f8201d9ef7d, container locks-dev-run-2f8201d9ef7d
+devrun: source worktree (unpinned worktree) sha256:2a450c476c39636fc41954c58b3ecc3c3d13f1274ec1a9e133d73f5dcf69231b
+1/24 overlap 1024 fresh cold 16: accepted
+2/24 family 1024 churned cold 16: ['operation or store invariant failed']
+3/24 prefix 1024 fresh cold 16: ['operation or store invariant failed']
+4/24 family 1024 churned warm 16: ['operation or store invariant failed']
+5/24 disjoint 1024 fresh warm 16: ['operation or store invariant failed']
+6/24 overlap 1024 churned warm 16: accepted
+7/24 scan 1024 churned warm 16: accepted
+8/24 overlap 1024 fresh warm 16: accepted
+9/24 disjoint 1024 churned warm 16: ['operation or store invariant failed']
+10/24 scan 1024 churned cold 16: accepted
+11/24 family 1024 fresh warm 16: ['operation or store invariant failed']
+12/24 semaphore 1024 fresh warm 16: accepted
+13/24 prefix 1024 churned warm 16: ['operation or store invariant failed']
+14/24 overlap 1024 churned cold 16: accepted
+15/24 disjoint 1024 fresh cold 16: ['operation or store invariant failed']
+16/24 semaphore 1024 fresh cold 16: accepted
+17/24 scan 1024 fresh cold 16: accepted
+devrun: timeout after 1150s; container killed

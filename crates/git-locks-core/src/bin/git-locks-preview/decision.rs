@@ -16,6 +16,22 @@ pub(crate) enum Stream {
     Stderr,
 }
 
+impl Stream {
+    /// Write a result to its stream before the caller advances to more work.
+    pub(crate) fn write_line(self, line: &str) {
+        match self {
+            Self::Stdout => {
+                let mut stdout = std::io::stdout().lock();
+                let _ = writeln!(stdout, "{line}");
+                let _ = stdout.flush();
+            }
+            Self::Stderr => {
+                let _ = writeln!(std::io::stderr().lock(), "{line}");
+            }
+        }
+    }
+}
+
 /// The `reason` of an `error` line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Reason {
@@ -130,15 +146,9 @@ impl Decision {
     /// Write every line to its stream and return the exit status. A line that
     /// cannot be written, such as to a closed pipe, does not stop the others.
     pub(crate) fn emit(self) -> ExitCode {
-        let stdout = std::io::stdout();
-        let stderr = std::io::stderr();
         for (stream, line) in self.lines {
-            let _ = match stream {
-                Stream::Stdout => writeln!(stdout.lock(), "{line}"),
-                Stream::Stderr => writeln!(stderr.lock(), "{line}"),
-            };
+            stream.write_line(&line);
         }
-        let _ = stdout.lock().flush();
         ExitCode::from(self.exit)
     }
 }

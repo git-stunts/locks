@@ -27,9 +27,9 @@
 
 use std::time::{Duration, Instant, SystemTime};
 
-use crate::State;
 use crate::commit::{Gate, Pass, Planner};
 use crate::retry::Clock;
+use crate::{State, WriteError};
 
 /// Why the waiting clock stopped the wait.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -283,6 +283,15 @@ impl<P: Planner> Planner for Deadlined<'_, '_, '_, P> {
 
     fn paths(&self) -> Vec<String> {
         self.planner.paths()
+    }
+
+    fn accept_blob_write(
+        &self,
+        planned: &str,
+        written: &str,
+        value: &mut Self::Value,
+    ) -> Result<(), WriteError> {
+        self.planner.accept_blob_write(planned, written, value)
     }
 
     fn gate(&mut self, gate: Gate) {
