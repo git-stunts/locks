@@ -2293,11 +2293,17 @@ fn term_during_renewal_publication_reaches_the_command_and_preserves_cancellatio
     running.signal("TERM");
     fs::write(&commit_gate, "").expect("permit the in-flight renewal to finish");
     let output = running.output();
-    assert_eq!(fs::read_to_string(observed).expect("child observed TERM"), "TERM\n");
+    assert_eq!(
+        fs::read_to_string(observed).expect("child observed TERM"),
+        "TERM\n"
+    );
     assert_eq!(output.status.code(), Some(143), "{output:?}");
     let lines = stderr_lines(&output);
     assert_eq!(lines.len(), 2, "{lines:?}");
-    assert!(lines[0].starts_with(r#"{"event":"claimed","job":"w""#), "{lines:?}");
+    assert!(
+        lines[0].starts_with(r#"{"event":"claimed","job":"w""#),
+        "{lines:?}"
+    );
     assert_eq!(lines[1], r#"{"event":"released","job":"w","paths":1}"#);
     fixture.assert_empty();
 }
