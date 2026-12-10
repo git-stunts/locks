@@ -866,6 +866,9 @@ with (receipts / '.run.lock').open('a') as lock:
     for tool in ('bash', 'node'):
         (tools / tool).symlink_to(shutil.which(tool))
     calls = scratch / 'ruff-calls'
+    lint_env = dict(os.environ, PATH=str(tools))
+    for name in ('MAKEFLAGS', 'GNUMAKEFLAGS', 'MFLAGS'):
+        lint_env.pop(name, None)
 
     def lint_python(status=None):
         ruff = tools / 'ruff'
@@ -874,7 +877,7 @@ with (receipts / '.run.lock').open('a') as lock:
         else:
             ruff.write_text(f'#!/bin/sh\nprintf "%s\\n" "$*" >>"{calls}"\nexit {status}\n')
             ruff.chmod(0o755)
-        return subprocess.run([make, '--no-print-directory', '-f', str(MAKEFILE), 'lint-python'], cwd=ROOT, env=dict(os.environ, PATH=str(tools)),
+        return subprocess.run([make, '--no-print-directory', '-f', str(MAKEFILE), 'lint-python'], cwd=ROOT, env=lint_env,
                               text=True, capture_output=True, check=False)
 
     missing = lint_python()
