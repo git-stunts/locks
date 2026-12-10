@@ -136,10 +136,20 @@ def observe(case):
 
 
 def main():
-    cases = [observe(case) for case in ('anchored', 'stale', 'pathname-control')]
+    if not __debug__:
+        raise SystemExit('observations require Python assertions')
     receipt = Path(tempfile.mkdtemp(prefix='anchored-cas-', dir='/work/artifacts')) / 'result.json'
     source = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
-    receipt.write_text(json.dumps({'source_sha256': source, 'cases': cases}, indent=2) + '\n')
+    result = {'source_sha256': source, 'cases': []}
+    receipt.write_text(json.dumps(result, indent=2) + '\n')
+    for case in ('anchored', 'stale', 'pathname-control'):
+        try:
+            result['cases'].append(observe(case))
+        except Exception as error:
+            result['failure'] = {'case': case, 'diagnostic': f'{type(error).__name__}: {error}'}
+            receipt.write_text(json.dumps(result, indent=2) + '\n')
+            raise
+        receipt.write_text(json.dumps(result, indent=2) + '\n')
     print('PASS descriptor-relative commit changed only the opened store')
     print('PASS stale expected OID refused and removed only the owned lock')
     print('PASS pathname negative control reached the synthetic replacement')
