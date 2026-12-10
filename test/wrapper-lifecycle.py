@@ -12,6 +12,7 @@ import os
 import pty
 import runpy
 import select
+import shlex
 import signal
 import sys
 import tempfile
@@ -157,13 +158,13 @@ def probe_ready_or_exit(base):
 
         run = Mock(base=base / 'failed-launch')
         run.base.mkdir()
-        diagnostic = run.base / 'diagnostic.py'
+        diagnostic = run.base / 'diagnostic with space.py'
         diagnostic.write_text('import sys; sys.stderr.write("unterminated"); sys.exit(127)')
         probe['LAYOUT']['roles'] = ('command', 'wrapper')
         try:
             with patch.object(select, 'select', side_effect=readable), \
                     patch.dict(probe['failed_launch'].__globals__, OWNER=':'):
-                probe['failed_launch'](run, {}, terminal, 0, descriptor, f'{sys.executable} {diagnostic} -- missing')
+                probe['failed_launch'](run, {}, terminal, 0, descriptor, shlex.join([sys.executable, str(diagnostic)]) + ' -- missing')
         except AssertionError as error:
             assert 'wrapper exited before the launch gate' in str(error), error
         else:
@@ -172,6 +173,7 @@ def probe_ready_or_exit(base):
             while probe['GATES']:
                 os.close(probe['GATES'].pop())
         terminal.send.assert_called_once()
+        assert terminal.data == b'unterminated\nRC-127\n', terminal.data
 
 
 def start(base, env, kind='path', code=0, stubborn=False, wait_ready=True, background=False):
