@@ -522,6 +522,12 @@ def application_names_on_path(base):
         tool.chmod(0o755)
         result = invoke(env, 'with', '--job', 'w', '--holder', 'alice', 'x.md', '--', name)
         assert (result.returncode, result.stdout.strip()) == (7, 'dispatched'), result
+    shebang = base / 'hash-interpreter'
+    shebang.write_text('#!/bin/sh#comment\nexit 7\n')
+    shebang.chmod(0o755)
+    plain = subprocess.run(['bash', '-c', '"$@"', 'bash', str(shebang)], cwd=base, env=env, capture_output=True)
+    wrapped = invoke(env, 'with', '--job', 'w', '--holder', 'alice', 'x.md', '--', str(shebang))
+    assert wrapped.returncode == plain.returncode, (wrapped, plain)
     script = base / 'task.sh'
     script.write_text('command_not_found_handle\n')
     result = invoke(env, 'with', '--job', 'w', '--holder', 'alice', 'x.md', '--', 'source', str(script))

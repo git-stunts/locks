@@ -347,6 +347,8 @@ with_supervise() { # wrapper-pid work input-fd error-fd caller-shellopts command
               blanks=$'\'' \t'\''
               separators=$'\'' \t\n'\''
               header="${sample:2}"
+              # Darwin terminates the interpreter line at a comment character.
+              if [[ "${BASH_VERSINFO[5]}" == *-darwin* ]]; then header="${header%%#*}"; fi
               header="${header#"${header%%[!${blanks}]*}"}"
               interpreter="${header%%[${separators}]*}"
               # A long optional argument can fill the sample. Only a possibly
