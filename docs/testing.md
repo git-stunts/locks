@@ -40,6 +40,39 @@ Before a pull request that changes code is marked ready, its head commit needs a
 
 A new suite always goes into a shard. Add it to `FAST_TIER` as well only if the fast tier, measured again, stays within 120 seconds. Cargo format, lint and tests (git-stunts/locks#73) and the cross-implementation parity matrix (git-stunts/locks#153) join the complete tier as CI jobs that the merge requires, in the Rust toolchain container or the guarded runner with its one capped `CARGO_TARGET_DIR`; they never join the fast tier, and they never fall back to host tools.
 
+## In-memory Rust parity semantics
+
+The focused Rust tests exercise the existing planner, publication retry loop,
+admission and cleanup functions, and process supervisor. The store keeps
+immutable snapshots and blobs in memory, and scripted clocks and process
+events supply the ordering. The tests run with ordinary Cargo validation and
+spawn no Git subprocesses or real child commands. They use no wall-clock
+waits.
+
+```sh
+~/git/devcontainers/bin/devrun locks . --commit HEAD -- \
+  cargo test --locked --test commit --bin git-locks-preview -- parity_
+```
+
+| #173 schedule | In-memory check | Real adapter coverage retained under #173 |
+| --- | --- | --- |
+| `root-conflict` | The conflicting writer rereads and refuses. The competing snapshot remains unchanged. Running the same witness with the expected-root guard bypassed fails. | Git locks the root ref and refuses the stale expected OID. |
+| `root-stale` | The disjoint writer retries against the competing root, preserving the winner's job and path entries. Both claims are present in the new root. | Git reads the refreshed tree and publishes it with the observed OID. |
+| `cancel-admission` | An unacknowledged successful publication is uncertain. Cleanup can remove its job and slot using the original acquisition. | Delivery of TERM, cancellation during Git publication, and suppression of child launch. |
+| `cancel-child` | Scripted INT and TERM yield the corresponding status; the supervisor forwards the signal and stops the remaining group. | Signal delivery to a real child group, receipt of its exit status, and wrapper cleanup. |
+| `cancel-cleanup` | A stale cleanup retries, removes only its owned job and slot, advances the semaphore generation, and preserves unrelated authority. | Delivery of TERM while Git cleanup is in flight, final status and emitted release lines. |
+| `stale-acquisition` | At expiry equality, extend refuses. After replacement, both guarded release and extend leave an empty plan and preserve the replacement. | A different invocation serializes a distinct acquisition and leaves exact refs and record objects intact when the old owner retries. |
+| `family-child-wins` | On replan, replacing a parent with a live child returns the descendants refusal and preserves the winning family. | Git publishes the child and parent update together; a real guarded parent release cascades. |
+| `family-replacement-wins` | On replan, the stale child sees the new holder and is refused without changing the winning root. | Git publishes the replacement and preserves the exact acquisition that the real CLI reports. |
+| `semaphore-contention` | Capacity lost after the initial read causes an atomic refusal. Neither the path nor the other requested slot is granted. | Git rechecks the published capacity and the wrapper starts no child after refusal. |
+
+The [guarded Linux qualification](#linux-cli-parity) covers the real adapter
+column, including both executables and both Git versions. The dedicated
+[#173 schedule runner](https://github.com/git-stunts/locks/pull/432)
+adds 50 repetitions per case with `PARITY_SCHEDULES=1`. Native terminal
+qualification is tracked separately in [#153](https://github.com/git-stunts/locks/issues/153).
+The in-memory check establishes Rust semantics only.
+
 ## Linux CLI parity
 
 Run the full parity validation with `make parity-linux` for the Git shipped
@@ -117,11 +150,16 @@ The reference runner is one slot of the maintainer's `mac-node` Docker host (App
 
 The complete tier, timed suite by suite the same day in one worker (`scripts/test-tier.py` with every suite), took 346.5 seconds. The fast tier omits these 15 complete-tier suites, which took: `test/output-contract.py` 79.5, `test/test.sh` 71.8, `test/test-clock.py` 25.8, `test/store-recovery.py` 21.0, `test/wrapper-lifecycle.py` 19.8, `test/capacity.py` 13.1, `test/store-maintenance.py` 10.5, `test/store-integrity.py` 8.3, `test/input-contract.py` 8.3, `test/time-arithmetic.py` 7.7, `test/literal-paths.sh` 7.3, `test/directory-token-churn.sh` 7.3, `test/observation/study.py` 7.1, `test/utf8-json.py` 6.9 and `scripts/roadmap.py --check` 0.0 (the `pre-push` hook runs it on the host instead). Every other complete-tier suite is in the table above.
 
-Shortfall: `test/test.sh`, the core CLI suite, does not fit. It alone takes 72 to 80 seconds, which with the worker's start-up of 18 to 45 seconds leaves no room under 120 seconds for the safety suites above, so it runs in the complete tier only until it is split into files the fast tier can hold.
+The earlier measurement ran the Bash CLI as one suite, `test/test.sh`. It took 72 to 80 seconds on its own and stayed outside the fast tier. The four themed Bash CLI suites now run separately in the complete tier. The smoke suite contains the quick usage and build checks. The claims, concurrency, and integrity suites also run when Linux parity invokes the same aggregate command, `bash test/test.sh`. The shard check requires the aggregate and the complete tier to run each of the same four suites exactly once.
 
 ## CI shards
 
 `make test-container` is the union of four shard targets, `test-shard-1` to `test-shard-4`, named by `TEST_SHARDS` in the `Makefile`, and runs them in order, so `make test` still runs every suite serially. CI runs the Docker lint (`lint-container`) and each shard as a parallel `suite` job through `scripts/docker-run.py`, each uploading its receipts as `test-docker-receipts-<target>`. The required check `lint-and-test` needs those jobs, runs even when one of them failed or was cancelled, and passes only when every one succeeded. The `bash-interpreters` job builds Bash 4.3 and 4.4 from the pinned sources once, runs the focused Bash checks, and uploads both interpreters as the `bash-interpreters` artifact; the `bash-compatibility` job then runs the same shards through that Bash 4.4, one job per shard, each uploading `bash-compatibility-<shard>-receipts`. The `git-compatibility` floor, Git 2.39.0, runs the contract suite as the same shards too, one matrix entry per shard, each building Git and uploading `git-compatibility-2.39.0-<shard>-receipts`; the releases below the floor run only the inventory and upload `git-compatibility-<release>-inventory-receipts`.
+
+The `bash-interpreters` artifact expires after one day. If it has expired,
+choose **Re-run all jobs** in GitHub Actions to rebuild it before the
+Bash compatibility shards run. **Re-run failed jobs** can reuse the artifact
+only while it remains available.
 
 Run one shard locally with `python3 scripts/docker-run.py make test-shard-2`.
 
@@ -191,7 +229,7 @@ Each of these pauses measures no time a test observes: it is bounded by an attem
 | --- | --- | --- | --- |
 | 10 ms backoff after a lost compare-and-swap | claim (`lib/090-claim-planning.sh`), release (`lib/110-release.sh`), extend (`lib/140-extend.sh`), sweep (`lib/150-sweep.sh`), semaphore acquire, release, create and delete (`lib/170-semaphores.sh`), wrapper admission and cleanup (`lib/160-with.sh`) | `RETRIES` (200) attempts | A yield between replans; putting it on the test clock would stall every contended test until it moved the clock |
 | 20 ms retry while another publisher holds the state ref's `.lock` | `transact` (`lib/060-the-transition-plan.sh`) | 6 attempts, then a store error | Waits for a concurrent Git publication, not for time |
-| 10 ms polls of a budgeted publication, up to 1,000 of them (10 seconds) without `GIT_LOCKS_CLOCK` | `publish_within_budget` (`lib/060-the-transition-plan.sh`), for `with` and `sem acquire` | Git's exit, or the Git budget | Waits for Git; under `GIT_LOCKS_CLOCK` the budget is counted on the test clock, so a test ends a stalled call by moving the clock |
+| Timed reads of the publication completion pipe, up to 10 ms each and 1,000 polls (10 seconds) without `GIT_LOCKS_CLOCK` | `publish_within_budget` (`lib/060-the-transition-plan.sh`), for `with` and `sem acquire` | Git's exit, or the Git budget | EOF wakes the wrapper so it can recheck Git immediately. A child that stays live after EOF still has its budget checked. Under `GIT_LOCKS_CLOCK`, a test ends a stalled call by moving the clock |
 | Up to 100 × 10 ms (one second) for a terminated publication to exit before `KILL` | `publish_within_budget` | Git's exit | A grace period after TERM so Git can remove its own ref lock |
 | 10 ms polls for the supervisor's `pid` file, the command shell's `run` file, and the supervisor's `continue` file after a resume | wrapper start-up and job control (`lib/160-with.sh`) | The supervisor's exit, or the wrapper creating the file | Synchronizes processes inside the wrapper |
 | Up to 100 × 20 ms (two seconds) for a signalled command's group to exit before `KILL` | `with_stop_child` (`lib/160-with.sh`) | The group's exit | A grace period after a signal; cases observe the exit status, not the grace |
@@ -267,8 +305,54 @@ establishes their stated coverage, not the absence of other correctness defects.
 
 ## Retained evidence
 
-`test/observation/verify-evidence.py` checks every retained-evidence directory against its manifest: `docs/studies/membership-observation/evidence/`, `docs/benchmarks/results/2026-09-22/`, `docs/studies/hierarchical-intentions/evidence/` (each with a `sha256.json`) and `examples/cooperating-workers/recorded-run.json` (with `recorded-run.sha256.json`). It reads the copied working tree, never Git's `HEAD`, so a staged or uncommitted evidence change verifies when its manifest is updated with it. A target fails when a listed file is missing, is not a regular file or has other bytes, when its directory holds a file the manifest does not list, or when a listed path is not a normalized relative path inside the directory. A subdirectory the walk cannot read fails the target. Manifest digests are SHA-1 (40 hex) or SHA-256 (64 hex), chosen by length. `make test` runs it and prints one `Verified <n> paths in <target>` line per target; `--pair MANIFEST TARGET` checks another pair and `--json` prints a report. A new evidence directory needs its manifest and an entry in the verifier's `TARGETS`.
+`test/observation/verify-evidence.py` checks the retained targets in its
+`TARGETS` list against their manifests. It reads the copied working tree,
+including staged and uncommitted evidence. A target fails when a listed file is
+missing, is unreadable, is non-regular, or has different bytes. An unlisted entry,
+an empty or unreadable subdirectory, or a listed path that is non-normalized or
+outside the target also fails verification. Flat manifest digests are lowercase
+SHA-1 (40 hex) or SHA-256 (64 hex). `make test` prints one
+`Verified <n> paths in <target>` line per target. Use `--pair MANIFEST TARGET`
+to check one pair and `--json` for a machine-readable report. A new evidence
+directory needs its manifest and an entry in `TARGETS`.
 
-New runs write an evidence receipt in the shared format of `schema/evidence-receipt.schema.json`, for Bash-reference, Rust-candidate and differential runs alike. A receipt binds the source revision with a retained source archive or retained source copies, the scripts and tool versions, the fixture seed, the command, the environment and every exported artifact; its paths are relative to the target directory it is verified against. The verifier validates a receipt against the schema and hashes the source archive and every source copy, script and artifact it lists, so listed source bytes are checked against their recorded digests. `source.revision`, the tool versions, the fixture seed, the command and the environment are recorded metadata: the verifier checks their format, not that the revision corresponds to the retained bytes. Its report states integrity (`pass` or `fail`) separately from coverage and review, which a hash check cannot establish and which it always reports as `not evaluated`.
+Regenerate a flat manifest only when intentionally changing its retained
+evidence. Review the exported files against the run, copy in the intended files,
+then update the digest for each changed entry. Keys are paths relative to the
+target directory, or the basename for a single-file target. Review additions and
+removals individually.
+
+For example, run the cooperating-workers recorder in the guarded worker, using
+a fresh export name for each run.
+
+```sh
+python3 scripts/docker-run.py python3 test/cooperating-workers.py \
+  --record /work/artifacts/cooperating-workers-refresh.json
+```
+
+After reviewing the exported file and deciding to replace the checked-in record,
+copy it and regenerate its SHA-256 manifest from the repository root.
+
+```sh
+cp .test-results/artifacts/cooperating-workers-refresh.json \
+  examples/cooperating-workers/recorded-run.json
+python3 - <<'PYTHON'
+import hashlib
+import json
+from pathlib import Path
+
+target = Path('examples/cooperating-workers/recorded-run.json')
+entries = {target.name: hashlib.sha256(target.read_bytes()).hexdigest()}
+target.with_suffix('.sha256.json').write_text(json.dumps(entries, indent=2) + '\n')
+PYTHON
+python3 scripts/docker-run.py python3 test/observation/verify-evidence.py \
+  --pair examples/cooperating-workers/recorded-run.sha256.json \
+  examples/cooperating-workers/recorded-run.json
+```
+
+Commit the record and manifest together. The hierarchical-intentions archive
+retains the exact source bytes and original digests for its historical run.
+
+New runs write an evidence receipt in the shared format of `schema/evidence-receipt.schema.json`, for Bash-reference, Rust-candidate and differential runs alike. A receipt binds the source revision with a retained source archive or retained source copies, the scripts and tool versions, the fixture seed, the command, the environment and every exported artifact; its paths are relative to the target directory it is verified against. The verifier recognizes a receipt by the exact `schema` value `git-locks-evidence-receipt/1`, validates it against the schema and hashes the source archive and every source copy, script and artifact it lists, so listed source bytes are checked against their recorded digests. `source.revision`, the tool versions, the fixture seed, the command and the environment are recorded metadata: the verifier checks their format, not that the revision corresponds to the retained bytes. Its report states integrity (`pass` or `fail`) separately from coverage and review, which a hash check cannot establish and which it always reports as `not evaluated`.
 
 Each evidence README labels what is **historical, as recorded** (the retained run, never re-executed) apart from what is **current validation** (what `make test` checks today). `test/evidence-verifier.py` holds the verifier's own negative tests.
