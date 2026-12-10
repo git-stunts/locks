@@ -57,14 +57,15 @@ def publication_during_layout_scan(base):
     store, env = setup(base)
     oid = git(store, 'rev-parse', 'refs/locks/state').strip()
     # Interpose on the real traversal after it enumerates the prepared lock.
-    # A stat predicate after the commit forces find to inspect the vanished entry.
+    # After commit the fixture.lock name is gone. Unlinking that exact name
+    # forces a fresh lookup even when find cached its stat before the gate.
     real_find = shutil.which('find')
     shim = base / 'find'
     shim.write_text("""#!/bin/bash
 args=()
 for arg in "$@"; do
   if [[ "$arg" == -type ]]; then
-    args+=( '(' '!' -name fixture.lock -o '(' -exec python3 -c 'import os; fd=int(os.environ["SCAN_FD"]); os.write(fd,b"S"); assert os.read(fd,1)==b"C"'  ';' -a '(' -inum 0 -o -true ')' ')' ')' )
+    args+=( '(' '!' -name fixture.lock -o '(' -exec python3 -c 'import os; fd=int(os.environ["SCAN_FD"]); os.write(fd,b"S"); assert os.read(fd,1)==b"C"'  ';' -a -delete ')' ')' )
   fi
   args+=("$arg")
 done
