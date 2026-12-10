@@ -539,6 +539,21 @@ fn check_object_directory(physical: &Path, store: &Store) -> Result<(), Decision
             }
         } else if !metadata.is_dir() {
             return Err(unreadable());
+        } else if relative == "objects" {
+            for entry in fs::read_dir(&path).map_err(|_| unreadable())? {
+                let entry = entry.map_err(|_| unreadable())?;
+                let name = entry.file_name();
+                let bytes = name.as_encoded_bytes();
+                if bytes.len() == 2
+                    && bytes.iter().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
+                    && entry.file_type().map_err(|_| unreadable())?.is_symlink()
+                {
+                    return Err(Decision::error(
+                        Reason::Usage,
+                        "gc requires a dedicated object directory: a loose-object directory is a symbolic link",
+                    ));
+                }
+            }
         }
     }
     Ok(())

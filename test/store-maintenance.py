@@ -349,7 +349,7 @@ def _():
         assert not missing.exists(), 'gc created a store'
 
 
-for layout in ('symlink', 'linked pack', 'linked info', 'alternates', 'alternates loop', 'dangling alternates'):
+for layout in ('symlink', 'linked pack', 'linked info', 'linked loose directory', 'alternates', 'alternates loop', 'dangling alternates'):
     @case(f'gc refuses a non-dedicated object directory: {layout}')
     def _(layout=layout):
         with tempfile.TemporaryDirectory(prefix='locks-maintenance-') as tmp:
@@ -364,6 +364,11 @@ for layout in ('symlink', 'linked pack', 'linked info', 'alternates', 'alternate
                 component.rename(external)
                 (external / 'fixture-marker').write_text('owned by the fixture\n')
                 component.symlink_to(external, target_is_directory=True)
+            elif layout == 'linked loose directory':
+                external.mkdir()
+                (external / 'fixture-marker').write_text('owned by the fixture\n')
+                unused = next(objects / f'{n:02x}' for n in range(256) if not (objects / f'{n:02x}').exists())
+                unused.symlink_to(external, target_is_directory=True)
             elif layout == 'alternates':
                 external.mkdir()
                 (objects / 'info' / 'alternates').write_text(str(external) + '\n')

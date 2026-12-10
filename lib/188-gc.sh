@@ -134,6 +134,11 @@ gc_check_object_directory() {
       [[ ! -s "${path}" ]] || fail 'gc requires a dedicated object directory: objects/info/alternates is configured' 2
     else
       [[ -d "${path}" && -x "${path}" ]] || store_error "cannot inspect the GC object layout at ${path}"
+      if [[ "${relative}" == objects ]]; then
+        entry="$(LC_ALL=C find "${path}" -mindepth 1 -maxdepth 1 -name '[0-9a-f][0-9a-f]' -type l -print -quit)" \
+          || store_error "cannot inspect the GC object layout at ${path}"
+        [[ -z "${entry}" ]] || fail 'gc requires a dedicated object directory: a loose-object directory is a symbolic link' 2
+      fi
     fi
   done
 }
