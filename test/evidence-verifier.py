@@ -103,6 +103,8 @@ with tempfile.TemporaryDirectory(prefix='git-locks-manifest-') as tmp:
         'tested_files': {filename: sha256(data) for filename, data in expected.items()},
     }))
     historical = verify('--pair', HISTORICAL_MANIFEST, HISTORICAL_SOURCE, root=tree)
+    dotted = verify('--pair', f'./{HISTORICAL_MANIFEST}', HISTORICAL_SOURCE, root=tree)
+    trailing = verify('--pair', HISTORICAL_MANIFEST, f'{HISTORICAL_SOURCE}/', root=tree)
     (archived / 'check.py.txt').write_bytes(b'# later edit\n')
     historical_changed = verify('--pair', HISTORICAL_MANIFEST, HISTORICAL_SOURCE, root=tree)
     rewrite(tree / HISTORICAL_MANIFEST, lambda document: document['tested_files'].pop('check.py'))
@@ -113,6 +115,8 @@ with tempfile.TemporaryDirectory(prefix='git-locks-manifest-') as tmp:
         ('flat schema filename', flat_schema, 0, 'Verified 1 paths in data\n', ''),
         ('empty subdirectory', empty_directory, 1, '', 'empty subdirectory: data/nested/empty\n'),
         ('historical sources', historical, 0, f'Verified 2 paths in {HISTORICAL_SOURCE}\n', ''),
+        ('dotted manifest', dotted, 0, f'Verified 2 paths in {HISTORICAL_SOURCE}\n', ''),
+        ('trailing target slash', trailing, 0, f'Verified 2 paths in {HISTORICAL_SOURCE}/\n', ''),
         ('changed historical source', historical_changed, 1, '', f'checksum differs: {HISTORICAL_SOURCE}/check.py.txt\n'),
         ('missing historical digest', historical_missing, 1, '',
          f'{HISTORICAL_MANIFEST}: tested_files must contain check.py and prototype.py\n'),
