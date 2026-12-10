@@ -7,8 +7,6 @@
 # against the root that was read), run git gc --prune=now, check the result
 # and measure again. Every failure is one error line and exit 2.
 
-GC_PID='' # the running git gc, so a signal can end it before maintenance exits
-
 gc_args() { # the arguments of gc; runs before the store is resolved, so nothing is read without --offline
   local offline=0
   while (($# > 0)); do
@@ -80,34 +78,46 @@ gc_retire_v() { # VAR: plan the removal of every dirs/ entry whose object no oth
 }
 
 gc_cancel() { # INT or TERM: end a running git gc, then fail closed
-  local pid
   trap '' INT TERM
-  # Every background job, not only GC_PID: a signal between starting git gc and recording its PID still ends it.
-  for pid in ${GC_PID} $(jobs -p); do kill -TERM "${pid}" 2>/dev/null; done
-  wait 2>/dev/null
+  if [[ -n "${gc_pid}" ]]; then
+    kill -TERM -- "-${gc_pid}" 2>/dev/null
+    wait "${gc_pid}" 2>/dev/null
+  fi
+  [[ -z "${gc_scratch}" ]] || rm -f -- "${gc_scratch}"
   store_write_error 'maintenance was cancelled by a signal; the store keeps its published root and may still hold unreachable objects: run git locks doctor, then git locks gc --offline again'
 }
 
 gc_run() { # git gc with a prune horizon of now, in the background so a signal ends it
-  local scratch rc detail=''
-  scratch="$(mktemp "${TMPDIR:-/tmp}/git-locks-gc.XXXXXX")" || store_write_error 'cannot create a temporary file'
-  # The subshell becomes Git, so the PID is Git's. A kept or largest pack would keep unreachable objects.
+  local rc detail='' cancel_requested=0
+  # Defer cancellation until the scratch path and the new job's group ID
+  # are both known. A trap may run between launching a job and assigning $!.
+  trap 'cancel_requested=1' INT TERM
+  gc_scratch="$(mktemp "${TMPDIR:-/tmp}/git-locks-gc.XXXXXX")" || store_write_error 'cannot create a temporary file'
+  ((cancel_requested == 0)) || gc_cancel
+  # Job control gives the background Git leader a private process group.
+  set -m
   (
+    set +m
     store_git_exec -c core.hooksPath=/dev/null -c core.fsmonitor=false -c gc.keepLargestPack=false \
       -c gc.bigPackThreshold=0 --git-dir="${STORE}" gc --prune=now --quiet
-  ) </dev/null >"${scratch}" 2>&1 &
-  GC_PID=$!
-  wait "${GC_PID}"
+  ) </dev/null >"${gc_scratch}" 2>&1 &
+  gc_pid=$!
+  set +m
+  trap gc_cancel INT TERM
+  ((cancel_requested == 0)) || gc_cancel
+  wait "${gc_pid}"
   rc=$?
-  GC_PID=''
-  IFS= read -r -d '' detail <"${scratch}"
-  rm -f -- "${scratch}"
+  gc_pid=''
+  IFS= read -r -d '' detail <"${gc_scratch}"
+  rm -f -- "${gc_scratch}"
+  gc_scratch=''
   while [[ "${detail}" == *$'\n' ]]; do detail="${detail%$'\n'}"; done
   ((rc == 0)) || store_write_error "git gc exited ${rc}; the store keeps its published root: ${detail}"
 }
 
 cmd_gc() {
   local locks first before after retired next input _j1 root=null need avail
+  local gc_pid='' gc_scratch=''
   trap gc_cancel INT TERM
   store_physical
   if ((RV_SELF)); then # self, or any other name of the subject's own Git directory

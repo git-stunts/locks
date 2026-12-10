@@ -518,9 +518,8 @@ Path({str(status)!r}).write_text(f'{{os.getpid()}} {{child}} {{os.waitstatus_to_
                 process.communicate()
         assert 'cancelled' in one_error(result, 'store-write')['detail']
         leader, child, child_status = map(int, status.read_text().split())
-        assert child_status == 0, 'GC child did not receive TERM'
+        assert (child_status, scratch.exists()) == (0, False), (child_status, scratch)
         assert all(not Path('/proc', str(pid)).exists() for pid in (leader, child))
-        assert not scratch.exists(), scratch
         doctor_reads(fixture)
 
 
