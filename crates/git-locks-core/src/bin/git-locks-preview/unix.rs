@@ -1022,6 +1022,42 @@ mod tests {
 
     use super::group_signal_error;
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_zombie_group_needs_no_grace_but_a_live_member_still_does() {
+        use std::os::unix::process::CommandExt as _;
+        use std::process::{Command, Stdio};
+
+        let mut leader = Command::new("cat")
+            .process_group(0)
+            .stdin(Stdio::piped())
+            .spawn()
+            .expect("spawn group leader");
+        let group = super::Group(i32::try_from(leader.id()).expect("PID fits pid_t"));
+        let mut member = Command::new("cat")
+            .process_group(group.0)
+            .stdin(Stdio::piped())
+            .spawn()
+            .expect("spawn live group member");
+        drop(leader.stdin.take());
+        let mut status = std::mem::MaybeUninit::<libc::siginfo_t>::uninit();
+        // SAFETY: this is our child and the output points to writable siginfo storage.
+        // WNOWAIT holds it in the zombie state until we explicitly reap it below.
+        assert_eq!(
+            unsafe {
+                libc::waitid(libc::P_PID, leader.id(), status.as_mut_ptr(), libc::WEXITED | libc::WNOWAIT)
+            },
+            0
+        );
+        let mixed = group.signal(super::GroupSignal::Probe);
+        drop(member.stdin.take());
+        member.wait().expect("reap live member after EOF");
+        let zombies = group.signal(super::GroupSignal::Probe);
+        leader.wait().expect("reap zombie leader");
+        assert!(mixed.expect("probe mixed group"));
+        assert!(!zombies.expect("probe zombie-only group"));
+    }
+
     #[test]
     fn a_group_that_denies_signalling_is_still_present() {
         assert!(
