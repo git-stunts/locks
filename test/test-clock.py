@@ -493,6 +493,12 @@ if [[ "${STUB_MODE}" == wrapper-read ]]; then
     : >"${STUB_DIR}/published"
     exit 0
   fi
+  if [[ "${STUB_WRAPPER_READ}" == 'hash-object --no-filters --stdin-paths' &&
+        " $* " == *' for-each-ref '* && -e "${STUB_PHASE_MARKER}" && ! -e "${STUB_DIR}/new-path" ]]; then
+    : >"${STUB_DIR}/new-path"
+    printf 'waiting for concurrent path\\n' >"${STUB_DIR}/publish.ready"
+    read -r _ <"${STUB_DIR}/publish.go"
+  fi
   if [[ " $* " == *" ${STUB_WRAPPER_READ} "* && -e "${STUB_PHASE_MARKER}" && ! -e "${STUB_DIR}/stalled" ]]; then
     : >"${STUB_DIR}/stalled"
     stall_git "$$"
@@ -727,13 +733,18 @@ def stalled_wrapper_read(base, phase, operation="for-each-ref"):
     armed = base / 'published' if phase == 'verification' else marker
     shim = dict(stub_git(base, env, 'wrapper-read'), STUB_PHASE_MARKER=str(armed), STUB_WRAPPER_READ=operation)
     waiter = Run(shim, 'with', '--job', 'w', '--holder', 'bob', 'x.md', '--', 'touch', str(marker))
+    path_hash = operation == 'hash-object --no-filters --stdin-paths'
+    if path_hash:
+        assert waiter.ready(base / 'publish.ready').strip() == 'waiting for concurrent path'
+        hold(env, 'independent', 'other.md')
+        proceed(base)
     pid = waiter.ready(base / 'stall.ready').strip()
     assert pid.isdecimal(), pid
     # Keep writable references to the Git capture open across wrapper exit.
     # Only retain regular files. A pipe is already a failed isolation check.
     with contextlib.ExitStack() as held:
         captured = []
-        descriptors = (0, 1, 2) if operation == 'cat-file --batch' else (1, 2)
+        descriptors = (0, 1, 2) if operation == 'cat-file --batch' or path_hash else (1, 2)
         if Path(CLI) == ROOT / 'bin/git-locks':
             for fd in descriptors:
                 path = Path(f'/proc/{pid}/fd/{fd}')
@@ -754,6 +765,11 @@ def stalled_wrapper_read(base, phase, operation="for-each-ref"):
     assert marker.exists() == (phase == 'cleanup')
     assert not Path(f'/proc/{pid}').exists(), 'stalled Git child was not reaped'
 
+    if path_hash:
+        scratch = Path(env['TMPDIR'])
+        for prefix in ('git-locks-hashes.', 'git-locks-read.', 'git-locks-batch.'):
+            assert not list(scratch.glob(prefix + '*')), list(scratch.iterdir())
+
 
 for phase in ('verification', 'cleanup'):
     case(f'with bounds snapshot reads during {phase}', lambda base, target=phase: stalled_wrapper_read(base, target))
@@ -761,6 +777,8 @@ for phase in ('verification', 'cleanup'):
     if Path(CLI) == ROOT / 'bin/git-locks':
         case(f'with bounds batch input and output during {phase}',
              lambda base, target=phase: stalled_wrapper_read(base, target, 'cat-file --batch'))
+        case(f'with bounds uncached path hashing during {phase}',
+             lambda base, target=phase: stalled_wrapper_read(base, target, 'hash-object --no-filters --stdin-paths'))
 
 
 def large_snapshot_batch(base):

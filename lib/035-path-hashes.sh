@@ -21,8 +21,18 @@ hash_paths() { # path... -> PATH_HASH for every path, in one git process: each p
   done
   # Numeric filenames on stdin avoid command-line limits and quoting arbitrary
   # temporary directory names. --no-filters hashes the same bytes as path_ref.
-  out="$(printf '%s\n' "${files[@]}" | g -C "${dir}" hash-object --no-filters --stdin-paths 2>&1)"
-  rc=$?
+  if ((GIT_ADMISSION_BUDGET)); then
+    # Validation may discover a new path after acquisition. Finish the name
+    # list first and keep all three Git streams independent of producer pipes.
+    out="$(
+      printf '%s\n' "${files[@]}" >"${dir}/names" \
+        && capture_text g -C "${dir}" hash-object --no-filters --stdin-paths <"${dir}/names"
+    )"
+    rc=$?
+  else
+    out="$(printf '%s\n' "${files[@]}" | g -C "${dir}" hash-object --no-filters --stdin-paths 2>&1)"
+    rc=$?
+  fi
   rm -rf -- "${dir}" || store_error 'cannot remove temporary path-hashing input'
   ((rc == 0)) || store_error "hash-object exited ${rc}: ${out}"
   i=0
