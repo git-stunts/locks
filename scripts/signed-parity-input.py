@@ -133,6 +133,8 @@ def main():
     if any(path.is_relative_to(bundle) for path in (cosign, trust)):
         parser.error('Cosign and the trusted Sigstore root must come from outside the release bundle')
     git_environment = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
+    # Match the source inventory environment used by docker-run.py.
+    git_environment.update(GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull)
     status = subprocess.run(['git', 'status', '--porcelain=v1', '--untracked-files=all'], cwd=ROOT,
                             env=git_environment, stdout=subprocess.PIPE, check=False)
     if status.returncode or status.stdout:

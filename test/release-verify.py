@@ -176,6 +176,20 @@ class ReleaseVerification(unittest.TestCase):
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertIn("requires a clean checkout", result.stderr)
 
+        host_home = self.home / "host-home"
+        host_home.mkdir()
+        global_excludes = self.home / "global-excludes"
+        global_excludes.write_text("extra-fixture\n")
+        env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+        env.update(HOME=str(host_home), XDG_CONFIG_HOME=str(host_home / ".config"))
+        configured = run("git", "config", "--global", "core.excludesFile", str(global_excludes), cwd=checkout, env=env)
+        self.assertEqual(configured.returncode, 0, configured.stderr)
+        observed = run("git", "check-ignore", "--", "extra-fixture", cwd=checkout, env=env)
+        self.assertEqual(observed.returncode, 0, observed.stderr)
+        result = run(*launch, cwd=checkout, env=env)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("requires a clean checkout", result.stderr)
+
     def test_linux_parity_selects_only_the_verified_executable(self):
         parity = runpy.run_path(str(ROOT / "scripts/signed-parity-input.py"))
         verify = parity['verify_signed_linux']
