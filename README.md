@@ -41,7 +41,7 @@ git locks version
 ```
 
 Use `make install PREFIX=/your/prefix` for another location.
-Installation copies a snapshot. Repeat the command to upgrade.
+Installation copies a snapshot. Repeat the command to upgrade. The previous executable stays available until the new copy is ready.
 
 ### Verify a download
 
@@ -215,6 +215,7 @@ Rust callers can use [PublicationGuard](docs/development.md#repository-publicati
 - [State protocol and offline upgrade](docs/state-protocol.md)
 - [Git-backed design options: libraries, indexing, notifications, and fencing](docs/design-options.md)
 - [Development and releases](docs/development.md), [test isolation](docs/testing.md), and [changelog](CHANGELOG.md)
+- [Contributing and merge review](CONTRIBUTING.md#merge-review)
 
 ## License
 
