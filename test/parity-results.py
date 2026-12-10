@@ -11,6 +11,15 @@ shared_recipe = runner['shared_recipe']
 input_contract = 'test/input-contract.py'
 absent = '1 success fixtures are not available in this candidate yet: F-claim\n'
 
+# Preserve aggregate evidence and give the same labels only to the split suites
+# with family, slot and acquisition witnesses.
+topics = runner['TOPICS']
+expected_cli_topics = ['families', 'semaphore-slots', 'acquisition-identity']
+for suite in ('test/test.sh', 'test/cli-suite-concurrency.sh', 'test/cli-suite-integrity.sh'):
+    assert topics.get(suite) == expected_cli_topics, (suite, topics.get(suite))
+for suite in ('test/cli-suite-claims.sh', 'test/cli-suite-smoke.sh'):
+    assert topics.get(suite, []) == [], (suite, topics[suite])
+
 store_failures = 'test/store-failures.py'
 store_recipe = f'python3 {store_failures}'
 assert shared_recipe(store_failures, store_recipe, 'bash') == store_recipe

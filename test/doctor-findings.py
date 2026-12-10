@@ -126,6 +126,8 @@ BARE_SEM_CASES = {
                         'semaphore meta: missing capacity metadata', [('sem-meta', 'meta'), ('sem-gen', 'meta')]),
     'bare-meta-undecodable': ([('sem/meta', b'not a semaphore record\n'), ('sem/meta/meta', sem_meta(b'meta')),
                                ('sem/meta/gen', GEN)], '', [('sem-record', 'meta')]),
+    'bare-meta-misnamed': ([('sem/meta', sem_meta(b'other')), ('sem/meta/meta', sem_meta(b'meta')),
+                           ('sem/meta/gen', GEN)], '', [('sem-record', 'meta')]),
     'nested-meta-and-gen': ([('sem/meta/meta', sem_meta(b'meta')), ('sem/meta/gen', GEN)], None, []),
 }
 
@@ -175,9 +177,11 @@ def bare_sem(base, fmt, case):
     assert lines[-1]['event'] == 'doctor', lines
     actual = Counter((line['check'], line['subject']) for line in lines[:-1])
     assert actual == Counter(expected), (case, fmt, actual, expected)
+    if case == 'bare-meta-misnamed':
+        assert "'other'" in lines[0]['detail'], (fmt, lines[0])
     assert lines[-1]['findings'] == len(expected) and lines[-1]['healthy'] == (not expected), lines[-1]
-    # The writers refuse the root exactly when doctor reports a finding (none of these is parent-expired).
-    assert (refusal is not None) == bool(expected), (case, refusal, expected)
+    # Compare the observed list refusal with the findings Doctor emitted for this fixture.
+    assert (listed.returncode == 2) == bool(actual), (case, listed, actual)
     assert store_git('rev-parse', 'refs/locks/state') == root, 'doctor changed the root'
     assert store_git('cat-file', '--batch-all-objects', '--batch-check=%(objectname)') == objects, 'doctor wrote objects'
 

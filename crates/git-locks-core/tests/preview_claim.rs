@@ -886,7 +886,7 @@ fn claim_gate_runs_the_sleep_shim() {
 /// The Git processes `program ARGS` starts in `fixture`, counted by a `git`
 /// shim first on `PATH`, as `git_count` in `test/test.sh` counts them. The
 /// command must succeed.
-fn git_processes(fixture: &Fixture, program: Program, args: &[&str]) -> usize {
+fn git_processes(fixture: &Fixture, program: Program, args: &[&str]) -> Vec<u8> {
     let shim = fixture.root.join("shim");
     let count = fixture.root.join("count");
     if !shim.exists() {
@@ -896,7 +896,7 @@ fn git_processes(fixture: &Fixture, program: Program, args: &[&str]) -> usize {
             .expect("git is on PATH");
         fs::create_dir(&shim).expect("create the shim directory");
         let script = format!(
-            "#!/bin/sh\nprintf 1 >> '{}'\nexec '{}' \"$@\"\n",
+            "#!/bin/sh\ncase \" $* \" in\n  *' hash-object -w '*) printf w ;;\n  *' hash-object --stdin '*|*' hash-object --no-filters --stdin '*) printf h ;;\n  *) printf 1 ;;\nesac >> '{}'\nexec '{}' \"$@\"\n",
             count.display(),
             real.display()
         );
@@ -913,19 +913,35 @@ fn git_processes(fixture: &Fixture, program: Program, args: &[&str]) -> usize {
     // Every claim starts Git, so a missing count means the shim never ran.
     let started = fs::read(&count).expect("the git shim counted the claim's processes");
     assert!(!started.is_empty(), "{program:?} {args:?}: no Git process");
-    started.len()
+    started
 }
 
 /// A 3-path claim on a store of fifty reservations starts no more Git
 /// processes than the reference's claim of the same shape on the same store,
-/// and at most the seventeen `test/test.sh` allows it: one validated
-/// snapshot, one batch of path hashes, the record, the successor index and
-/// the root update (git-stunts/locks#235). Nested paths add prefixes to hash,
-/// which the same batch covers.
+/// and at most the seventeen `test/test.sh` allows. Its path keys all use the
+/// existing batch, and Git hashes the record once as it writes the object.
 #[test]
 fn a_claim_fits_the_git_process_budget() {
+    for format in ["sha1", "sha256"] {
+        assert_claim_fits_the_git_process_budget(format);
+    }
+}
+
+fn assert_claim_fits_the_git_process_budget(format: &str) {
     const BUDGET: usize = 17;
     let fixture = Fixture::new();
+    let store = fixture.store();
+    let init = git(
+        &[
+            "init",
+            "-q",
+            "--bare",
+            &format!("--object-format={format}"),
+            store.to_str().expect("UTF-8 store"),
+        ],
+        &fixture.root,
+    );
+    assert!(init.status.success(), "{format}: {init:?}");
     for n in 1..=50 {
         let job = format!("j{n}");
         let path = format!("p{n}.md");
@@ -946,10 +962,19 @@ fn a_claim_fits_the_git_process_budget() {
             args.extend(paths.iter().map(String::as_str));
             counts.push(git_processes(&fixture, program, &args));
         }
-        let (reference, preview) = (counts[0], counts[1]);
+        let (reference, preview) = (counts[0].len(), counts[1].len());
         assert!(
             preview <= reference && preview <= BUDGET,
-            "{shape:?}: the preview starts {preview} Git processes, the reference {reference}, the budget is {BUDGET}"
+            "{format} {shape:?}: the preview starts {preview} Git processes, the reference {reference}, the budget is {BUDGET}"
+        );
+        assert!(
+            !counts[1].contains(&b'h'),
+            "{format} {shape:?}: a separate record hash"
+        );
+        let mut writes = counts[1].iter().filter(|&&call| call == b'w');
+        assert!(
+            writes.next().is_some() && writes.next().is_none(),
+            "{format} {shape:?}: expected one record write"
         );
     }
     fixture.assert_healthy("after the counted claims");

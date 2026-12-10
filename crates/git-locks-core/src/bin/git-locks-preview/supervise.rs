@@ -566,28 +566,30 @@ mod tests {
     }
 
     #[test]
-    fn a_signal_is_forwarded_then_the_group_is_stopped() {
-        let clock = clock();
-        let mut target = script(
-            &clock,
-            vec![Step::Signals(vec![Signal::Interrupt]), Step::Exits(130)],
-        );
-        let ended = supervise(&mut target, &clock, &mut Manual).unwrap();
-        assert_eq!(
-            ended,
-            Ended {
-                status: 130,
-                signal: Some(Signal::Interrupt)
-            }
-        );
-        assert_eq!(
-            target.sent,
-            [
-                GroupSignal::Forward(Signal::Interrupt),
-                GroupSignal::Forward(Signal::Interrupt),
-                GroupSignal::Continue
-            ]
-        );
+    fn parity_cancel_child_forwards_the_signal_then_stops_the_group() {
+        for (signal, status) in [(Signal::Interrupt, 130), (Signal::Terminate, 143)] {
+            let clock = clock();
+            let mut target = script(
+                &clock,
+                vec![Step::Signals(vec![signal]), Step::Exits(status)],
+            );
+            let ended = supervise(&mut target, &clock, &mut Manual).unwrap();
+            assert_eq!(
+                ended,
+                Ended {
+                    status,
+                    signal: Some(signal)
+                }
+            );
+            assert_eq!(
+                target.sent,
+                [
+                    GroupSignal::Forward(signal),
+                    GroupSignal::Forward(signal),
+                    GroupSignal::Continue
+                ]
+            );
+        }
     }
 
     #[test]

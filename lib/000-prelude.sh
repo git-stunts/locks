@@ -44,6 +44,8 @@
 # GIT_LOCKS_TRACE=<file> appends one line per store read. Tests force
 # interleavings and count reads with them. GIT_LOCKS_DOCTOR_APPEND=<file> adds
 # its lines to the doctor output recover classifies.
+# Capture the options Bash received from the caller before enabling our own.
+W_CALLER_SHELLOPTS=":${SHELLOPTS}:"
 set -uo pipefail
 if ((BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4))); then
   # Older Bash treats empty arrays as unset under nounset. Reject before any
