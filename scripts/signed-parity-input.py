@@ -185,7 +185,10 @@ def main():
             output = args.output if args.output is not None else export_root / stage.name
             if export_root not in output.parents or '..' in output.parts:
                 parser.error('--output must name a new directory inside /work/artifacts')
-            retained = ROOT / '.test-results/artifacts' / output.relative_to(export_root)
+            relative = output.relative_to(export_root)
+            if 'receipt.json' in relative.parts:
+                parser.error('--output cannot use the reserved receipt.json name')
+            retained = ROOT / '.test-results/artifacts' / relative
             if os.path.lexists(retained):
                 parser.error(f'evidence destination already exists: {retained}')
             print(f'Signed parity evidence destination: {retained}', flush=True)

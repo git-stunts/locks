@@ -318,7 +318,7 @@ class ReleaseVerification(unittest.TestCase):
         (first / 'receipt.json').write_text(json.dumps({'matrix.json': hashlib.sha256(b'first matrix').hexdigest()}))
         verify = runpy.run_path(str(ROOT / 'test/observation/verify-evidence.py'))['verify']
         self.assertEqual(verify(first, 'receipt.json', '.'), (1, []))
-        for parent in ('matrix.json', 'alias', 'first'):
+        for parent in ('matrix.json', 'alias', 'first', 'receipt.json'):
             args = ['driver', '--signed-source', SOURCE, 'stage', 'runner', '--output',
                     f'/work/artifacts/previous/{parent}/rerun']
             with (self.subTest(parent=parent), patch.dict(driver.__globals__, ROOT=self.home),
@@ -330,6 +330,15 @@ class ReleaseVerification(unittest.TestCase):
         self.assertEqual((previous / 'matrix.json').read_text(), 'previous evidence')
         self.assertFalse((previous / 'rerun').exists())
         self.assertEqual(verify(first, 'receipt.json', '.'), (1, []))
+
+    def test_existing_receipt_named_directory_allows_a_sibling_destination(self):
+        driver = runpy.run_path(str(ROOT / 'scripts/docker-run.py'))
+        receipts = self.home / '.test-results'
+        legacy = receipts / 'artifacts/receipt.json'
+        legacy.mkdir(parents=True)
+        (legacy / 'receipt.json').write_text('{}')
+        with driver['evidence_directory'](receipts, ('artifacts',)) as parent:
+            self.assertEqual(os.fstat(parent).st_ino, legacy.parent.stat().st_ino)
 
     def test_signed_staging_accepts_exact_input_limit(self):
         parity = runpy.run_path(str(ROOT / 'scripts/signed-parity-input.py'))

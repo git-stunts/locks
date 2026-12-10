@@ -8,6 +8,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -171,11 +172,12 @@ def evidence_directory(receipts, components, charge=None):
             current = child
             if charge is None:
                 try:
-                    os.stat("receipt.json", dir_fd=current, follow_symlinks=False)
+                    marker = os.stat("receipt.json", dir_fd=current, follow_symlinks=False)
                 except FileNotFoundError:
                     pass
                 else:
-                    raise RuntimeError("evidence destination parent contains a retained receipt")
+                    if not stat.S_ISDIR(marker.st_mode):
+                        raise RuntimeError("evidence destination parent contains a retained receipt")
         yield current
     finally:
         os.close(current)
@@ -268,7 +270,10 @@ def main():
             root = Path('/work/artifacts')
             if root not in output.parents or '..' in output.parts:
                 raise RuntimeError("signed parity evidence must be inside /work/artifacts")
-            destination = receipts / 'artifacts' / output.relative_to(root)
+            relative = output.relative_to(root)
+            if 'receipt.json' in relative.parts:
+                raise RuntimeError('evidence destination parent or name uses reserved receipt.json')
+            destination = receipts / 'artifacts' / relative
             try:
                 with evidence_directory(receipts, destination.parent.relative_to(receipts).parts) as parent:
                     if parent is not None:
