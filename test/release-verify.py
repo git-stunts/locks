@@ -587,6 +587,18 @@ with (patch.object(platform, 'machine', return_value='aarch64'),
                     self.assertFalse(destination.exists())
                     path.write_bytes(original)
                     manifest.write_bytes(original_manifest)
+                manifest = output / 'receipt.json'
+                changed_receipt = json.loads(manifest.read_text())
+                changed_receipt['source']['revision'] = '0' * 40
+                manifest.write_text(json.dumps(changed_receipt))
+                changed = io.BytesIO()
+                with tarfile.open(fileobj=changed, mode='w') as tar:
+                    tar.add(output, arcname='artifacts/run')
+                changed.seek(0)
+                process.stdout = changed
+                with self.assertRaisesRegex(RuntimeError, 'receipt revision differs'):
+                    finish(receipts, 'worker', destination, process_result.returncode, False, pinned)
+                self.assertFalse(destination.exists())
                 process.stdout = io.BytesIO(archive_bytes)
                 finish(receipts, 'worker', destination, process_result.returncode, False, pinned)
             self.assertEqual(json.loads((receipts / 'result.json').read_text())['exit_code'], 1)
