@@ -13,6 +13,7 @@ use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, BufRead as _, BufReader, Write as _};
 use std::os::unix::fs::PermissionsExt as _;
+use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -2128,43 +2129,71 @@ fn a_stalled_git_read_in_a_renewal_ends_at_its_budget_and_stops_the_command() {
 
 #[test]
 fn after_kill_9_of_the_wrapper_the_root_stays_for_two_intervals() {
+    use std::os::unix::process::ExitStatusExt as _;
+
     let fixture = Fixture::new().with_clock_file();
     let mut announced = fixture.fifo("clock.ready");
     let mut ready = fixture.fifo("ready");
     let gate = fixture.fifo("gate");
-    let pidfile = fixture.path("pid");
-    // The command lets go of the wrapper's stdout and stderr first, so the
-    // wrapper's output ends when the wrapper does.
-    let script = format!(
-        "exec >/dev/null 2>&1; echo $$ > '{}'; echo ready > '{}'; read -r _ < '{}'",
-        pidfile.display(),
-        ready.path.display(),
-        gate.path.display()
-    );
-    let running = Fixture::watch(
-        &mut fixture.with(&renewal_args(true, &["x.md"], &script)),
-        &[&ready, &announced],
-    );
+    let responses = fixture.fifo("observed");
+    // Keep the command alive independently of the wrapper's output pipes.
+    // Each request reports the clock and authoritative root it actually read.
+    let script = r#"
+        exec >/dev/null 2>&1
+        exec 3<"$OBSERVE_GATE" 4>"$OBSERVE_RESPONSES"
+        echo ready > "$OBSERVE_READY"
+        while IFS= read -r request <&3; do
+            now=$(cat "$OBSERVE_CLOCK") || exit 1
+            root=$(git --git-dir="$OBSERVE_STORE" rev-parse refs/locks/state) || exit 1
+            printf '%s %s\n' "$now" "$root" >&4 || exit 1
+        done
+    "#;
+    let mut wrapper = fixture.with(&renewal_args(true, &["x.md"], script));
+    wrapper
+        .env("OBSERVE_GATE", &gate.path)
+        .env("OBSERVE_RESPONSES", &responses.path)
+        .env("OBSERVE_READY", &ready.path)
+        .env("OBSERVE_CLOCK", fixture.path("clock"))
+        .env("OBSERVE_STORE", fixture.path("store"));
+    let running = Fixture::watch(&mut wrapper, &[&ready, &announced]);
     assert_eq!(ready.line(), "ready");
     assert_eq!(announced.line(), (START + 1).to_string());
+    let mut replies = BufReader::new(File::open(&responses.path).expect("open responses"));
+    // Only the command now owns a response writer: its exit gives us EOF.
+    drop(responses);
+    let mut observe = |at: u64| {
+        gate.send("observe");
+        let mut reply = String::new();
+        replies.read_line(&mut reply).expect("read observation");
+        let (observed_at, root) = reply.trim_end().split_once(' ').expect("clock and root");
+        assert_eq!(
+            observed_at,
+            at.to_string(),
+            "command observed a stale clock"
+        );
+        root.to_owned()
+    };
+    let admitted = observe(START);
+    fixture.set_clock(START + 1);
+    assert_eq!(announced.line(), (START + 2).to_string());
+    let renewed = observe(START + 1);
+    assert_ne!(
+        renewed, admitted,
+        "live renewal must change the observed root"
+    );
+
     running.signal("KILL");
     let output = running.output();
-    assert_eq!(output.status.code(), None, "{output:?}");
-    let root = fixture.root();
-    fixture.set_clock(START + 1);
-    fixture.set_clock(START + 2);
+    assert_eq!(output.status.signal(), Some(libc::SIGKILL), "{output:?}");
+    for at in [START + 2, START + 3] {
+        fixture.set_clock(at);
+        assert_eq!(observe(at), renewed, "renewal after wrapper exit");
+    }
+    drop(gate);
     assert_eq!(
-        fixture.root(),
-        root,
-        "something renewed after the wrapper died"
+        replies.read_line(&mut String::new()).expect("command EOF"),
+        0
     );
-    // The command led its own group, which kill -9 of the wrapper leaves.
-    let pid = fs::read_to_string(&pidfile).expect("read the pid");
-    let killed = Command::new("kill")
-        .args(["-KILL", "--", &format!("-{}", pid.trim())])
-        .status()
-        .expect("run kill");
-    assert!(killed.success());
 }
 
 #[test]
@@ -2261,6 +2290,54 @@ fn a_command_that_exits_during_a_renewal_leaves_nothing_after_cleanup() {
 }
 
 #[test]
+fn term_during_renewal_publication_reaches_the_command_and_preserves_cancellation() {
+    let fixture = Fixture::new().with_clock_file();
+    let mut announced = fixture.fifo("clock.ready");
+    let mut ready = fixture.fifo("command-ready");
+    let block = fixture.fifo("command-block");
+    let observed = fixture.path("command-signal");
+    let commit_gate = fixture.path("commit-gate");
+    let mut paused = fixture.fifo("commit-gate.ready");
+    let script = format!(
+        "trap 'echo TERM > \"{observed}\"; exit 42' TERM; \
+         exec 3<>'{block}'; echo ready > '{ready}'; read -r line <&3",
+        observed = observed.display(),
+        block = block.path.display(),
+        ready = ready.path.display()
+    );
+    let running = Fixture::watch(
+        fixture
+            .with(&renewal_args(true, &["x.md"], &script))
+            .env("GIT_LOCKS_PAUSE_BEFORE_COMMIT", &commit_gate),
+        &[&ready, &announced, &paused],
+    );
+    assert_eq!(paused.line(), "ready", "await admission publication");
+    fs::write(&commit_gate, "").expect("permit admission");
+    assert_eq!(ready.line(), "ready");
+    fs::remove_file(&commit_gate).expect("hold renewal publication");
+    assert_eq!(announced.line(), (START + 1).to_string());
+    fixture.set_clock(START + 1);
+    assert_eq!(paused.line(), "ready", "await renewal publication");
+
+    running.signal("TERM");
+    fs::write(&commit_gate, "").expect("permit the in-flight renewal to finish");
+    let output = running.output();
+    assert_eq!(
+        fs::read_to_string(observed).expect("child observed TERM"),
+        "TERM\n"
+    );
+    assert_eq!(output.status.code(), Some(143), "{output:?}");
+    let lines = stderr_lines(&output);
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(
+        lines[0].starts_with(r#"{"event":"claimed","job":"w""#),
+        "{lines:?}"
+    );
+    assert_eq!(lines[1], r#"{"event":"released","job":"w","paths":1}"#);
+    fixture.assert_empty();
+}
+
+#[test]
 fn renew_needs_a_ttl_of_three_seconds() {
     let fixture = Fixture::new();
     let output = fixture
@@ -2339,4 +2416,133 @@ fn an_abandoned_launch_handshake_fails_closed() {
     drop(gate);
     let lines = gated.finish(&fixture, "status=125", &child);
     assert!(lines.iter().any(|line| line == LAUNCH_FAILED), "{lines:?}");
+}
+
+/// The disposable store must be removable even if a read-only assertion unwinds.
+struct ReadOnlyStore(PathBuf);
+
+impl ReadOnlyStore {
+    fn new(store: PathBuf) -> Self {
+        let guard = Self(store);
+        let status = guard.chmod("a-w").expect("protect the disposable store");
+        assert!(status.success(), "chmod a-w: {status}");
+        guard
+    }
+
+    fn chmod(&self, mode: &str) -> io::Result<std::process::ExitStatus> {
+        Command::new("chmod")
+            .args(["-R", mode])
+            .arg(&self.0)
+            .status()
+    }
+}
+
+impl Drop for ReadOnlyStore {
+    fn drop(&mut self) {
+        let result = self.chmod("u+w");
+        if !result.as_ref().is_ok_and(std::process::ExitStatus::success) {
+            if std::thread::panicking() {
+                eprintln!("restoring disposable store permissions failed: {result:?}");
+            } else {
+                panic!("restoring disposable store permissions failed: {result:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_read_only_store_stops_supervised_renewal() {
+    let name = "a_read_only_store_stops_supervised_renewal";
+    let marker = "verified non-root read-only store";
+    let account = |args: &[&str]| -> u32 {
+        let result = Command::new("id").args(args).output().expect("run id");
+        assert!(result.status.success(), "{result:?}");
+        String::from_utf8(result.stdout)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap()
+    };
+    if account(&["-u"]) == 0 {
+        let uid = account(&["-u", "nobody"]);
+        assert_ne!(uid, 0);
+        let output = Command::new(std::env::current_exe().expect("test binary"))
+            .args(["--exact", name, "--nocapture"])
+            .gid(account(&["-g", "nobody"]))
+            .uid(uid)
+            .output()
+            .expect("run the fixture as nobody");
+        assert!(output.status.success(), "{output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(marker),
+            "{output:?}"
+        );
+        return;
+    }
+
+    let fixture = Fixture::new().with_clock_file();
+    fixture.ok(&["sem", "create", "gpu", "--capacity", "1"]);
+    let mut announced = fixture.fifo("clock.ready");
+    let mut ready = fixture.fifo("ready");
+    let gate = fixture.fifo("gate");
+    let hold = fixture.fifo("hold");
+    let script = format!(
+        "trap 'echo term > \"{term}\"; read -r _ < \"{gate}\"; exit 143' TERM; \
+         echo ready > '{ready}'; read -r _ < '{hold}'",
+        hold = hold.path.display(),
+        term = announced.path.display(),
+        gate = gate.path.display(),
+        ready = ready.path.display()
+    );
+    let running = Fixture::watch(
+        &mut fixture.with(&renewal_args(true, &["--sem", "gpu", "x.md"], &script)),
+        &[&ready, &announced],
+    );
+    assert_eq!(ready.line(), "ready");
+    assert_eq!(announced.line(), (START + 1).to_string());
+    let probe = fixture.path("store/objects/renewal-write-probe");
+    fs::write(&probe, b"").expect("writable before the fault");
+    fs::remove_file(&probe).expect("remove probe");
+    let read_only = ReadOnlyStore::new(fixture.path("store"));
+    let denied = fs::write(&probe, b"").expect_err("read-only store must reject a write");
+    assert_eq!(denied.kind(), io::ErrorKind::PermissionDenied);
+
+    let admitted = fixture.root();
+    fixture.set_clock(START + 1);
+    // A successful renewal announces its next cycle on this same FIFO.
+    let event = announced.line();
+    let after = fixture.root();
+    drop(read_only);
+    assert_eq!(event, "term");
+    assert_eq!(after, admitted, "a renewal published");
+    gate.send("go");
+    let output = running.output();
+    assert_eq!(output.status.code(), Some(125), "{output:?}");
+    let lines = stderr_lines(&output);
+    let events: Vec<_> = lines
+        .iter()
+        .map(|line| line.split(',').next().unwrap_or(""))
+        .collect();
+    assert_eq!(
+        events,
+        [
+            r#"{"event":"acquired""#,
+            r#"{"event":"claimed""#,
+            r#"{"event":"error""#,
+            r#"{"event":"released""#,
+            r#"{"event":"released""#,
+            r#"{"event":"with-failed""#
+        ],
+        "{lines:?}"
+    );
+    assert!(
+        lines[2].starts_with(r#"{"event":"error","reason":"store-write""#),
+        "{lines:?}"
+    );
+    assert_eq!(
+        lines[5],
+        r#"{"event":"with-failed","reason":"renewal","job":"w","command_status":143}"#
+    );
+    fixture.assert_empty();
+    eprintln!("{marker}");
 }

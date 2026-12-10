@@ -14,6 +14,7 @@ from collections import Counter
 
 import jsonschema
 from candidate import CLI  # bin/git-locks, or LOCKS_TEST_CANDIDATE
+from doctor_diagnostic import names_other
 
 BASE = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
 VALIDATOR = jsonschema.Draft202012Validator(json.loads((ROOT / 'schema/git-locks.schema.json').read_text()))
@@ -178,13 +179,21 @@ def bare_sem(base, fmt, case):
     actual = Counter((line['check'], line['subject']) for line in lines[:-1])
     assert actual == Counter(expected), (case, fmt, actual, expected)
     if case == 'bare-meta-misnamed':
-        assert "'other'" in lines[0]['detail'], (fmt, lines[0])
+        assert names_other(lines[0]['detail']), (fmt, lines[0])
     assert lines[-1]['findings'] == len(expected) and lines[-1]['healthy'] == (not expected), lines[-1]
     # Compare the observed list refusal with the findings Doctor emitted for this fixture.
     assert (listed.returncode == 2) == bool(actual), (case, listed, actual)
     assert store_git('rev-parse', 'refs/locks/state') == root, 'doctor changed the root'
     assert store_git('cat-file', '--batch-all-objects', '--batch-check=%(objectname)') == objects, 'doctor wrote objects'
 
+
+for detail, expected in [
+    ("meta record names semaphore other", True),
+    ("meta record names semaphore [other]", True),
+    ("another other_2 other-two other.name", False),
+    ("unreadable", False),
+]:
+    assert names_other(detail) == expected, detail
 
 failures = []
 modes = ('healthy', 'malformed', 'utf8', 'no-paths', 'bad-time', 'bad-alias',
