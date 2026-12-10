@@ -413,6 +413,45 @@ class ReleaseVerification(unittest.TestCase):
         export('present', limit - 4096)
         self.assertEqual((artifacts / 'present/fresh/result.txt').read_bytes(), b'ok')
 
+    def test_signed_export_publishes_after_tar_success_and_retries(self):
+        import io
+        import tarfile
+        from unittest.mock import Mock, patch
+
+        driver = runpy.run_path(str(ROOT / 'scripts/docker-run.py'))
+        receipts = self.home / 'receipts'
+        previous = receipts / 'artifacts/previous'
+        previous.mkdir(parents=True)
+        marker = previous / 'receipt.json'
+        marker.write_bytes(b'{}')
+        destination = receipts / 'artifacts/group/run'
+        archive = io.BytesIO()
+        with tarfile.open(fileobj=archive, mode='w') as tar:
+            manifest = json.dumps({'matrix.json': hashlib.sha256(b'{}').hexdigest()}).encode()
+            for name, data in [('receipt.json', manifest), ('matrix.json', b'{}')]:
+                member = tarfile.TarInfo('artifacts/group/run/' + name)
+                member.size = len(data)
+                tar.addfile(member, io.BytesIO(data))
+        verify = runpy.run_path(str(ROOT / 'test/observation/verify-evidence.py'))['verify']
+        finish = driver['finish_export']
+        for failure in ('budget', 'tar', None):
+            process = Mock(stdout=io.BytesIO(archive.getvalue()))
+            process.wait.return_value = 1 if failure == 'tar' else 0
+            limit = driver['retained_usage'](receipts) + 3 * 4096 if failure == 'budget' else 2**30
+            with (self.subTest(failure=failure), patch.object(subprocess, 'Popen', return_value=process),
+                  patch.dict(finish.__globals__, ARTIFACT_LIMIT=limit)):
+                if failure:
+                    with self.assertRaisesRegex(RuntimeError, '80 MiB|could not export'):
+                        finish(receipts, 'worker', destination, 0, False)
+                    self.assertEqual(json.loads((receipts / 'result.json').read_text())['state'], 'export_failed')
+                    self.assertFalse(destination.exists())
+                    self.assertEqual(list(destination.parent.iterdir()), [])
+                else:
+                    finish(receipts, 'worker', destination, 0, False)
+                    self.assertEqual(verify(destination, 'receipt.json', '.'), (1, []))
+                self.assertEqual(json.loads((receipts / 'result.json').read_text())['exit_code'], 2 if failure else 0)
+                self.assertEqual(marker.read_bytes(), b'{}')
+
     def test_linux_parity_selects_only_the_verified_executable(self):
         parity = runpy.run_path(str(ROOT / "scripts/signed-parity-input.py"))
         verify = parity['verify_signed_linux']

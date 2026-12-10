@@ -7,6 +7,7 @@ import io
 import json
 import os
 import re
+import secrets
 import shutil
 import stat
 import subprocess
@@ -187,14 +188,18 @@ def evidence_directory(receipts, components, charge=None, protected=()):
         os.close(current)
 
 
-def retain_evidence(receipts, tar, used):
+def retained_directories(receipts):
     # Snapshot before extraction: a new receipt can precede its own files in the tar.
-    protected = {
+    return {
         (directory.st_dev, directory.st_ino)
         for marker in (receipts / "artifacts").rglob("receipt.json")
         if not stat.S_ISDIR(marker.lstat().st_mode)
         for directory in (marker.parent.stat(),)
     }
+
+
+def retain_evidence(receipts, tar, used, destination=None, staging=None):
+    protected = retained_directories(receipts)
 
     def charge(amount):
         nonlocal used
@@ -208,6 +213,14 @@ def retain_evidence(receipts, tar, used):
             raise RuntimeError("unsafe evidence archive path")
         if not (member.isdir() or member.isfile()):
             raise RuntimeError(f"evidence is not new regular data: {relative}")
+        if destination is not None:
+            if member.isdir() and relative in destination.parents:
+                continue
+            if relative == destination and member.isdir():
+                continue
+            if destination not in relative.parents:
+                raise RuntimeError(f"unexpected signed evidence outside its destination: {relative}")
+            relative = staging / relative.relative_to(destination)
         if member.isfile():
             charge(max(4096, (member.size + 4095) // 4096 * 4096))
         parents = relative.parts if member.isdir() else relative.parts[:-1]
@@ -219,19 +232,68 @@ def retain_evidence(receipts, tar, used):
                     shutil.copyfileobj(tar.extractfile(member), output)
 
 
-def export_artifacts(receipts, worker_name):
+def export_artifacts(receipts, worker_name, destination=None):
     """Retain explicitly named evidence, never overwrite an earlier receipt."""
     used = retained_usage(receipts)
-    process = subprocess.Popen(["docker", "exec", worker_name, "tar", "cf", "-", "-C", "/evidence", "artifacts"], stdout=subprocess.PIPE)
+    with ExitStack() as resources:
+        relative = staging = None
+        if destination is not None:
+            relative = destination.relative_to(receipts)
+
+            def charge_directory(amount):
+                nonlocal used
+                used += amount
+                if used > ARTIFACT_LIMIT:
+                    raise RuntimeError("retained evidence exceeds the 80 MiB project limit")
+
+            parent = resources.enter_context(evidence_directory(
+                receipts, relative.parent.parts, charge_directory, retained_directories(receipts)))
+            charge_directory(4096)
+            name = ".signed-export-" + secrets.token_hex(16)
+            os.mkdir(name, mode=0o700, dir_fd=parent)
+            cleanup = resources.enter_context(ExitStack())
+            cleanup.callback(shutil.rmtree, name, dir_fd=parent)
+            staging = relative.parent / name
+        process = subprocess.Popen(["docker", "exec", worker_name, "tar", "cf", "-", "-C", "/evidence", "artifacts"], stdout=subprocess.PIPE)
+        try:
+            with process.stdout, tarfile.open(fileobj=process.stdout, mode="r|") as tar:
+                retain_evidence(receipts, tar, used, relative, staging)
+                while process.stdout.read(65536):
+                    pass
+            if process.wait():
+                raise RuntimeError("could not export container evidence")
+        finally:
+            if process.poll() is None:
+                process.terminate()
+            process.wait()
+
+        if destination is not None:
+            try:
+                marker = os.stat(f"{name}/receipt.json", dir_fd=parent, follow_symlinks=False)
+            except FileNotFoundError as exc:
+                raise RuntimeError("signed export did not produce a receipt") from exc
+            if not stat.S_ISREG(marker.st_mode):
+                raise RuntimeError("signed export did not produce a regular receipt")
+            # The checkout lock serializes publication with every other worker.
+            try:
+                os.stat(destination.name, dir_fd=parent, follow_symlinks=False)
+            except FileNotFoundError:
+                pass
+            else:
+                raise RuntimeError(f"evidence destination already exists: {destination}")
+            os.rename(name, destination.name, src_dir_fd=parent, dst_dir_fd=parent)
+            cleanup.pop_all()
+
+
+def finish_export(receipts, worker_name, destination, result_code, host_guard):
+    result = {"exit_code": result_code, "host_guard": host_guard}
     try:
-        with tarfile.open(fileobj=process.stdout, mode="r|") as tar:
-            retain_evidence(receipts, tar, used)
-        if process.wait():
-            raise RuntimeError("could not export container evidence")
+        export_artifacts(receipts, worker_name, destination)
+    except Exception:
+        result.update(exit_code=2, state="export_failed", workload_exit_code=result_code)
+        raise
     finally:
-        if process.poll() is None:
-            process.terminate()
-        process.wait()
+        (receipts / "result.json").write_text(json.dumps(result) + "\n")
 
 
 def capture_fast_evidence(isolation, log):
@@ -390,10 +452,9 @@ def main():
             latest_log = receipts / "latest.log"
             with latest_log.open("wb") as log:
                 run("docker", "exec", worker_name, "cat", "/evidence/test.log", stdout=log)
-            (receipts / "result.json").write_text(json.dumps({"exit_code": result_code, "host_guard": host_guard}) + "\n")
             with (receipts / "resources.json").open("wb") as receipt:
                 run("docker", "exec", worker_name, "cat", "/evidence/resources.json", stdout=receipt)
-            export_artifacts(receipts, worker_name)
+            finish_export(receipts, worker_name, destination if signed else None, result_code, host_guard)
             if result_code == 0:
                 # The checkout lock still protects the log from the next runner.
                 capture_fast_evidence(isolation, latest_log)
