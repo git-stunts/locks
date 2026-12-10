@@ -10,10 +10,10 @@ import hashlib
 import json
 import os
 import runpy
-import stat
-from unittest.mock import patch
 import shutil
+import stat
 import tempfile
+from unittest.mock import patch
 
 VERIFIER = ROOT / 'test/observation/verify-evidence.py'
 HISTORICAL_EVIDENCE = 'docs/studies/hierarchical-intentions/evidence'
@@ -104,9 +104,12 @@ with tempfile.TemporaryDirectory(prefix='git-locks-manifest-') as tmp:
             return os.stat_result(fields)
         return info
 
-    with patch.object(os, 'fstat', descriptor_type):
+    with patch.object(os, 'open', wraps=os.open) as opening, patch.object(os, 'fstat', descriptor_type):
         _, failures = verifier['verify'](tree, 'sha256.json', 'data')
     check(failures == ['not a regular file: data/schema'], failures)
+    for filename in ('schema', 'sha256.json'):
+        opens = [call for call in opening.call_args_list if call.args[0] == filename]
+        check(len(opens) == 1 and opens[0].args[1] & os.O_NOFOLLOW, opens)
 
     manifest_alias = tree / 'alias.json'
     manifest_alias.symlink_to('sha256.json')
