@@ -6,7 +6,7 @@ mapping paths relative to the target's directory to SHA-1 (40 hex) or SHA-256 (6
 receipt (schema/evidence-receipt.schema.json) whose source archive or files, scripts and artifacts are such maps. A target
 fails when a listed file is missing, is not a regular file or has other bytes, when a directory holds a regular
 file, symbolic link or other entry its manifest does not list (the manifest itself excepted), or when a listed
-path is not a normalized relative path inside the target, or when a subdirectory cannot be listed. Nothing is read from Git: the files on disk, which
+path is not a normalized relative path inside the target, or when a subdirectory is empty or cannot be listed. Nothing is read from Git: the files on disk, which
 include staged and uncommitted changes, are the evidence. Exit 0 when every target verifies, 1 otherwise.
 """
 
@@ -28,12 +28,17 @@ import jsonschema
 
 ROOT = Path(__file__).resolve().parents[2]
 RECEIPT_SCHEMA = "git-locks-evidence-receipt/1"
+HISTORICAL_EVIDENCE = "docs/studies/hierarchical-intentions/evidence"
+HISTORICAL_MANIFEST = f"{HISTORICAL_EVIDENCE}/source-manifest.json"
+HISTORICAL_SOURCE = f"{HISTORICAL_EVIDENCE}/source"
+HISTORICAL_FILES = ("check.py", "prototype.py")
 # (manifest, target), repository-relative. Every retained-evidence directory belongs here.
 TARGETS = (
     ("docs/studies/membership-observation/evidence/sha256.json", "docs/studies/membership-observation/evidence"),
     ("docs/benchmarks/results/2026-09-22/sha256.json", "docs/benchmarks/results/2026-09-22"),
     ("docs/benchmarks/results/2026-12-07-single-root/sha256.json", "docs/benchmarks/results/2026-12-07-single-root"),
-    ("docs/studies/hierarchical-intentions/evidence/sha256.json", "docs/studies/hierarchical-intentions/evidence"),
+    (f"{HISTORICAL_EVIDENCE}/sha256.json", HISTORICAL_EVIDENCE),
+    (HISTORICAL_MANIFEST, HISTORICAL_SOURCE),
     ("examples/cooperating-workers/recorded-run.sha256.json", "examples/cooperating-workers/recorded-run.json"),
 )
 DIGEST = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
@@ -49,10 +54,7 @@ def inside(name):
 
 def listed_paths(manifest, document, prefix, failures):
     """The path-to-digest map a manifest binds, or None when the manifest itself is invalid."""
-    if isinstance(document, dict) and "schema" in document:
-        if document["schema"] != RECEIPT_SCHEMA:
-            failures.append(f"{manifest}: unknown manifest schema {document['schema']!r}")
-            return None
+    if isinstance(document, dict) and document.get("schema") == RECEIPT_SCHEMA:
         schema = json.loads((ROOT / "schema/evidence-receipt.schema.json").read_text())
         errors = sorted(jsonschema.Draft202012Validator(schema).iter_errors(document), key=lambda e: list(e.absolute_path))
         if errors:
@@ -95,6 +97,12 @@ def verify(root, manifest, target):
         return 0, [f"missing target: {target}"]
     single = not target_path.is_dir() or target_path.is_symlink()
     base, prefix = (target_path.parent, PurePosixPath(target).parent) if single else (target_path, PurePosixPath(target))
+    if (manifest, target) == (HISTORICAL_MANIFEST, HISTORICAL_SOURCE):
+        # The study predates shared receipts and names the scripts as they were run.
+        tested_files = document.get("tested_files") if isinstance(document, dict) else None
+        if not isinstance(tested_files, dict) or set(tested_files) != set(HISTORICAL_FILES):
+            return 0, [f"{manifest}: tested_files must contain check.py and prototype.py"]
+        document = {f"{name}.txt": digest for name, digest in tested_files.items()}
     paths = listed_paths(manifest, document, prefix, failures)
     if paths is None:
         return 0, failures
@@ -130,6 +138,10 @@ def verify(root, manifest, target):
 
         for directory, subdirectories, files in os.walk(base, onerror=unlistable):
             here = Path(directory)
+            if here != base and not subdirectories and not files:
+                where = here.relative_to(base).as_posix()
+                failures.append(f"empty subdirectory: {prefix / where}")
+            subdirectories.sort()
             for entry in sorted(files + [d for d in subdirectories if (here / d).is_symlink()]):
                 relative = (here / entry).relative_to(base).as_posix()
                 if relative not in paths and here / entry != manifest_path:
