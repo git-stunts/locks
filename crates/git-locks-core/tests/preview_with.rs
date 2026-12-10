@@ -2364,7 +2364,7 @@ impl ReadOnlyStore {
 impl Drop for ReadOnlyStore {
     fn drop(&mut self) {
         let result = self.chmod("u+w");
-        if !result.as_ref().is_ok_and(|status| status.success()) {
+        if !result.as_ref().is_ok_and(std::process::ExitStatus::success) {
             if std::thread::panicking() {
                 eprintln!("restoring disposable store permissions failed: {result:?}");
             } else {
