@@ -164,12 +164,30 @@ bind_existing_store() {
   STORE=.
   STORE_SOURCE="$1"
   bound_store_current
-  bound_store_layout
+  bound_store_layout || exit "$?"
   validate_store ''
 }
 
-bound_store_layout() {
+bound_store_check_entries() {
+  local entry
+  for entry in "$@"; do
+    [[ ! -L "${entry}" ]] || store_error '--existing-store requires Git metadata without symbolic links'
+    [[ -d "${entry}" ]] || continue
+    [[ -r "${entry}" && -x "${entry}" ]] || store_error '--existing-store cannot inspect Git metadata'
+    bound_store_check_entries "${entry}"/*
+  done
+}
+
+bound_store_layout() (
   local entry linked
+  local native_scan=0
+  if find -P . -prune -ignore_readdir_race >/dev/null 2>&1; then native_scan=1; fi
+  if ((native_scan == 0)); then
+    set +f
+    unset GLOBIGNORE
+    shopt -u failglob
+    shopt -s dotglob nullglob
+  fi
   for entry in ./HEAD ./config ./config.worktree ./packed-refs ./shallow; do
     [[ ! -L "${entry}" ]] || store_error '--existing-store requires Git metadata without symbolic links'
   done
@@ -178,13 +196,17 @@ bound_store_layout() {
   for entry in ./refs ./objects ./logs ./reftable ./info; do
     [[ -e "${entry}" || -L "${entry}" ]] || continue
     # Concurrent Git publications rename temporary entries during directory traversal.
+    if ((native_scan == 0)); then
+      bound_store_check_entries "${entry}"
+      continue
+    fi
     linked="$(find -P "${entry}" -ignore_readdir_race -type l -print -quit)" || store_error '--existing-store cannot inspect Git metadata'
     [[ -z "${linked}" ]] || store_error '--existing-store requires Git metadata without symbolic links'
   done
   for entry in ./commondir ./objects/info/alternates; do
     [[ ! -e "${entry}" && ! -L "${entry}" ]] || store_error '--existing-store requires a standalone Git object store'
   done
-}
+)
 
 bound_store_current() {
   [[ "${STORE}" != . || "${STORE_SOURCE}" -ef . ]] \
