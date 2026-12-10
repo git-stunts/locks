@@ -1086,7 +1086,7 @@ os.execv({REAL_GIT!r}, [{REAL_GIT!r}, *sys.argv[1:]])
 
 
 def stopped_starting_anchor():
-    for phase in ('BEFORE_LAUNCH', 'BEFORE_READY'):
+    for phase, stopped in (('BEFORE_LAUNCH', True), ('BEFORE_READY', True), ('BEFORE_LAUNCH', False)):
         with tempfile.TemporaryDirectory(prefix='locks-maintenance-') as tmp:
             fixture = Store(Path(tmp))
             fixture.ok('claim', '--job', 'keep', '--holder', 'alice', 'dir/file')
@@ -1100,6 +1100,18 @@ if 'gc' not in sys.argv[1:]:
 signal.pause()
 """)
             env['GIT_LOCKS_GC_' + phase] = str(gate)
+            sent = fixture.base / 'coordinator-signals'
+            if not stopped:
+                # Record the builtin dispatch without allocating or reusing a
+                # process ID. Real signals still go to this isolated fixture.
+                trace = fixture.base / 'trace-kill.sh'
+                trace.write_text(f"""kill() {{
+  local IFS=' '
+  printf '%s\\n' "$*" >> '{sent}'
+  builtin kill "$@"
+}}
+""")
+                env['BASH_ENV'] = str(trace)
             process = start(fixture, ['gc', '--offline'], env)
             handles = []
             try:
@@ -1111,14 +1123,17 @@ signal.pause()
                 # This gate uses only Bash builtins. Before launch the stopped
                 # group is exactly the anchor, and before ready it also owns Git.
                 assert os.getpgid(anchor) == anchor
-                os.killpg(anchor, signal.SIGSTOP)
-                for pid in filter(None, (anchor, git_pid)):
-                    stat = Path('/proc', str(pid), 'stat')
-                    while stat.read_text().rsplit(')', 1)[1].split()[0] != 'T':
-                        os.sched_yield()
+                if stopped:
+                    os.killpg(anchor, signal.SIGSTOP)
+                    for pid in filter(None, (anchor, git_pid)):
+                        stat = Path('/proc', str(pid), 'stat')
+                        while stat.read_text().rsplit(')', 1)[1].split()[0] != 'T':
+                            os.sched_yield()
                 process.terminate()
                 result = one_error(finish(process), 'store-write')
                 assert 'cancelled' in result['detail'] and not list(fixture.base.glob('git-locks-gc.*')), result
+                if not stopped:
+                    assert sent.read_text().splitlines() == ['-KILL %?GC_ANCHOR'], sent.read_text()
                 for handle in handles:
                     events = poll()
                     events.register(handle, POLLIN)
@@ -1132,7 +1147,7 @@ signal.pause()
 
 if CLI == REFERENCE:
     case('Bash cancellation reaps a stopped anchor after Git exits')(stopped_bash_anchor)
-    case('Bash cancels a stopped group before startup acknowledgement')(stopped_starting_anchor)
+    case('Bash cancels the owned job or group before startup acknowledgement')(stopped_starting_anchor)
 
 
 def gc_exit_during_cancellation(handoff=False):

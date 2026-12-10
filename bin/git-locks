@@ -5083,6 +5083,16 @@ gc_startup_gate() { # test-only FIFO gate using builtins so the pre-launch group
   IFS= read -r _ <"${gate}"
 }
 
+gc_cancel_before_launch() { # no launch permission was sent: only the shell-owned job can exist
+  trap '' INT TERM
+  {
+    kill -KILL '%?GC_ANCHOR' || true
+    gc_release_anchor
+  } 2>/dev/null
+  rm -f -- "${scratch}"
+  gc_cancel_error ''
+}
+
 gc_run() { # a private group leader holds its identity until all cancellation signals have been sent
   local scratch rc detail='' anchor_input anchor_output started
   scratch="$(mktemp "${TMPDIR:-/tmp}/git-locks-gc.XXXXXX")" || store_write_error 'cannot create a temporary file'
@@ -5091,8 +5101,16 @@ gc_run() { # a private group leader holds its identity until all cancellation si
   coproc GC_ANCHOR {
     set +m
     gc_startup_gate "${GIT_LOCKS_GC_BEFORE_LAUNCH:-}" 0
-    # The command inherits normal signal handling. The anchor ignores group
-    # signals only after it has launched Git, and before it declares readiness.
+    # This caught handler protects the anchor across the Git launch.
+    # The exec child resets it; Git must still receive normal group TERM.
+    trap ':' INT TERM
+    printf 'anchored\n'
+    # A group TERM can interrupt read after the coordinator has accepted
+    # the anchor. Keep ownership until a launch record or genuine pipe EOF.
+    until IFS= read -r permission; do
+      (($? > 128)) || exit 0
+    done
+    [[ "${permission}" == launch ]] || exit 0
     (store_git_exec -c core.hooksPath=/dev/null -c core.fsmonitor=false -c gc.keepLargestPack=false \
       -c gc.bigPackThreshold=0 --git-dir="${STORE}" gc --prune=now --quiet) </dev/null >"${scratch}" 2>&1 &
     git_pid=$!
@@ -5108,10 +5126,17 @@ gc_run() { # a private group leader holds its identity until all cancellation si
   set +m
   anchor_input="${GC_ANCHOR[1]}"
   anchor_output="${GC_ANCHOR[0]}"
-  # The group is owned now, even if the anchor has not launched Git or
-  # acknowledged startup. Include the anchor itself until that acknowledgement.
+  # Until the anchor has installed its handler, never use its numeric
+  # group ID. It cannot spawn Git until this coordinator authorizes launch.
+  trap gc_cancel_before_launch INT TERM
+  ((cancel_requested == 0)) || gc_cancel_before_launch
+  if ! IFS= read -r -u "${anchor_output}" started || [[ "${started}" != anchored ]]; then
+    gc_release_anchor
+    rm -f -- "${scratch}"
+    store_write_error 'the GC anchor exited before launch authorization'
+  fi
   trap 'gc_cancel startup' INT TERM
-  ((cancel_requested == 0)) || gc_cancel startup
+  printf 'launch\n' >&"${anchor_input}"
   while ! IFS= read -r -u "${anchor_output}" started; do
     # A deferred signal can interrupt read before the ready record arrives.
     if [[ -z "${GC_ANCHOR_PID:-}" ]]; then

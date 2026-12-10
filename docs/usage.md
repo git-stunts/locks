@@ -163,7 +163,7 @@ Workers must agree on one admission method for a shared resource.
 
 ## Maintenance
 
-Cancelling maintenance sends one TERM to the GC process group and allows a bounded interval for its members to finish. The CLI sends SIGKILL to the group if a helper remains, including one started after the broadcast, or if it cannot inspect the group. After SIGKILL it waits until inspection shows no live group member. If inspection fails, the error also says that exit could not be confirmed. It removes the temporary GC diagnostic file and reports the reason for escalation in its cancellation error.
+Before Bash authorizes Git to launch, cancellation removes only its private anchor. Once Git can launch, cancelling maintenance sends one TERM to the GC process group and allows a bounded interval for its members to finish. The CLI sends SIGKILL to the group if a helper remains, including one started after the broadcast, or if it cannot inspect the group. After SIGKILL it waits until inspection shows no live group member. If inspection fails, the error also says that exit could not be confirmed. It removes the temporary GC diagnostic file and reports the reason for escalation in its cancellation error.
 
 No command prunes the store by itself: every publication writes a new root tree, and the previous root and every compare-and-swap candidate that lost become unreachable objects that stay until you maintain the store. `git locks store --objects` reports the loose, packed and unreachable object counts and the size in KiB; when they grow past what you accept, maintain the store.
 
