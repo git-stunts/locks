@@ -108,7 +108,7 @@ fn measure_objects(store: &Store, scope: Reachability<'_>) -> Result<String, Dec
     for line in rows.lines() {
         let (key, value) = line.split_once(": ").unwrap_or((line, ""));
         let key = match key {
-            "count" | "in-pack" | "size" | "size-pack" | "size-garbage" => key,
+            "count" | "in-pack" | "size" | "size-pack" | "garbage" | "size-garbage" => key,
             _ => continue,
         };
         let value = crate::grammar::decimal(value.as_bytes())
@@ -122,6 +122,7 @@ fn measure_objects(store: &Store, scope: Reachability<'_>) -> Result<String, Dec
             .ok_or_else(|| read(format!("count-objects did not report every count: {rows}")))
     };
     let (loose, packed) = (count("count")?, count("in-pack")?);
+    let garbage = count("garbage")?;
     let kib = count("size")?
         .saturating_add(count("size-pack")?)
         .saturating_add(count("size-garbage")?);
@@ -142,11 +143,13 @@ fn measure_objects(store: &Store, scope: Reachability<'_>) -> Result<String, Dec
         )));
     }
     let unreachable = total - reach;
-    if matches!(scope, Reachability::Maintained(_)) && (loose != 0 || unreachable != 0) {
+    if matches!(scope, Reachability::Maintained(_))
+        && (loose != 0 || unreachable != 0 || packed != reach || garbage != 0)
+    {
         return Err(Decision::error(
             Reason::StoreWrite,
             &format!(
-                "maintenance growth bound failed: {loose} loose objects, {unreachable} objects unreachable from the published root; inspect reflogs, kept packs and store-local gc configuration"
+                "maintenance growth bound failed: {loose} loose objects, {packed} packed copies for {reach} reachable objects, {garbage} garbage files, {unreachable} objects unreachable from the published root; inspect reflogs, kept packs and store-local gc configuration"
             ),
         ));
     }
