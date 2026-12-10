@@ -4,7 +4,7 @@ All notable changes to this project are recorded here. The format follows Keep a
 
 ## [Unreleased]
 
-- Defer Rust preview renewal diagnostics until supervision has stopped the command and returned the terminal after an operational failure (#299). This keeps the diagnostic from interrupting stop-on-loss when terminal job control blocks background writes.
+- Defer Rust preview renewal diagnostics until supervision has stopped the command and attempted to reclaim its terminal after an operational failure (#299).
 - Wake a budgeted Bash publication when Git closes its completion pipe, avoiding a forked sleep between polls on the normal publication path (#229).
 - Report the attempted acquisition ID when a Bash semaphore admission times out during publication, so a caller can release a possibly committed slot using its acquisition guard (#228).
 - Compare authoritative Rust claim and batch record bytes, verify exactly one refusal per racing claimant, and cover a failed root update and read-only object store in Rust CI (#236). Ignore local `preview-candidate/` exports.
