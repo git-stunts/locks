@@ -118,7 +118,7 @@ schedule section. Each selected executable runs 50 repeats of each event-gated
 case, with a new fixture store on every invocation. The `schedules` section
 records the expected repeat count and the outcome, exit status, and retained log
 for every attempt. Each attempt must exit successfully and emit exactly one
-matching result. A failed attempt stops that schedule and fails the run. Use
+matching result. The runner checkpoints each completed attempt before starting the next. A failed attempt stops that schedule and fails the run. A timeout stops all remaining schedules in the worker so container teardown can reap any surviving candidate. Use
 the build receipt and the executable digests in the report to attribute every
 repeat to the tested source and binary.
 

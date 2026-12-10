@@ -227,7 +227,7 @@ def run_cell(row, recipe, binary, directory, differences):
     print(f'parity {row["implementation"]} {row["fixture"]}: {outcome}', flush=True)
 
 
-def run_schedule(row, arguments, binary, directory, repeats=SCHEDULE_REPEATS):
+def run_schedule(row, arguments, binary, directory, checkpoint, repeats=SCHEDULE_REPEATS):
     name = row['configuration']['schedule']
     command = [sys.executable, row['fixture'], *arguments]
     attempts = row['attempts']
@@ -246,10 +246,31 @@ def run_schedule(row, arguments, binary, directory, repeats=SCHEDULE_REPEATS):
         })
         if outcome == 'failed':
             row.update(outcome=outcome, reason=f'repeat {index}: {reason}')
+        elif index == repeats:
+            row.update(outcome='passed', reason=None)
+        else:
+            row.update(outcome='unrun', reason=f'{index}/{repeats} repeats completed')
+        checkpoint()
+        if outcome == 'failed':
             break
-    else:
-        row.update(outcome='passed', reason=None)
     print(f'parity {row["implementation"]} schedule {name}: {row["outcome"]} ({len(attempts)}/{repeats})', flush=True)
+    return code is None
+
+
+def run_schedules(body, candidate, rust_ready, directory, report):
+    def checkpoint():
+        write_json(report, body)
+
+    for row in body.get('schedules', []):
+        if row['implementation'] == 'rust' and not rust_ready:
+            continue
+        binary = candidate if row['implementation'] == 'rust' else None
+        arguments = SCHEDULES[row['configuration']['schedule']][1]
+        timed_out = run_schedule(row, arguments, binary, directory, checkpoint)
+        if timed_out:
+            # The fixture may have launched candidates in another session.
+            # Leave teardown to the guarded container before running more work.
+            break
 
 
 def receipt(directory, revision, tools, recipes, report, input_dir, preview, implementation):
@@ -391,13 +412,7 @@ def main():
         renewal_cells.append(row)
     body['rust_only']['cli_fixtures'] = renewal_cells
     write_json(report, body)
-    for row in schedule_rows:
-        if row['implementation'] == 'rust' and not rust_ready:
-            continue
-        binary = candidate if row['implementation'] == 'rust' else None
-        arguments = SCHEDULES[row['configuration']['schedule']][1]
-        run_schedule(row, arguments, binary, directory)
-        write_json(report, body)
+    run_schedules(body, candidate, rust_ready, directory, report)
     receipt(directory, args.revision, tools, recipes, report, input_dir, preview, args.implementation)
     failed = any(row['outcome'] == 'failed' for row in [startup, body['rust_only'], *body['cells'], *renewal_cells])
     return int(failed or any(row['outcome'] != 'passed' for row in schedule_rows))
