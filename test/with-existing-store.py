@@ -54,6 +54,11 @@ def successful_wrapper(base):
 
 
 def publication_during_layout_scan(base):
+    probe = subprocess.run(['find', '-P', '.', '-prune', '-ignore_readdir_race'], cwd=base,
+                           capture_output=True, check=False)
+    if probe.returncode:
+        print('skip native find interleaving: fallback traversal selected')
+        return
     store, env = setup(base)
     oid = git(store, 'rev-parse', 'refs/locks/state').strip()
     # Interpose on the real traversal after it enumerates the prepared lock.
@@ -146,6 +151,18 @@ def packed_store_checks(base):
         assert result.returncode == 2 and not result.stdout and refs(store) == before, result
         assert 'symbolic links' in result.stderr, result
         entry.unlink()
+
+
+def fallback_layout_scan(base):
+    store, env = setup(base)
+    shim = base / 'find'
+    shim.write_text('#!/bin/sh\nexit 1\n')
+    shim.chmod(0o755)
+    env.update(PATH=str(base) + os.pathsep + env['PATH'], SHELLOPTS='noglob')
+    assert wrap(store, env, 'true').returncode == 0
+    (store / 'objects/pack/.hidden-link').symlink_to(base / 'absent')
+    result = wrap(store, env, 'true')
+    assert result.returncode == 2 and 'symbolic links' in result.stderr, result
 
 
 def linked_worktree_config(base):
@@ -251,6 +268,7 @@ def main():
         ('concurrent-publication', publication_during_layout_scan),
         ('caller-environment', caller_environment_survives),
         ('packed-store', packed_store_checks),
+        ('fallback-layout', fallback_layout_scan),
         ('linked-worktree-config', linked_worktree_config),
         ('refused-initial-path', refused_path_never_initializes_a_store),
         ('refused-redirected-refs', refused_redirected_refs),
