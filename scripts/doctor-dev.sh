@@ -20,7 +20,12 @@ version() {
     major=${BASH_REMATCH[1]}
     minor=${BASH_REMATCH[2]:-0}
     if ((10#${major} > ${floor%%.*} || (10#${major} == ${floor%%.*} && 10#${minor} >= ${floor#*.}))); then status=ok; fi
-    output=${major}.${minor}
+    if [[ ${name} == python3 && ${status} == ok ]] && ! python3 -IB -c 'import fcntl, subprocess' 2>/dev/null; then
+      status=fail
+      output+=" (runner imports unavailable)"
+    else
+      output=${major}.${minor}
+    fi
   fi
   row "${name}" "${output}" "${floor}" "${status}"
 }
@@ -40,7 +45,7 @@ space() {
 printf '%-13s %-42s %-15s %s\n' prerequisite found required result
 version bash 4.4 '^GNU bash, version ([0-9]{1,9})\.([0-9]{1,9})([.( [:space:]]|$)'
 version git 2.39 '^git version ([0-9]{1,9})\.([0-9]{1,9})([.[:space:]]|$)'
-version python3 3.0 '^Python ([0-9]{1,9})\.([0-9]{1,9})([.[:space:]]|$)'
+version python3 3.7 '^Python ([0-9]{1,9})\.([0-9]{1,9})([.[:space:]]|$)'
 ps_status=fail
 if ! command -v ps >/dev/null; then
   groups=missing
@@ -60,8 +65,10 @@ row docker "${daemon}" daemon "${docker_status}"
 space host-space df -Pk "${BASH_SOURCE[0]}"
 worker=git-locks-tests
 if [[ -n ${GIT_LOCKS_DOCKER_SLOT+x} ]]; then worker+=-${GIT_LOCKS_DOCKER_SLOT}; fi
-if [[ ${docker_status} == ok && ${worker} =~ ^git-locks-tests(-[1-9])?$ ]]; then
-  space docker-space docker exec "${worker}" df -Pk /
+if [[ ${docker_status} == ok && ${worker} =~ ^git-locks-tests(-[1-9])?$ ]] \
+  && identity=$(docker container inspect --format '{{index .Config.Labels "git-stunts.locks.tests"}} {{.Id}}' "${worker}" 2>/dev/null) \
+  && [[ ${identity} =~ ^1[[:space:]]([0-9a-f]{64})$ ]]; then
+  space docker-space docker exec "${BASH_REMATCH[1]}" df -Pk /
 else
   row docker-space unknown '50 GiB' fail
 fi

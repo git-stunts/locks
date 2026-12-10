@@ -14,12 +14,13 @@ stub() {
 }
 stub bash 'echo "GNU bash, version ${BASH_SAMPLE-4.4}.0(1)-release"'
 stub git 'echo "git version ${GIT_SAMPLE-2.39.0}"'
-stub python3 'echo "Python ${PY_SAMPLE-3.0}"'
+stub python3 'case "$1" in --version) echo "Python ${PY_SAMPLE-3.7}";; -IB) test "${PY_CAPABLE-yes}" = yes;; *) exit 2;; esac'
 stub ps 'test "$1" = -o && echo "${PS_SAMPLE-1 -1}"'
 stub df 'echo "Filesystem 1024-blocks Used Available Capacity Mounted on"; echo "disk 99999999 1 ${HOST_FREE-52428800} 1% /"'
 stub docker 'case "$*" in
   "info --format {{.ServerVersion}}") test "${DAEMON-up}" = up && echo 27.0;;
-  "exec git-locks-tests df -Pk /") test "${BACKEND-known}" = known && echo "disk 99999999 1 ${VM_FREE-52428800} 1% /";;
+  "container inspect "*) echo "${OWNER_SAMPLE-1} aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";;
+  "exec aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa df -Pk /") test "${BACKEND-known}" = known && echo "disk 99999999 1 ${VM_FREE-52428800} 1% /";;
   *) exit 2;;
 esac'
 stub shellcheck 'echo "version: 0.10.0"'
@@ -39,13 +40,16 @@ for name in bash git ps python3 docker host-space docker-space prefix-bin shellc
 after=$(ls -a)
 [[ ${after} == "${before}" ]]
 report=$(BASH_SAMPLE=5.2 GIT_SAMPLE=2.100.1 PY_SAMPLE=3.13 HOST_FREE=52428801 VM_FREE=52428801 doctor)
-if report=$(BASH_SAMPLE=4.3 GIT_SAMPLE=2.38.9 PY_SAMPLE=2.7 HOST_FREE=52428799 VM_FREE=52428799 BIN_PATH=/other PS_SAMPLE=1 doctor); then exit 1; fi
+if report=$(BASH_SAMPLE=4.3 GIT_SAMPLE=2.38.9 PY_SAMPLE=3.6 HOST_FREE=52428799 VM_FREE=52428799 BIN_PATH=/other PS_SAMPLE=1 doctor); then exit 1; fi
 for name in bash git python3 host-space docker-space prefix-bin ps; do row "${name}" fail; done
 if report=$(GIT_SAMPLE=nonsense DAEMON=down doctor); then exit 1; fi
 row git '.*nonsense.*fail'
 row docker fail
 if report=$(BACKEND=unknown doctor); then exit 1; fi
 row docker-space '.*unknown.*fail'
+if report=$(OWNER_SAMPLE=other PY_CAPABLE=no doctor); then exit 1; fi
+row docker-space '.*unknown.*fail'
+row python3 fail
 mv "${scratch}/bin/docker" "${scratch}/docker"
 if report=$(doctor); then exit 1; fi
 row docker '.*missing.*fail'
