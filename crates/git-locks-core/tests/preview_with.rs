@@ -1422,11 +1422,9 @@ impl Fixture {
 
     /// Move the test clock from `now` past the two-second grace the wrapper
     /// started when it sent TERM. Under the test clock the grace runs on the
-    /// file, and the wrapper ends it early only once the command's group is
-    /// empty: where PID 1 reaps no orphans (a CI job container), the
-    /// command's killed `sleep` stays a zombie in the group, so without this
-    /// the wrapper waits for a grace that never elapses. Either way it then
-    /// returns; a wrapper that has already returned ignores the move.
+    /// file. When the wrapper can establish that no member still runs, it
+    /// returns early and ignores this move. Otherwise the move lets the
+    /// grace finish even in a container whose PID 1 never reaps orphans.
     fn end_grace(&self, now: u64) {
         self.set_clock(now + 2);
     }

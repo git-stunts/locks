@@ -182,7 +182,7 @@ pub(crate) enum GroupSignal {
     Continue,
     /// SIGKILL.
     Kill,
-    /// Signal 0: only whether a member remains.
+    /// Whether a member may still run.
     Probe,
 }
 
@@ -923,6 +923,10 @@ impl Group {
         // not the wrapper's (enforced by `Group::spawn`), so `kill` addresses
         // only that group; the signal number is a valid constant or 0.
         if unsafe { libc::kill(target, signal.number()) } == 0 {
+            #[cfg(target_os = "linux")]
+            if signal == GroupSignal::Probe && zombies_only(self.0) {
+                return Ok(false);
+            }
             return Ok(true);
         }
         group_signal_error(io::Error::last_os_error())
@@ -994,6 +998,87 @@ impl Group {
     }
 }
 
+/// Signal zero succeeds even for an unreaped Linux zombie. Only shorten the
+/// grace when two censuses find the same nonempty set of exited processes.
+/// In particular, a live member could fork and exit during the first pass.
+#[cfg(target_os = "linux")]
+fn zombies_only(group: libc::pid_t) -> bool {
+    use std::fs;
+
+    // A procfs mounted for an ancestor PID namespace or with invisible PIDs
+    // cannot establish that every member of our group was inspected.
+    let Ok(status) = fs::read_to_string("/proc/self/status") else {
+        return false;
+    };
+    let Some(ids) = status.lines().find_map(|line| line.strip_prefix("NSpid:")) else {
+        return false;
+    };
+    if ids.trim().parse::<u32>() != Ok(std::process::id()) {
+        return false;
+    }
+    let Ok(mounts) = fs::read_to_string("/proc/self/mounts") else {
+        return false;
+    };
+    let mut at_proc = mounts
+        .lines()
+        .map(str::split_ascii_whitespace)
+        .filter(|fields| fields.clone().nth(1) == Some("/proc"));
+    let Some(mut mount) = at_proc.next() else {
+        return false;
+    };
+    if at_proc.next().is_some()
+        || mount.nth(2) != Some("proc")
+        || !mount.next().is_some_and(|opts| {
+            opts.split(',').all(|opt| {
+                !opt.starts_with("hidepid=") || matches!(opt, "hidepid=0" | "hidepid=off")
+            })
+        })
+    {
+        return false;
+    }
+
+    let Some(first) = zombie_members(group) else {
+        return false;
+    };
+    !first.is_empty() && zombie_members(group).as_ref() == Some(&first)
+}
+
+#[cfg(target_os = "linux")]
+fn zombie_members(group: libc::pid_t) -> Option<std::collections::BTreeSet<(i32, u64)>> {
+    use std::{collections::BTreeSet, fs};
+
+    let mut zombies = BTreeSet::new();
+    for entry in fs::read_dir("/proc").ok()? {
+        let entry = entry.ok()?;
+        let Some(pid) = entry.file_name().to_str()?.parse::<i32>().ok() else {
+            continue;
+        };
+        // SAFETY: getpgid only queries the kernel for this numeric PID.
+        let observed_group = unsafe { libc::getpgid(pid) };
+        if observed_group < 0 && io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH) {
+            return None;
+        }
+        if observed_group != group {
+            continue;
+        }
+        let stat = fs::read(entry.path().join("stat")).ok()?;
+        // comm may contain ')' or non-UTF-8. The numbered fields follow its
+        // final ')': state (3), pgrp (5), num_threads (20), starttime (22).
+        let end = stat.iter().rposition(|&b| b == b')')?;
+        let mut fields = std::str::from_utf8(&stat[end + 1..])
+            .ok()?
+            .split_ascii_whitespace();
+        if fields.next()? != "Z"
+            || fields.nth(1)?.parse::<i32>().ok()? != group
+            || fields.nth(14)? != "1"
+        {
+            return None;
+        }
+        zombies.insert((pid, fields.nth(1)?.parse().ok()?));
+    }
+    Some(zombies)
+}
+
 fn group_signal_error(error: io::Error) -> io::Result<bool> {
     match error.raw_os_error() {
         Some(libc::ESRCH) => Ok(false),
@@ -1039,13 +1124,23 @@ mod tests {
             .stdin(Stdio::piped())
             .spawn()
             .expect("spawn live group member");
+        let mut exited = Command::new("true")
+            .process_group(group.0)
+            .spawn()
+            .expect("spawn a nonleader that exits");
         drop(leader.stdin.take());
+        leader.wait().expect("reap group leader before probing");
         let mut status = std::mem::MaybeUninit::<libc::siginfo_t>::uninit();
         // SAFETY: this is our child and the output points to writable siginfo storage.
         // WNOWAIT holds it in the zombie state until we explicitly reap it below.
         assert_eq!(
             unsafe {
-                libc::waitid(libc::P_PID, leader.id(), status.as_mut_ptr(), libc::WEXITED | libc::WNOWAIT)
+                libc::waitid(
+                    libc::P_PID,
+                    exited.id(),
+                    status.as_mut_ptr(),
+                    libc::WEXITED | libc::WNOWAIT,
+                )
             },
             0
         );
@@ -1053,7 +1148,7 @@ mod tests {
         drop(member.stdin.take());
         member.wait().expect("reap live member after EOF");
         let zombies = group.signal(super::GroupSignal::Probe);
-        leader.wait().expect("reap zombie leader");
+        exited.wait().expect("reap zombie member");
         assert!(mixed.expect("probe mixed group"));
         assert!(!zombies.expect("probe zombie-only group"));
     }
