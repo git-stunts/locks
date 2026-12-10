@@ -11,8 +11,5 @@ publish.workspace = true
 # The one Unix boundary of the `with` supervisor (git-stunts/locks#265); see docs/development.md.
 libc = "0.2"
 
-[target.'cfg(unix)'.dependencies]
-nix = { version = "0.31", features = ["signal"] }
-
 [lints]
 workspace = true

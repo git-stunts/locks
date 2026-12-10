@@ -304,41 +304,37 @@ impl Runner {
                     return Err(Bounded::Io(error));
                 }
             },
-            Some((deadline, clock)) => loop {
-                match completed_status(
+            Some((deadline, clock)) => {
+                let io_finished = || {
                     writer.is_finished()
                         && stdout.is_finished()
-                        && stderr.as_ref().is_none_or(thread::JoinHandle::is_finished),
-                    || child.try_wait(),
+                        && stderr.as_ref().is_none_or(thread::JoinHandle::is_finished)
+                };
+                match wait_for_completion(
+                    &mut child,
+                    deadline,
+                    clock,
+                    io_finished,
+                    std::process::Child::try_wait,
+                    kill_bounded_group,
                 ) {
-                    Ok(Some(status)) => break status,
-                    Ok(None) => {}
+                    Ok(Some(status)) => status,
+                    Ok(None) => {
+                        child.wait().map_err(Bounded::Io)?;
+                        let _ = (
+                            writer.join(),
+                            stdout.join(),
+                            stderr.map(thread::JoinHandle::join),
+                        );
+                        return Err(Bounded::Deadline);
+                    }
                     Err(error) => {
-                        // Never leave an owned child behind.
                         let _ = child.kill();
                         let _ = child.wait();
                         return Err(Bounded::Io(error));
                     }
                 }
-                let now = clock.now();
-                if now >= deadline {
-                    // try_wait just returned None. The unreaped leader still
-                    // owns its PID, which spawn made the private group's ID.
-                    if let Err(error) = kill_bounded_group(&mut child) {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        return Err(Bounded::Io(error));
-                    }
-                    child.wait().map_err(Bounded::Io)?;
-                    let _ = (
-                        writer.join(),
-                        stdout.join(),
-                        stderr.map(thread::JoinHandle::join),
-                    );
-                    return Err(Bounded::Deadline);
-                }
-                clock.sleep(POLL.min(deadline - now));
-            },
+            }
         };
         let joined = |reader: thread::JoinHandle<io::Result<Vec<u8>>>| {
             reader
@@ -384,28 +380,42 @@ impl Runner {
     }
 }
 
+// Only collect an exit status once every pipe worker can be joined. Until
+// then even an exited leader reserves the ID used to signal its group.
+fn wait_for_completion<C, T>(
+    child: &mut C,
+    deadline: Instant,
+    clock: &dyn Clock,
+    io_finished: impl Fn() -> bool,
+    mut reap: impl FnMut(&mut C) -> io::Result<Option<T>>,
+    terminate: impl FnOnce(&mut C) -> io::Result<()>,
+) -> io::Result<Option<T>> {
+    loop {
+        if let Some(status) = completed_status(io_finished(), || reap(child))? {
+            return Ok(Some(status));
+        }
+        let now = clock.now();
+        if now >= deadline {
+            terminate(child)?;
+            return Ok(None);
+        }
+        clock.sleep(POLL.min(deadline - now));
+    }
+}
+
 fn completed_status<T>(
-    _io_finished: bool,
+    io_finished: bool,
     reap: impl FnOnce() -> io::Result<Option<T>>,
 ) -> io::Result<Option<T>> {
-    reap()
+    if io_finished { reap() } else { Ok(None) }
 }
 
 #[cfg(unix)]
 fn kill_bounded_group(child: &mut std::process::Child) -> io::Result<()> {
-    use nix::sys::signal::{Signal, killpg};
-    use nix::unistd::{Pid, getpgrp};
-
     let id = i32::try_from(child.id()).map_err(io::Error::other)?;
-    let group = Pid::from_raw(id);
-    if id <= 1 || group == getpgrp() {
-        return Err(io::Error::other(
-            "Git does not own a separate process group",
-        ));
-    }
-    match killpg(group, Signal::SIGKILL) {
-        Ok(()) | Err(nix::errno::Errno::ESRCH) => Ok(()),
-        Err(error) => Err(error.into()),
+    match crate::unix_group::signal_private_group(id, libc::SIGKILL) {
+        Err(error) if error.raw_os_error() == Some(libc::ESRCH) => Ok(()),
+        result => result,
     }
 }
 

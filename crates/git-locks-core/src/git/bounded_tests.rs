@@ -102,14 +102,37 @@ with socket.create_connection(("127.0.0.1", int(os.environ["PORT"])), timeout=10
 // holds a writer. A premature reap returns immediately, even in the RED case.
 #[test]
 fn leader_exit_before_eof_preserves_ownership_at_deadline() {
-    let mut reaped = false;
-    let status = super::completed_status(false, || {
-        reaped = true;
-        Ok(Some(7))
-    })
+    let (ready, receiver) = std::sync::mpsc::channel();
+    let clock = FixedClock {
+        deadline: Instant::now(),
+        ready: Mutex::new(receiver),
+    };
+    let mut events = vec!["leader exited; helper owns writer"];
+    ready.send(()).unwrap();
+    let status = super::wait_for_completion(
+        &mut events,
+        clock.deadline,
+        &clock,
+        || false,
+        |events| {
+            events.push("reaped");
+            Ok(Some(7))
+        },
+        |events| {
+            events.extend(["group signaled", "helper closed writer"]);
+            Ok(())
+        },
+    )
     .unwrap();
     assert_eq!(status, None, "leader exit alone completed the call");
-    assert!(!reaped, "group identity released before deadline cleanup");
+    assert_eq!(
+        events,
+        [
+            "leader exited; helper owns writer",
+            "group signaled",
+            "helper closed writer"
+        ]
+    );
 }
 
 #[test]
