@@ -1,5 +1,6 @@
 {
   "header": {
+    "candidate_source_commit": "2a21118f5771efb15343e30ebed544655bd56963",
     "platform": "macOS-26.7.3-arm64-arm-64bit",
     "system": "Darwin",
     "kernel": "25.6.0",
