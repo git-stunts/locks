@@ -4,6 +4,7 @@ All notable changes to this project are recorded here. The format follows Keep a
 
 ## [Unreleased]
 
+- Offline GC now reports a store-write error when the packed count differs from the reachable count or when loose objects, garbage files or objects outside the published root remain after repacking (#262).
 - Add `make doctor-dev` to report development tools, storage, and install path readiness (#83).
 - Replace the installed Bash executable atomically after staging a complete copy. A failed copy leaves the previous executable in place (#357).
 - Preserve the evidence from each local Linux parity run in its own directory on both worker Git and the supported floor (#514).

@@ -4916,7 +4916,7 @@ count_lines_v() { # VAR COMMAND...: the number of lines COMMAND prints; store-re
 
 objects_json_v() { # VAR: the store's object counts and size as the objects JSON object
   local _oj_rows _oj_line _oj_var _oj_total _oj_reach
-  local _oj_loose='' _oj_packed='' _oj_size='' _oj_pack_size='' _oj_garbage_size=''
+  local _oj_loose='' _oj_packed='' _oj_size='' _oj_pack_size='' _oj_garbage='' _oj_garbage_size=''
   _oj_rows="$(g count-objects -v 2>&1)" || store_error "count-objects failed: ${_oj_rows}"
   while IFS= read -r _oj_line; do
     case "${_oj_line%%: *}" in
@@ -4924,17 +4924,30 @@ objects_json_v() { # VAR: the store's object counts and size as the objects JSON
       in-pack) _oj_var=_oj_packed ;;
       size) _oj_var=_oj_size ;;
       size-pack) _oj_var=_oj_pack_size ;;
+      garbage) _oj_var=_oj_garbage ;;
       size-garbage) _oj_var=_oj_garbage_size ;;
       *) continue ;;
     esac
     decimal_uint "${_oj_var}" "${_oj_line#*: }" || store_error "count-objects line does not parse: ${_oj_line}"
   done <<<"${_oj_rows}"
-  [[ -n "${_oj_loose}" && -n "${_oj_packed}" && -n "${_oj_size}" && -n "${_oj_pack_size}" && -n "${_oj_garbage_size}" ]] \
+  [[ -n "${_oj_loose}" && -n "${_oj_packed}" && -n "${_oj_size}" && -n "${_oj_pack_size}" && -n "${_oj_garbage}" && -n "${_oj_garbage_size}" ]] \
     || store_error "count-objects did not report every count: ${_oj_rows}"
   # Distinct objects, against those a ref, a reflog or the index reaches: what a prune horizon of now removes.
   count_lines_v _oj_total g cat-file --batch-all-objects --batch-check='%(objectname)'
-  count_lines_v _oj_reach g rev-list --objects --all --reflog --indexed-objects
+  if [[ ${2:-} == maintained ]]; then
+    # Only the published state belongs in a maintained store. A reflog or
+    # index can keep historical objects that an ordinary store count reaches.
+    _oj_reach=0
+    if [[ -n "${STATE_OID}" ]]; then
+      count_lines_v _oj_reach g rev-list --objects "${STATE_OID}"
+    fi
+  else
+    count_lines_v _oj_reach g rev-list --objects --all --reflog --indexed-objects
+  fi
   ((_oj_reach <= _oj_total)) || store_error "the store reaches ${_oj_reach} objects but holds ${_oj_total}"
+  if [[ ${2:-} == maintained ]] && ((_oj_loose != 0 || _oj_total != _oj_reach || _oj_packed != _oj_reach || _oj_garbage != 0)); then
+    store_write_error "maintenance growth bound failed: ${_oj_loose} loose objects, ${_oj_packed} packed copies for ${_oj_reach} reachable objects, ${_oj_garbage} garbage files, $((_oj_total - _oj_reach)) objects unreachable from the published root; inspect reflogs, kept packs and store-local gc configuration"
+  fi
   printf -v "$1" '{"loose":%s,"packed":%s,"unreachable":%s,"kib":%s}' "${_oj_loose}" "${_oj_packed}" \
     "$((_oj_total - _oj_reach))" "$((_oj_size + _oj_pack_size + _oj_garbage_size))"
 }
@@ -5030,7 +5043,7 @@ cmd_gc() {
   snapshot
   [[ "${STATE_OID}" == "${next}" ]] || store_write_error 'the root moved during maintenance: a client is running; run git locks doctor'
   recover_healthy || store_error 'after maintenance git locks doctor reports findings: run git locks doctor'
-  objects_json_v after
+  objects_json_v after maintained
   trap - INT TERM
   json_str _j1 "${STORE}"
   [[ -z "${next}" ]] || root="\"${next}\""
