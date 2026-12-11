@@ -89,7 +89,7 @@ gc_cancel() { # INT or TERM: end a running git gc, then fail closed
 }
 
 gc_run() { # git gc with a prune horizon of now, in the background so a signal ends it
-  local scratch rc detail=''
+  local scratch rc size detail='' suffix='' limit=1024
   scratch="$(mktemp "${TMPDIR:-/tmp}/git-locks-gc.XXXXXX")" || store_write_error 'cannot create a temporary file'
   # The subshell becomes Git, so the PID is Git's. A kept or largest pack would keep unreachable objects.
   (
@@ -100,10 +100,15 @@ gc_run() { # git gc with a prune horizon of now, in the background so a signal e
   wait "${GC_PID}"
   rc=$?
   GC_PID=''
-  IFS= read -r -d '' detail <"${scratch}"
+  if ((rc != 0)); then
+    # Size counts raw bytes even when a NUL ends the text that Bash can display.
+    size="$(wc -c <"${scratch}")"
+    IFS= read -r -d '' -n "${limit}" detail <"${scratch}"
+    if ((size > limit)); then suffix=' [truncated]'; fi
+    while [[ "${detail}" == *$'\n' ]]; do detail="${detail%$'\n'}"; done
+  fi
   rm -f -- "${scratch}"
-  while [[ "${detail}" == *$'\n' ]]; do detail="${detail%$'\n'}"; done
-  ((rc == 0)) || store_write_error "git gc exited ${rc}; the store keeps its published root: ${detail}"
+  ((rc == 0)) || store_write_error "git gc exited ${rc}; the store keeps its published root: ${detail}${suffix}"
 }
 
 cmd_gc() {

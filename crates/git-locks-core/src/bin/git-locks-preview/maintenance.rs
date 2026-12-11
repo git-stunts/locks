@@ -23,7 +23,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::fs;
-use std::io::Read as _;
+use std::io::{Read as _, Seek as _};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::ExitStatusExt as _;
 use std::path::{Path, PathBuf};
@@ -554,7 +554,7 @@ fn prune(
     channel: &SignalChannel,
 ) -> Result<(), Decision> {
     let failed = |detail: &str| Decision::error(Reason::StoreWrite, detail);
-    let scratch =
+    let mut scratch =
         Scratch::create(environment).map_err(|()| failed("cannot create a temporary file"))?;
     let (Ok(stdout), Ok(stderr)) = (scratch.file.try_clone(), scratch.file.try_clone()) else {
         return Err(failed("cannot create a temporary file"));
@@ -589,7 +589,6 @@ fn prune(
         // wake-up.
         let _ = channel.wait(Some(Duration::from_secs(1)));
     };
-    let detail = scratch.read();
     let code = status
         .code()
         .or_else(|| status.signal().map(|signal| 128 + signal))
@@ -597,7 +596,7 @@ fn prune(
     if code != 0 {
         return Err(failed(&format!(
             "git gc exited {code}; the store keeps its published root: {}",
-            detail.trim_end_matches('\n')
+            scratch.diagnostic()
         )));
     }
     Ok(())
@@ -631,10 +630,24 @@ impl Scratch {
         Err(())
     }
 
-    fn read(&self) -> String {
-        let mut bytes = Vec::new();
-        let _ = fs::File::open(&self.path).and_then(|mut file| file.read_to_end(&mut bytes));
-        display(&bytes)
+    fn diagnostic(&mut self) -> String {
+        const LIMIT: usize = 1024;
+        let mut bytes = Vec::with_capacity(LIMIT + 1);
+        if self.file.rewind().is_err() {
+            return String::new();
+        }
+        // One extra byte distinguishes an exact fit, even if NUL ends the displayed text.
+        let _ = (&self.file)
+            .take((LIMIT + 1) as u64)
+            .read_to_end(&mut bytes);
+        let truncated = bytes.len() > LIMIT;
+        bytes.truncate(LIMIT);
+        let text = bytes.split(|&byte| byte == 0).next().unwrap_or_default();
+        let mut detail = display(text).trim_end_matches('\n').to_owned();
+        if truncated {
+            detail.push_str(" [truncated]");
+        }
+        detail
     }
 }
 
