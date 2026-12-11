@@ -706,6 +706,59 @@ fn a_caller_ignored_interrupt_stays_ignored_in_the_command() {
 }
 
 #[test]
+fn shell_builtins_and_exported_functions_need_an_explicit_shell_in_the_preview() {
+    let fixture = Fixture::new();
+    let command = "locks_cutover_fixture_function";
+    let function = "BASH_FUNC_locks_cutover_fixture_function%%";
+    let definition = "() { printf 'FUNCTION-RAN'; }";
+    let reference = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../bin/git-locks");
+    for (program, expected_stdout) in [(":", b"".as_slice()), (command, b"FUNCTION-RAN")] {
+        let args = ["--job", "w", "--holder", "h", "x.md", "--", program];
+        let bash = Command::new("bash")
+            .arg(&reference)
+            .arg("with")
+            .args(args)
+            .env_clear()
+            .envs(fixture.environment())
+            .env(function, definition)
+            .current_dir(&fixture.root)
+            .stdin(Stdio::null())
+            .output()
+            .expect("run Bash reference");
+        assert_eq!(bash.status.code(), Some(0), "{program}: {bash:?}");
+        assert_eq!(bash.stdout, expected_stdout, "{program}: {bash:?}");
+        fixture.assert_empty();
+
+        let preview = fixture
+            .with(&args)
+            .env(function, definition)
+            .output()
+            .expect("run preview");
+        assert_eq!(preview.status.code(), Some(127), "{program}: {preview:?}");
+        assert!(preview.stdout.is_empty(), "{program}: {preview:?}");
+        fixture.assert_empty();
+    }
+    let explicit = fixture
+        .with(&[
+            "--job",
+            "w",
+            "--holder",
+            "h",
+            "x.md",
+            "--",
+            "bash",
+            "-c",
+            "locks_cutover_fixture_function",
+        ])
+        .env(function, definition)
+        .output()
+        .expect("run preview with explicit Bash");
+    assert_eq!(explicit.status.code(), Some(0), "{explicit:?}");
+    assert_eq!(explicit.stdout, b"FUNCTION-RAN");
+    fixture.assert_empty();
+}
+
+#[test]
 fn path_lookup_skips_a_file_the_caller_cannot_execute() {
     let fixture = Fixture::new();
     let first = fixture.path("first");
