@@ -3,8 +3,8 @@
 # list in the checkout's own Makefile. No Docker; the Docker lint and tests run in CI.
 set -euo pipefail
 unset SHELLCHECK_OPTS
-required_shellcheck=0.9.0
-required_shfmt=3.6.0
+# shellcheck source=scripts/hooks/lint-versions.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lint-versions.sh"
 sc_version=$(shellcheck --version | sed -n 's/^version: //p')
 fmt_version=$(shfmt --version)
 if [[ ${sc_version} != "${required_shellcheck}" || ${fmt_version#v} != "${required_shfmt}" ]]; then

@@ -176,13 +176,13 @@ HOOK_SETUP = (
 )
 HOST_LINT = 'bash "${hooks}/lint-host.sh"'
 HOOK_STATEMENTS = {
+    'lint-versions.sh': ('export required_shellcheck=0.9.0 required_shfmt=3.6.0',),
     'pre-commit': (*HOOK_SETUP, HOST_LINT, 'python3 scripts/lint-test-clocks.py'),
     'pre-push': (*HOOK_SETUP, HOST_LINT, 'python3 scripts/roadmap.py --check'),
     'lint-host.sh': (
         'set -euo pipefail',
         'unset SHELLCHECK_OPTS',
-        'required_shellcheck=0.9.0',
-        'required_shfmt=3.6.0',
+        'source "$(dirname "${BASH_SOURCE[0]}")/lint-versions.sh"',
         "sc_version=$(shellcheck --version | sed -n 's/^version: //p')",
         'fmt_version=$(shfmt --version)',
         'if [[ ${sc_version} != "${required_shellcheck}" || ${fmt_version#v} != "${required_shfmt}" ]]; then',
