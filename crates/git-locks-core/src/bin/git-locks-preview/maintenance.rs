@@ -376,6 +376,7 @@ fn maintain(environment: &Environment) -> Result<Decision, Decision> {
     };
     let physical = physical(environment, &selected)?;
     let store = Store::with_environment(&physical, environment.variables().iter().cloned());
+    check_object_directory(&physical, &store)?;
     foreign_refs(&store)?;
     no_lock_files(&physical)?;
     stop()?;
@@ -470,6 +471,103 @@ fn physical(environment: &Environment, selected: &SelectedStore) -> Result<PathB
         ));
     }
     Ok(physical)
+}
+
+fn check_object_directory(physical: &Path, store: &Store) -> Result<(), Decision> {
+    let output = store
+        .maintenance_directories()
+        .ok()
+        .filter(|output| output.status.success())
+        .ok_or_else(|| {
+            Decision::error(Reason::StoreRead, "cannot resolve the GC object directory")
+        })?;
+    let mut expected = physical.as_os_str().as_bytes().to_vec();
+    expected.push(b'\n');
+    expected.extend_from_slice(physical.join("objects").as_os_str().as_bytes());
+    expected.push(b'\n');
+    if output.stdout != expected {
+        return Err(Decision::error(
+            Reason::Usage,
+            "gc requires a dedicated object directory: Git resolves a different store layout",
+        ));
+    }
+    for relative in [
+        "objects",
+        "objects/pack",
+        "objects/info",
+        "objects/info/alternates",
+    ] {
+        let path = physical.join(relative);
+        let unreadable = || {
+            Decision::error(
+                Reason::StoreRead,
+                &format!("cannot inspect the GC object layout at {}", path.display()),
+            )
+        };
+        let metadata = match fs::symlink_metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                if relative == "objects/pack" {
+                    continue;
+                }
+                return Ok(());
+            }
+            Err(_) => return Err(unreadable()),
+        };
+        let metadata = if metadata.is_symlink() {
+            if relative != "objects/info/alternates" {
+                return Err(Decision::error(
+                    Reason::Usage,
+                    &format!(
+                        "gc requires a dedicated object directory: {relative} is a symbolic link"
+                    ),
+                ));
+            }
+            fs::metadata(&path).map_err(|_| unreadable())?
+        } else {
+            metadata
+        };
+        if relative == "objects/info/alternates" {
+            if !metadata.is_file() {
+                return Err(unreadable());
+            }
+            if metadata.len() > 0 {
+                return Err(Decision::error(
+                    Reason::Usage,
+                    "gc requires a dedicated object directory: objects/info/alternates is configured",
+                ));
+            }
+        } else if !metadata.is_dir() {
+            return Err(unreadable());
+        } else if relative == "objects" {
+            let linked_bucket = || {
+                Decision::error(
+                    Reason::Usage,
+                    "gc requires a dedicated object directory: a loose-object directory is a symbolic link",
+                )
+            };
+            for bucket in 0..=u8::MAX {
+                match fs::symlink_metadata(path.join(format!("{bucket:02x}"))) {
+                    Ok(metadata) if metadata.is_symlink() => return Err(linked_bucket()),
+                    Ok(_) => (),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+                    Err(_) => return Err(unreadable()),
+                }
+            }
+            for entry in fs::read_dir(&path).map_err(|_| unreadable())? {
+                let entry = entry.map_err(|_| unreadable())?;
+                let name = entry.file_name();
+                let bytes = name.as_encoded_bytes();
+                if bytes.len() == 2
+                    && bytes.iter().all(u8::is_ascii_hexdigit)
+                    && entry.file_type().map_err(|_| unreadable())?.is_symlink()
+                {
+                    return Err(linked_bucket());
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// A lock file is a writer that is running or was killed; `recover`, not

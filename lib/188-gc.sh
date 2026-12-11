@@ -106,6 +106,48 @@ gc_run() { # git gc with a prune horizon of now, in the background so a signal e
   ((rc == 0)) || store_write_error "git gc exited ${rc}; the store keeps its published root: ${detail}"
 }
 
+gc_check_object_directory() {
+  local parent name relative path entry layout bucket
+  # Compare the paths Git will use with the dedicated store before any write.
+  layout="$(g rev-parse --path-format=absolute --git-common-dir --git-path objects 2>/dev/null && printf x)" \
+    || store_error 'cannot resolve the GC object directory'
+  [[ "${layout}" == "${RV_DIR}"$'\n'"${RV_DIR}/objects"$'\n'x ]] \
+    || fail 'gc requires a dedicated object directory: Git resolves a different store layout' 2
+  for relative in objects objects/pack objects/info objects/info/alternates; do
+    path="${RV_DIR}/${relative}"
+    parent="${path%/*}"
+    name="${relative##*/}"
+    if [[ "${name}" != alternates && -L "${path}" ]]; then
+      fail "gc requires a dedicated object directory: ${relative} is a symbolic link" 2
+    fi
+    if [[ ! -e "${path}" ]]; then
+      # Bash file tests cannot distinguish ENOENT from an inspection error.
+      # Confirm absence in the parent before accepting a missing component.
+      entry="$(find -H "${parent}" -mindepth 1 -maxdepth 1 -name "${name}" -print 2>/dev/null)" \
+        || store_error "cannot inspect the GC object layout at ${path}"
+      [[ -z "${entry}" ]] || store_error "cannot inspect the GC object layout at ${path}"
+      [[ "${name}" != pack ]] || continue # an unpacked store still needs its alternates check
+      return 0
+    fi
+    if [[ "${name}" == alternates ]]; then
+      [[ -f "${path}" ]] || store_error "cannot inspect the GC object layout at ${path}"
+      [[ ! -s "${path}" ]] || fail 'gc requires a dedicated object directory: objects/info/alternates is configured' 2
+    else
+      [[ -d "${path}" && -x "${path}" ]] || store_error "cannot inspect the GC object layout at ${path}"
+      if [[ "${relative}" == objects ]]; then
+        entry="$(LC_ALL=C find "${path}" -mindepth 1 -maxdepth 1 -name '[0-9a-fA-F][0-9a-fA-F]' -type l -print -quit 2>/dev/null)" \
+          || store_error "cannot inspect the GC object layout at ${path}"
+        [[ -z "${entry}" ]] || fail 'gc requires a dedicated object directory: a loose-object directory is a symbolic link' 2
+        # Ask the filesystem to resolve the canonical names Git opens as well.
+        for ((bucket = 0; bucket < 256; bucket++)); do
+          printf -v name '%02x' "${bucket}"
+          [[ ! -L "${path}/${name}" ]] || fail 'gc requires a dedicated object directory: a loose-object directory is a symbolic link' 2
+        done
+      fi
+    fi
+  done
+}
+
 cmd_gc() {
   local locks first before after retired next input _j1 root=null need avail
   trap gc_cancel INT TERM
@@ -113,6 +155,7 @@ cmd_gc() {
   if ((RV_SELF)); then # self, or any other name of the subject's own Git directory
     fail "gc refuses self mode: the store is the project's own Git directory, whose other refs and objects it must not prune; maintain a dedicated store" 2
   fi
+  gc_check_object_directory
   # A store the tool creates holds no other ref. Another ref means another repository's history (for example a
   # project's bare repository selected from outside it, which RV_SELF cannot see), whose objects gc must not prune.
   local refs other

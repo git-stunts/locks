@@ -126,7 +126,9 @@ def tree_state(top):
             path = Path(directory) / name
             info = path.lstat()
             key = str(path.relative_to(top))
-            if stat.S_ISDIR(info.st_mode):
+            if stat.S_ISLNK(info.st_mode):
+                out[key] = ('symlink', stat.S_IMODE(info.st_mode), os.readlink(path))
+            elif stat.S_ISDIR(info.st_mode):
                 out[key] = ('dir', stat.S_IMODE(info.st_mode))
             else:
                 out[key] = ('file', stat.S_IMODE(info.st_mode), path.read_bytes())
@@ -369,6 +371,100 @@ def _():
         result = fixture.gc(env=env)
         assert result.returncode == 1 and rows(result.stderr) == [{'event': 'store-missing', 'store': str(missing)}]
         assert not missing.exists(), 'gc created a store'
+
+
+if Path(CLI).resolve() == ROOT / 'bin/git-locks':
+    @case('a failed loose-object scan emits one structured error before mutation')
+    def _():
+        with tempfile.TemporaryDirectory(prefix='locks-maintenance-') as tmp:
+            fixture = Store(Path(tmp))
+            real_find = shutil.which('find')
+            env = fixture.shimmed('find', '#!/bin/sh\ncase " $* " in *" -type l "*) '
+                                  f'echo "unreadable buckets" >&2; exit 1;; esac\nexec "{real_find}" "$@"\n')
+            before = tree_state(fixture.store)
+            assert 'inspect' in one_error(fixture.gc(env=env), 'store-read')['detail']
+            assert tree_state(fixture.store) == before
+
+
+for layout in ('symlink', 'linked pack', 'linked info', 'linked loose directory', 'mixed-case loose directory', 'alternates', 'alternates loop', 'dangling alternates'):
+    @case(f'gc refuses a non-dedicated object directory: {layout}')
+    def _(layout=layout):
+        with tempfile.TemporaryDirectory(prefix='locks-maintenance-') as tmp:
+            fixture = Store(Path(tmp))
+            objects = fixture.store / 'objects'
+            external = fixture.base / 'external'
+            if layout == 'symlink':
+                objects.rename(external)
+                objects.symlink_to(external, target_is_directory=True)
+            elif layout in ('linked pack', 'linked info'):
+                component = objects / ('pack' if layout == 'linked pack' else 'info')
+                component.rename(external)
+                (external / 'fixture-marker').write_text('owned by the fixture\n')
+                component.symlink_to(external, target_is_directory=True)
+            elif layout in ('linked loose directory', 'mixed-case loose directory'):
+                external.mkdir()
+                (external / 'fixture-marker').write_text('owned by the fixture\n')
+                names = (f'{a}{b}' for a in 'abcdef' for b in 'abcdef')
+                name = next(name for name in names if not (objects / name).exists())
+                spelling = name.capitalize() if layout == 'mixed-case loose directory' else name
+                unused = objects / spelling
+                unused.symlink_to(external, target_is_directory=True)
+            elif layout == 'alternates':
+                external.mkdir()
+                (objects / 'info' / 'alternates').write_text(str(external) + '\n')
+            else:
+                target = 'alternates' if layout == 'alternates loop' else 'absent'
+                (objects / 'info' / 'alternates').symlink_to(target)
+            called = fixture.base / 'gc-called'
+            env = fixture.shimmed('git', '#!/bin/sh\ncase " $* " in *" gc "*) '
+                                  f'touch "{called}"; exit 0;; esac\nexec "{REAL_GIT}" "$@"\n')
+            before = tree_state(fixture.store)
+            external_before = tree_state(external)
+            result = fixture.gc(env=env)
+            assert tree_state(fixture.store) == before
+            assert tree_state(external) == external_before
+            assert not called.exists(), 'Git GC ran on a non-dedicated object directory'
+            if layout in ('alternates loop', 'dangling alternates'):
+                assert 'inspect' in one_error(result, 'store-read')['detail']
+            else:
+                assert 'dedicated object directory' in one_error(result, 'usage')['detail']
+
+
+@case('gc refuses a different resolved store layout before reaching Git GC')
+def _():
+    with tempfile.TemporaryDirectory(prefix='locks-maintenance-') as tmp:
+        fixture = Store(Path(tmp))
+        other_base = Path(tmp) / 'other'
+        other_base.mkdir()
+        other = Store(other_base)
+        # Isolate the path comparison: only the read-only discovery command
+        # consults the second empty store. Neither fixture shares storage.
+        gc_called = fixture.base / 'gc-called'
+        env = fixture.shimmed('git', '#!/bin/sh\ncase " $* " in\n'
+                              f'  *" --git-common-dir --git-path objects "*) exec "{REAL_GIT}" '
+                              f'--git-dir="{other.store}" rev-parse --path-format=absolute '
+                              '--git-common-dir --git-path objects;;\n'
+                              f'  *" gc "*) touch "{gc_called}"; exit 1;;\nesac\nexec "{REAL_GIT}" "$@"\n')
+        before = [tree_state(store) for store in (fixture.store, other.store)]
+        refused = one_error(fixture.gc(env=env), 'usage')
+        assert 'dedicated object directory' in refused['detail'], refused
+        assert not gc_called.exists()
+        assert [tree_state(store) for store in (fixture.store, other.store)] == before
+        env = fixture.shimmed('git', '#!/bin/sh\ncase " $* " in\n'
+                              '  *" --git-common-dir --git-path objects "*) echo unavailable >&2; exit 1;;\n'
+                              f'  *" gc "*) touch "{gc_called}"; exit 1;;\nesac\nexec "{REAL_GIT}" "$@"\n')
+        refused = one_error(fixture.gc(env=env), 'store-read')
+        assert 'cannot resolve the GC object directory' in refused['detail'], refused
+        assert not gc_called.exists()
+        assert [tree_state(store) for store in (fixture.store, other.store)] == before
+
+
+@case('gc accepts an empty alternates file in a dedicated store')
+def _():
+    with tempfile.TemporaryDirectory(prefix='locks-maintenance-') as tmp:
+        fixture = Store(Path(tmp))
+        (fixture.store / 'objects' / 'info' / 'alternates').touch()
+        assert rows(fixture.ok('gc', '--offline').stdout)[0]['event'] == 'maintained'
 
 
 @case('self mode is refused, and the project keeps its refs and dangling objects')
