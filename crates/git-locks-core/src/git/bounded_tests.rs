@@ -227,7 +227,7 @@ with socket.create_connection(("127.0.0.1", int(os.environ["PORT"]))) as control
         let (mut peer, _) = listener.accept().unwrap();
         let mut pid = [0; 4];
         peer.read_exact(&mut pid).unwrap();
-        let orphan = u32::from_be_bytes(pid) as i32;
+        let orphan = i32::try_from(u32::from_be_bytes(pid)).expect("fixture pid fits i32");
         let mut ready = [0];
         peer.read_exact(&mut ready).unwrap();
         assert_eq!(&ready, b"R");
