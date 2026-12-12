@@ -1,0 +1,85 @@
+diff --git a/test/test-shards.py b/test/test-shards.py
+index d9dfd11..1a2f56c 100755
+--- a/test/test-shards.py
++++ b/test/test-shards.py
+@@ -177,17 +177,26 @@ HOOK_SETUP = (
+ )
+ HOST_LINT = 'bash "${hooks}/lint-host.sh"'
+ HOOK_STATEMENTS = {
++    'lint-versions.sh': ('export required_shellcheck=0.9.0 required_shfmt=3.6.0',),
+     'pre-commit': (*HOOK_SETUP, HOST_LINT, 'python3 scripts/lint-test-clocks.py'),
+     'pre-push': (*HOOK_SETUP, HOST_LINT, 'python3 scripts/roadmap.py --check'),
+     'lint-host.sh': (
+         'set -euo pipefail',
++        'unset SHELLCHECK_OPTS',
++        'source "$(dirname "${BASH_SOURCE[0]}")/lint-versions.sh"',
++        "sc_version=$(shellcheck --version | sed -n 's/^version: //p')",
++        'fmt_version=$(shfmt --version)',
++        'if [[ ${sc_version} != "${required_shellcheck}" || ${fmt_version#v} != "${required_shfmt}" ]]; then',
++        'printf \'lint-host: require ShellCheck %s and shfmt %s, found ShellCheck %s and shfmt %s\\n\' "${required_shellcheck}" "${required_shfmt}" "${sc_version:-unknown}" "${fmt_version:-unknown}" >&2',
++        'exit 1',
++        'fi',
+         'list=$(sed -n \'s/^SCRIPTS := //p\' Makefile)',
+         'read -r -a scripts <<<"${list}"',
+         '((${#scripts[@]})) || {',
+         "echo 'lint-host: no SCRIPTS list in Makefile' >&2",
+         'exit 1',
+         '}',
+-        'shellcheck -S style -o all "${scripts[@]}"',
++        'shellcheck --norc -S style -o all "${scripts[@]}"',
+         'shfmt -d -i 2 -ci -bn "${scripts[@]}"',
+     ),
+ }
+@@ -316,6 +325,8 @@ def check(makefile, workflow, tests, hooks=None):
+         if name not in runs:
+             errors.append(f'{name} is in no shard')
+     errors.extend(fast_tier(makefile, workflow, hooks or HOOKS, set(runs)))
++    if 'bash scripts/hooks/lint-host.sh' not in recipe(makefile, 'lint-container'):
++        errors.append('lint-container does not run the version-checked shell lint')
+     if 'python3 test/test-shards.py' not in recipe(makefile, 'lint-container'):
+         errors.append('lint-container does not run test/test-shards.py')
+     errors.extend(python_lint(makefile))
+@@ -513,6 +524,43 @@ with tempfile.TemporaryDirectory(prefix='git-locks-test-shards-') as tmp:
+     assert not ruff_policy_errors(scoped)
+     expect(ruff_policy_errors(scoped.replace('"test/*.py"', '"*.py"')), '*.py E402')
+     assert not ruff_policy_errors(policy + '\n[lint]\nignore = ["F401"] # F401: fixture imports register cases\n')
++    host_only = mutated(scratch, 'host-only.mk', MAKEFILE, '\n\tbash scripts/hooks/lint-host.sh\n\tpython3 test/test-shards.py', '\n\tpython3 test/test-shards.py')
++    expect(check(host_only, WORKFLOW, TESTS), 'lint-container does not run the version-checked shell lint')
++
++    # A different ShellCheck or shfmt can accept files that fail in the guarded worker.
++    for tool, label, required in [('shellcheck', 'ShellCheck', '0.9.0'), ('shfmt', 'shfmt', '3.6.0')]:
++        case = scratch / f'mismatched-{tool}'
++        case.mkdir()
++        (case / 'Makefile').write_text('SCRIPTS := clean.sh\n')
++        (case / 'clean.sh').write_text('#!/bin/sh\nexit 0\n')
++        shim = case / tool
++        version_line = 'version: 99.0' if tool == 'shellcheck' else 'v99.0'
++        shim.write_text(f'#!/bin/sh\nif [ "$1" = --version ]; then echo "{version_line}"; else exit 0; fi\n')
++        shim.chmod(0o755)
++        env = dict(os.environ, PATH=f"{case}:{os.environ['PATH']}")
++        result = subprocess.run(['bash', str(HOOKS / 'lint-host.sh')], cwd=case, env=env,
++                                capture_output=True, text=True, check=False)
++        assert result.returncode and label in result.stderr and required in result.stderr and '99.0' in result.stderr, result
++
++    # PR #247's argument check must produce SC2015 even when a developer's
++    # environment or personal ShellCheck configuration suppresses that rule.
++    sample = scratch / 'shellcheck-parity'
++    sample.mkdir()
++    (sample / 'Makefile').write_text('SCRIPTS := sample.sh\n')
++    (sample / 'sample.sh').write_text('#!/usr/bin/env bash\nfail() { exit 2; }\n'
++                                      '(($# > 1)) && [[ -n "$2" ]] || fail "missing directory" 2\n')
++    config = sample / 'config'
++    config.mkdir()
++    (config / 'shellcheckrc').write_text('disable=SC2015\n')
++    missed = []
++    for name, overrides in [('default', {}), ('options', {'SHELLCHECK_OPTS': '--exclude=SC2015'}),
++                            ('rc', {'XDG_CONFIG_HOME': str(config)})]:
++        result = subprocess.run(['bash', str(HOOKS / 'lint-host.sh')], cwd=sample,
++                                env=dict(os.environ, **overrides), capture_output=True, text=True, check=False)
++        if not result.returncode or 'SC2015' not in result.stdout:
++            missed.append(name)
++    assert not missed, f'host shell lint missed SC2015 with {missed}'
++
+     # A suite dropped from every shard is reported.
+     dropped = mutated(scratch, 'dropped.mk', MAKEFILE, '\tpython3 test/capacity.py\n', '')
+     expect(check(dropped, WORKFLOW, TESTS), 'test/capacity.py is in no shard')

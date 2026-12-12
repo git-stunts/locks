@@ -1,0 +1,91 @@
+HEAD has ruff_policy_errors True
+parent has ruff_policy_errors True
+main has ruff_policy_errors False
+HEAD has SC2015 check True
+main has SC2015 check True
+parent has SC2015 check False
+HEAD has version-checked shell lint True
+main has version-checked shell lint True
+parent has version-checked shell lint False
+host-lint fixture block equal to main: True
+--- HEAD host block ---
+    host_only = mutated(scratch, 'host-only.mk', MAKEFILE, '\n\tbash scripts/hooks/lint-host.sh\n\tpython3 test/test-shards.py', '\n\tpython3 test/test-shards.py')
+    expect(check(host_only, WORKFLOW, TESTS), 'lint-container does not run the version-checked shell lint')
+
+    # A different ShellCheck or shfmt can accept files that fail in the guarded worker.
+    for tool, label, required in [('shellcheck', 'ShellCheck', '0.9.0'), ('shfmt', 'shfmt', '3.6.0')]:
+        case = scratch / f'mismatched-{tool}'
+        case.mkdir()
+        (case / 'Makefile').write_text('SCRIPTS := clean.sh\n')
+        (case / 'clean.sh').write_text('#!/bin/sh\nexit 0\n')
+        shim = case / tool
+        version_line = 'version: 99.0' if tool == 'shellcheck' else 'v99.0'
+        shim.write_text(f'#!/bin/sh\nif [ "$1" = --version ]; then echo "{version_line}"; else exit 0; fi\n')
+        shim.chmod(0o755)
+        env = dict(os.environ, PATH=f"{case}:{os.environ['PATH']}")
+        result = subprocess.run(['bash', str(HOOKS / 'lint-host.sh')], cwd=case, env=env,
+                                capture_output=True, text=True, check=False)
+        assert result.returncode and label in result.stderr and required in result.stderr and '99.0' in result.stderr, result
+
+    # PR #247's argument check must produce SC2015 even when a developer's
+    # environment or personal ShellCheck configuration suppresses that rule.
+    sample = scratch / 'shellcheck-parity'
+    sample.mkdir()
+    (sample / 'Makefile').write_text('SCRIPTS := sample.sh\n')
+    (sample / 'sample.sh').write_text('#!/usr/bin/env bash\nfail() { exit 2; }\n'
+                                      '(($# > 1)) && [[ -n "$2" ]] || fail "missing directory" 2\n')
+    config = sample / 'config'
+    config.mkdir()
+    (config / 'shellcheckrc').write_text('disable=SC2015\n')
+    missed = []
+    for name, overrides in [('default', {}), ('options', {'SHELLCHECK_OPTS': '--exclude=SC2015'}),
+                            ('rc', {'XDG_CONFIG_HOME': str(config)})]:
+        result = subprocess.run(['bash', str(HOOKS / 'lint-host.sh')], cwd=sample,
+                                env=dict(os.environ, **overrides), capture_output=True, text=True, check=False)
+        if not result.returncode or 'SC2015' not in result.stdout:
+            missed.append(name)
+    assert not missed, f'host shell lint missed SC2015 with {missed}'
+
+
+--- MAIN host block ---
+    host_only = mutated(scratch, 'host-only.mk', MAKEFILE, '\n\tbash scripts/hooks/lint-host.sh\n\tpython3 test/test-shards.py', '\n\tpython3 test/test-shards.py')
+    expect(check(host_only, WORKFLOW, TESTS), 'lint-container does not run the version-checked shell lint')
+
+    # A different ShellCheck or shfmt can accept files that fail in the guarded worker.
+    for tool, label, required in [('shellcheck', 'ShellCheck', '0.9.0'), ('shfmt', 'shfmt', '3.6.0')]:
+        case = scratch / f'mismatched-{tool}'
+        case.mkdir()
+        (case / 'Makefile').write_text('SCRIPTS := clean.sh\n')
+        (case / 'clean.sh').write_text('#!/bin/sh\nexit 0\n')
+        shim = case / tool
+        version_line = 'version: 99.0' if tool == 'shellcheck' else 'v99.0'
+        shim.write_text(f'#!/bin/sh\nif [ "$1" = --version ]; then echo "{version_line}"; else exit 0; fi\n')
+        shim.chmod(0o755)
+        env = dict(os.environ, PATH=f"{case}:{os.environ['PATH']}")
+        result = subprocess.run(['bash', str(HOOKS / 'lint-host.sh')], cwd=case, env=env,
+                                capture_output=True, text=True, check=False)
+        assert result.returncode and label in result.stderr and required in result.stderr and '99.0' in result.stderr, result
+
+    # PR #247's argument check must produce SC2015 even when a developer's
+    # environment or personal ShellCheck configuration suppresses that rule.
+    sample = scratch / 'shellcheck-parity'
+    sample.mkdir()
+    (sample / 'Makefile').write_text('SCRIPTS := sample.sh\n')
+    (sample / 'sample.sh').write_text('#!/usr/bin/env bash\nfail() { exit 2; }\n'
+                                      '(($# > 1)) && [[ -n "$2" ]] || fail "missing directory" 2\n')
+    config = sample / 'config'
+    config.mkdir()
+    (config / 'shellcheckrc').write_text('disable=SC2015\n')
+    missed = []
+    for name, overrides in [('default', {}), ('options', {'SHELLCHECK_OPTS': '--exclude=SC2015'}),
+                            ('rc', {'XDG_CONFIG_HOME': str(config)})]:
+        result = subprocess.run(['bash', str(HOOKS / 'lint-host.sh')], cwd=sample,
+                                env=dict(os.environ, **overrides), capture_output=True, text=True, check=False)
+        if not result.returncode or 'SC2015' not in result.stdout:
+            missed.append(name)
+    assert not missed, f'host shell lint missed SC2015 with {missed}'
+
+
+HOOK_STATEMENTS equal to main: True
+python_lint LINT_PYTHON present True
+parent LINT_PYTHON True

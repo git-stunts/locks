@@ -1,0 +1,470 @@
+[
+  {
+    "name": "live-ruff-toml",
+    "source": "# ruff check lints every tracked Python file outside scripts/vendor/ in the guarded toolchain\n# (make lint-python, part of make lint-container). The version is pinned here and in scripts/docker/Dockerfile.\n# Rules: ruff's defaults, none left out. A rule added to `ignore` must carry its reason beside it.\nrequired-version = \"==0.17.6\"\n# Keep existing single-line fixture imports within Ruff\u2019s import-formatting width (I001).\nline-length = 140\n# scripts/vendor: Third-party code kept as upstream ships it. force-exclude keeps it excluded when a\n# path under it is passed explicitly.\nextend-exclude = [\"scripts/vendor\"]\nforce-exclude = true\n",
+    "result": [],
+    "error": null,
+    "expected": []
+  },
+  {
+    "name": "live-without-vendor-reason",
+    "source": "# ruff check lints every tracked Python file outside scripts/vendor/ in the guarded toolchain\n# (make lint-python, part of make lint-container). The version is pinned here and in scripts/docker/Dockerfile.\n# Rules: ruff's defaults, none left out. A rule added to `ignore` must carry its reason beside it.\nrequired-version = \"==0.17.6\"\n# Keep existing single-line fixture imports within Ruff\u2019s import-formatting width (I001).\nline-length = 140\n# third-party code kept as upstream ships it. force-exclude keeps it excluded when a\n# path under it is passed explicitly.\nextend-exclude = [\"scripts/vendor\"]\nforce-exclude = true\n",
+    "result": [
+      "ruff.toml needs a comment: # scripts/vendor: reason"
+    ],
+    "error": null,
+    "expected": "missing scripts/vendor reason"
+  },
+  {
+    "name": "undocumented-ignore",
+    "source": "# ruff check lints every tracked Python file outside scripts/vendor/ in the guarded toolchain\n# (make lint-python, part of make lint-container). The version is pinned here and in scripts/docker/Dockerfile.\n# Rules: ruff's defaults, none left out. A rule added to `ignore` must carry its reason beside it.\nrequired-version = \"==0.17.6\"\n# Keep existing single-line fixture imports within Ruff\u2019s import-formatting width (I001).\nline-length = 140\n# scripts/vendor: Third-party code kept as upstream ships it. force-exclude keeps it excluded when a\n# path under it is passed explicitly.\nextend-exclude = [\"scripts/vendor\"]\nforce-exclude = true\n\n[lint]\nignore = [\"F401\"]\n",
+    "result": [
+      "ruff.toml needs a comment: # F401: reason"
+    ],
+    "error": null,
+    "expected": "missing F401"
+  },
+  {
+    "name": "documented-ignore",
+    "source": "# ruff check lints every tracked Python file outside scripts/vendor/ in the guarded toolchain\n# (make lint-python, part of make lint-container). The version is pinned here and in scripts/docker/Dockerfile.\n# Rules: ruff's defaults, none left out. A rule added to `ignore` must carry its reason beside it.\nrequired-version = \"==0.17.6\"\n# Keep existing single-line fixture imports within Ruff\u2019s import-formatting width (I001).\nline-length = 140\n# scripts/vendor: Third-party code kept as upstream ships it. force-exclude keeps it excluded when a\n# path under it is passed explicitly.\nextend-exclude = [\"scripts/vendor\"]\nforce-exclude = true\n\n[lint]\nignore = [\"F401\"] # F401: fixture imports register cases\n",
+    "result": [],
+    "error": null,
+    "expected": []
+  },
+  {
+    "name": "undocumented-exclude",
+    "source": "exclude = [\"generated\"]\n",
+    "result": [
+      "ruff.toml needs a comment: # generated: reason"
+    ],
+    "error": null,
+    "expected": "missing generated"
+  },
+  {
+    "name": "documented-exclude",
+    "source": "exclude = [\"generated\"] # generated: build outputs\n",
+    "result": [],
+    "error": null,
+    "expected": []
+  },
+  {
+    "name": "undocumented-extend-exclude",
+    "source": "extend-exclude = [\"scripts/vendor\"]\n",
+    "result": [
+      "ruff.toml needs a comment: # scripts/vendor: reason"
+    ],
+    "error": null,
+    "expected": "missing"
+  },
+  {
+    "name": "documented-extend-exclude",
+    "source": "extend-exclude = [\"scripts/vendor\"] # scripts/vendor: Third-party source\n",
+    "result": [],
+    "error": null,
+    "expected": []
+  },
+  {
+    "name": "undocumented-extend-ignore",
+    "source": "[lint]\nextend-ignore = [\"F401\"]\n",
+    "result": [
+      "ruff.toml needs a comment: # F401: reason"
+    ],
+    "error": null,
+    "expected": "missing"
+  },
+  {
+    "name": "documented-extend-ignore",
+    "source": "[lint]\nextend-ignore = [\"F401\"] # F401: fixture imports\n",
+    "result": [],
+    "error": null,
+    "expected": []
+  },
+  {
+    "name": "undocumented-select",
+    "source": "[lint]\nselect = [\"E9\"]\n",
+    "result": [
+      "ruff.toml needs a comment: # lint.select: reason"
+    ],
+    "error": null,
+    "expected": "missing lint.select"
+  },
+  {
+    "name": "documented-select",
+    "source": "[lint]\nselect = [\"E9\"] # lint.select: Coverage is maintained by the shared policy\n",
+    "result": [],
+    "error": null,
+    "expected": []
+  },
+  {
+    "name": "undocumented-legacy-select",
+    "source": "select = [\"E9\"]\n",
+    "result": [
+      "ruff.toml needs a comment: # select: reason"
+    ],
+    "error": null,
+    "expected": "missing select"
+  },
+  {
+    "name": "undocumented-include",
+    "source": "include = [\"scripts/example.py\"]\n",
+    "result": [
+      "ruff.toml needs a comment: # include: reason"
+    ],
+    "error": null,
+    "expected": "missing include"
+  },
+  {
+    "name": "documented-include",
+    "source": "include = [\"scripts/example.py\"] # include: Coverage is maintained by the shared policy\n",
+    "result": [],
+    "error": null,
+    "expected": []
+  },
+  {
+    "name": "undocumented-extend",
+    "source": "extend = \"other.toml\"\n",
+    "result": [
+      "ruff.toml needs a comment: # extend: reason"
+    ],
+    "error": null,
+    "expected": "missing extend"
+  },
+  {
+    "name": "documented-extend",
+    "source": "extend = \"other.toml\" # extend: Coverage is maintained by the shared policy\n",
+    "result": [],
+    "error": null,
+    "expected": []
+  },
+  {
+    "name": "undocumented-per-file",
+    "source": "[lint.per-file-ignores]\n\"test/*.py\" = [\"E402\"]\n",
+    "result": [
+      "ruff.toml needs a comment: # test/*.py E402: reason"
+    ],
+    "error": null,
+    "expected": "missing"
+  },
+  {
+    "name": "documented-per-file",
+    "source": "[lint.per-file-ignores]\n\"test/*.py\" = [\"E402\"] # test/*.py E402: Guard runs before test imports\n",
+    "result": [],
+    "error": null,
+    "expected": []
+  },
+  {
+    "name": "reason-elsewhere-in-file",
+    "source": "exclude = [\"generated\"]\nline-length = 140\n# generated: distant reason\n",
+    "result": [],
+    "error": null,
+    "expected": []
+  },
+  {
+    "name": "empty-reason",
+    "source": "exclude = [\"generated\"] # generated: \n",
+    "result": [
+      "ruff.toml needs a comment: # generated: reason"
+    ],
+    "error": null,
+    "expected": "missing"
+  },
+  {
+    "name": "whitespace-reason",
+    "source": "exclude = [\"generated\"] # generated:    \n",
+    "result": [
+      "ruff.toml needs a comment: # generated: reason"
+    ],
+    "error": null,
+    "expected": "missing"
+  },
+  {
+    "name": "extend-select-undocumented",
+    "source": "[lint]\nextend-select = [\"S\"]\n",
+    "result": [],
+    "error": null,
+    "expected": "extend-select is additive"
+  },
+  {
+    "name": "lint-exclude-undocumented",
+    "source": "[lint]\nexclude = [\"generated\"]\n",
+    "result": [
+      "ruff.toml needs a comment: # generated: reason"
+    ],
+    "error": null,
+    "expected": "maybe lint.exclude"
+  },
+  {
+    "name": "ignore-as-string",
+    "source": "[lint]\nignore = \"F401\"\n",
+    "result": [
+      "ruff.toml needs a comment: # 0: reason",
+      "ruff.toml needs a comment: # 1: reason",
+      "ruff.toml needs a comment: # 4: reason",
+      "ruff.toml needs a comment: # F: reason"
+    ],
+    "error": null,
+    "expected": "string ignore"
+  },
+  {
+    "name": "exclude-as-string",
+    "source": "exclude = \"generated\"\n",
+    "result": [
+      "ruff.toml needs a comment: # a: reason",
+      "ruff.toml needs a comment: # d: reason",
+      "ruff.toml needs a comment: # e: reason",
+      "ruff.toml needs a comment: # g: reason",
+      "ruff.toml needs a comment: # n: reason",
+      "ruff.toml needs a comment: # r: reason",
+      "ruff.toml needs a comment: # t: reason"
+    ],
+    "error": null,
+    "expected": "string exclude"
+  },
+  {
+    "name": "task-tags",
+    "source": "task-tags = [\"TODO\"]\n",
+    "result": [],
+    "error": null,
+    "expected": "not a coverage weaken?"
+  },
+  {
+    "name": "dummy-variable-rgx",
+    "source": "[lint]\ndummy-variable-rgx = \"^_$\"\n",
+    "result": [],
+    "error": null,
+    "expected": "not ignore"
+  },
+  {
+    "name": "unfixable",
+    "source": "[lint]\nunfixable = [\"F401\"]\n",
+    "result": [],
+    "error": null,
+    "expected": "not ignore"
+  },
+  {
+    "name": "preview",
+    "source": "preview = true\n",
+    "result": [],
+    "error": null,
+    "expected": "rule set change"
+  },
+  {
+    "name": "explicit-preview-rules-ignore",
+    "source": "[lint]\nignore = [\"F401\"] # F401: documented\npreview = true\n",
+    "result": [],
+    "error": null,
+    "expected": []
+  },
+  {
+    "name": "extend-include",
+    "source": "extend-include = [\"*.pyi\"]\n",
+    "result": [],
+    "error": null,
+    "expected": "file selection"
+  },
+  {
+    "name": "lint-extend-select",
+    "source": "[lint]\nextend-select = [\"ALL\"]\n",
+    "result": [],
+    "error": null,
+    "expected": "additive"
+  },
+  {
+    "name": "select-empty",
+    "source": "[lint]\nselect = []\n",
+    "result": [
+      "ruff.toml needs a comment: # lint.select: reason"
+    ],
+    "error": null,
+    "expected": "narrows to nothing"
+  },
+  {
+    "name": "select-empty-documented",
+    "source": "[lint]\nselect = [] # lint.select: temporarily none\n",
+    "result": [],
+    "error": null,
+    "expected": []
+  },
+  {
+    "name": "ignore-all",
+    "source": "[lint]\nignore = [\"ALL\"]\n",
+    "result": [
+      "ruff.toml needs a comment: # ALL: reason"
+    ],
+    "error": null,
+    "expected": "missing ALL"
+  },
+  {
+    "name": "per-file-ignore-all",
+    "source": "[lint.per-file-ignores]\n\"*\" = [\"ALL\"]\n",
+    "result": [
+      "ruff.toml needs a comment: # * ALL: reason"
+    ],
+    "error": null,
+    "expected": "missing"
+  },
+  {
+    "name": "top-level-ignore",
+    "source": "ignore = [\"F401\"]\n",
+    "result": [
+      "ruff.toml needs a comment: # F401: reason"
+    ],
+    "error": null,
+    "expected": "legacy ignore"
+  },
+  {
+    "name": "comment-wrong-label",
+    "source": "exclude = [\"generated\"] # other: reason\n",
+    "result": [
+      "ruff.toml needs a comment: # generated: reason"
+    ],
+    "error": null,
+    "expected": "missing"
+  },
+  {
+    "name": "qualified-when-unique",
+    "source": "exclude = [\"generated\"] # [extend-exclude] generated: nope\n",
+    "result": [
+      "ruff.toml needs a comment: # generated: reason"
+    ],
+    "error": null,
+    "expected": "qualified label for unique subject"
+  },
+  {
+    "name": "multiline-array-comment-on-close",
+    "source": "exclude = [\n  \"generated\",\n] # generated: build outputs\n",
+    "result": [],
+    "error": null,
+    "expected": []
+  },
+  {
+    "name": "hash-in-path",
+    "source": "exclude = [\"third#party\"] # third#party: vendored files\n",
+    "result": [],
+    "error": null,
+    "expected": []
+  },
+  {
+    "name": "colon-path-partial",
+    "source": "exclude = [\"generated\", \"generated: snapshots\"] # generated: snapshots: test data\n",
+    "result": [
+      "ruff.toml needs a comment: # generated: reason"
+    ],
+    "error": null,
+    "expected": "one missing"
+  },
+  {
+    "name": "collision-unqualified",
+    "source": "exclude = [\"F401\"] # F401: generated fixture path\n[lint]\nignore = [\"F401\"]\n",
+    "result": [
+      "ruff.toml needs a comment: # [exclude] F401: reason",
+      "ruff.toml needs a comment: # [lint.ignore] F401: reason"
+    ],
+    "error": null,
+    "expected": "qualified required"
+  },
+  {
+    "name": "indented-ok",
+    "source": "line-length = 88\n  force-exclude = true\n exclude = [\"third#party\"] # third#party: vendored files\n",
+    "result": [],
+    "error": null,
+    "expected": []
+  },
+  {
+    "name": "extend-per-file",
+    "source": "[lint.extend-per-file-ignores]\n\"test/*.py\" = [\"E402\"]\n",
+    "result": [
+      "ruff.toml needs a comment: # test/*.py E402: reason"
+    ],
+    "error": null,
+    "expected": "missing"
+  },
+  {
+    "name": "legacy-per-file",
+    "source": "[per-file-ignores]\n\"test/*.py\" = [\"E402\"]\n",
+    "result": [
+      "ruff.toml needs a comment: # test/*.py E402: reason"
+    ],
+    "error": null,
+    "expected": "legacy table"
+  },
+  {
+    "name": "legacy-extend-ignore",
+    "source": "extend-ignore = [\"F401\"]\n",
+    "result": [
+      "ruff.toml needs a comment: # F401: reason"
+    ],
+    "error": null,
+    "expected": "legacy"
+  },
+  {
+    "name": "flake8-ignore",
+    "source": "[lint.flake8-tidy-imports]\n# placeholder\n",
+    "result": [],
+    "error": null,
+    "expected": []
+  },
+  {
+    "name": "allowed-confusables",
+    "source": "[lint]\nallowed-confusables = [\"\u2212\"]\n",
+    "result": [],
+    "error": null,
+    "expected": []
+  },
+  {
+    "name": "typing-modules",
+    "source": "[lint.flake8-type-checking]\nruntime-evaluated-base-classes = [\"foo\"]\n",
+    "result": [],
+    "error": null,
+    "expected": []
+  },
+  {
+    "name": "pylint-max-args",
+    "source": "[lint.pylint]\nmax-args = 50\n",
+    "result": [],
+    "error": null,
+    "expected": "threshold weaken?"
+  },
+  {
+    "name": "mccabe-max",
+    "source": "[lint.mccabe]\nmax-complexity = 100\n",
+    "result": [],
+    "error": null,
+    "expected": "threshold weaken?"
+  },
+  {
+    "name": "line-length-change",
+    "source": "line-length = 1000\n",
+    "result": [],
+    "error": null,
+    "expected": "not ignore"
+  },
+  {
+    "name": "src-narrow",
+    "source": "src = [\"scripts\"]\n",
+    "result": [],
+    "error": null,
+    "expected": "file selection?"
+  },
+  {
+    "name": "namespace-packages",
+    "source": "namespace-packages = [\"pkg\"]\n",
+    "result": [],
+    "error": null,
+    "expected": []
+  },
+  {
+    "name": "respect-gitignore-false",
+    "source": "respect-gitignore = false\n",
+    "result": [],
+    "error": null,
+    "expected": "widens, not weakens"
+  },
+  {
+    "name": "force-exclude-false",
+    "source": "force-exclude = false\n",
+    "result": [],
+    "error": null,
+    "expected": []
+  }
+]

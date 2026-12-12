@@ -1,0 +1,1 @@
+Withheld from this archive: compiled bytecode evidence/holmes/__pycache__/ruff_policy_errors.cpython-313.pyc, because it is not UTF-8 text. The extracted checker source is archived as ruff_policy_errors.py.
