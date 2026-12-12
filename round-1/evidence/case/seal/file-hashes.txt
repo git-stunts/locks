@@ -1,0 +1,12 @@
+77b0431c26a731c9cec6c5b6a2fd159c810e356f2c61e45cc51d60d3c95b1fb7 Makefile
+bytes 9657 Makefile
+cd9c8f864657ce12b049961c53fa8d3c668f28f142045f6a2b7681805f89de7a ruff.toml
+bytes 641 ruff.toml
+7d70b4d81401f6deaeb882e1d3c176fc9e56fb5e428c46a57323bcbf4f543dbb test/test-shards.py
+bytes 53869 test/test-shards.py
+9f7ee9dfac034a8f869c4b7d72e664db8f1ef4569f0a6a04b6aaaf38dad160f0 CONTRIBUTING.md
+bytes 10472 CONTRIBUTING.md
+762e4bf1c2ca7e932e5acd1d2cfcf71978d77a00cecc3a9abf115010517a532e docs/testing.md
+bytes 40751 docs/testing.md
+f5d2ba94afa0286ee29db4d515ad4a3636681cbde6359145af4b362bf1f1daf1 CHANGELOG.md
+bytes 111169 CHANGELOG.md

@@ -1,0 +1,12 @@
+sealed_at=2026-12-12T05:39:14Z
+worktree=review-worktree
+HEAD=54fd3c1f2978e82e1a8f5494aa0dd0eb2d318b20
+origin_main=d581161472fba49fb803bf9f4ec1f41802cecc4b
+origin_branch=54fd3c1f2978e82e1a8f5494aa0dd0eb2d318b20
+merge_base=d581161472fba49fb803bf9f4ec1f41802cecc4b
+dirty=
+commit=54fd3c1f2978e82e1a8f5494aa0dd0eb2d318b20
+parents=f8ddbd9e81448d8e84270e27bcfc8b8431a72421 d581161472fba49fb803bf9f4ec1f41802cecc4b
+author=James Ross
+author_date=2026-12-11T21:35:47-08:00
+subject=Merge origin/main into fix/307-quiet-python-lint

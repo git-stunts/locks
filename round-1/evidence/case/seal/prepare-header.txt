@@ -1,0 +1,4 @@
+command: python3.13 -m scripts.prepare_header --repository <review-worktree> --header header-input.json --plain --tier focused
+bakerstreetrc: absent at review worktree root
+plain invocation: true
+tier invocation: focused

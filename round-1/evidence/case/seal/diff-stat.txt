@@ -1,0 +1,7 @@
+ CHANGELOG.md        |   1 +
+ CONTRIBUTING.md     |   2 +-
+ Makefile            |   4 +-
+ docs/testing.md     |   2 +-
+ ruff.toml           |   3 +-
+ test/test-shards.py | 121 ++++++++++++++++++++++++++++++++++++++++++++++++----
+ 6 files changed, 120 insertions(+), 13 deletions(-)

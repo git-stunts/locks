@@ -1,0 +1,224 @@
+{
+  "header": {
+    "case_id": "locks-pr-512-54fd3c1-r1",
+    "target": "git-stunts/locks PR #512, branch fix/307-quiet-python-lint, sealed head 54fd3c1f2978e82e1a8f5494aa0dd0eb2d318b20 against origin/main d581161472fba49fb803bf9f4ec1f41802cecc4b",
+    "requested_decision": "Whether the sealed head of PR #512 meets the Baker Street acceptance criteria for keeping guarded Python lint quiet and cache-free, and for requiring documented reasons on Ruff exclusions and ignored rules. This is the Baker Street verdict only, not the repository merge gate.",
+    "sealed_basis": {
+      "repository": "github.com/git-stunts/locks",
+      "head": "54fd3c1f2978e82e1a8f5494aa0dd0eb2d318b20",
+      "base": "d581161472fba49fb803bf9f4ec1f41802cecc4b",
+      "merge_base": "d581161472fba49fb803bf9f4ec1f41802cecc4b",
+      "branch": "fix/307-quiet-python-lint",
+      "worktree": "detached review worktree at the sealed head",
+      "dirty_inputs": "none in the review worktree",
+      "pr_title": "Keep the guarded Python lint quiet and check its exclusions",
+      "pr_body_sha256": "00c36c1ec869c4ebdcca90508c42c52a4a586a676d2244531af067362a703bea"
+    },
+    "scope": "Guarded Python lint quiet and cache-free behaviour; Ruff exclusions and ignored rules requiring documented reasons; merge of origin/main that kept both this PR's Ruff policy fixtures and main's host shell-lint version and SC2015 checks in test/test-shards.py.",
+    "exclusions": "Repository merge-gate items other than the Baker Street verdict: CI completion, unresolved threads, footprint currency, and fast-tier receipt for the head. Production Bash lock behaviour.",
+    "budget": "Focused review: source inspection, isolated policy probes, bounded Ruff observation.",
+    "authorized_actions": "Inspect, probe, write case records, file Baker Street evidence, post the case and formal review. Do not merge or push the subject branch.",
+    "authorized_tools": "git, python3.12/python3.13, gh, file reads, isolated function probes.",
+    "execution": "Policy-function probes on the host with Python 3.13. Full test-shards.py and make lint were not run on the host.",
+    "write_directory": "case-store",
+    "evidence_locations": [
+      "review-worktree",
+      "case-store/seal",
+      "https://github.com/git-stunts/locks/pull/512"
+    ],
+    "capabilities": {
+      "fresh_contexts": "unavailable: subagent must not spawn additional subagents",
+      "continuation": "same agent sequential passes",
+      "separate_worktrees": "available",
+      "bounded_execution": "available",
+      "remote_operations": "gh authenticated"
+    },
+    "separation": "Labeled sequential passes. Watson first. Prior exposure disclosed. Front office did not author the target.",
+    "phase": "decision-check",
+    "audience": "Maintainers deciding the Baker Street merge-gate requirement; contributors who edit ruff.toml or run make lint.",
+    "acceptance_criteria": [
+      "lint-python runs the guarded ruff check quietly and without writing a Ruff cache, while still failing when Ruff is missing or reports findings.",
+      "Each explicit Ruff rule ignore or path exclusion in ruff.toml needs a documented reason; configuration changes that weaken coverage need a documented reason.",
+      "The merge of origin/main keeps both this PR's Ruff policy fixtures and main's host shell-lint version and SC2015 checks.",
+      "Issue #307 outcome: the pinned ruff check gate stays honest and quiet; line-length = 140 gets a reason or is dropped."
+    ],
+    "tier": "focused",
+    "plain": true,
+    "review_series": "github:git-stunts/locks/pull/512",
+    "round": 1,
+    "prior_case": "NONE",
+    "review_basis": "FULL",
+    "reviewer_basis": "SEQUENTIAL_SELF_CHECK",
+    "timestamp": "2026-12-12T05:39:14Z"
+  },
+  "findings": [
+    {
+      "id": "F-1",
+      "mechanism": "A nested ruff.toml can ignore rules for files in that directory without a root reason comment.",
+      "severity": "LOW",
+      "status": "CONFIRMED",
+      "basis": ["EXECUTED", "SOURCE"],
+      "sources": [
+        "repo:test/test-shards.py#L397-L456@54fd3c1f2978e82e1a8f5494aa0dd0eb2d318b20",
+        "evidence/moriarty/ruff-nested-config.txt"
+      ],
+      "disposition": "FOLLOW_UP",
+      "notes": "Current tree tracks only root ruff.toml. The stated guard is that file. Residual path, not a current contract violation."
+    },
+    {
+      "id": "F-2",
+      "mechanism": "Inline and file-level noqa suppressions are not checked for the documented reason suffix.",
+      "severity": "LOW",
+      "status": "CONFIRMED",
+      "basis": ["SOURCE", "EXECUTED"],
+      "sources": [
+        "repo:CONTRIBUTING.md#L5@54fd3c1f2978e82e1a8f5494aa0dd0eb2d318b20",
+        "evidence/moriarty/ruff-noqa.txt"
+      ],
+      "disposition": "FOLLOW_UP",
+      "notes": "The noqa-reason rule predates this change. Current tracked noqa lines include the documented separator."
+    },
+    {
+      "id": "F-3",
+      "mechanism": "After extend carries a reason for the key, ignores in the extended file are not checked.",
+      "severity": "LOW",
+      "status": "CONFIRMED",
+      "basis": ["EXECUTED", "SOURCE"],
+      "sources": [
+        "repo:CONTRIBUTING.md#L5@54fd3c1f2978e82e1a8f5494aa0dd0eb2d318b20",
+        "evidence/moriarty/ruff-extend.txt"
+      ],
+      "disposition": "FOLLOW_UP",
+      "notes": "The contributor guide requires the extend key itself to name that key in its reason comment."
+    },
+    {
+      "id": "F-4",
+      "mechanism": "Ruff's default gitignore handling can exclude Python files from lint without a ruff.toml reason.",
+      "severity": "LOW",
+      "status": "CONFIRMED",
+      "basis": ["EXECUTED"],
+      "sources": [
+        "evidence/moriarty/ruff-gitignore.txt",
+        "repo:.gitignore@54fd3c1f2978e82e1a8f5494aa0dd0eb2d318b20"
+      ],
+      "disposition": "FOLLOW_UP",
+      "notes": "The stated guard is ruff.toml exclusions. Current gitignore does not hide tracked Python sources."
+    },
+    {
+      "id": "F-5",
+      "mechanism": "A root .ruff.toml can configure ignores while the checker reads only ruff.toml.",
+      "severity": "LOW",
+      "status": "CONFIRMED",
+      "basis": ["EXECUTED", "SOURCE"],
+      "sources": [
+        "evidence/moriarty/ruff-hidden-config.txt",
+        "repo:test/test-shards.py#L484@54fd3c1f2978e82e1a8f5494aa0dd0eb2d318b20"
+      ],
+      "disposition": "FOLLOW_UP",
+      "notes": "No .ruff.toml is tracked at this head."
+    },
+    {
+      "id": "F-6",
+      "mechanism": "A matching reason comment anywhere in ruff.toml satisfies the checker.",
+      "severity": "INFORMATIONAL",
+      "status": "CONFIRMED",
+      "basis": ["EXECUTED"],
+      "sources": [
+        "evidence/holmes/probe-policy-results.json"
+      ],
+      "disposition": "FOLLOW_UP",
+      "notes": "The reason is still present in the file. No adverse consequence requiring repair."
+    },
+    {
+      "id": "F-7",
+      "mechanism": "The pull-request description cites verification for an earlier head.",
+      "severity": "INFORMATIONAL",
+      "status": "CONFIRMED",
+      "basis": ["SOURCE"],
+      "sources": [
+        "seal/pr-body.txt"
+      ],
+      "disposition": "FOLLOW_UP",
+      "notes": "This decision examines the sealed code. Receipt currency is a separate merge-gate item."
+    }
+  ],
+  "errata": [],
+  "rulings": [
+    {
+      "id": "C-1",
+      "proposition": "lint-python invokes the guarded ruff check with --no-cache --quiet and preserves failure behaviour.",
+      "assessment": "SUPPORTED",
+      "basis": ["SOURCE", "EXECUTED"],
+      "notes": "Dry-run printed the recipe. Fixture source pins the same command."
+    },
+    {
+      "id": "C-2",
+      "proposition": "The root ruff.toml policy checker requires documented reasons for explicit ignores, exclusions, and named selection overrides.",
+      "assessment": "SUPPORTED",
+      "basis": ["SOURCE", "EXECUTED"]
+    },
+    {
+      "id": "C-3",
+      "proposition": "The merge kept both the Ruff policy fixtures and main's host shell-lint version and SC2015 checks.",
+      "assessment": "SUPPORTED",
+      "basis": ["SOURCE"]
+    },
+    {
+      "id": "C-4",
+      "proposition": "line-length = 140 has a documented reason.",
+      "assessment": "SUPPORTED",
+      "basis": ["SOURCE"]
+    }
+  ],
+  "path_to_ready": [],
+  "followups": [],
+  "probe_triage": [
+    {
+      "id": "P-1",
+      "originating": "Holmes fixture replay and policy probes",
+      "disposition": "ARCHIVE",
+      "rationale": "Maintained fixtures already express the root ruff.toml contract."
+    },
+    {
+      "id": "P-2",
+      "originating": "M-A-1 and M-A-2",
+      "disposition": "ARCHIVE",
+      "rationale": "A maintained test already checks the quiet and cache-free argument list."
+    },
+    {
+      "id": "P-3",
+      "originating": "M-A-4 through M-A-7 and M-A-9",
+      "disposition": "ARCHIVE",
+      "rationale": "Residual paths outside the current root-ruff.toml guard."
+    }
+  ],
+  "coverage_matrix": [
+    {
+      "row": "Polling or retry loops",
+      "status": "INAPPLICABLE",
+      "reason": "The change is lint invocation and configuration checking, with no polling or retry loop."
+    },
+    {
+      "row": "Saved positive evidence",
+      "status": "INAPPLICABLE",
+      "reason": "The change does not save receipts or readiness evidence."
+    },
+    {
+      "row": "Identity, switch, or readiness decisions",
+      "status": "INAPPLICABLE",
+      "reason": "The change does not decide identity or readiness."
+    },
+    {
+      "row": "CLI and recovery commands",
+      "status": "INAPPLICABLE",
+      "reason": "The change does not generate recovery commands."
+    },
+    {
+      "row": "Repository conventions",
+      "status": "EXERCISED",
+      "reason": "Read CONTRIBUTING.md, AGENTS.md, and docs/testing.md. Inspected lint-python, lint-container, and the policy checker. CI lint-container success for this head is REPORTED."
+    }
+  ],
+  "decision": "READY",
+  "notes": "Draft for sequential self-check. Fresh blind pass is not required: this is the first examination of the sealed head, with no later material revision reviewed only by finding-aware investigators."
+}

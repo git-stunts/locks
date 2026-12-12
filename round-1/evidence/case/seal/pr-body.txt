@@ -1,0 +1,8 @@
+Closes #307. Makes Python lint quiet and cache-free and checks that configuration changes that weaken coverage have a documented reason.
+
+## Verification
+
+Clean fast-tier receipt for `c2ba69f0d9c27a46d2a4d804bf9ad523c790715f`: `.test-results/check-fast/c2ba69f0d9c27a46d2a4d804bf9ad523c790715f.json`. `test-tier: 29 suites in 150.8 s, 0 failed, 22 skipped`. Independent Baker Street re-review returned READY after the configuration guard was extended to cover rule selection and file inclusion.
+
+[Required lint-and-test](https://github.com/git-stunts/locks/actions/runs/48454884559/job/148850887371) passed for `c2ba69f0d9c27a46d2a4d804bf9ad523c790715f`.
+

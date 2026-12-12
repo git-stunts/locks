@@ -1,0 +1,6 @@
+M	CHANGELOG.md
+M	CONTRIBUTING.md
+M	Makefile
+M	docs/testing.md
+M	ruff.toml
+M	test/test-shards.py
