@@ -5,6 +5,13 @@ All notable changes to this project are recorded here. The format follows Keep a
 ## [Unreleased]
 
 - Apply the Bash wrapper’s 10-second Git budget to snapshot reads during verification and cleanup (#533).
+- Accept a verified signed Linux executable as an opt-in parity candidate and retain its signed provenance separately from source-level Rust tests (#451).
+- Guarded `extend` (Bash and the Rust preview) renews weighted semaphore slots together with the job and its paths, preserving slot counts and reporting the renewed semaphores (#392).
+- Keep guarded Python lint silent on success and disable its on-disk cache (#307).
+- Normalize Bash wrapper diagnostics for overlong paths, unresolved symlinks, and missing script interpreters, including Linux `Text file busy` when a missing-interpreter script stays open for writing (#306).
+- Check the opened file descriptor before reading retained evidence and checksum manifests (#267).
+- Check for ShellCheck 0.9.0 and shfmt 3.6.0 in the host hooks and guarded CI shell lint (#249).
+- Keep Bash scratch-file creation failures within the structured diagnostics for object counting, offline garbage collection, and recovery (#262).
 - Add `make doctor-dev` to report development tools, storage, and install path readiness (#83).
 - Replace the installed Bash executable atomically after staging a complete copy. A failed copy leaves the previous executable in place (#357).
 - Preserve the evidence from each local Linux parity run in its own directory on both worker Git and the supported floor (#514).

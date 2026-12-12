@@ -38,9 +38,48 @@ extend_args() { # parses extend arguments into JOB_ARG EA_TTL EA_ACQ; runs befor
   EA_ACQ="${expected_acq}"
 }
 
+plan_guarded_slot_renewal() { # job acquisition observation-time expiry -> EXTENDED_SEMAPHORES
+  local job="$1" acquisition="$2" at="$3" expires="$4" rows ref oid name slot_acq old_exp
+  local record line new_oid quoted mref gref names='' sorted_names
+  local -a renewed_names=()
+  rows="$(refs_under "${NS}/sem/")" || fail 'could not enumerate semaphore slots' 1
+  while IFS=' ' read -r ref oid; do
+    [[ "${ref}" == "${NS}/sem/"*"/slots/${job}" ]] || continue
+    name="${ref#"${NS}/sem/"}"
+    name="${name%"/slots/${job}"}"
+    field_v slot_acq "${oid}" acquisition
+    [[ "${slot_acq}" == "${acquisition}" ]] || renewal_refusal "${job}" superseded
+    field_v old_exp "${oid}" expires
+    ((old_exp > at)) || renewal_refusal "${job}" expired
+    record=''
+    while IFS= read -r line; do
+      [[ ${line} == 'expires: '* ]] && line="expires: ${expires}"
+      record+="${line}"$'\n'
+    done <<<"${BLOB[${oid}]%$'\n'}"
+    write_blob new_oid "${record%$'\n'}"
+    plan_set "${ref}" "${oid}" "${new_oid}" || fail "${PLAN_CONFLICT}" 1
+    mref="$(sem_meta_ref "${name}")"
+    SEM_META_OID="$(ref_oid "${mref}")"
+    gref="$(sem_gen_ref "${name}")"
+    SEM_GEN_OID="$(ref_oid "${gref}")"
+    sem_plan_generation "${name}"
+    renewed_names+=("${name}")
+  done <<<"${rows}"
+  if ((${#renewed_names[@]})); then
+    sorted_names="$(printf '%s\n' "${renewed_names[@]}" | LC_ALL=C sort)" || fail 'could not order renewed semaphore names' 1
+    while IFS= read -r name; do
+      json_str quoted "${name}"
+      names+="${names:+,}${quoted}"
+    done <<<"${sorted_names}"
+  fi
+  EXTENDED_SEMAPHORES=''
+  [[ -z "${names}" ]] || EXTENDED_SEMAPHORES=',"semaphores":['"${names}"']'
+}
+
 cmd_extend() {
   local _j1 oid jref at expires record new_oid paths p ref have claimed parent family attempt acq note
   local ttl="${EA_TTL}" expected_acq="${EA_ACQ}"
+  local EXTENDED_SEMAPHORES=''
   jref="$(job_ref "${JOB_ARG}")"
   for ((attempt = 0; attempt < RETRIES; attempt++)); do
     snapshot
@@ -67,6 +106,9 @@ cmd_extend() {
       have="$(ref_oid "${ref}")"
       [[ "${have}" == "${oid}" ]] && { plan_set "${ref}" "${oid}" "${new_oid}" || fail "${PLAN_CONFLICT}" 1; }
     done <<<"${paths}"
+    if [[ -n "${expected_acq}" ]]; then
+      plan_guarded_slot_renewal "${JOB_ARG}" "${acq}" "${at}" "${expires}"
+    fi
     transact && break
     sleep 0.01
   done
@@ -75,5 +117,5 @@ cmd_extend() {
     exit 1
   }
   json_str _j1 "${JOB_ARG}"
-  printf '{"event":"extended","job":%s,"expires":%s}\n' "${_j1}" "${expires}"
+  printf '{"event":"extended","job":%s,"expires":%s%s}\n' "${_j1}" "${expires}" "${EXTENDED_SEMAPHORES}"
 }

@@ -269,7 +269,9 @@ refs_under() { # prefix -> "ref oid" lines, sorted by ref, from the snapshot
   ensure_snapshot
   local ref
   for ref in "${!REF_OID[@]}"; do
-    [[ "${ref}" == "$1"* ]] && printf '%s %s\n' "${ref}" "${REF_OID[${ref}]}"
+    if [[ "${ref}" == "$1"* ]]; then
+      printf '%s %s\n' "${ref}" "${REF_OID[${ref}]}" || return 1
+    fi
   done | sort
 }
 
