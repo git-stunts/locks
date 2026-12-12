@@ -1,0 +1,10 @@
+head 9f61148729a9e44787de4711cbd2270f1c01ea6c
+parent 86fd04f446354b5bf7619bdf4c754b66b6dbb274
+origin_branch 9f61148729a9e44787de4711cbd2270f1c01ea6c
+tree 0dcbf4dca413268c82d057c1613aa6090cec328c
+merge_tree 0dcbf4dca413268c82d057c1613aa6090cec328c
+delta_files crates/git-locks-core/src/git.rs
+git.rs blob at prior d0cc8da12f50570e14e885d837a5e0367cbda691
+git.rs blob at head 5d16cca93631b586062dac773978e4e487701521
+assembly_match yes
+dirty untracked .graft/logs/mcp-runtime.ndjson sha256 2d2d0608a32858eb106597f9749f3fa9b3f85e6f3aa079ee9145c8329e5520f8
