@@ -5,6 +5,7 @@ All notable changes to this project are recorded here. The format follows Keep a
 ## [Unreleased]
 
 - Check for ShellCheck 0.9.0 and shfmt 3.6.0 in the host hooks and guarded CI shell lint (#249).
+- Keep Bash scratch-file creation failures within the structured diagnostics for object counting, offline garbage collection, and recovery (#262).
 - Add `make doctor-dev` to report development tools, storage, and install path readiness (#83).
 - Replace the installed Bash executable atomically after staging a complete copy. A failed copy leaves the previous executable in place (#357).
 - Preserve the evidence from each local Linux parity run in its own directory on both worker Git and the supported floor (#514).

@@ -23,7 +23,7 @@ gc_args() { # the arguments of gc; runs before the store is resolved, so nothing
 
 count_lines_v() { # VAR COMMAND...: the number of lines COMMAND prints; store-read when it fails
   local _cl_n _cl_scratch _cl_err=''
-  _cl_scratch="$(mktemp "${TMPDIR:-/tmp}/git-locks-count.XXXXXX")" || store_error 'cannot create a temporary file'
+  _cl_scratch="$(mktemp "${TMPDIR:-/tmp}/git-locks-count.XXXXXX" 2>/dev/null)" || store_error 'cannot create a temporary file'
   # Git's own diagnostic goes into the one error line, never onto stderr beside it.
   if ! _cl_n="$("${@:2}" 2>"${_cl_scratch}" | wc -l)"; then
     IFS= read -r -d '' _cl_err <"${_cl_scratch}"
@@ -90,7 +90,7 @@ gc_cancel() { # INT or TERM: end a running git gc, then fail closed
 
 gc_run() { # git gc with a prune horizon of now, in the background so a signal ends it
   local scratch rc detail=''
-  scratch="$(mktemp "${TMPDIR:-/tmp}/git-locks-gc.XXXXXX")" || store_write_error 'cannot create a temporary file'
+  scratch="$(mktemp "${TMPDIR:-/tmp}/git-locks-gc.XXXXXX" 2>/dev/null)" || store_write_error 'cannot create a temporary file'
   # The subshell becomes Git, so the PID is Git's. A kept or largest pack would keep unreachable objects.
   (
     store_git_exec -c core.hooksPath=/dev/null -c core.fsmonitor=false -c gc.keepLargestPack=false \
