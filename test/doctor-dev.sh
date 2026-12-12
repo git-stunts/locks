@@ -23,8 +23,8 @@ stub docker 'case "$*" in
   "exec aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa python3 -IB -c "*disk_usage*" /") test "${BACKEND-known}" = known && echo "${VM_FREE-52428800}";;
   *) exit 2;;
 esac'
-stub shellcheck 'echo "version: 0.10.0"'
-stub shfmt 'echo v3.8.0'
+stub shellcheck 'if [ "${SHELLCHECK_OPTS-}" = --help ]; then echo usage; else echo "version: ${SC_SAMPLE-0.9.0}"; fi'
+stub shfmt 'echo "v${FMT_SAMPLE-3.6.0}"'
 doctor() {
   env -u GIT_LOCKS_DOCKER_SLOT HOME="${scratch}/home" PREFIX="${DOCTOR_PREFIX-${scratch}/prefix}" PATH="${scratch}/bin:${BIN_PATH-${scratch}/prefix/bin}" LC_ALL=C /bin/bash "${root}/scripts/doctor-dev.sh"
 }
@@ -37,6 +37,11 @@ row() {
   }
 }
 for name in bash git ps python3 docker host-space docker-space prefix-bin shellcheck shfmt; do row "${name}" ok; done
+report=$(SHELLCHECK_OPTS=--help doctor)
+row shellcheck ok
+if report=$(SC_SAMPLE=0.11.0 FMT_SAMPLE=3.14.1 doctor); then exit 1; fi
+row shellcheck '0.11.0[[:space:]]+0.9.0[[:space:]]+fail'
+row shfmt '3.14.1[[:space:]]+3.6.0[[:space:]]+fail'
 report=$(DOCTOR_PREFIX="${scratch}/prefix///" BIN_PATH="${scratch}/prefix/bin//" TMPDIR=/dev/null doctor)
 row prefix-bin ok
 row host-space ok

@@ -152,6 +152,8 @@ stores exit 2.
 Use `--sem NAME` for one slot, or `--sem 'NAME*COUNT'` for a count from one
 through 4,294,967,295. Supply each name once. Capacity refusal publishes no
 reservations and leaves the command unstarted.
+The wrapper reports command lookup failures and missing script interpreters on stderr.
+[Launcher diagnostics](docs/wrapper-lifetime.md#cancellation)
 
 Weighted slots use the `git-locks-slot/2` record format. Upgrade every client that accesses a shared store before using weighted slots, and wait for every `git locks with` started by a 0.8.0 client to exit, or stop it. A client that reads only the old one-slot format, such as 0.8.0, rejects a weighted record instead of counting it as one slot. While the record remains, that client refuses the whole store, not only the weighted semaphore: `doctor` exits 1 with a `sem-record` finding, and every other command that reads the store exits 2 with `store-read`. A 0.8.0 `with` that was already running when the record appeared, and exits while it remains, exits 125 even when its command succeeded, and its reservations stay held until they expire or are released with `git locks release --job JOB` and `git locks sem release NAME --job JOB`. A 0.8.0 client also keeps only the last `--sem`, so run invocations with repeated `--sem` only through 0.9.0 or later. [Decision record](docs/decisions/weighted-semaphore-admission.md) Clients 0.1.x and 0.2.x do not read the current store format at all and grant conflicting claims; never run them against it.
 

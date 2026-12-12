@@ -7,6 +7,7 @@ ROOT = Path(__file__).resolve().parents[1]
 subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
 
 import fnmatch
+import io
 import json
 import os
 import pty
@@ -199,8 +200,13 @@ ownership.write_text(json.dumps(group))
 ownership.replace(base / 'identity')
 if (base / 'fixture-stopped').exists():
     sys.exit(1)
-child = subprocess.Popen([sys.executable, '-c', 'import signal; signal.pause()'])
+# The child installs its own INT disposition before reporting readiness.
+child = subprocess.Popen([sys.executable, '-c',
+    'import os, signal; signal.signal(signal.SIGINT, signal.SIG_DFL); '
+    'os.write(1, b"R"); signal.pause()'], stdout=subprocess.PIPE)
 try:
+    with child.stdout as ready_pipe:
+        assert ready_pipe.read(1) == b'R', 'child exited before signal setup'
     ownership.write_text(json.dumps(dict(group, child=child.pid)))
     ownership.replace(base / 'identity')
     with os.fdopen(os.open(base / 'gate', os.O_RDWR), 'rb') as release:
@@ -243,7 +249,7 @@ def interrupted_shared_command_setup(base):
             raise OSError('injected full identity failure')
         return real_replace(staged, target)
 
-    child = Mock(pid=123)
+    child = Mock(pid=123, stdout=io.BytesIO(b'R'))
     with patch.object(sys, 'argv', [str(script), str(base), '0', 'normal']), \
             patch.object(signal, 'signal'), patch.object(subprocess, 'Popen', return_value=child) as spawn:
         with patch.object(Path, 'replace', fail_full_identity):
@@ -464,6 +470,7 @@ def command_statuses(base):
 
 
 UNSTARTABLE = {  # kind: (command, status, reason)
+    'keyword': ('if', 127, 'command not found'),
     'name': ('no-such-command-xyz', 127, 'command not found'),
     'relative': ('./missing', 127, 'command not found'),
     'absolute': (None, 127, 'command not found'),
@@ -500,46 +507,164 @@ def unstartable(base, kind):
     assert not invoke(env, 'list').stdout
 
 
-def symlink_loop(base):
-    # A loop is ELOOP, not a missing command: Bash's status 126 and its own
-    # message stay, as for every failure the wrapper does not classify.
-    env = setup(base)
-    (base / 'loop1').symlink_to(base / 'loop2')
-    (base / 'loop2').symlink_to(base / 'loop1')
-    for command in ('./loop1', './loop1/tool'):
-        result = subprocess.run([CLI, 'with', '--job', 'w', '--holder', 'alice', 'x.md', '--', command],
-                                check=False, env=env, cwd=base, text=True, capture_output=True)
-        assert result.returncode == 126, result
-        lines = result.stderr.splitlines()
-        diagnostics = [line for line in lines if not line.startswith('{')]
-        assert len(diagnostics) == 1 and diagnostics[0].endswith(f'{command}: Too many levels of symbolic links'), result.stderr
-        assert 'command not found' not in result.stderr, result.stderr
-        assert [row['event'] for row in rows('\n'.join(line for line in lines if line.startswith('{')))] == ['claimed', 'released']
-    assert not invoke(env, 'list').stdout
-
-
-def unclassified_statuses(base):
-    # Failures the wrapper leaves to Bash keep the status Bash itself gives
-    # them: a missing path of 256 bytes or more (127, or 126 for a name too
-    # long) and a script whose #! interpreter is missing (126 or 127,
-    # depending on the Bash version). Their message is a follow-up.
-    env = setup(base)
+def launch_diagnostic(base, label):
+    # Bash itself is the independent exit-status oracle on each supported
+    # version. The wrapper owns the prefix and still releases the reservation.
+    env = dict(setup(base), LC_ALL='C')
     comparison_bash = os.environ.get('GIT_LOCKS_TEST_WRAPPER_BASH', 'bash')
     (base / 'interpreted').write_text('#!/nonexistent/interpreter\n')
     (base / 'interpreted').chmod(0o755)
-    long_missing = './' + 'd' * 200 + '/' + 'e' * 60
-    too_long = './' + 'n' * 300
-    for command in (long_missing, too_long, './interpreted'):
+    env['OLDPWD'] = str(base)
+    for depth in range(6):
+        script = base / f'chain-{depth}'
+        script.write_text(f'#!./chain-{depth + 1}\n')
+        script.chmod(0o755)
+    (base / 'nested-script').write_text('#!./interpreted\n')
+    (base / 'nested-script').chmod(0o755)
+    (base / 'dash-interpreter').write_text('#!-\n')
+    (base / 'dash-interpreter').chmod(0o755)
+    (base / 'long-shebang-arg').write_text('#!/nonexistent/interpreter\t' + 'arg' * 100 + '\n')
+    (base / 'long-shebang-arg').chmod(0o755)
+    (base / 'loop1').symlink_to('loop2')
+    (base / 'loop2').symlink_to('loop1')
+    (base / 'broken1').symlink_to('broken2')
+    (base / 'broken2').symlink_to('missing')
+    restricted = base / 'restricted'
+    restricted.mkdir()
+    restricted.chmod(0o000)
+    cases = {
+        'long missing path': ('./' + 'd' * 200 + '/' + 'e' * 60, 'command not found'),
+        'overlong component': ('./' + 'n' * (os.pathconf(base, 'PC_NAME_MAX') + 1), 'File name too long'),
+        'symlink loop': ('./loop1', 'Too many levels of symbolic links'),
+        'symlink loop in parent': ('./loop1/tool', 'Too many levels of symbolic links'),
+        'dangling chain': ('./broken1', 'command not found'),
+        'missing interpreter in six scripts': ('./chain-0', 'No such file or directory'),
+        'missing interpreter in nested script': ('./nested-script', 'No such file or directory'),
+        'missing interpreter named dash': ('./dash-interpreter', 'No such file or directory'),
+        'missing interpreter': ('./interpreted', 'No such file or directory'),
+        'missing interpreter on PATH': ('interpreted', 'No such file or directory'),
+        'missing interpreter with long argument': ('./long-shebang-arg', 'No such file or directory'),
+        'unsearchable parent': ('./restricted/tool', 'Permission denied'),
+    }
+    command, reason = cases[label]
+    if label == 'missing interpreter on PATH':
+        env['PATH'] = str(base) + os.pathsep + env['PATH']
+    try:
+        if label == 'unsearchable parent':
+            assert os.geteuid() != 0, 'lookup permission fixture requires the worker user'
         plain = subprocess.run([comparison_bash, '--noprofile', '--norc', '-c', '"$@"', 'bash', command],
-                               check=False, env=env, cwd=base, text=True, capture_output=True)
+                               check=False, env=env, cwd=base, capture_output=True)
         assert plain.returncode in (126, 127), (command, plain)
         result = subprocess.run([CLI, 'with', '--job', 'w', '--holder', 'alice', 'x.md', '--', command],
                                 check=False, env=env, cwd=base, text=True, capture_output=True)
-        assert result.returncode == plain.returncode, (command, plain.returncode, result)
+        expected = 127 if label.startswith('missing interpreter') and not Path(CLI).samefile(REFERENCE) else plain.returncode
+        assert result.returncode == expected, (command, expected, result)
         lines = result.stderr.splitlines()
-        assert len([line for line in lines if not line.startswith('{')]) == 1, result.stderr
-        assert [row['event'] for row in rows('\n'.join(line for line in lines if line.startswith('{')))] == ['claimed', 'released']
+        diagnostics = [line for line in lines if not line.startswith('{')]
+        if Path(CLI).samefile(REFERENCE):
+            assert diagnostics == [f'git-locks: {command}: {reason}'], result.stderr
+        else:
+            assert len(diagnostics) == 1, result.stderr
+        lifecycle = rows('\n'.join(line for line in lines if line.startswith('{')))
+        assert [event['event'] for event in lifecycle] == ['claimed', 'released'], lifecycle
+        assert not invoke(env, 'list').stdout
+    finally:
+        restricted.chmod(0o700)
+
+
+def application_names_on_path(base):
+    env = setup(base)
+    env['PATH'] = str(base) + os.pathsep + env['PATH']
+    (base / 'report').mkdir()
+    for name in ('if', '_git_locks_missing_interpreter', '_git_locks_missing_interpreter_status', 'command_not_found_handle', 'report\n'):
+        tool = base / name
+        tool.write_text('#!/bin/sh\necho dispatched\nexit 7\n')
+        tool.chmod(0o755)
+        result = invoke(env, 'with', '--job', 'w', '--holder', 'alice', 'x.md', '--', name)
+        assert (result.returncode, result.stdout.strip()) == (7, 'dispatched'), result
+    shebang = base / 'hash-interpreter'
+    shebang.write_text('#!/bin/sh#comment\nexit 7\n')
+    shebang.chmod(0o755)
+    comparison_bash = os.environ.get('GIT_LOCKS_TEST_WRAPPER_BASH', 'bash')
+    plain = subprocess.run([comparison_bash, '-c', '"$@"', 'bash', str(shebang)], check=False, cwd=base, env=env, capture_output=True)
+    wrapped = invoke(env, 'with', '--job', 'w', '--holder', 'alice', 'x.md', '--', str(shebang))
+    assert wrapped.returncode == plain.returncode, (wrapped, plain)
+    script = base / 'task.sh'
+    script.write_text('command_not_found_handle\n')
+    result = invoke(env, 'with', '--job', 'w', '--holder', 'alice', 'x.md', '--', 'source', str(script))
+    assert (result.returncode, result.stdout.strip()) == (7, 'dispatched'), result
+
+
+
+def missing_interpreter_text_file_busy(base):
+    # Linux refuses exec of a write-open executable with ETXTBSY before it reads
+    # the shebang. Keep one writable descriptor open across both invocations so
+    # the wrapper cannot close the race by finishing before the second open.
+    env = dict(setup(base), LC_ALL='C')
+    comparison_bash = os.environ.get('GIT_LOCKS_TEST_WRAPPER_BASH', 'bash')
+    script = base / 'busy-interpreted'
+    script.write_text('#!/nonexistent/interpreter\n')
+    script.chmod(0o755)
+    command = './busy-interpreted'
+    busy = os.open(script, os.O_WRONLY)
+    try:
+        plain = subprocess.run(
+            [comparison_bash, '--noprofile', '--norc', '-c', '"$@"', 'bash', command],
+            check=False, env=env, cwd=base, capture_output=True)
+        assert plain.returncode == 126, plain
+        assert b'Text file busy' in plain.stderr, plain.stderr
+        result = subprocess.run(
+            [CLI, 'with', '--job', 'w', '--holder', 'alice', 'x.md', '--', command],
+            check=False, env=env, cwd=base, text=True, capture_output=True)
+        assert result.returncode == 126, result
+        lines = result.stderr.splitlines()
+        diagnostics = [line for line in lines if not line.startswith('{')]
+        assert diagnostics == [f'git-locks: {command}: Text file busy'], result.stderr
+        lifecycle = rows('\n'.join(line for line in lines if line.startswith('{')))
+        assert [event['event'] for event in lifecycle] == ['claimed', 'released'], lifecycle
+        assert not invoke(env, 'list').stdout
+    finally:
+        os.close(busy)
+
+
+def missing_interpreter_with_noexec_scratch(base):
+    # The guard's /dev/shm is writable but does not permit executable files.
+    # A permission error from a scratch probe must not become the child's status.
+    env = dict(setup(base), LC_ALL='C')
+    comparison_bash = os.environ.get('GIT_LOCKS_TEST_WRAPPER_BASH', 'bash')
+    script = base / 'interpreted'
+    script.write_text('#!/nonexistent/interpreter\n')
+    script.chmod(0o755)
+    plain = subprocess.run([comparison_bash, '--noprofile', '--norc', '-c', '"$@"', 'bash', str(script)],
+                           env=env, capture_output=True, check=False)
+    assert plain.returncode in (126, 127), plain
+    with tempfile.TemporaryDirectory(dir='/dev/shm') as scratch:
+        probe = Path(scratch) / 'probe'
+        probe.write_text('#!/bin/sh\nexit 0\n')
+        probe.chmod(0o755)
+        assert not os.access(probe, os.X_OK), 'fixture directory must prevent execution'
+        result = invoke(dict(env, TMPDIR=scratch), 'with', '--job', 'w', '--holder', 'alice', 'x.md',
+                        '--', str(script))
+    assert result.returncode == plain.returncode, (plain.returncode, result)
+    diagnostics = [line for line in result.stderr.splitlines() if not line.startswith('{')]
+    assert diagnostics == [f'git-locks: {script}: No such file or directory'], result.stderr
+    lifecycle = rows('\n'.join(line for line in result.stderr.splitlines() if line.startswith('{')))
+    assert [event['event'] for event in lifecycle] == ['claimed', 'released'], lifecycle
     assert not invoke(env, 'list').stdout
+
+
+def command_owns_diagnostic(base):
+    env = setup(base)
+    message = 'git-locks-command: line 80: tool: File name too long'
+    script = base / 'command-stderr'
+    script.write_text('#!/bin/sh\nprintf "%s\\n" "$1" >&2\nexit 126\n')
+    script.chmod(0o755)
+    result = invoke(env, 'with', '--job', 'w', '--holder', 'alice', 'x.md', '--', str(script), message)
+    assert result.returncode == 126 and result.stdout == '', result
+    lines = result.stderr.splitlines()
+    assert [line for line in lines if not line.startswith('{')] == [message], result.stderr
+    lifecycle = rows('\n'.join(line for line in lines if line.startswith('{')))
+    assert [event['event'] for event in lifecycle] == ['claimed', 'released'], lifecycle
 
 
 def leftover_child(base):
@@ -845,7 +970,12 @@ def terminal(base, mode):
     script.write_text("""import json, os, signal, subprocess, sys
 from pathlib import Path
 signal.signal(signal.SIGINT, signal.SIG_DFL)
-child = subprocess.Popen([sys.executable, '-c', 'import signal; signal.pause()'])
+# The child installs its own INT disposition before reporting readiness.
+child = subprocess.Popen([sys.executable, '-c',
+    'import os, signal; signal.signal(signal.SIGINT, signal.SIG_DFL); '
+    'os.write(1, b"R"); signal.pause()'], stdout=subprocess.PIPE)
+assert child.stdout.read(1) == b'R'
+child.stdout.close()
 Path(sys.argv[1]).write_text(json.dumps({'pid': os.getpid(), 'child': child.pid, 'group': os.getpgrp(), 'supervisor': os.getppid()}))
 print('TERMINAL READY', flush=True)
 line = input()
@@ -1844,8 +1974,15 @@ for exported in (False, True):
 case('command exit statuses', command_statuses)
 for kind in UNSTARTABLE:
     case(f'unstartable command {kind}', lambda base, k=kind: unstartable(base, k))
-case('unstartable command symlink loop', symlink_loop)
-case('unstartable command left to Bash keeps its status', unclassified_statuses)
+for kind in ('long missing path', 'overlong component', 'symlink loop', 'symlink loop in parent',
+             'dangling chain', 'missing interpreter', 'missing interpreter on PATH',
+             'missing interpreter with long argument', 'missing interpreter named dash', 'missing interpreter in nested script', 'missing interpreter in six scripts', 'unsearchable parent'):
+    case(f'launcher diagnostic {kind}', lambda base, k=kind: launch_diagnostic(base, k))
+if Path(CLI).samefile(REFERENCE):
+    case('application command names on PATH', application_names_on_path)
+    case('missing interpreter with noexec scratch', missing_interpreter_with_noexec_scratch)
+    case('missing interpreter text file busy', missing_interpreter_text_file_busy)
+case('wrapped command owns diagnostic text', command_owns_diagnostic)
 case('remaining command group stops before cleanup', leftover_child)
 case('blocked SIGCHLD in the caller', blocked_child_signal)
 case('launch fails closed', launch_error)

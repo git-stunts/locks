@@ -82,10 +82,9 @@ pub(crate) fn run(with: &parse::With, environment: &Environment, store: PathBuf)
         }
     };
     let store = Store::with_environment(store, environment.variables().iter().cloned());
-    let source = Traced::new(&store, environment);
     let monotonic = environment::monotonic(environment);
     let budgeted_store = budgeted(&store, &monotonic);
-    let budgeted_source = Traced::new(&budgeted_store, environment);
+    let source = Traced::new(&budgeted_store, environment);
     let backend = GitCli::new(&store)
         .with_clock(Arc::clone(&monotonic))
         .with_budget(GIT_BUDGET);
@@ -109,7 +108,7 @@ pub(crate) fn run(with: &parse::With, environment: &Environment, store: PathBuf)
         channel: &channel,
     };
     let admitted = admit(
-        &budgeted_source,
+        &source,
         &backend,
         &mut clock,
         &*monotonic,
@@ -126,7 +125,7 @@ pub(crate) fn run(with: &parse::With, environment: &Environment, store: PathBuf)
         match reverify(&source, &*monotonic, &mut lease, &request.claimant()) {
             Ok(Reverified::Owned(owned)) => {
                 let io = Io {
-                    source: &budgeted_source,
+                    source: &source,
                     backend: &backend,
                     monotonic: &*monotonic,
                 };
@@ -176,7 +175,7 @@ pub(crate) fn run(with: &parse::With, environment: &Environment, store: PathBuf)
     }
 }
 
-/// Use the same per-call budget and clock for admission and renewal reads.
+/// Use the same per-call budget and clock for every wrapper snapshot read.
 fn budgeted(store: &Store, monotonic: &Arc<dyn Clock>) -> Store {
     store
         .clone()

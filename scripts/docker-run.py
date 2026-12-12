@@ -6,11 +6,16 @@ import hashlib
 import io
 import json
 import os
+import re
+import runpy
+import secrets
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
 import tempfile
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -66,6 +71,62 @@ def source_archive():
     return archive.getvalue()
 
 
+def signed_source_archive(revision, stage):
+    """Read committed blobs and overlay only the verified bundle's flat staging directory."""
+    if not re.fullmatch(r'[0-9a-f]{40}', revision) or not re.fullmatch(r'parity-signed\.[A-Za-z0-9_-]+', stage):
+        raise RuntimeError("invalid signed parity source selection")
+    env = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
+    env.update(GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull, GIT_NO_REPLACE_OBJECTS='1')
+    listing = subprocess.check_output(['git', 'ls-tree', '-rlz', revision], cwd=ROOT, env=env)
+    entries = []
+    total = 0
+    for row in listing.split(b'\0'):
+        if not row:
+            continue
+        metadata, name = row.split(b'\t', 1)
+        mode, kind, oid, size = metadata.split()
+        parts = Path(os.fsdecode(name)).parts
+        if (kind != b'blob' or mode not in (b'100644', b'100755') or parts[0] == stage
+                or any(part in ('/', '..', '.git', 'node_modules', '__pycache__', '.test-results') for part in parts)):
+            raise RuntimeError(f"unsafe committed source entry: {name!r}")
+        total += int(size)
+        if total > SOURCE_LIMIT:
+            raise RuntimeError("source snapshot exceeds 64 MiB")
+        entries.append((os.fsdecode(name), int(mode, 8) & 0o777, oid, int(size)))
+    records = subprocess.check_output(['git', 'cat-file', '--batch'], cwd=ROOT, env=env,
+                                      input=b''.join(oid + b'\n' for _, _, oid, _ in entries))
+    archive = io.BytesIO()
+    with io.BytesIO(records) as blobs, tarfile.open(fileobj=archive, mode='w') as tar:
+        for name, mode, oid, size in entries:
+            if blobs.readline().split() != [oid, b'blob', str(size).encode()]:
+                raise RuntimeError("invalid committed blob response")
+            info = tarfile.TarInfo('source/' + name)
+            info.mode, info.size = mode, size
+            info.uid = info.gid = 1000
+            tar.addfile(info, blobs)
+            if blobs.read(1) != b'\n':
+                raise RuntimeError("incomplete committed blob response")
+        directory = ROOT / '.test-results' / stage
+        if directory.is_symlink() or not directory.is_dir():
+            raise RuntimeError("signed parity requires a regular staging directory")
+        for path in sorted(directory.iterdir()):
+            if path.is_symlink() or not path.is_file():
+                raise RuntimeError("invalid signed parity staging entry")
+            info = tar.gettarinfo(str(path), arcname=f'source/{stage}/{path.name}')
+            total += info.size
+            if total > SOURCE_LIMIT:
+                raise RuntimeError("source snapshot exceeds 64 MiB")
+            info.uid = info.gid = 1000
+            with path.open('rb') as data:
+                tar.addfile(info, data)
+    return archive.getvalue()
+
+
+def worker_recipe(payload):
+    with tarfile.open(fileobj=io.BytesIO(payload)) as source:
+        return source.extractfile('source/scripts/docker/Dockerfile').read()
+
+
 def slot_names(environ):
     """Worker container and lock file names for GIT_LOCKS_DOCKER_SLOT.
 
@@ -82,40 +143,196 @@ def slot_names(environ):
 
 def retained_usage(receipts):
     target = receipts / "artifacts"
-    return sum(max(p.stat().st_size, p.stat().st_blocks * 512) for p in target.rglob('*')) if target.exists() else 0
+    if target.is_symlink():
+        raise RuntimeError("retained evidence root is a symbolic link")
+    if not target.exists():
+        return 0
+    total = 0
+    for path in (target, *target.rglob('*')):
+        entry = path.lstat()
+        total += max(4096, ((entry.st_size + 4095) // 4096) * 4096, entry.st_blocks * 512)
+    return total
 
 
-def export_artifacts(receipts, worker_name):
+@contextmanager
+def evidence_directory(receipts, components, charge=None, protected=()):
+    """Walk without following links. With a budget, create and charge missing directories."""
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    current = os.open(receipts, flags)
+    try:
+        for name in components:
+            try:
+                child = os.open(name, flags, dir_fd=current)
+            except FileNotFoundError:
+                if charge is None:
+                    yield None
+                    return
+                charge(4096)
+                os.mkdir(name, dir_fd=current)
+                child = os.open(name, flags, dir_fd=current)
+            os.close(current)
+            current = child
+            if protected:
+                opened = os.fstat(current)
+                if (opened.st_dev, opened.st_ino) in protected:
+                    raise RuntimeError("cannot export into a retained receipt")
+            if charge is None:
+                try:
+                    marker = os.stat("receipt.json", dir_fd=current, follow_symlinks=False)
+                except FileNotFoundError:
+                    pass
+                else:
+                    if not stat.S_ISDIR(marker.st_mode):
+                        raise RuntimeError("evidence destination parent contains a retained receipt")
+        yield current
+    finally:
+        os.close(current)
+
+
+def retained_directories(receipts):
+    # Snapshot before extraction: a new receipt can precede its own files in the tar.
+    return {
+        (directory.st_dev, directory.st_ino)
+        for marker in (receipts / "artifacts").rglob("receipt.json")
+        if not stat.S_ISDIR(marker.lstat().st_mode)
+        for directory in (marker.parent.stat(),)
+    }
+
+
+def retain_evidence(receipts, tar, used, destination=None, staging=None):
+    protected = retained_directories(receipts)
+
+    def charge(amount):
+        nonlocal used
+        if used + amount > ARTIFACT_LIMIT:
+            raise RuntimeError("retained evidence exceeds the 80 MiB project limit")
+        used += amount
+
+    for member in tar:
+        relative = Path(member.name)
+        if relative.is_absolute() or '..' in relative.parts or relative.parts[:1] != ('artifacts',):
+            raise RuntimeError("unsafe evidence archive path")
+        if not (member.isdir() or member.isfile()):
+            raise RuntimeError(f"evidence is not new regular data: {relative}")
+        if destination is not None:
+            if member.isdir() and relative in destination.parents:
+                continue
+            if relative == destination and member.isdir():
+                continue
+            if destination not in relative.parents:
+                raise RuntimeError(f"unexpected signed evidence outside its destination: {relative}")
+            relative = staging / relative.relative_to(destination)
+        if member.isfile():
+            charge(max(4096, (member.size + 4095) // 4096 * 4096))
+        parents = relative.parts if member.isdir() else relative.parts[:-1]
+        with evidence_directory(receipts, parents, charge, protected) as directory:
+            if member.isfile():
+                flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+                fd = os.open(relative.name, flags, 0o666, dir_fd=directory)
+                with os.fdopen(fd, 'wb') as output:
+                    shutil.copyfileobj(tar.extractfile(member), output)
+
+
+def verify_exported_receipt(staged):
+    verifier = runpy.run_path(str(Path(__file__).resolve().with_name('evidence_integrity.py')))
+    _, failures = verifier['verify'](staged, 'receipt.json', '.')
+    if failures:
+        raise RuntimeError("exported receipt inventory differs: " + failures[0])
+
+
+def export_artifacts(receipts, worker_name, destination=None, verification_sha256=None):
     """Retain explicitly named evidence, never overwrite an earlier receipt."""
     used = retained_usage(receipts)
-    process = subprocess.Popen(["docker", "exec", worker_name, "tar", "cf", "-", "-C", "/evidence", "artifacts"], stdout=subprocess.PIPE)
-    try:
-        with tarfile.open(fileobj=process.stdout, mode="r|") as tar:
-            for member in tar:
-                relative = Path(member.name)
-                if relative.is_absolute() or '..' in relative.parts or relative.parts[0] != 'artifacts':
-                    raise RuntimeError("unsafe evidence archive path")
-                destination = receipts / relative
-                if member.isdir():
-                    destination.mkdir(parents=True, exist_ok=True)
-                    used += 4096
-                    if used > ARTIFACT_LIMIT:
-                        raise RuntimeError("retained evidence exceeds the 80 MiB project limit")
-                    continue
-                if not member.isfile() or destination.exists():
-                    raise RuntimeError(f"evidence is not new regular data: {relative}")
-                used += max(4096, (member.size + 4095) // 4096 * 4096)
+    with ExitStack() as resources:
+        relative = staging = None
+        if destination is not None:
+            relative = destination.relative_to(receipts)
+
+            def charge_directory(amount):
+                nonlocal used
+                used += amount
                 if used > ARTIFACT_LIMIT:
                     raise RuntimeError("retained evidence exceeds the 80 MiB project limit")
-                destination.parent.mkdir(parents=True, exist_ok=True)
-                with destination.open('xb') as output:
-                    shutil.copyfileobj(tar.extractfile(member), output)
-        if process.wait():
-            raise RuntimeError("could not export container evidence")
+
+            parent = resources.enter_context(evidence_directory(
+                receipts, relative.parent.parts, charge_directory, retained_directories(receipts)))
+            charge_directory(4096)
+            name = ".signed-export-" + secrets.token_hex(16)
+            os.mkdir(name, mode=0o700, dir_fd=parent)
+            cleanup = resources.enter_context(ExitStack())
+            cleanup.callback(shutil.rmtree, name, dir_fd=parent)
+            staging = relative.parent / name
+        process = subprocess.Popen(["docker", "exec", worker_name, "tar", "cf", "-", "-C", "/evidence", "artifacts"], stdout=subprocess.PIPE)
+        try:
+            with process.stdout, tarfile.open(fileobj=process.stdout, mode="r|") as tar:
+                retain_evidence(receipts, tar, used, relative, staging)
+                while process.stdout.read(65536):
+                    pass
+            if process.wait():
+                raise RuntimeError("could not export container evidence")
+        finally:
+            if process.poll() is None:
+                process.terminate()
+            process.wait()
+
+        if destination is not None:
+            try:
+                marker = os.stat(f"{name}/receipt.json", dir_fd=parent, follow_symlinks=False)
+            except FileNotFoundError as exc:
+                raise RuntimeError("signed export did not produce a receipt") from exc
+            if not stat.S_ISREG(marker.st_mode):
+                raise RuntimeError("signed export did not produce a regular receipt")
+            if verification_sha256 is not None:
+                staged = receipts / staging
+                record = (staged / 'signed/verification.json').read_bytes()
+                if hashlib.sha256(record).hexdigest() != verification_sha256:
+                    raise RuntimeError("exported verification record differs from host verification")
+                expected = json.loads(record)
+                receipt = json.loads((staged / 'receipt.json').read_bytes())
+                if receipt['source']['revision'] != expected['source_commit']:
+                    raise RuntimeError("exported receipt revision differs from host verification")
+                signature = expected['signature']
+                hashes = dict(signature['inventory_sha256'])
+                hashes['verification.txt'] = signature['verification_log_sha256']
+                hashes['trusted_root.json'] = signature['trusted_root_sha256']
+                for filename, checksum in hashes.items():
+                    if hashlib.sha256((staged / 'signed' / filename).read_bytes()).hexdigest() != checksum:
+                        raise RuntimeError(f"exported {filename} differs from host verification")
+                signature['log'] = 'signed/verification.txt'
+                expected['inventory_log'] = 'signed/inventory.log'
+                matrix = json.loads((staged / 'matrix.json').read_bytes())
+                identity = json.loads((staged / 'signed/identity.json').read_bytes())
+                if identity != expected or matrix.get('signed_candidate') != expected:
+                    raise RuntimeError("exported candidate identity differs from host verification")
+                for row in (*matrix['cells'], *matrix.get('schedules', [])):
+                    if (row['source_commit'] != expected['source_commit']
+                            or row['executables_sha256']['rust'] != expected['sha256']):
+                        raise RuntimeError("exported fixture identity differs from host verification")
+                for row in matrix['rust_only'].get('cli_fixtures', []):
+                    if (row['source_commit'] != expected['source_commit']
+                            or row['executable_sha256'] != expected['sha256']):
+                        raise RuntimeError("exported renewal fixture identity differs from host verification")
+                verify_exported_receipt(staged)
+            # The checkout lock serializes publication with every other worker.
+            try:
+                os.stat(destination.name, dir_fd=parent, follow_symlinks=False)
+            except FileNotFoundError:
+                pass
+            else:
+                raise RuntimeError(f"evidence destination already exists: {destination}")
+            os.rename(name, destination.name, src_dir_fd=parent, dst_dir_fd=parent)
+            cleanup.pop_all()
+
+
+def finish_export(receipts, worker_name, destination, result_code, host_guard, verification_sha256=None):
+    result = {"exit_code": result_code, "host_guard": host_guard}
+    try:
+        export_artifacts(receipts, worker_name, destination, verification_sha256)
+    except Exception:
+        result.update(exit_code=2, state="export_failed", workload_exit_code=result_code)
+        raise
     finally:
-        if process.poll() is None:
-            process.terminate()
-        process.wait()
+        (receipts / "result.json").write_text(json.dumps(result) + "\n")
 
 
 def capture_fast_evidence(isolation, log):
@@ -141,7 +358,7 @@ def main():
     # flock serializes all checkouts using this project worker (one per slot).
     # It is held through setup, execution, receipt export, and teardown.
     lock_path = Path(tempfile.gettempdir()) / lock_name
-    with lock_path.open("a") as lock:
+    with lock_path.open("a") as lock, ExitStack() as checkout_resources:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
@@ -151,21 +368,55 @@ def main():
         # Receipts and the evidence budget belong to the checkout, so a
         # checkout runs one Docker job at a time whichever slot it uses. The
         # lock is released when this process exits.
-        checkout_lock = (receipts / ".run.lock").open("a")
+        checkout_lock = checkout_resources.enter_context((receipts / ".run.lock").open("a"))
         try:
             fcntl.flock(checkout_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
             raise RuntimeError("this checkout already has a Docker test run in progress; slots share its .test-results") from exc
+        command = sys.argv[1:] or ["make", "test-container"]
+        signed = command[:1] == ['--signed-source']
+        if signed:
+            _, revision, stage, *command = command
+            if '--output' not in command or command[-1] == '--output':
+                raise RuntimeError("signed parity requires an evidence destination")
+            output = Path(command[command.index('--output') + 1])
+            root = Path('/work/artifacts')
+            if root not in output.parents or '..' in output.parts:
+                raise RuntimeError("signed parity evidence must be inside /work/artifacts")
+            relative = output.relative_to(root)
+            if 'receipt.json' in relative.parts:
+                raise RuntimeError('evidence destination parent or name uses reserved receipt.json')
+            destination = receipts / 'artifacts' / relative
+            try:
+                with evidence_directory(receipts, destination.parent.relative_to(receipts).parts) as parent:
+                    if parent is not None:
+                        try:
+                            os.stat(destination.name, dir_fd=parent, follow_symlinks=False)
+                        except FileNotFoundError:
+                            pass
+                        else:
+                            raise RuntimeError(f"evidence destination already exists: {destination}")
+            except OSError as exc:
+                raise RuntimeError(f"cannot inspect evidence destination parent for {destination}: {exc}") from exc
         retained = retained_usage(receipts)
         if retained > ARTIFACT_LIMIT - 16 * 1024**2:
             raise RuntimeError("retained evidence leaves less than 16 MiB export reserve; archive owned evidence before running")
         (receipts / "result.json").write_text(json.dumps({"exit_code": None, "state": "preparing"}) + "\n")
-        payload = source_archive()
-        recipe = ROOT / "scripts/docker/Dockerfile"
-        fingerprint = hashlib.sha256(recipe.read_bytes()).hexdigest()
+        if signed:
+            if command.count('--signed-verification-sha256') != 1:
+                raise RuntimeError('signed parity requires one host verification digest')
+            index = command.index('--signed-verification-sha256') + 1
+            if index >= len(command) or not re.fullmatch(r'[0-9a-f]{64}', command[index]):
+                raise RuntimeError('signed parity requires a SHA-256 host verification digest')
+            verification_sha256 = command[index]
+            payload = signed_source_archive(revision, stage)
+        else:
+            payload = source_archive()
+        recipe = worker_recipe(payload)
+        fingerprint = hashlib.sha256(recipe).hexdigest()
         image = inspect("image", IMAGE)
         if not image or (image["Config"].get("Labels") or {}).get(OWNER) != fingerprint:
-            run("docker", "build", "--label", f"{OWNER}={fingerprint}", "--tag", IMAGE, str(recipe.parent))
+            run("docker", "build", "--label", f"{OWNER}={fingerprint}", "--tag", IMAGE, "-", input=recipe)
             image = inspect("image", IMAGE)
         # Slots share the image tag: another run may retag it at any moment, so
         # this run pins the image by ID from here on.
@@ -207,7 +458,6 @@ def main():
             raise RuntimeError("worker isolation or resource configuration differs from the required boundary")
         receipts = ROOT / ".test-results"
         receipts.mkdir(exist_ok=True)
-        command = sys.argv[1:] or ["make", "test-container"]
         isolation = {
             "image": image["Id"], "source_archive_sha256": hashlib.sha256(payload).hexdigest(),
             "source_archive_bytes": len(payload), "host_config": config,
@@ -247,10 +497,10 @@ def main():
             latest_log = receipts / "latest.log"
             with latest_log.open("wb") as log:
                 run("docker", "exec", worker_name, "cat", "/evidence/test.log", stdout=log)
-            (receipts / "result.json").write_text(json.dumps({"exit_code": result_code, "host_guard": host_guard}) + "\n")
             with (receipts / "resources.json").open("wb") as receipt:
                 run("docker", "exec", worker_name, "cat", "/evidence/resources.json", stdout=receipt)
-            export_artifacts(receipts, worker_name)
+            finish_export(receipts, worker_name, destination if signed else None, result_code, host_guard,
+                          verification_sha256 if signed else None)
             if result_code == 0:
                 # The checkout lock still protects the log from the next runner.
                 capture_fast_evidence(isolation, latest_log)
@@ -260,6 +510,9 @@ def main():
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ['--signed-source']:
+        # The pinned driver runs from private staging; the launcher supplies the checkout as cwd.
+        ROOT = Path.cwd().resolve()
     try:
         sys.exit(main())
     except (RuntimeError, subprocess.CalledProcessError) as error:

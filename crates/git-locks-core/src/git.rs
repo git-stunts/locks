@@ -258,42 +258,47 @@ impl Runner {
     ) -> Result<Output, Bounded> {
         let mut command = self.command(args);
         command.envs(env.iter().copied()).stdin(Stdio::piped());
-        let merged = match capture {
-            Capture::Separate => None,
-            Capture::Combined => {
-                let (reader, writer) = io::pipe().map_err(Bounded::Spawn)?;
-                let stderr = writer.try_clone().map_err(Bounded::Spawn)?;
-                command.stdout(writer).stderr(stderr);
-                Some(reader)
-            }
-        };
+        let merged = capture_output(&mut command, capture)?;
         #[cfg(unix)]
         if bound.is_some() {
             use std::os::unix::process::CommandExt as _;
             command.process_group(0);
         }
+        #[cfg(unix)]
+        let (cancel, cancel_writer) = if bound.is_some() {
+            let (reader, writer) = io::pipe().map_err(Bounded::Spawn)?;
+            (Some(Arc::new(reader)), Some(writer))
+        } else {
+            (None, None)
+        };
+        #[cfg(not(unix))]
+        let cancel: Option<Arc<io::PipeReader>> = None;
         let mut child = command.spawn().map_err(Bounded::Spawn)?;
         // Closing the command's copy lets the reader observe EOF after Git exits.
         drop(command);
         let pipes = (child.stdin.take(), child.stdout.take(), child.stderr.take());
+        let stdout_cancel = cancel.clone();
+        let stderr_cancel = cancel.clone();
         let readers = match (pipes, merged) {
             ((Some(stdin), Some(stdout), Some(stderr)), None) => Some((
                 stdin,
-                thread::spawn(move || drain(stdout)),
-                Some(thread::spawn(move || drain(stderr))),
+                thread::spawn(move || drain(stdout, stdout_cancel)),
+                Some(thread::spawn(move || drain(stderr, stderr_cancel))),
             )),
-            ((Some(stdin), None, None), Some(merged)) => {
-                Some((stdin, thread::spawn(move || drain(merged)), None))
-            }
+            ((Some(stdin), None, None), Some(merged)) => Some((
+                stdin,
+                thread::spawn(move || drain(merged, stdout_cancel)),
+                None,
+            )),
             _ => None,
         };
-        let Some((mut stdin, stdout, stderr)) = readers else {
+        let Some((stdin, stdout, stderr)) = readers else {
             let _ = child.kill();
             let _ = child.wait();
             return Err(Bounded::Io(io::Error::other("git pipes are not set up")));
         };
         let input = input.to_vec();
-        let writer = thread::spawn(move || stdin.write_all(&input));
+        let writer = thread::spawn(move || write_pipe(stdin, &input, cancel));
         let status = match bound {
             None => match child.wait() {
                 Ok(status) => status,
@@ -320,6 +325,8 @@ impl Runner {
                 ) {
                     Ok(Some(status)) => status,
                     Ok(None) => {
+                        #[cfg(unix)]
+                        drop(cancel_writer);
                         child.wait().map_err(Bounded::Io)?;
                         let _ = (
                             writer.join(),
@@ -446,7 +453,73 @@ pub enum Bounded {
     Deadline,
 }
 
-fn drain(mut pipe: impl Read) -> io::Result<Vec<u8>> {
+fn capture_output(
+    command: &mut Command,
+    capture: Capture,
+) -> Result<Option<io::PipeReader>, Bounded> {
+    Ok(match capture {
+        Capture::Separate => None,
+        Capture::Combined => {
+            let (reader, writer) = io::pipe().map_err(Bounded::Spawn)?;
+            let stderr = writer.try_clone().map_err(Bounded::Spawn)?;
+            command.stdout(writer).stderr(stderr);
+            Some(reader)
+        }
+    })
+}
+
+fn write_pipe(
+    mut stdin: std::process::ChildStdin,
+    input: &[u8],
+    cancel: Option<Arc<io::PipeReader>>,
+) -> io::Result<()> {
+    #[cfg(unix)]
+    if let Some(cancel) = cancel {
+        use std::os::fd::AsRawFd as _;
+        // POLLOUT only promises one free byte; a blocking write of PIPE_BUF can
+        // still wait after poll, and cancellation cannot interrupt that wait.
+        crate::unix_pipe::set_nonblocking(stdin.as_raw_fd())?;
+        let mut remaining = input;
+        while !remaining.is_empty() {
+            crate::unix_pipe::pipe_ready(&stdin, &cancel, libc::POLLOUT)?;
+            let count = remaining.len().min(512); // POSIX minimum PIPE_BUF
+            match stdin.write(&remaining[..count]) {
+                Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+                Ok(n) => remaining = &remaining[n..],
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+                Err(error) => return Err(error),
+            }
+        }
+        return Ok(());
+    }
+    stdin.write_all(input)
+}
+
+#[cfg(unix)]
+fn drain(
+    mut pipe: impl Read + std::os::fd::AsRawFd,
+    cancel: Option<Arc<io::PipeReader>>,
+) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    if let Some(cancel) = cancel {
+        let mut buf = [0; 8192];
+        loop {
+            crate::unix_pipe::pipe_ready(&pipe, &cancel, libc::POLLIN)?;
+            match pipe.read(&mut buf) {
+                Ok(0) => return Ok(bytes),
+                Ok(n) => bytes.extend_from_slice(&buf[..n]),
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => return Err(error),
+            }
+        }
+    }
+    pipe.read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+#[cfg(not(unix))]
+fn drain(mut pipe: impl Read, _: Option<Arc<io::PipeReader>>) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     pipe.read_to_end(&mut bytes)?;
     Ok(bytes)

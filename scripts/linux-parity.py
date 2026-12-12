@@ -13,6 +13,7 @@ import hashlib
 import json
 import multiprocessing
 import os
+import platform
 import re
 import runpy
 import shutil
@@ -24,6 +25,8 @@ REFERENCE_ONLY = {
     'test/docker-boundary.py': 'Docker isolation guard',
     'test/docker-resources.py': 'Docker resource limits',
     'test/docker-slots.py': 'Docker slot admission',
+    'test/release-verify.py': 'release verifier and signed-input harness',
+    'test/release-intent.py': 'release workflow and tag policy',
     'test/evidence-verifier.py': 'evidence verifier',
     'test/parity-results.py': 'parity reporting and evidence classification',
     'test/build-help.py': 'generated Bash script help',
@@ -192,6 +195,10 @@ def configuration_outcome(case, text, suite_outcome):
     return 'unrun', f'no result for {label}; suite outcome was {suite_outcome}'
 
 
+def shared_recipes(recipes):
+    return {name: recipe for name, recipe in recipes.items() if name not in REFERENCE_ONLY}
+
+
 def shared_recipe(fixture, recipe, implementation):
     if fixture in ('test/input-contract.py', 'test/output-contract.py'):
         return f'{recipe} --shared'
@@ -309,6 +316,12 @@ def run_schedules(body, candidate, rust_ready, directory, report):
 def receipt(directory, revision, tools, recipes, report, input_dir, preview, implementation):
     source = ['bin/git-locks', 'Makefile', 'Cargo.lock', 'scripts/docker/Dockerfile', 'test/input-contract.json', *recipes]
     script_names = ['scripts/linux-parity.py', 'scripts/test-tier.py', 'test/candidate.py', 'test/candidate.sh']
+    signed = json.loads(report.read_text())['signed_candidate'] if (directory / 'signed').is_dir() else None
+    if signed:
+        if digest(input_dir / signed['filename']) != signed['sha256']:
+            raise SystemExit('parity: signed Linux executable changed while running the fixtures')
+        source.append('README.md')
+        script_names.append('scripts/signed-parity-input.py')
 
     def copy_to(name, group):
         target = directory / group / name
@@ -323,10 +336,13 @@ def receipt(directory, revision, tools, recipes, report, input_dir, preview, imp
         for path in (directory / 'logs').rglob('*.log')
     }
     inventory[report.name] = digest(report)
+    if signed:
+        inventory.update((file.relative_to(directory).as_posix(), digest(file)) for file in (directory / 'signed').iterdir())
     if preview:
         inventory.update(copy_to((input_dir / name).relative_to(ROOT), 'build')
                          for name in ('preview-build.json', 'renewal.txt'))
-    write_json(directory / 'receipt.json', {
+    pending = directory / '.receipt.pending.json'
+    write_json(pending, {
         'schema': 'git-locks-evidence-receipt/1',
         'implementation': {'both': 'differential', 'bash': 'bash-reference', 'rust': 'rust-candidate'}[implementation],
         'source': {'revision': revision, 'files': source_files},
@@ -337,12 +353,18 @@ def receipt(directory, revision, tools, recipes, report, input_dir, preview, imp
         'environment': {'platform': 'linux', 'worker': 'guarded Docker'},
         'artifacts': inventory,
     })
-    subprocess.run([sys.executable, 'test/observation/verify-evidence.py', '--root', str(directory),
-                    '--pair', 'receipt.json', '.'], cwd=ROOT, check=True)
+    try:
+        subprocess.run([sys.executable, 'test/observation/verify-evidence.py', '--root', str(directory),
+                        '--pair', pending.name, '.'], cwd=ROOT, check=True)
+        pending.replace(directory / 'receipt.json')
+    finally:
+        pending.unlink(missing_ok=True)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--signed-bundle', type=Path, help='verify and run the signed Linux executable from this bundle')
+    parser.add_argument('--signed-verification-sha256', help='verification record hash supplied by the host signed-parity launcher')
     parser.add_argument('--revision', required=True)
     parser.add_argument('--git-profile', choices=('worker', 'floor'), required=True)
     parser.add_argument('--output', type=Path, required=True)
@@ -352,23 +374,54 @@ def main():
     if not re.fullmatch(r'[0-9a-f]{40}', args.revision):
         parser.error('--revision must be a full commit SHA')
     directory = args.output.resolve()
+    if args.signed_bundle is not None and Path('/work/artifacts').resolve() not in directory.parents:
+        parser.error('signed parity evidence must be inside /work/artifacts')
     directory.mkdir(parents=True)
     report = directory / 'matrix.json'
     input_dir = ROOT / 'parity-input'
-    preview = build_metadata(input_dir, args.revision)
-    candidate = input_dir / 'git-locks-preview' if preview else None
+    signed = None
+    refusal = None
+    if args.signed_bundle is not None:
+        if (not re.fullmatch(r'[0-9a-f]{64}', args.signed_verification_sha256 or '')
+                or args.implementation == 'bash'):
+            parser.error('--signed-bundle needs the host launcher verification hash and a Rust parity selection')
+        input_dir = args.signed_bundle.resolve()
+        evidence = directory / 'signed'
+        evidence.mkdir()
+        verify = runpy.run_path(str(ROOT / 'scripts/signed-parity-input.py'))['verify_guarded_linux']
+        try:
+            candidate, signed = verify(input_dir, args.revision, args.signed_verification_sha256, evidence)
+        except (KeyError, OSError, TypeError, ValueError) as error:
+            raise SystemExit(f'parity: {error}') from error
+        signed['signature']['log'] = 'signed/verification.txt'
+        signed['inventory_log'] = 'signed/inventory.log'
+        write_json(evidence / 'identity.json', signed)
+        if platform.system() != 'Linux' or platform.machine() != 'x86_64':
+            refusal = (f'signed {signed["target"]} candidate requires a Linux x86-64 worker; '
+                       f'observed {platform.system()} {platform.machine()}, verified {signed["sha256"]}')
+        preview = None
+    else:
+        if args.signed_verification_sha256 is not None:
+            parser.error('--signed-verification-sha256 requires --signed-bundle')
+        preview = build_metadata(input_dir, args.revision)
+        candidate = input_dir / 'git-locks-preview' if preview else None
     implementations = ('bash', 'rust') if args.implementation == 'both' else (args.implementation,)
-    startup = (preview_startup(candidate, directory) if 'rust' in implementations
-               else {'outcome': 'unrun', 'reason': 'this run selected the Bash executable', 'log': None})
+    if refusal:
+        startup = {'outcome': 'unrun', 'reason': refusal, 'log': None}
+    elif 'rust' in implementations:
+        startup = preview_startup(candidate, directory)
+    else:
+        startup = {'outcome': 'unrun', 'reason': 'this run selected the Bash executable', 'log': None}
     rust_ready = startup['outcome'] == 'passed'
     recipes = runpy.run_path(str(ROOT / 'scripts/test-tier.py'))['complete_tier']()
-    shared = {name: recipe for name, recipe in recipes.items() if name not in REFERENCE_ONLY}
+    shared = shared_recipes(recipes)
     git = subprocess.check_output(['git', '--version'], text=True).strip()
     bash = subprocess.check_output(['bash', '-c', 'printf "%s" "$BASH_VERSION"'], text=True)
     tools = {'git': git, 'bash': bash, 'python': sys.version.split()[0]}
-    if preview is not None:
-        tools['rustc'] = preview['rustc']
-    digests = {'bash': digest(ROOT / 'bin/git-locks'), 'rust': preview['sha256'] if preview else None}
+    rust_input = signed or preview
+    if rust_input is not None:
+        tools['rustc'] = rust_input['rustc']
+    digests = {'bash': digest(ROOT / 'bin/git-locks'), 'rust': rust_input['sha256'] if rust_input else None}
     cells = [
         {
             'source_commit': args.revision,
@@ -378,7 +431,7 @@ def main():
             'tools': tools,
             'executables_sha256': digests,
             'outcome': 'unrun',
-            'reason': (startup['reason'] if implementation == 'rust' and not rust_ready
+            'reason': refusal or (startup['reason'] if implementation == 'rust' and not rust_ready
                        else 'fixture has not yet completed'),
             'log': None,
         }
@@ -392,6 +445,9 @@ def main():
         'rust_only': ({**preview['renewal'], 'log': 'build/parity-input/renewal.txt'} if preview and 'rust' in implementations
                       else {'outcome': 'unrun', 'reason': startup['reason']}),
     }
+    if signed:
+        body['signed_candidate'] = signed
+        body['rust_only'] = {'outcome': 'unrun', 'reason': 'source-level Rust renewal tests require a separate source run'}
     configuration_rows = {
         (row['implementation'], row['fixture']): [
             {**row, 'configuration': {**row['configuration'], 'case': configuration}, 'witness': label}
@@ -413,7 +469,7 @@ def main():
                 'executables_sha256': digests,
                 'witness': witness,
                 'outcome': 'unrun',
-                'reason': startup['reason'] if implementation == 'rust' and not rust_ready else 'schedule has not yet run',
+                'reason': refusal or (startup['reason'] if implementation == 'rust' and not rust_ready else 'schedule has not yet run'),
                 'expected_repeats': SCHEDULE_REPEATS,
                 'attempts': [],
             }
@@ -422,6 +478,9 @@ def main():
         ]
         body['schedules'] = schedule_rows
     write_json(report, body)
+    if refusal:
+        receipt(directory, args.revision, tools, recipes, report, input_dir, preview, args.implementation)
+        raise SystemExit(f'parity: {refusal}')
     catalogue = json.loads((ROOT / 'test/input-contract.json').read_text())['fixtures']
     differences = sorted({item for fixture in catalogue for item in fixture.get('bash', {}).get('differences', [])} - {'D7'})
     for row in cells:
@@ -440,6 +499,8 @@ def main():
     renewal_cells = []
     for name, option in (('test/input-contract.py', '--renewal'), ('test/output-contract.py', 'with-failed-renewal')):
         row = {'fixture': name, 'implementation': 'rust-only', 'outcome': 'unrun', 'reason': startup['reason'], 'log': None}
+        if signed:
+            row.update(source_commit=args.revision, executable_sha256=signed['sha256'])
         if rust_ready:
             run_cell(row, f'{shared[name]} {option}', candidate, directory, [])
         renewal_cells.append(row)
