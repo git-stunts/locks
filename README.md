@@ -6,5 +6,5 @@ branch shares no history with the default branch and is never merged. Written by
 | Round | Reports |
 | --- | --- |
 | 1 | [blind_pass](round-1/blind_pass.md), [case](round-1/case.md), [checker](round-1/checker.md), [holmes](round-1/holmes.md), [moriarty](round-1/moriarty.md), [watson-first](round-1/watson-first.md), [watson-repairs](round-1/watson-repairs.md) |
-| 2 | [watson-independent-first](round-2/watson-independent-first.md) |
+| 2 | [watson-independent-first](round-2/watson-independent-first.md), [watson-independent-repairs](round-2/watson-independent-repairs.md) |
 | 3 | [blind_pass](round-3/blind_pass.md), [case-corrected](round-3/case-corrected.md), [case](round-3/case.md), [checker](round-3/checker.md), [holmes](round-3/holmes.md), [moriarty](round-3/moriarty.md), [report](round-3/report.md), [watson-first](round-3/watson-first.md), [watson-repairs](round-3/watson-repairs.md) |
