@@ -509,7 +509,7 @@ class ReleaseVerification(unittest.TestCase):
             worker.mkdir()
             report = worker / 'matrix.json'
             report.write_text('{}')
-            def prepare():
+            def prepare(worker=worker, report=report):
                 receipt(worker, SOURCE, {'python': '3'}, [], report, self.assets, None, 'rust')
             if attempt == 'rejected':
                 (worker / 'unlisted.txt').write_text('not inventoried')
