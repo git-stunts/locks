@@ -1,0 +1,7 @@
+examined_head 1c3d79e7d9d80eb7b8323308f2f83a5ffa564d50
+examined_tree f6d3eb659c16f0bee466aff2ca6bdf9362a89608
+parent cc8bff800905d5bf02d45ae4859580c5d549caeb
+prior_sealed_head 9f61148729a9e44787de4711cbd2270f1c01ea6c
+review_basis DELTA_ANCESTOR
+dirty_inputs untracked .graft/logs/mcp-runtime.ndjson sha256 4b00b0da28528644cc4b1d2ecfe66f7e4cb7fe4ff454f84070cb393b7ede75b1
+claims use committed blobs of the examined head

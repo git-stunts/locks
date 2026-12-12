@@ -7,4 +7,5 @@ branch shares no history with the default branch and is never merged. Written by
 | --- | --- |
 | 1 | [blind_pass](round-1/blind_pass.md), [case](round-1/case.md), [checker](round-1/checker.md), [holmes](round-1/holmes.md), [report](round-1/report.md) |
 | 2 | [blind_pass](round-2/blind_pass.md), [case](round-2/case.md), [checker](round-2/checker.md), [holmes](round-2/holmes.md) |
+| 3 | [holmes](round-3/holmes.md) |
 | 4 | [blind_pass](round-4/blind_pass.md), [case](round-4/case.md), [checker](round-4/checker.md), [holmes](round-4/holmes.md) |
