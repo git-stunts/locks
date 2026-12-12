@@ -1,0 +1,25 @@
+{
+  "repository": "git-stunts/locks",
+  "worktree": "~/git/locks-wt-452",
+  "head": "dde46345b01596020f065241e6e3113d93272ba5",
+  "tree": "47a13fc794f5383bac9d8b6918aeb54d9bc4705c",
+  "branch": "test/451-signed-parity",
+  "parent": "60f342eb279b1b07be08be139e7dbf3f0f88b82b",
+  "base": "065f79905beda1e4567f9858295e765f991de83b",
+  "merge_base": "065f79905beda1e4567f9858295e765f991de83b",
+  "origin_main": "065f79905beda1e4567f9858295e765f991de83b",
+  "from_head_is_ancestor": true,
+  "status": "?? .graft/logs/mcp-runtime.ndjson",
+  "untracked": [
+    {
+      "path": ".graft/logs/mcp-runtime.ndjson",
+      "sha256": "b9247a036558d582bab637444da62f04d0631ccf56813cee5424a2eacd1ca3a4",
+      "bytes": 10444,
+      "note": "Untracked worktree log; ignored for review; not attributed to HEAD"
+    }
+  ],
+  "bakerstreetrc": "absent",
+  "retrieved_at": "2026-12-12T06:41:48Z",
+  "delta_sha256": "d872e67c41d0946921f17f4700e8b9b1cb12653429f718e5fbea9c4629c2db35",
+  "delta_bytes": 928
+}

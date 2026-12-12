@@ -1,0 +1,72 @@
+[
+  {
+    "path": "test/release-verify.py",
+    "blob": "2076cc9034aa08fc8bc1a18aba585ee8110c63a0",
+    "sha256": "bd283c920144b071ca3b3e0d7dad6a05b9575b7ab1ea0e989dd09b2f9e8bbb22",
+    "bytes": 58322,
+    "retrieved_at": "2026-12-12T06:41:48Z"
+  },
+  {
+    "path": "scripts/evidence_integrity.py",
+    "blob": "1bf74711cc5adbd1400d7740678d66be7bd75cff",
+    "sha256": "75a308262ba0a3b6a45e6957b5f95e7e10d00c4cfed92236cbe7618bd756ee64",
+    "bytes": 7774,
+    "retrieved_at": "2026-12-12T06:41:48Z"
+  },
+  {
+    "path": "test/observation/verify-evidence.py",
+    "blob": "474649dcea95bd8e4da00bff5166ff26619c4e70",
+    "sha256": "8fc57aa30dc0d5617c745b08c44449f63b74d2df50a460c97a843657661bb031",
+    "bytes": 3573,
+    "retrieved_at": "2026-12-12T06:41:48Z"
+  },
+  {
+    "path": "test/evidence-verifier.py",
+    "blob": "578031012cc0d6960f2b5dbb98f4e00ff8893a62",
+    "sha256": "a29d75960b6bda019aa1b7903743d0a9c80133086bbbe8064463a901a1ca7073",
+    "bytes": 20383,
+    "retrieved_at": "2026-12-12T06:41:48Z"
+  },
+  {
+    "path": "scripts/docker-run.py",
+    "blob": "a437f9e91ce131df25593a30012eb00a614d7702",
+    "sha256": "cb790cbcc0b92a60a4405d0f77e30678d5406deee5b05e23c90ea344ea1616f6",
+    "bytes": 27362,
+    "retrieved_at": "2026-12-12T06:41:48Z"
+  },
+  {
+    "path": "scripts/linux-parity.py",
+    "blob": "e1d1ec35b21142da0e8b7897a9b9ead52519f919",
+    "sha256": "bc0d93067e2316e5b14af9e3a1b3d5ecf68c91d3564805f04e4c4edb02f0bb39",
+    "bytes": 25881,
+    "retrieved_at": "2026-12-12T06:41:48Z"
+  },
+  {
+    "path": "scripts/signed-parity-input.py",
+    "blob": "92c0a918d1238aaf12efd9321b6f5f96dc952122",
+    "sha256": "47f8c55d1ce905884aa2fbbcc04f54986d652838e6df8ecb298f3141e9dee55b",
+    "bytes": 13358,
+    "retrieved_at": "2026-12-12T06:41:48Z"
+  },
+  {
+    "path": "docs/testing.md",
+    "blob": "20f926619ae751b652062ad2ddddc865fd305d76",
+    "sha256": "762e4bf1c2ca7e932e5acd1d2cfcf71978d77a00cecc3a9abf115010517a532e",
+    "bytes": 40751,
+    "retrieved_at": "2026-12-12T06:41:48Z"
+  },
+  {
+    "path": "docs/development.md",
+    "blob": "2ee86cd2a01d526f8d3e0e00ac182d770a79b1c9",
+    "sha256": "a96055c2e87c547112a58f0ca1cd67ec3589c76e94585953e4e5be677af3415e",
+    "bytes": 75240,
+    "retrieved_at": "2026-12-12T06:41:48Z"
+  },
+  {
+    "path": "CHANGELOG.md",
+    "blob": "684d65d1406b6e3cacd6a4e357e0ccfd08b9b09a",
+    "sha256": "83c699b567ff7534c4d2ce751670765a0e5b3c50ad4ee4c71578f6e666531d85",
+    "bytes": 111508,
+    "retrieved_at": "2026-12-12T06:41:48Z"
+  }
+]
