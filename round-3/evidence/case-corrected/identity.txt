@@ -1,0 +1,16 @@
+sealed_at=2026-12-12T06:43:00Z
+head=dde46345b01596020f065241e6e3113d93272ba5
+parent=60f342eb279b1b07be08be139e7dbf3f0f88b82b
+base=065f79905beda1e4567f9858295e765f991de83b
+merge_base=065f79905beda1e4567f9858295e765f991de83b
+tree=47a13fc794f5383bac9d8b6918aeb54d9bc4705c
+review_basis=DELTA_ANCESTOR
+pr_headRefOid=dde46345b01596020f065241e6e3113d93272ba5
+worktree_head=dde46345b01596020f065241e6e3113d93272ba5
+origin_head=dde46345b01596020f065241e6e3113d93272ba5
+pr_body_sha256=b34e782f6bed1c725c4a4f1b25b8b7c0fc71cd734418b6e0f11b6d5e7dec9770
+pr_title=Verify signed Linux parity candidates before execution
+dirty_untracked=.graft/logs/mcp-runtime.ndjson sha256=507bf4c3ac31e409da5dd995f0948a3620cd1d1e3527716a91b435261ba66506 bytes=11894
+host=Darwin arm64
+docker=29.8.2 linux/arm64
+python=3.12.16

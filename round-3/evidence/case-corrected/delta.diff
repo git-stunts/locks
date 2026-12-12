@@ -1,0 +1,15 @@
+diff --git a/test/release-verify.py b/test/release-verify.py
+index 53fd9be..2076cc9 100644
+--- a/test/release-verify.py
++++ b/test/release-verify.py
+@@ -550,7 +550,9 @@ class ReleaseVerification(unittest.TestCase):
+         shutil.copyfile(trust, self.assets / 'trusted_root.json')
+         record = self.assets / 'verification.json'
+         record.write_text(json.dumps(identity))
+-        with tempfile.TemporaryDirectory(dir='/work/artifacts') as temp:
++        # Use the real artifacts directory: /work/artifacts is a symlink and the
++        # fd-checked verifier refuses directory symlinks in the path (#267).
++        with tempfile.TemporaryDirectory(dir='/evidence/artifacts') as temp:
+             output = Path(temp) / 'run'
+             argv = ['parity', '--signed-bundle', str(self.assets), '--signed-verification-sha256',
+                     hashlib.sha256(record.read_bytes()).hexdigest(), '--revision', SOURCE,
