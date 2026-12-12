@@ -1,0 +1,4 @@
+Delta daaf0895699cca03a1f4ee42bb5d22cdd8529768..b98b892b1de7531ae1de43d51fc2c7c297e93eb2
+Changed paths: CHANGELOG.md
+Blob identity recorded in seal/file-hashes.txt
+Implementation files listed there are unchanged.
