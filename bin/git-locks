@@ -11,7 +11,7 @@
 #   git locks show --job <id>
 #   git locks ttl --job <id>
 #   git locks extend --job <id> --ttl <seconds> [--acquisition <id>]
-#   git locks with --job <id> --holder <name> [--ttl <seconds>] [--wait <seconds>] [--sem <name[*count]>]... [--parent <id>] [--note <text>] [<path>...] -- <command>...
+#   git locks with --job <id> --holder <name> [--existing-store <path>] [--ttl <seconds>] [--wait <seconds>] [--sem <name[*count]>]... [--parent <id>] [--note <text>] [<path>...] -- <command>...
 #   git locks doctor
 #   git locks migrate --offline
 #   git locks recover --offline --backup <dir>
@@ -96,7 +96,7 @@ usage: git locks claim --job <id> --holder <name> [--ttl <seconds>] [--parent <i
        git locks show --job <id>
        git locks ttl --job <id>
        git locks extend --job <id> --ttl <seconds> [--acquisition <id>]
-       git locks with --job <id> --holder <name> [--ttl <seconds>] [--wait <seconds>] [--sem <name[*count]>]... [--parent <id>] [--note <text>] [<path>...] -- <command>...
+       git locks with --job <id> --holder <name> [--existing-store <path>] [--ttl <seconds>] [--wait <seconds>] [--sem <name[*count]>]... [--parent <id>] [--note <text>] [<path>...] -- <command>...
        git locks doctor
        git locks migrate --offline
        git locks recover --offline --backup <dir>
@@ -131,7 +131,8 @@ ttl      the seconds a lock has left; exit 1 if there is none
 extend   move a live lock's expiry to now + ttl, keeping its paths and family; expired locks are refused.
          --acquisition guards against a replaced owner; without it, renewal addresses the current job
 with     acquire paths and all requested semaphore claims in one publication, verify, run, then release
-         the still-owned acquisitions. A live job or slot with that name is refused. --wait retries the whole
+         the still-owned acquisitions. --existing-store binds to the named bare repository at the current directory.
+         A live job or slot with that name is refused. --wait retries the whole
          admission once a second. The command owns stdin/stdout/stderr; lifecycle JSON goes to stderr.
          Return the command's status after healthy cleanup, 125 on lost ownership or lifecycle failure,
          or 130/143 on INT/TERM. Signals reach the command's group; after two seconds it is killed.
@@ -211,7 +212,7 @@ sub_usage_text() {
     show) printf 'usage: git locks show --job <id>\n' ;;
     ttl) printf 'usage: git locks ttl --job <id>\n' ;;
     extend) printf 'usage: git locks extend --job <id> --ttl <seconds> [--acquisition <id>]\n' ;;
-    with) printf 'usage: git locks with --job <id> --holder <name> [--ttl <seconds>] [--wait <seconds>] [--sem <name[*count]>]... [--parent <id>] [--note <text>] [<path>...] -- <command>...\n' ;;
+    with) printf 'usage: git locks with --job <id> --holder <name> [--existing-store <path>] [--ttl <seconds>] [--wait <seconds>] [--sem <name[*count]>]... [--parent <id>] [--note <text>] [<path>...] -- <command>...\n' ;;
     doctor) printf 'usage: git locks doctor\n' ;;
     migrate) printf 'usage: git locks migrate --offline\n' ;;
     recover) printf 'usage: git locks recover --offline --backup <dir>\n' ;;
@@ -606,7 +607,7 @@ dir_ref() { # VAR prefix: the directory token ref for a prefix; every claim that
 # ------------------------------------------------------- batched path identity
 
 hash_paths() { # path... -> PATH_HASH for every path, in one git process: each path becomes a file, hash-object hashes them all
-  local dir p i=0 files=() todo=() out h rc
+  local dir p i=0 files=() todo=() out h rc git_cwd=()
   local -A queued=()
   for p in "$@"; do
     [[ -n "${PATH_HASH[${p}]+x}" ]] && continue
@@ -621,12 +622,17 @@ hash_paths() { # path... -> PATH_HASH for every path, in one git process: each p
       rm -rf -- "${dir}"
       store_error 'cannot write temporary path-hashing input'
     fi
-    files+=("${i}")
+    if [[ "${STORE}" == . ]]; then
+      files+=("${dir}/${i}")
+    else
+      files+=("${i}")
+    fi
     i=$((i + 1))
   done
-  # Numeric filenames on stdin avoid command-line limits and quoting arbitrary
-  # temporary directory names. --no-filters hashes the same bytes as path_ref.
-  out="$(printf '%s\n' "${files[@]}" | g -C "${dir}" hash-object --no-filters --stdin-paths 2>&1)"
+  # Bound mode uses absolute names under /tmp and keeps the inherited cwd.
+  # Normal mode keeps numeric names in the caller-selected scratch directory.
+  [[ "${STORE}" == . ]] || git_cwd=(-C "${dir}")
+  out="$(printf '%s\n' "${files[@]}" | g "${git_cwd[@]}" hash-object --no-filters --stdin-paths 2>&1)"
   rc=$?
   rm -rf -- "${dir}" || store_error 'cannot remove temporary path-hashing input'
   ((rc == 0)) || store_error "hash-object exited ${rc}: ${out}"
@@ -646,6 +652,8 @@ STORE=''
 STORE_SOURCE=''  # the selector that chose STORE: env, config or default
 STORE_SELF=false # true when STORE is the same text as the subject's common Git directory
 STORE_INDEX=''   # only state_tree may select the private index used by store Git
+
+# --existing-store pins Git operations to the inherited cwd.
 
 store_git() (store_git_exec "$@") # isolate store plumbing; subject discovery and wrapped commands keep the caller's environment
 
@@ -799,11 +807,77 @@ store_missing() {
   exit 1
 }
 
+bind_existing_store() {
+  # Ordinary selectors resolve to absolute paths. Bound Git commands use the inherited cwd.
+  STORE=.
+  STORE_SOURCE="$1"
+  bound_store_current
+  bound_store_layout || exit "$?"
+  validate_store ''
+}
+
+bound_store_check_entries() {
+  local entry
+  for entry in "$@"; do
+    [[ ! -L "${entry}" ]] || store_error '--existing-store requires Git metadata without symbolic links'
+    [[ -d "${entry}" ]] || continue
+    if [[ ! -r "${entry}" || ! -x "${entry}" ]]; then
+      [[ ! -L "${entry}" ]] || store_error '--existing-store requires Git metadata without symbolic links'
+      [[ -e "${entry}" ]] || continue
+      store_error '--existing-store cannot inspect Git metadata'
+    fi
+    bound_store_check_entries "${entry}"/*
+  done
+}
+
+bound_store_layout() (
+  local entry linked
+  local native_scan=0
+  if find -P . -prune -ignore_readdir_race >/dev/null 2>&1; then native_scan=1; fi
+  if ((native_scan == 0)); then
+    set +f
+    unset GLOBIGNORE
+    shopt -u failglob
+    shopt -s dotglob nullglob
+  fi
+  for entry in ./HEAD ./config ./config.worktree ./packed-refs ./shallow; do
+    [[ ! -L "${entry}" ]] || store_error '--existing-store requires Git metadata without symbolic links'
+  done
+  # Inspect the metadata Git will read, including loose objects, pack indexes and reftable files.
+  # Physical traversal leaves links untouched and works with pathname expansion disabled.
+  for entry in ./refs ./objects ./logs ./reftable ./info; do
+    [[ -e "${entry}" || -L "${entry}" ]] || continue
+    # Concurrent Git publications rename temporary entries during directory traversal.
+    if ((native_scan == 0)); then
+      bound_store_check_entries "${entry}"
+      continue
+    fi
+    linked="$(find -P "${entry}" -ignore_readdir_race -type l -print -quit)" || store_error '--existing-store cannot inspect Git metadata'
+    [[ -z "${linked}" ]] || store_error '--existing-store requires Git metadata without symbolic links'
+  done
+  for entry in ./commondir ./objects/info/alternates; do
+    [[ ! -e "${entry}" && ! -L "${entry}" ]] || store_error '--existing-store requires a standalone Git object store'
+  done
+)
+
+bound_store_current() {
+  [[ "${STORE}" != . || "${STORE_SOURCE}" -ef . ]] \
+    || store_error 'the existing store directory changed or differs from the working directory'
+}
+
 validate_store() { # common Git dir, or empty outside a repository
   local result
-  [[ -d "${STORE}" && -f "${STORE}/HEAD" && -d "${STORE}/objects" ]] || store_error "not a Git lock store: ${STORE}; choose a missing path or an existing bare repository"
+  if [[ "${STORE}" == . ]]; then
+    [[ -f ./HEAD && -d ./objects ]] || store_error '--existing-store requires an existing bare repository as the working directory'
+  else
+    [[ -d "${STORE}" && -f "${STORE}/HEAD" && -d "${STORE}/objects" ]] || store_error "not a Git lock store: ${STORE}; choose a missing path or an existing bare repository"
+  fi
   result="$(g rev-parse --is-bare-repository 2>&1)" || store_error "cannot open the lock store at ${STORE}: ${result}"
-  [[ "${STORE}" == "$1" || "${result}" == true ]] || store_error "the lock store must be bare; use self to share the subject repository"
+  if [[ "${STORE}" == . ]]; then
+    [[ "${result}" == true ]] || store_error '--existing-store requires a bare repository as the working directory'
+  else
+    [[ "${STORE}" == "$1" || "${result}" == true ]] || store_error 'the lock store must be bare; use self to share the subject repository'
+  fi
 }
 
 create_store() ( # private initialization; publish a complete directory on this filesystem
@@ -2777,7 +2851,7 @@ cmd_with() {
   W_PARENT=''
   W_NOTE=''
   W_PATHS=()
-  local wait=0 command=() seen_dashdash=0 a W_SEM_NAMES=()
+  local wait=0 command=('') seen_dashdash=0 a W_SEM_NAMES=()
   local -A W_SEM_COUNTS=()
   while (($# > 0)); do
     a="$1"
@@ -2800,6 +2874,11 @@ cmd_with() {
       --ttl)
         [[ $# -ge 2 ]] || usage
         W_TTL="$2"
+        shift 2
+        ;;
+      --existing-store)
+        [[ $# -ge 2 ]] || fail '--existing-store requires an absolute path' 2
+        command[0]="x$2"
         shift 2
         ;;
       --wait)
@@ -2833,6 +2912,13 @@ cmd_with() {
         ;;
     esac
   done
+  # Keep the binding in positional parameters so parser state cannot shadow caller exports.
+  set -- "${command[0]}" "${TMPDIR+x}" "${TMPDIR-}"
+  command=("${command[@]:1}")
+  if [[ -n "$1" ]]; then
+    [[ "${1#x}" == /* && "${1#x}" != *$'\n'* ]] || fail '--existing-store requires an absolute path on one line' 2
+    valid_utf8 "${1#x}" || fail '--existing-store requires a UTF-8 path' 2
+  fi
   [[ -n "${W_JOB}" && -n "${W_HOLDER}" ]] || usage
   ((${#command[@]} > 0)) || usage
   ((${#W_SEM_NAMES[@]} + ${#W_PATHS[@]} > 0)) || usage
@@ -2847,7 +2933,13 @@ cmd_with() {
   paths_valid "${W_PATHS[@]}"
   ttl_in_range "${W_TTL}"
 
-  resolve_store
+  if [[ -z "$1" ]]; then
+    resolve_store
+  else
+    bind_existing_store "${1#x}"
+    # The caller's temporary directory can be inside the store that moves.
+    local TMPDIR=/tmp
+  fi
 
   local work result rc verify_rc status=0 input_fd error_fd supervisor_body report_lost=1 uncertain=0
   local pass_pid='' pass_interrupted=0
@@ -2903,8 +2995,16 @@ cmd_with() {
         # Reset the asynchronous shell's INT disposition before exec. Sharing
         # the caller's group lets fg restore the terminal to that same group.
         trap - INT TERM TSTP
-        exec env BASH_ENV=/dev/null "${BASH}" --noprofile --norc -c "${supervisor_body}; with_supervise \"\$@\"" \
-          git-locks-supervisor "$$" "${work}" "${input_fd}" "${error_fd}" "${W_CALLER_SHELLOPTS}" "${command[@]}" 2>/dev/null
+        set -- "$2" "$3" "${BASH}" --noprofile --norc -c "${supervisor_body}; with_supervise \"\$@\"" \
+          git-locks-supervisor "$$" "${work}" "${input_fd}" "${error_fd}" "${1#x}" "${W_CALLER_SHELLOPTS}" "${command[@]}"
+        if [[ "${STORE}" != . ]]; then
+          shift 2
+          exec env BASH_ENV=/dev/null "$@" 2>/dev/null
+        elif [[ -n "$1" ]]; then
+          exec env BASH_ENV=/dev/null "TMPDIR=$2" "${@:3}" 2>/dev/null
+        else
+          exec env -u TMPDIR BASH_ENV=/dev/null "${@:3}" 2>/dev/null
+        fi
       ) &
       W_SUPERVISOR=$!
       exec {input_fd}<&-
@@ -2933,6 +3033,9 @@ cmd_with() {
       if [[ -e "${work}/failure" ]]; then
         with_failed launch
         status=125
+      elif [[ -e "${work}/store-moved" ]]; then
+        with_failed verification
+        status=125
       else
         W_COMMAND_STATUS="${status}"
       fi
@@ -2948,6 +3051,11 @@ cmd_with() {
       ((rc == 125)) || with_failed cleanup
       status=125
     fi
+    result="$(bound_store_current 2>&1)" || {
+      printf '%s\n' "${result}" >&2
+      with_failed verification
+      status=125
+    }
   fi
   ((W_SIGNAL == 0)) || status="${W_SIGNAL}"
   trap - INT TERM TSTP
@@ -2955,12 +3063,10 @@ cmd_with() {
   return "${status}"
 }
 
-with_supervise() { # wrapper-pid work input-fd error-fd caller-shellopts command...; fresh Bash
-  local parent_pid="$1" work="$2" input_fd="$3" error_fd="$4" caller_shellopts="$5"
-  shift 5
+with_supervise() { # wrapper-pid work input-fd error-fd expected-store caller-shellopts command...; fresh Bash
+  local parent_pid="$1" work="$2" input_fd="$3" error_fd="$4" caller_shellopts="$6"
   exec 2>&"${error_fd}"
   exec {error_fd}>&-
-  local command=("$@")
   trap : INT TERM
   trap - TSTP
   # Keep Bash's initial terminal-group cache empty until the first foreground
@@ -2975,14 +3081,18 @@ with_supervise() { # wrapper-pid work input-fd error-fd caller-shellopts command
     set +m
     input_fd="$1"
     work="$2"
-    caller_shellopts="$3"
-    shift 3
+    caller_shellopts="$4"
     exec {input_fd}<&-
     trap '\''result=$?; printf "%s\n" "${result}" >"${work}/status"'\'' EXIT
     trap '\''exit 130'\'' INT
     trap '\''exit 143'\'' TERM
     kill -STOP "${BASHPID}"
     while [[ ! -e "${work}/run" ]]; do sleep 0.01; done
+    if [[ -n "$3" && ! "$3" -ef . ]]; then
+      : >"${work}/store-moved"
+      exit 125
+    fi
+    shift 4
     exec {command_error}>&2
     # Bash would prefix a command that cannot start with this shell'\''s name
     # and a line in this script (#210). Report it as the tool instead, with
@@ -3058,7 +3168,7 @@ with_supervise() { # wrapper-pid work input-fd error-fd caller-shellopts command
       [[ "${caller_shellopts}" == *:pipefail:* ]] || set +o pipefail
     fi
     { "$@" 2>&"${command_error}" {command_error}>&-; } 2>/dev/null
-  ' git-locks-command "${input_fd}" "${work}" "${caller_shellopts}" "${command[@]}" <&"${input_fd}" &
+  ' git-locks-command "${input_fd}" "${work}" "$5" "${caller_shellopts}" "${@:7}" <&"${input_fd}" &
   local command_pid=$!
   exec {input_fd}<&-
   # The command cannot finish before fg: only foregrounding resumes this stop.
@@ -3137,6 +3247,7 @@ with_acquire_once() { # one root publication owns every requested resource: 0 ad
     if ((attempt > 0)); then
       replan_allowed || return
     fi
+    bound_store_current
     snapshot
     claim_reset
     sem_lines=()
@@ -3165,6 +3276,7 @@ with_acquire_once() { # one root publication owns every requested resource: 0 ad
       plan_sem_acquire "${name}" "${W_JOB}" "${W_HOLDER}" "${W_TTL}" "${W_ACQUISITION}" "${W_SEM_COUNTS[${name}]}" || return 1
       sem_lines+=("${SEM_ACQUIRED_LINE}")
     done
+    bound_store_current
     if transact; then
       ((${#sem_lines[@]} == 0)) || printf '%s\n' "${sem_lines[@]}"
       ((${#W_PATHS[@]} == 0)) || printf '%s\n' "${CLAIM_LINE}"
@@ -3275,6 +3387,7 @@ with_failed() { # cleanup|verification|launch -> lifecycle failed independently 
 
 with_verify() { # check ownership and liveness once more before launching the command
   local ref lost=0 name
+  bound_store_current
   snapshot
   if ((${#W_PATHS[@]})); then
     ref="$(job_ref "${W_JOB}")"
@@ -3292,6 +3405,7 @@ with_verify() { # check ownership and liveness once more before launching the co
       lost=1
     fi
   done
+  bound_store_current
   return "${lost}"
 }
 
@@ -5084,6 +5198,31 @@ command_args() { # cmd args...: refuse a malformed command; parsers set globals,
   esac
 }
 
+scan_command_help() {
+  local with_option='' a
+  for a in "$@"; do
+    if [[ "${with_option}" == --existing-store ]]; then
+      with_option=''
+      continue
+    fi
+    [[ "${a}" == '--' ]] && break # what follows belongs to the wrapped command
+    if [[ "${a}" == '--help' || "${a}" == '-h' ]]; then
+      sub_usage "${cmd}"
+      exit 0
+    fi
+    if [[ "${cmd}" == with ]]; then
+      if [[ -n "${with_option}" ]]; then
+        with_option=''
+      else
+        case "${a}" in
+          --job | --holder | --ttl | --wait | --parent | --sem | --note | --existing-store) with_option="${a}" ;;
+          *) ;;
+        esac
+      fi
+    fi
+  done
+}
+
 main() {
   (($# > 0)) || usage
   local cmd="$1" a line no_init=0 clock
@@ -5106,13 +5245,7 @@ main() {
     claim | batch | release | check | list | sweep | store | show | ttl | extend | with | sem | doctor | migrate | recover | gc) ;;
     *) usage ;;
   esac
-  for a in "$@"; do
-    [[ "${a}" == '--' ]] && break # what follows belongs to the wrapped command
-    if [[ "${a}" == '--help' || "${a}" == '-h' ]]; then
-      sub_usage "${cmd}"
-      exit 0
-    fi
-  done
+  scan_command_help "$@"
   if [[ "${cmd}" == list ]]; then
     if (($# == 1)) && [[ "$1" == --no-init ]]; then
       no_init=1

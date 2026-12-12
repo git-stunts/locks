@@ -115,6 +115,7 @@ test-shard-4: # about 190 s
 	python3 test/store-integrity.py
 	python3 test/release-guards.py
 	python3 test/release-verify.py
+	python3 test/with-existing-store.py
 	python3 test/release-intent.py
 	python3 test/workflow-pins.py
 	python3 test/parity-results.py

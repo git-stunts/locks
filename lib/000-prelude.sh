@@ -95,7 +95,8 @@ ttl      the seconds a lock has left; exit 1 if there is none
 extend   move a live lock's expiry to now + ttl, keeping its paths and family; expired locks are refused.
          --acquisition guards against a replaced owner; without it, renewal addresses the current job
 with     acquire paths and all requested semaphore claims in one publication, verify, run, then release
-         the still-owned acquisitions. A live job or slot with that name is refused. --wait retries the whole
+         the still-owned acquisitions. --existing-store binds to the named bare repository at the current directory.
+         A live job or slot with that name is refused. --wait retries the whole
          admission once a second. The command owns stdin/stdout/stderr; lifecycle JSON goes to stderr.
          Return the command's status after healthy cleanup, 125 on lost ownership or lifecycle failure,
          or 130/143 on INT/TERM. Signals reach the command's group; after two seconds it is killed.
@@ -175,7 +176,7 @@ sub_usage_text() {
     show) printf 'usage: git locks show --job <id>\n' ;;
     ttl) printf 'usage: git locks ttl --job <id>\n' ;;
     extend) printf 'usage: git locks extend --job <id> --ttl <seconds> [--acquisition <id>]\n' ;;
-    with) printf 'usage: git locks with --job <id> --holder <name> [--ttl <seconds>] [--wait <seconds>] [--sem <name[*count]>]... [--parent <id>] [--note <text>] [<path>...] -- <command>...\n' ;;
+    with) printf 'usage: git locks with --job <id> --holder <name> [--existing-store <path>] [--ttl <seconds>] [--wait <seconds>] [--sem <name[*count]>]... [--parent <id>] [--note <text>] [<path>...] -- <command>...\n' ;;
     doctor) printf 'usage: git locks doctor\n' ;;
     migrate) printf 'usage: git locks migrate --offline\n' ;;
     recover) printf 'usage: git locks recover --offline --backup <dir>\n' ;;
