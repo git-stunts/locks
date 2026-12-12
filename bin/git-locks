@@ -3074,8 +3074,8 @@ with_supervise() { # wrapper-pid work input-fd error-fd option-snapshot command.
     input_fd="$1"
     work="$2"
     shift 2
-    caller_shellopts="$1"
-    shift
+    # $1 is the option snapshot; do not bind caller_shellopts — that name may
+    # already be an exported application variable (#546).
     exec {input_fd}<&-
     trap '\''result=$?; printf "%s\n" "${result}" >"${work}/status"'\'' EXIT
     trap '\''exit 130'\'' INT
@@ -3087,13 +3087,13 @@ with_supervise() { # wrapper-pid work input-fd error-fd option-snapshot command.
     # number. Report known lookup failures before running the command. The
     # command keeps its own stderr, including text that resembles a shell error.
     (
-      _git_locks_path="$1" _git_locks_reason="" _git_locks_status=126
-      if [[ "$1" != */* ]]; then
+      _git_locks_path="$2" _git_locks_reason="" _git_locks_status=126
+      if [[ "$2" != */* ]]; then
         _git_locks_path=""
-        if ! _git_locks_kind="$(builtin type -t -- "$1")"; then
+        if ! _git_locks_kind="$(builtin type -t -- "$2")"; then
           _git_locks_reason="command not found"
         elif [[ "${_git_locks_kind}" == file || "${_git_locks_kind}" == keyword || "${_git_locks_kind}" == alias ]]; then
-          if _git_locks_path="$(builtin type -P -- "$1" && printf x)"; then
+          if _git_locks_path="$(builtin type -P -- "$2" && printf x)"; then
             # Strip the output delimiter and sentinel, preserving newlines in the name.
             _git_locks_path="${_git_locks_path%??}"
           else
@@ -3225,7 +3225,7 @@ with_supervise() { # wrapper-pid work input-fd error-fd option-snapshot command.
         fi
       fi
       if [[ -n "${_git_locks_reason}" ]]; then
-        printf "git-locks: %s: %s\n" "$1" "${_git_locks_reason}" >&"${command_error}"
+        printf "git-locks: %s: %s\n" "$2" "${_git_locks_reason}" >&"${command_error}"
         [[ "${_git_locks_reason}" == "command not found" ]] && exit 127
         exit "${_git_locks_status}"
       fi
@@ -3233,9 +3233,10 @@ with_supervise() { # wrapper-pid work input-fd error-fd option-snapshot command.
     # Bash exports its current options. Restore the caller settings for the
     # two options the wrapper enabled if SHELLOPTS is exported.
     if [[ ${SHELLOPTS@a} == *x* ]]; then
-      [[ "${caller_shellopts}" == *:nounset:* ]] || set +u
-      [[ "${caller_shellopts}" == *:pipefail:* ]] || set +o pipefail
+      [[ "$1" == *:nounset:* ]] || set +u
+      [[ "$1" == *:pipefail:* ]] || set +o pipefail
     fi
+    shift
     { "$@" 2>&"${command_error}" {command_error}>&-; } 2>/dev/null
   ' git-locks-command "${input_fd}" "${work}" "$@" <&"${input_fd}" &
   local command_pid=$!
