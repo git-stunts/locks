@@ -592,6 +592,37 @@ def application_names_on_path(base):
 
 
 
+def missing_interpreter_text_file_busy(base):
+    # Linux refuses exec of a write-open executable with ETXTBSY before it reads
+    # the shebang. Keep one writable descriptor open across both invocations so
+    # the wrapper cannot close the race by finishing before the second open.
+    env = dict(setup(base), LC_ALL='C')
+    comparison_bash = os.environ.get('GIT_LOCKS_TEST_WRAPPER_BASH', 'bash')
+    script = base / 'busy-interpreted'
+    script.write_text('#!/nonexistent/interpreter\n')
+    script.chmod(0o755)
+    command = './busy-interpreted'
+    busy = os.open(script, os.O_WRONLY)
+    try:
+        plain = subprocess.run(
+            [comparison_bash, '--noprofile', '--norc', '-c', '"$@"', 'bash', command],
+            check=False, env=env, cwd=base, capture_output=True)
+        assert plain.returncode == 126, plain
+        assert b'Text file busy' in plain.stderr, plain.stderr
+        result = subprocess.run(
+            [CLI, 'with', '--job', 'w', '--holder', 'alice', 'x.md', '--', command],
+            check=False, env=env, cwd=base, text=True, capture_output=True)
+        assert result.returncode == 126, result
+        lines = result.stderr.splitlines()
+        diagnostics = [line for line in lines if not line.startswith('{')]
+        assert diagnostics == [f'git-locks: {command}: Text file busy'], result.stderr
+        lifecycle = rows('\n'.join(line for line in lines if line.startswith('{')))
+        assert [event['event'] for event in lifecycle] == ['claimed', 'released'], lifecycle
+        assert not invoke(env, 'list').stdout
+    finally:
+        os.close(busy)
+
+
 def missing_interpreter_with_noexec_scratch(base):
     # The guard's /dev/shm is writable but does not permit executable files.
     # A permission error from a scratch probe must not become the child's status.
@@ -1943,6 +1974,7 @@ for kind in ('long missing path', 'overlong component', 'symlink loop', 'symlink
 if Path(CLI).samefile(REFERENCE):
     case('application command names on PATH', application_names_on_path)
     case('missing interpreter with noexec scratch', missing_interpreter_with_noexec_scratch)
+    case('missing interpreter text file busy', missing_interpreter_text_file_busy)
 case('wrapped command owns diagnostic text', command_owns_diagnostic)
 case('remaining command group stops before cleanup', leftover_child)
 case('blocked SIGCHLD in the caller', blocked_child_signal)
