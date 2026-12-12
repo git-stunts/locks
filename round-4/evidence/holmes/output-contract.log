@@ -1,0 +1,121 @@
+PASS claim-paths
+PASS claim-child
+PASS claim-refused-exact-path
+PASS claim-refused-under-prefix
+PASS claim-parent-missing
+PASS claim-parent-expired
+PASS claim-parent-holder
+PASS claim-parent-cycle
+PASS claim-parent-descendants
+PASS claim-transaction
+PASS claim-usage
+PASS claim-store-write
+PASS batch-claimed
+PASS batch-refused-path
+PASS batch-duplicate
+PASS batch-parent
+PASS batch-transaction
+PASS release-cascade
+PASS release-guards
+PASS release-expired-matching-guard
+PASS release-malformed-guard
+PASS release-transaction
+PASS extend-matching-guard
+PASS extend-reports-renewed-semaphores
+PASS extend-stale-guard
+PASS extend-expired
+PASS extend-missing
+PASS extend-transaction
+PASS show-and-ttl
+PASS list-live-expired-child
+PASS list-no-init
+PASS check-free-exact-prefix-expired
+PASS check-invalid-after-valid
+PASS sweep-cascade
+PASS sweep-skipped-replaced
+PASS sweep-skipped-removed
+PASS sweep-store-write-after-swept
+PASS sweep-skipped-contended
+PASS sweep-refreshes-the-snapshot-clock
+PASS store-version-help
+PASS usage-errors
+PASS store-read
+PASS doctor-healthy
+PASS doctor-findings
+PASS doctor-operational
+PASS migrate-legacy
+PASS recover-offline
+PASS gc-offline
+PASS sem-lifecycle
+PASS sem-missing
+PASS sem-transactions
+PASS sem-acquire-without-scratch-space
+PASS sem-acquire-clock-backwards
+PASS sem-show-weighted-leading-zero
+PASS sem-weighted-record-without-count
+PASS sem-unweighted-record-with-count
+PASS with-paths-and-slots
+PASS with-refused-path
+PASS with-refused-parent
+PASS with-refused-capacity
+PASS with-missing-semaphore
+PASS with-refused-active
+PASS with-transaction
+PASS with-lost-missing
+PASS with-lost-superseded
+PASS with-lost-expired-during-command
+PASS with-lost-expired-before-command
+PASS with-failed-verification
+PASS with-failed-cleanup
+PASS with-failed-launch
+PASS with-terminated
+PASS with-failed-renewal
+PASS with-wait-clock-backwards
+UNFIXTURED error/failed from 'with': only `fail "${PLAN_CONFLICT}" 1` in admission or cleanup planning emits it
+PREVIEW-ONLY with-failed reason 'renewal': `with --renew` (#78); the Bash reference refuses --renew (D7)
+
+| Route | Stream | Observed exits | Fixtures |
+| --- | --- | --- | --- |
+| `check` | stdout | check 0; check 1 | check-free-exact-prefix-expired |
+| `lock` | stdout | list 0; show 0 | list-live-expired-child, show-and-ttl |
+| `claimed` | stderr, stdout | batch 0; claim 0; with 125; with 143; with 3 | batch-claimed, claim-child, claim-paths, with-failed-cleanup, with-failed-launch, with-failed-verification, with-lost-expired-before-command, with-lost-expired-during-command, with-lost-missing, with-lost-superseded, with-paths-and-slots, with-terminated |
+| `refused/path` | stderr | batch 1; claim 1; with 1 | batch-refused-path, claim-refused-exact-path, claim-refused-under-prefix, with-refused-path |
+| `refused/transaction` | stderr | batch 1; claim 1; extend 1; release 1; sem acquire 1; sem create 1; sem delete 1; sem release 1; with 1 | batch-transaction, claim-transaction, extend-transaction, release-transaction, sem-transactions, with-transaction |
+| `refused/parent` | stderr | batch 1; claim 1; with 1 | batch-parent, claim-parent-cycle, claim-parent-descendants, claim-parent-expired, claim-parent-holder, claim-parent-missing, with-refused-parent |
+| `refused/duplicate` | stderr | batch 1 | batch-duplicate |
+| `refused/capacity` | stderr | sem acquire 1; with 1 | sem-lifecycle, with-refused-capacity |
+| `refused/exists` | stderr | sem create 1 | sem-lifecycle |
+| `refused/live` | stderr | sem delete 1 | sem-lifecycle |
+| `refused/renewal` | stderr | extend 1 | extend-expired, extend-stale-guard |
+| `refused/active` | stderr | with 1 | with-refused-active |
+| `refused/recovery` | stderr | recover 1 | recover-offline |
+| `released/path` | stderr, stdout | release 0; with 125; with 143; with 3 | release-cascade, release-expired-matching-guard, release-guards, with-failed-launch, with-lost-expired-before-command, with-lost-expired-during-command, with-paths-and-slots, with-terminated |
+| `nothing/path` | stdout | release 0 | release-guards |
+| `swept` | stdout | sweep 0; sweep 2 | sweep-cascade, sweep-store-write-after-swept |
+| `skipped` | stderr | sweep 0 | sweep-skipped-contended, sweep-skipped-removed, sweep-skipped-replaced |
+| `store` | stdout | store 0 | gc-offline, store-version-help |
+| `store-missing` | stderr | gc 1; list 1; recover 1 | gc-offline, list-no-init, recover-offline |
+| `version` | stdout | version 0 | store-version-help |
+| `ttl` | stdout | ttl 0 | show-and-ttl |
+| `extended` | stdout | extend 0 | extend-matching-guard, extend-reports-renewed-semaphores |
+| `missing/job` | stderr | extend 1; show 1; ttl 1 | extend-missing, show-and-ttl |
+| `sem` | stdout | sem list 0; sem show 0 | sem-lifecycle, sem-show-weighted-leading-zero |
+| `created` | stdout | sem create 0 | sem-lifecycle |
+| `acquired` | stderr, stdout | sem acquire 0; with 125; with 3 | sem-lifecycle, with-lost-missing, with-paths-and-slots |
+| `released/semaphore` | stderr, stdout | sem release 0; with 3 | sem-lifecycle, with-paths-and-slots |
+| `nothing/semaphore` | stdout | sem release 0 | sem-lifecycle |
+| `deleted` | stdout | sem delete 0 | sem-lifecycle |
+| `missing/semaphore` | stderr | sem acquire 1; sem delete 1; sem release 1; sem show 1; with 1 | sem-acquire-without-scratch-space, sem-missing, with-missing-semaphore |
+| `finding` | stdout | doctor 1 | doctor-findings |
+| `doctor` | stdout | doctor 0; doctor 1 | doctor-findings, doctor-healthy, doctor-operational |
+| `error/exit-2` | stderr | check 2; claim 2; gc 2; list 2; release 2; sem acquire 2; sem show 2; sweep 2; with 125; with 2 | check-invalid-after-valid, claim-store-write, claim-usage, gc-offline, release-malformed-guard, sem-acquire-clock-backwards, sem-unweighted-record-with-count, sem-weighted-record-without-count, store-read, sweep-refreshes-the-snapshot-clock, sweep-store-write-after-swept, with-failed-cleanup, with-failed-verification, with-wait-clock-backwards |
+| `error/failed` | stderr | sem acquire 1 | sem-acquire-without-scratch-space |
+| `usage` | stderr, stdout | * 2; claim 2; help 0; with 2 | store-version-help, usage-errors, with-failed-renewal |
+| `migrated` | stdout | migrate 0 | migrate-legacy |
+| `recovery/clean` | stdout | recover 0 | recover-offline |
+| `recovery/receipt` | stdout | recover 0 | recover-offline |
+| `maintained` | stdout | gc 0 | gc-offline |
+| `lost` | stderr | with 125 | with-lost-expired-before-command, with-lost-expired-during-command, with-lost-missing, with-lost-superseded |
+| `with-failed` | stderr | with 125 | with-failed-cleanup, with-failed-launch, with-failed-verification |
+
+73 fixtures passed; 0 failed
