@@ -1,0 +1,4 @@
+checked_at 2026-12-12T07:21:01Z
+worktree_head 1c3d79e7d9d80eb7b8323308f2f83a5ffa564d50
+pr_head 1c3d79e7d9d80eb7b8323308f2f83a5ffa564d50
+?? .graft/
