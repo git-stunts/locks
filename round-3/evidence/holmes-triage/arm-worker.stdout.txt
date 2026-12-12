@@ -1,0 +1,7 @@
+Docker input: fresh local Git fixture; no remotes, host mounts, or network.
+test_arm_worker_retains_signed_identity_on_refusal (release_verify.ReleaseVerification.test_arm_worker_retains_signed_identity_on_refusal) ... ok
+
+----------------------------------------------------------------------
+Ran 1 test in 0.250s
+
+OK

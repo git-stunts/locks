@@ -1,0 +1,7 @@
+cwd=~/.grok/baker-street/pr-452-dde46345/scratch/subject
+head=dde46345b01596020f065241e6e3113d93272ba5
+command=python3 scripts/docker-run.py make lint-python
+started=2026-12-12T06:43:23Z
+finished=2026-12-12T06:43:23Z
+exit=0
+slot=default

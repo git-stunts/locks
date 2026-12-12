@@ -1,0 +1,19 @@
+Docker input: fresh local Git fixture; no remotes, host mounts, or network.
+artifacts_is_symlink True
+artifacts_target /evidence/artifacts
+artifacts_resolve /evidence/artifacts
+evidence_artifacts_is_symlink False
+evidence_artifacts_is_dir True
+symlink_output /work/artifacts/tmp7gzegs9k/run
+symlink_output_resolve /evidence/artifacts/tmp7gzegs9k/run
+symlink_direct_read_regular NotADirectoryError [Errno 20] Not a directory: 'artifacts'
+symlink_direct_verify (0, ['not a directory in path: receipt.json'])
+symlink_resolved_verify (1, [])
+symlink_cli_exit 0
+symlink_cli_stdout Verified 1 paths in .
+symlink_cli_stderr 
+real_output /evidence/artifacts/tmp6oy6dva0/run
+real_output_is_symlink_parent False
+real_direct_read_regular ok 78
+real_direct_verify (1, [])
+real_alias_verify (0, ['not a directory in path: receipt.json'])

@@ -1,0 +1,19 @@
+cwd=~/.grok/baker-street/pr-452-dde46345/scratch/subject
+head=dde46345b01596020f065241e6e3113d93272ba5
+command=python3 scripts/docker-run.py python3 -c 
+import unittest, importlib.util, sys
+from pathlib import Path
+path = Path('test/release-verify.py')
+spec = importlib.util.spec_from_file_location('release_verify', path)
+mod = importlib.util.module_from_spec(spec)
+sys.modules['release_verify'] = mod
+spec.loader.exec_module(mod)
+suite = unittest.defaultTestLoader.loadTestsFromName(
+    'ReleaseVerification.test_arm_worker_retains_signed_identity_on_refusal', mod)
+result = unittest.TextTestRunner(verbosity=2).run(suite)
+sys.exit(0 if result.wasSuccessful() else 1)
+
+started=2026-12-12T06:43:21Z
+finished=2026-12-12T06:43:23Z
+exit=0
+slot=default

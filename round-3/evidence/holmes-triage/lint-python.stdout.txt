@@ -1,0 +1,1 @@
+Docker input: fresh local Git fixture; no remotes, host mounts, or network.
