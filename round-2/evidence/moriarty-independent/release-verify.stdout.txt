@@ -1,0 +1,8 @@
+Docker input: fresh local Git fixture; no remotes, host mounts, or network.
+..................not listed in .receipt.pending.json: unlisted.txt
+Verified 11 paths in .
+.......
+----------------------------------------------------------------------
+Ran 25 tests in 2.284s
+
+OK

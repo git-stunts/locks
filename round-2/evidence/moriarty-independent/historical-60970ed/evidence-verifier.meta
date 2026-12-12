@@ -1,0 +1,4 @@
+command: python3 scripts/docker-run.py python3 test/evidence-verifier.py
+cwd: ~/.grok/baker-street/pr-452-60970ed3-independent/scratch/repo
+head: 60970ed3d8113d70b59e1ac2cf109724333449d1
+2026-12-12T06:34:39Z

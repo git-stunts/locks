@@ -1,0 +1,6 @@
+Docker input: fresh local Git fixture; no remotes, host mounts, or network.
+{
+  "returncode": 0,
+  "stdout": "Verified 1 paths in data\n",
+  "stderr": ""
+}

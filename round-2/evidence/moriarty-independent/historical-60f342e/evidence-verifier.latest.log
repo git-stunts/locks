@@ -1,0 +1,10 @@
+negative: mutated byte -> checksum differs: docs/benchmarks/results/2026-09-22/observations.csv
+negative: missing file -> missing: docs/benchmarks/results/2026-09-22/summary.csv
+negative: unlisted file -> not listed in docs/studies/membership-observation/evidence/sha256.json: docs/studies/membership-observation/evidence/family-38-00/extra.json
+not listed in docs/benchmarks/results/2026-09-22/sha256.json: docs/benchmarks/results/2026-09-22/extra.txt
+negative: receipt source mismatch -> checksum differs: evidence/source/bin/git-locks
+negative: receipt without fixture seed -> evidence/receipt.json: receipt invalid at (receipt): 'fixture_seed' is a required property
+negative: receipt archive not retained -> missing: evidence/source/source.tar
+empty subdirectory: evidence/source
+negative: stale source pin -> source_sha256 removed from recorded-run.json
+evidence verifier: 53 checks passed

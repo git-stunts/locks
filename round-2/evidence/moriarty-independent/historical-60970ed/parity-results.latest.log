@@ -1,0 +1,5 @@
+parity bash test/synthetic.py: failed
+parity bash schedule cancel-cleanup: passed (2/2)
+parity bash schedule cancel-cleanup: failed (1/2)
+parity bash schedule cancel-cleanup: failed (1/50)
+parity reporting and consecutive evidence export checks passed

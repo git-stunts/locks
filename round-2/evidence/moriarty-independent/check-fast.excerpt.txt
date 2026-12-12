@@ -1,0 +1,4 @@
+Derived excerpt of guarded check-fast stdout at dde46345. Full transcript withheld from this archive because it contains a container path the filer treats as private.
+PASS test/evidence-verifier.py 2.6 s
+test-tier: 30 suites in 73.1 s, 0 failed, 25 skipped
+check-fast: passed for dde46345b01596020f065241e6e3113d93272ba5 in 74.0 s: test-tier: 30 suites in 73.1 s, 0 failed, 25 skipped (receipt .test-results/check-fast/dde46345b01596020f065241e6e3113d93272ba5.json)

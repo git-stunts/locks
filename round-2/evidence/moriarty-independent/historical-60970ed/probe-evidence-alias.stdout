@@ -1,0 +1,23 @@
+Docker input: fresh local Git fixture; no remotes, host mounts, or network.
+{
+  "parent_symlink_file_target": {
+    "returncode": 0,
+    "stdout": "Verified 1 paths in alias-dir/schema\n",
+    "stderr": ""
+  },
+  "parent_symlink_manifest": {
+    "returncode": 1,
+    "stdout": "",
+    "stderr": "unreadable manifest: alias-dir/schema: Expecting value: line 1 column 1 (char 0)\n"
+  },
+  "listed_fifo": {
+    "returncode": 1,
+    "stdout": "",
+    "stderr": "not a regular file: data/schema\n"
+  },
+  "listed_symlink": {
+    "returncode": 1,
+    "stdout": "",
+    "stderr": "not a regular file: data/schema\nnot listed in sha256.json: data/real\n"
+  }
+}

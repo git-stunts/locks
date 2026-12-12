@@ -1,0 +1,7 @@
+cwd=~/.grok/baker-street/pr-452-dde46345-independent/scratch/probe
+head=dde46345b01596020f065241e6e3113d93272ba5
+command=python3 scripts/docker-run.py python3 test/parity-results.py
+started=2026-12-12T06:42:07Z
+GIT_LOCKS_DOCKER_SLOT=7
+finished=2026-12-12T06:42:08Z
+exit=0

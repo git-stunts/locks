@@ -1,0 +1,9 @@
+Derived excerpt of CI shard 4 log for 60f342e. Lines containing private paths were omitted.
+2026-12-12T06:38:10.2154104Z python3 test/release-verify.py
+2026-12-12T06:38:14.0512966Z FAIL: test_arm_worker_retains_signed_identity_on_refusal (__main__.ReleaseVerification.test_arm_worker_retains_signed_identity_on_refusal)
+2026-12-12T06:38:14.0516137Z   File "/work/source/test/release-verify.py", line 634, in test_arm_worker_retains_signed_identity_on_refusal
+2026-12-12T06:38:14.0517643Z AssertionError: Lists differ: ['not a directory in path: receipt.json'] != []
+2026-12-12T06:38:14.0519284Z 'not a directory in path: receipt.json'
+2026-12-12T06:38:14.0519741Z - ['not a directory in path: receipt.json']
+2026-12-12T06:38:14.0521875Z FAILED (failures=1)
+2026-12-12T06:38:14.0676025Z make: *** [Makefile:116: test-shard-4] Error 1

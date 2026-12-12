@@ -1,0 +1,3 @@
+Derived excerpt of guarded check-fast stdout at 60970ed. Full transcript withheld from this archive because it contains a container path the filer treats as private.
+FAIL test/evidence-verifier.py 0.1 s
+test-tier: 30 suites in 67.4 s, 1 failed, 25 skipped

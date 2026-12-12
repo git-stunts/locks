@@ -1,0 +1,23 @@
+Docker input: fresh local Git fixture; no remotes, host mounts, or network.
+F.................not listed in .receipt.pending.json: unlisted.txt
+Verified 11 paths in .
+.......
+======================================================================
+FAIL: test_arm_worker_retains_signed_identity_on_refusal (__main__.ReleaseVerification.test_arm_worker_retains_signed_identity_on_refusal)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/work/source/test/release-verify.py", line 634, in test_arm_worker_retains_signed_identity_on_refusal
+    self.assertEqual(verify(output, 'receipt.json', '.')[1], [])
+AssertionError: Lists differ: ['not a directory in path: receipt.json'] != []
+
+First list contains 1 additional elements.
+First extra element 0:
+'not a directory in path: receipt.json'
+
+- ['not a directory in path: receipt.json']
++ []
+
+----------------------------------------------------------------------
+Ran 25 tests in 1.888s
+
+FAILED (failures=1)
