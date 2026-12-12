@@ -10,4 +10,4 @@ branch shares no history with the default branch and is never merged. Written by
 | 3 | [blind_pass-triage](round-3/blind_pass-triage.md), [blind_pass](round-3/blind_pass.md), [case-corrected](round-3/case-corrected.md), [case-triage](round-3/case-triage.md), [case](round-3/case.md), [checker-triage](round-3/checker-triage.md), [checker](round-3/checker.md), [holmes-triage](round-3/holmes-triage.md), [holmes](round-3/holmes.md), [moriarty](round-3/moriarty.md), [report](round-3/report.md), [watson-first](round-3/watson-first.md), [watson-repairs](round-3/watson-repairs.md) |
 | 4 | [report](round-4/report.md) |
 | 5 | [report](round-5/report.md) |
-| 6 | [holmes-452review](round-6/holmes-452review.md), [moriarty-452review](round-6/moriarty-452review.md), [watson-452review-first](round-6/watson-452review-first.md), [watson-452review-repairs](round-6/watson-452review-repairs.md) |
+| 6 | [checker-452review](round-6/checker-452review.md), [holmes-452review](round-6/holmes-452review.md), [moriarty-452review](round-6/moriarty-452review.md), [watson-452review-first](round-6/watson-452review-first.md), [watson-452review-repairs](round-6/watson-452review-repairs.md) |
