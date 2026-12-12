@@ -3064,9 +3064,33 @@ with_supervise() { # wrapper-pid work input-fd error-fd caller-shellopts command
           [[ "${error}" != *": No such file or directory" || -e "${interpreter}" || ! -e "$1" ]]; then
           return 0
         fi
+        # Prefer the requested script launch result. On Linux a write-open
+        # executable fails with ETXTBSY (Text file busy / 126) before the shebang
+        # is read; a missing interpreter fails without running the script body.
+        # A scratch probe would rewrite the busy case as No such file or directory.
+        error="$(
+          export LC_ALL=C
+          "$BASH" --noprofile --norc -c '\''exec "$1"'\'' bash "$1" 2>&1
+        )" || status=$?
+        if ((status == 126 || status == 127)); then
+          # Busy failures can arrive as "...: Text file busy" or
+          # "...: bad interpreter: Text file busy", sometimes with a second
+          # Bash line after the reason, so match the reason as a substring.
+          case "${error}" in
+            *": Text file busy"*)
+              _git_locks_reason="Text file busy"
+              return "${status}"
+              ;;
+            *": No such file or directory"* | *": cannot execute: required file not found"* | *": bad interpreter:"*)
+              return "${status}"
+              ;;
+          esac
+        fi
         # A missing shebang interpreter can produce 126 or 127, depending on
         # the launcher Bash. Ask that same shell with a private, empty script
-        # whose interpreter cannot exist. Never execute the user script twice.
+        # whose interpreter cannot exist when the requested file did not yield
+        # a clear busy or missing-interpreter result itself.
+        status=0
         _git_locks_missing_interpreter_status "${work}" || return "$?"
         # A custom TMPDIR may permit temporary files but forbid executable
         # probes. Try the wrapper default in that case.
@@ -3081,7 +3105,7 @@ with_supervise() { # wrapper-pid work input-fd error-fd caller-shellopts command
           elif [[ -f "${_git_locks_path}" && -r "${_git_locks_path}" ]]; then
             _git_locks_missing_interpreter "${_git_locks_path}" || {
               _git_locks_status=$?
-              _git_locks_reason="No such file or directory"
+              [[ -n "${_git_locks_reason}" ]] || _git_locks_reason="No such file or directory"
             }
           fi
         else
