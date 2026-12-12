@@ -1,0 +1,6 @@
+207:2026-12-12T07:15:44.4624459Z cargo fmt --all --check
+208:2026-12-12T07:15:44.8686306Z cargo clippy --locked --workspace --all-targets -- -D warnings
+211:2026-12-12T07:15:49.3938974Z     Finished `dev` profile [unoptimized + debuginfo] target(s) in 4.49s
+212:2026-12-12T07:15:49.3986519Z cargo test --locked --workspace
+245:2026-12-12T07:15:59.7739241Z test git::bounded_tests::deadline_returns_while_external_stdin_reader_retains_the_pipe ... ok
+248:2026-12-12T07:15:59.8384441Z test result: ok. 27 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.37s
