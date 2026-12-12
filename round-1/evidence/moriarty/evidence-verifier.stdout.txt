@@ -1,0 +1,7 @@
+Docker input: fresh local Git fixture; no remotes, host mounts, or network.
+Traceback (most recent call last):
+  File "/work/source/test/evidence-verifier.py", line 112, in <module>
+    check(failures == ['not a regular file: data/schema'], failures)
+  File "/work/source/test/evidence-verifier.py", line 38, in check
+    assert condition, detail
+AssertionError: []

@@ -1,0 +1,16 @@
+Docker input: fresh local Git fixture; no remotes, host mounts, or network.
+make lint-test-clocks
+make[1]: Entering directory '/work/source'
+python3 scripts/test-clock-lint-test.py
+Test clock lint: fixtures and diagnostics agree
+python3 scripts/lint-test-clocks.py
+make[1]: Leaving directory '/work/source'
+node scripts/require-docker.mjs
+bash scripts/hooks/lint-host.sh
+python3 test/test-shards.py
+check-fast: the suites passed, but this run's receipts are missing or belong to another run; no receipt for bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+check-fast: FAILED (exit 7); no receipt for cccccccccccccccccccccccccccccccccccccccc
+check-fast: passed for aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa in 0.0 s: test-tier: 1 suites in 1.0 s, 0 failed, 0 skipped (receipt .test-results/check-fast/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.json)
+Fast tier: 30 suites, all in the complete tier and none in CI or a git hook; entry-point modes match their shebangs
+Test shards: 4 shards cover every suite exactly once; lint-and-test requires all of them
+Python lint: lint-container runs the pinned ruff check, which fails naming ruff when ruff is missing
