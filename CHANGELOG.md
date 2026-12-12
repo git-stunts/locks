@@ -4,6 +4,7 @@ All notable changes to this project are recorded here. The format follows Keep a
 
 ## [Unreleased]
 
+- Check the opened file descriptor before reading retained evidence and checksum manifests (#267).
 - Check for ShellCheck 0.9.0 and shfmt 3.6.0 in the host hooks and guarded CI shell lint (#249).
 - Keep Bash scratch-file creation failures within the structured diagnostics for object counting, offline garbage collection, and recovery (#262).
 - Add `make doctor-dev` to report development tools, storage, and install path readiness (#83).
