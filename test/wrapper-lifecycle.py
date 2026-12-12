@@ -582,7 +582,7 @@ def application_names_on_path(base):
     shebang.write_text('#!/bin/sh#comment\nexit 7\n')
     shebang.chmod(0o755)
     comparison_bash = os.environ.get('GIT_LOCKS_TEST_WRAPPER_BASH', 'bash')
-    plain = subprocess.run([comparison_bash, '-c', '"$@"', 'bash', str(shebang)], cwd=base, env=env, capture_output=True)
+    plain = subprocess.run([comparison_bash, '-c', '"$@"', 'bash', str(shebang)], check=False, cwd=base, env=env, capture_output=True)
     wrapped = invoke(env, 'with', '--job', 'w', '--holder', 'alice', 'x.md', '--', str(shebang))
     assert wrapped.returncode == plain.returncode, (wrapped, plain)
     script = base / 'task.sh'
