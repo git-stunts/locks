@@ -1,5 +1,6 @@
 """Validate the integrity of retained evidence files and receipts."""
 
+import errno
 import hashlib
 import json
 import os
@@ -57,14 +58,52 @@ def listed_paths(manifest, document, prefix, failures):
     return None if any(f.startswith(f"{manifest}: ") for f in failures) else paths
 
 
+class NotRegularFile(ValueError):
+    """A retained manifest or evidence entry is not a regular file."""
+
+
+def read_regular(path):
+    """Open directories without following links, then inspect and read the same file descriptor."""
+    flags = os.O_RDONLY | os.O_NOFOLLOW
+    directory_flags = getattr(os, "O_PATH", os.O_RDONLY) | os.O_NOFOLLOW | os.O_DIRECTORY
+    directory = os.open(path.anchor, directory_flags)
+    try:
+        for part in path.parts[1:-1]:
+            child = os.open(part, directory_flags, dir_fd=directory)
+            os.close(directory)
+            directory = child
+        # Avoid opening known special files. The descriptor check also covers a changed entry.
+        if not stat.S_ISREG(os.stat(path.name, dir_fd=directory, follow_symlinks=False).st_mode):
+            raise NotRegularFile
+        try:
+            fd = os.open(path.name, flags | os.O_NONBLOCK | os.O_NOCTTY, dir_fd=directory)
+        except OSError as error:
+            if error.errno == errno.ELOOP:
+                raise NotRegularFile from error
+            raise
+    finally:
+        os.close(directory)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise NotRegularFile
+        with os.fdopen(fd, 'rb', closefd=False) as stream:
+            return stream.read()
+    finally:
+        os.close(fd)
+
+
 def verify(root, manifest, target):
     """Return (number of verified paths, failures) for one target."""
     failures = []
     manifest_path, target_path = root / manifest, root / target
     try:
-        document = json.loads(manifest_path.read_bytes())
+        document = json.loads(read_regular(manifest_path))
+    except NotRegularFile:
+        return 0, [f"not a regular file: {manifest}"]
     except FileNotFoundError:
         return 0, [f"missing manifest: {manifest}"]
+    except NotADirectoryError:
+        return 0, [f"not a directory in path: {manifest}"]
     except (OSError, ValueError) as error:
         return 0, [f"unreadable manifest: {manifest}: {error}"]
     if not os.path.lexists(target_path):
@@ -88,17 +127,18 @@ def verify(root, manifest, target):
         paths = {name: digest for name, digest in paths.items() if name == target_path.name}
     for name, expected in sorted(paths.items()):
         path = base / name
-        try:
-            mode = path.lstat().st_mode
-        except (FileNotFoundError, NotADirectoryError):
-            failures.append(f"missing: {prefix / name}")
-            continue
-        if not stat.S_ISREG(mode):
-            failures.append(f"not a regular file: {prefix / name}")
-            continue
         algorithm = hashlib.sha1 if len(expected) == 40 else hashlib.sha256
         try:
-            digest = algorithm(path.read_bytes()).hexdigest()
+            digest = algorithm(read_regular(path)).hexdigest()
+        except FileNotFoundError:
+            failures.append(f"missing: {prefix / name}")
+            continue
+        except NotADirectoryError:
+            failures.append(f"not a directory in path: {prefix / name}")
+            continue
+        except NotRegularFile:
+            failures.append(f"not a regular file: {prefix / name}")
+            continue
         except OSError as error:
             failures.append(f"unreadable: {prefix / name}: {error.strerror}")
             continue
@@ -121,3 +161,4 @@ def verify(root, manifest, target):
                 if relative not in paths and here / entry != manifest_path:
                     failures.append(f"not listed in {manifest}: {prefix / relative}")
     return len(paths), failures
+
