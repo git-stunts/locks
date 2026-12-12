@@ -266,7 +266,7 @@ impl Runner {
         }
         #[cfg(unix)]
         let (cancel, cancel_writer) = if bound.is_some() {
-            let (reader, writer) = io::pipe().map_err(Bounded::Io)?;
+            let (reader, writer) = io::pipe().map_err(Bounded::Spawn)?;
             (Some(Arc::new(reader)), Some(writer))
         } else {
             (None, None)
