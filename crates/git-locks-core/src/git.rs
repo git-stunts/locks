@@ -475,6 +475,10 @@ fn write_pipe(
 ) -> io::Result<()> {
     #[cfg(unix)]
     if let Some(cancel) = cancel {
+        use std::os::fd::AsRawFd as _;
+        // POLLOUT only promises one free byte; a blocking write of PIPE_BUF can
+        // still wait after poll, and cancellation cannot interrupt that wait.
+        crate::unix_pipe::set_nonblocking(stdin.as_raw_fd())?;
         let mut remaining = input;
         while !remaining.is_empty() {
             crate::unix_pipe::pipe_ready(&stdin, &cancel, libc::POLLOUT)?;
@@ -483,6 +487,7 @@ fn write_pipe(
                 Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
                 Ok(n) => remaining = &remaining[n..],
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
                 Err(error) => return Err(error),
             }
         }
