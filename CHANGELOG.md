@@ -4,6 +4,7 @@ All notable changes to this project are recorded here. The format follows Keep a
 
 ## [Unreleased]
 
+- Apply the Bash wrapper’s 10-second Git budget to snapshot reads during verification and cleanup (#533).
 - Accept a verified signed Linux executable as an opt-in parity candidate and retain its signed provenance separately from source-level Rust tests (#451).
 - Guarded `extend` (Bash and the Rust preview) renews weighted semaphore slots together with the job and its paths, preserving slot counts and reporting the renewed semaphores (#392).
 - Keep guarded Python lint silent on success and disable its on-disk cache (#307).

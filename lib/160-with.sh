@@ -668,7 +668,7 @@ with_failed() { # cleanup|verification|launch -> lifecycle failed independently 
 
 with_verify() { # check ownership and liveness once more before launching the command
   local ref lost=0 name
-  snapshot
+  GIT_ADMISSION_BUDGET=1 snapshot
   if ((${#W_PATHS[@]})); then
     ref="$(job_ref "${W_JOB}")"
     with_reason "${ref}"
@@ -693,7 +693,11 @@ with_cleanup() { # report-lost (0/1) -> one guarded release of all still-owned r
   local lines=() losses=()
   json_str _j1 "${W_JOB}"
   for ((attempt = 0; attempt < RETRIES; attempt++)); do
-    snapshot
+    # Report an already unreadable budget clock before starting the cleanup reads.
+    if test_clock_enabled; then
+      system_now_v _ || return 2
+    fi
+    GIT_ADMISSION_BUDGET=1 snapshot
     plan_reset
     lines=()
     losses=()
