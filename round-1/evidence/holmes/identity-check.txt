@@ -1,0 +1,6 @@
+head 86fd04f446354b5bf7619bdf4c754b66b6dbb274
+tree 24d16e02470623a946aff85b6372a89963f260aa
+branch fix/533-wrapper-read-budgets
+dirty ?? .graft/logs/mcp-runtime.ndjson sha256 960609c0559cb6a7ce46376cdc94cf406714cf15dd12e851b53a07209b0c4de5
+assembled bin/git-locks match sha256 89a16742bea19fb43f329ee6ef4d21bb7a48d5bbe79f4f160c0465c4c3d52966
+merge-tree 24d16e02470623a946aff85b6372a89963f260aa
