@@ -6,4 +6,4 @@ branch shares no history with the default branch and is never merged. Written by
 | Round | Reports |
 | --- | --- |
 | 1 | [blind_pass](round-1/blind_pass.md), [case](round-1/case.md), [checker](round-1/checker.md), [holmes](round-1/holmes.md), [report](round-1/report.md) |
-| 2 | [holmes](round-2/holmes.md) |
+| 2 | [checker](round-2/checker.md), [holmes](round-2/holmes.md) |

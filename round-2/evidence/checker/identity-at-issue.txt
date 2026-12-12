@@ -1,0 +1,7 @@
+recheck_at 2026-12-12T07:11:20Z
+HEAD 9f61148729a9e44787de4711cbd2270f1c01ea6c
+origin 9f61148729a9e44787de4711cbd2270f1c01ea6c
+ M crates/git-locks-core/src/git.rs
+ M crates/git-locks-core/src/git/bounded_tests.rs
+ M crates/git-locks-core/src/unix/pipe.rs
+?? .graft/logs/mcp-runtime.ndjson
