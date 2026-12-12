@@ -1,0 +1,3 @@
+=== hidden .ruff.toml ===
+[1;32mAll checks passed![0m
+exit:0

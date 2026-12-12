@@ -1,0 +1,80 @@
+=== ruff version ===
+ruff 0.16.9
+=== default check bad ===
+[1m[91mI001[0m [[1m[96m*[0m][1m Import block is un-sorted or un-formatted[0m
+ [1m[94m--> [0mpkg/bad.py:1:1
+  [1m[94m|[0m
+[1m[94m1[0m [1m[94m|[0m import os
+  [1m[94m|[0m [1m[91m^^^^^^^^^[0m
+[1m[94m2[0m [1m[94m|[0m print("ok")
+  [1m[94m|[0m
+[1m[96mhelp[0m[1m: Organize imports[0m
+[1m[94m [0m [1m[94m|[0m
+[1m[94m1[0m [1m[94m|[0m import os
+[1m[94m2[0m [1m[32m+[0m[32m
+[0m[1m[94m3[0m [1m[94m|[0m print("ok")
+[1m[94m [0m [1m[94m|[0m
+
+[1m[91mF401[0m [[1m[96m*[0m][1m `os` imported but unused[0m
+ [1m[94m--> [0mpkg/bad.py:1:8
+  [1m[94m|[0m
+[1m[94m1[0m [1m[94m|[0m import os
+  [1m[94m|[0m        [1m[91m^^[0m
+[1m[94m2[0m [1m[94m|[0m print("ok")
+  [1m[94m|[0m
+[1m[96mhelp[0m[1m: Remove unused import: `os`[0m
+[1m[94m [0m [1m[94m|[0m
+[1m[94m [0m [1m[31m-[0m [31mimport os
+[0m[1m[94m1[0m [1m[94m|[0m print("ok")
+[1m[94m [0m [1m[94m|[0m
+
+Found 2 errors.
+[[36m*[0m] 2 fixable with the `--fix` option.
+exit:1
+=== quiet check bad ===
+[1m[91mI001[0m [[1m[96m*[0m][1m Import block is un-sorted or un-formatted[0m
+ [1m[94m--> [0mpkg/bad.py:1:1
+  [1m[94m|[0m
+[1m[94m1[0m [1m[94m|[0m import os
+  [1m[94m|[0m [1m[91m^^^^^^^^^[0m
+[1m[94m2[0m [1m[94m|[0m print("ok")
+  [1m[94m|[0m
+[1m[96mhelp[0m[1m: Organize imports[0m
+[1m[94m [0m [1m[94m|[0m
+[1m[94m1[0m [1m[94m|[0m import os
+[1m[94m2[0m [1m[32m+[0m[32m
+[0m[1m[94m3[0m [1m[94m|[0m print("ok")
+[1m[94m [0m [1m[94m|[0m
+
+[1m[91mF401[0m [[1m[96m*[0m][1m `os` imported but unused[0m
+ [1m[94m--> [0mpkg/bad.py:1:8
+  [1m[94m|[0m
+[1m[94m1[0m [1m[94m|[0m import os
+  [1m[94m|[0m        [1m[91m^^[0m
+[1m[94m2[0m [1m[94m|[0m print("ok")
+  [1m[94m|[0m
+[1m[96mhelp[0m[1m: Remove unused import: `os`[0m
+[1m[94m [0m [1m[94m|[0m
+[1m[94m [0m [1m[31m-[0m [31mimport os
+[0m[1m[94m1[0m [1m[94m|[0m print("ok")
+[1m[94m [0m [1m[94m|[0m
+
+exit:1
+=== quiet check good ===
+exit:0
+=== quiet cache-free good ===
+exit:0
+=== cache dir after default ===
+total 16
+drwxr-xr-x@ 5 james  staff  160 Dec 11 21:40 .
+drwxr-xr-x@ 5 james  staff  160 Dec 11 21:40 ..
+-rw-r--r--@ 1 james  staff   35 Dec 11 21:40 .gitignore
+drwxr-xr-x@ 3 james  staff   96 Dec 11 21:40 0.16.9
+-rw-r--r--@ 1 james  staff   43 Dec 11 21:40 CACHEDIR.TAG
+=== cache dir after no-cache in fresh dir ===
+exit:0
+total 8
+drwxr-xr-x@ 3 james  staff   96 Dec 11 21:40 .
+drwxr-xr-x@ 4 james  staff  128 Dec 11 21:40 ..
+-rw-r--r--@ 1 james  staff   12 Dec 11 21:40 good.py
+no-cache-dir

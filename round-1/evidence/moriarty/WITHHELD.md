@@ -1,0 +1,1 @@
+Withheld from this archive: the scratch .ruff_cache directory, including a non-UTF-8 cache entry, because the filer accepts UTF-8 text only. The cache observation is recorded in ruff-quiet-cache.txt. Also withheld: nested .git metadata of the gitignore scratch repository, which the filer excludes by directory name. Scratch inputs used by the probes are archived under scratch/.

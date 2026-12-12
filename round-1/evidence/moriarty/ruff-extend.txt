@@ -1,0 +1,3 @@
+=== extend inherits ignore ===
+[1;32mAll checks passed![0m
+exit:0

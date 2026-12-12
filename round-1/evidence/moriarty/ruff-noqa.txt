@@ -1,0 +1,12 @@
+=== file noqa ===
+[1;32mAll checks passed![0m
+exit:0
+=== flake8 noqa ===
+[1;32mAll checks passed![0m
+exit:0
+=== inline noqa no reason ===
+[1;32mAll checks passed![0m
+exit:0
+=== inline noqa with reason ===
+[1;32mAll checks passed![0m
+exit:0
