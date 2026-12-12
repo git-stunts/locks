@@ -7,10 +7,14 @@ ROOT = Path(__file__).resolve().parents[1]
 subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
 
 import hashlib
+import importlib.util
+import io
 import json
 import os
 import shutil
+import stat
 import tempfile
+from unittest.mock import patch
 
 VERIFIER = ROOT / 'test/observation/verify-evidence.py'
 HISTORICAL_EVIDENCE = 'docs/studies/hierarchical-intentions/evidence'
@@ -87,6 +91,52 @@ with tempfile.TemporaryDirectory(prefix='git-locks-manifest-') as tmp:
     (target / 'schema').write_bytes(b'plain fixture\n')
     (tree / 'sha256.json').write_text(json.dumps({'schema': sha256(b'plain fixture\n')}))
     flat_schema = verify('--pair', 'sha256.json', 'data', root=tree)
+
+    # Check the open descriptor's type. The fixture remains an ordinary file on disk.
+    spec = importlib.util.spec_from_file_location('retained_evidence_verifier', VERIFIER)
+    verifier = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(verifier)
+    actual_fstat = os.fstat
+    sample = (target / 'schema').stat()
+
+    def descriptor_type(fd):
+        info = actual_fstat(fd)
+        if os.path.samestat(info, sample):
+            fields = list(info)
+            fields[stat.ST_MODE] = stat.S_IFDIR
+            return os.stat_result(fields)
+        return info
+
+    with patch.object(os, 'open', wraps=os.open) as opening, patch.object(os, 'fstat', descriptor_type):
+        _, failures = verifier.verify(tree, 'sha256.json', 'data')
+    check(failures == ['not a regular file: data/schema'], failures)
+    for filename in ('schema', 'sha256.json'):
+        opens = [call for call in opening.call_args_list if call.args[0] == filename]
+        check(len(opens) == 1 and opens[0].args[1] & os.O_NOFOLLOW, opens)
+
+    # Distinguish descriptor reads from a second read by pathname.
+    actual_fdopen = os.fdopen
+
+    def descriptor_stream(fd, *args, **kwargs):
+        if os.path.samestat(actual_fstat(fd), sample):
+            return io.BytesIO(b'descriptor stream fixture')
+        return actual_fdopen(fd, *args, **kwargs)
+
+    with patch.object(os, 'fdopen', descriptor_stream):
+        _, failures = verifier.verify(tree, 'sha256.json', 'data')
+    check(failures == ['checksum differs: data/schema'], failures)
+
+    directory_alias = tree / 'alias-dir'
+    directory_alias.symlink_to('data', target_is_directory=True)
+    alias_file = verify('--pair', 'sha256.json', 'alias-dir/schema', root=tree)
+    check(rejected(alias_file, 'not a directory in path: alias-dir/schema'), alias_file)
+    alias_manifest = verify('--pair', 'alias-dir/schema', 'data', root=tree)
+    check(rejected(alias_manifest, 'not a directory in path: alias-dir/schema'), alias_manifest)
+
+    manifest_alias = tree / 'alias.json'
+    manifest_alias.symlink_to('sha256.json')
+    alias_result = verify('--pair', 'alias.json', 'data', root=tree)
+    check(rejected(alias_result, 'not a regular file: alias.json'), alias_result)
 
     (target / 'schema').rename(target / 'sample')
     (tree / 'sha256.json').write_text(json.dumps({'sample': sha256(b'plain fixture\n')}))
