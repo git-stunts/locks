@@ -1136,6 +1136,12 @@
         "job": {
           "$ref": "#/$defs/job"
         },
+        "semaphores": {
+          "type": "array",
+          "items": { "type": "string" },
+          "minItems": 1,
+          "uniqueItems": true
+        },
         "expires": {
           "$ref": "#/$defs/epoch"
         }

@@ -557,6 +557,18 @@ def extend_matching_guard(f):
 
 
 @fixture
+def extend_reports_renewed_semaphores(f):
+    held = f.receipt('claim', '--job', 'a', '--holder', 'alice', 'a.md')
+    def same_acquisition(record):
+        return '\n'.join('acquisition: ' + held['acquisition'] if line.startswith('acquisition: ') else line
+                         for line in record.splitlines())
+    weighted_slot(f, same_acquisition)
+    result = f.run('extend', '--job', 'a', '--ttl', '600', '--acquisition', held['acquisition'],
+                   expect=['extended'], status=0)
+    assert json.loads(result.stdout)['semaphores'] == ['pool']
+
+
+@fixture
 def extend_stale_guard(f):
     f.setup('claim', '--job', 'a', '--holder', 'alice', 'a.md')
     f.run('extend', '--job', 'a', '--ttl', '600', '--acquisition', 'stale', expect=['refused/renewal'], status=1)

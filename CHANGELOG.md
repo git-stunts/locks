@@ -4,6 +4,7 @@ All notable changes to this project are recorded here. The format follows Keep a
 
 ## [Unreleased]
 
+- Guarded `extend` (Bash and the Rust preview) renews weighted semaphore slots together with the job and its paths, preserving slot counts and reporting the renewed semaphores (#392).
 - Keep guarded Python lint silent on success and disable its on-disk cache (#307).
 - Normalize Bash wrapper diagnostics for overlong paths, unresolved symlinks, and missing script interpreters, including Linux `Text file busy` when a missing-interpreter script stays open for writing (#306).
 - Check the opened file descriptor before reading retained evidence and checksum manifests (#267).

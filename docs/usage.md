@@ -186,7 +186,7 @@ The [public input contract](contract.md) states which names, option values and a
 | `list [--no-init]` | Report all reservations, including expired ones. With `--no-init`, report a missing store without creating it. |
 | `show --job <id>` | Report one reservation and its remaining lifetime. |
 | `ttl --job <id>` | Report expiry and remaining seconds. |
-| `extend --job <id> --ttl <s> [--acquisition <id>]` | Renew a live reservation. |
+| `extend --job <id> --ttl <s> [--acquisition <id>]` | Renew a live reservation. In the Bash reference, guarded renewal updates its paths and semaphore slots together. A superseded or expired slot refuses the whole renewal. The `extended` reply lists renewed semaphore names in `semaphores` when slots were renewed. |
 | `release --job <id> [--record <oid>] [--acquisition <id>] [--job <id>...]` | Release jobs and descendants. Conditions apply to the preceding job; both must match if both are supplied. |
 | `batch < records` | Acquire the input records together, or none. |
 | `with --job <id> --holder <name> [--ttl <s>] [--wait <s>] [--sem <name[*count]>]... [--parent <id>] [--note <text>] [<path>...] -- <command>...` | Acquire, run, and attempt release. See the wrapper syntax above. The Rust preview also takes `--renew` (TTL at least 3): it renews every member while the command runs and stops the command when one is lost ([wrapper lifetime](wrapper-lifetime.md#renewal-with---renew)); the Bash reference refuses it. |
