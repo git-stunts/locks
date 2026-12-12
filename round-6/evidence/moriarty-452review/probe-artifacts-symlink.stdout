@@ -1,0 +1,18 @@
+Docker input: fresh local Git fixture; no remotes, host mounts, or network.
+{
+  "artifacts_is_symlink": true,
+  "artifacts_target": "/evidence/artifacts",
+  "artifacts_resolved": "/evidence/artifacts",
+  "unresolved_path": "/work/artifacts/tmp86liqm4l/run",
+  "resolved_path": "/evidence/artifacts/tmp86liqm4l/run",
+  "unresolved": [
+    0,
+    [
+      "not a directory in path: receipt.json"
+    ]
+  ],
+  "resolved": [
+    3,
+    []
+  ]
+}

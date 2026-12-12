@@ -1,0 +1,177 @@
+Docker input: fresh local Git fixture; no remotes, host mounts, or network.
+{
+  "cwd": "/work/source",
+  "work": [
+    {
+      "path": "/",
+      "exists": true,
+      "is_symlink": false,
+      "is_dir": true
+    },
+    {
+      "path": "/work",
+      "exists": true,
+      "is_symlink": false,
+      "is_dir": true,
+      "realpath": "/work"
+    }
+  ],
+  "work_artifacts": [
+    {
+      "path": "/",
+      "exists": true,
+      "is_symlink": false,
+      "is_dir": true
+    },
+    {
+      "path": "/work",
+      "exists": true,
+      "is_symlink": false,
+      "is_dir": true,
+      "realpath": "/work"
+    },
+    {
+      "path": "/work/artifacts",
+      "exists": true,
+      "is_symlink": true,
+      "is_dir": true,
+      "realpath": "/evidence/artifacts"
+    }
+  ],
+  "tmp": [
+    {
+      "path": "/",
+      "exists": true,
+      "is_symlink": false,
+      "is_dir": true
+    },
+    {
+      "path": "/tmp",
+      "exists": true,
+      "is_symlink": false,
+      "is_dir": true,
+      "realpath": "/tmp"
+    }
+  ],
+  "source": [
+    {
+      "path": "/",
+      "exists": true,
+      "is_symlink": false,
+      "is_dir": true
+    },
+    {
+      "path": "/work",
+      "exists": true,
+      "is_symlink": false,
+      "is_dir": true,
+      "realpath": "/work"
+    },
+    {
+      "path": "/work/source",
+      "exists": true,
+      "is_symlink": false,
+      "is_dir": true,
+      "realpath": "/work/source"
+    }
+  ],
+  "artifacts_temp": "/work/artifacts/tmpsneyvwe8/run",
+  "artifacts_temp_components": [
+    {
+      "path": "/",
+      "exists": true,
+      "is_symlink": false,
+      "is_dir": true
+    },
+    {
+      "path": "/work",
+      "exists": true,
+      "is_symlink": false,
+      "is_dir": true,
+      "realpath": "/work"
+    },
+    {
+      "path": "/work/artifacts",
+      "exists": true,
+      "is_symlink": true,
+      "is_dir": true,
+      "realpath": "/evidence/artifacts"
+    },
+    {
+      "path": "/work/artifacts/tmpsneyvwe8",
+      "exists": true,
+      "is_symlink": false,
+      "is_dir": true,
+      "realpath": "/evidence/artifacts/tmpsneyvwe8"
+    },
+    {
+      "path": "/work/artifacts/tmpsneyvwe8/run",
+      "exists": true,
+      "is_symlink": false,
+      "is_dir": true,
+      "realpath": "/evidence/artifacts/tmpsneyvwe8/run"
+    },
+    {
+      "path": "/work/artifacts/tmpsneyvwe8/run/receipt.json",
+      "exists": true,
+      "is_symlink": false,
+      "is_dir": false,
+      "realpath": "/evidence/artifacts/tmpsneyvwe8/run/receipt.json"
+    }
+  ],
+  "artifacts_verify": [
+    0,
+    [
+      "not a directory in path: receipt.json"
+    ]
+  ],
+  "artifacts_verify_resolved": [
+    1,
+    []
+  ],
+  "tmp_temp": "$TMPDIR/…",
+  "tmp_temp_components": [
+    {
+      "path": "/",
+      "exists": true,
+      "is_symlink": false,
+      "is_dir": true
+    },
+    {
+      "path": "/tmp",
+      "exists": true,
+      "is_symlink": false,
+      "is_dir": true,
+      "realpath": "/tmp"
+    },
+    {
+      "path": "$TMPDIR/…",
+      "exists": true,
+      "is_symlink": false,
+      "is_dir": true,
+      "realpath": "$TMPDIR/…"
+    },
+    {
+      "path": "$TMPDIR/…",
+      "exists": true,
+      "is_symlink": false,
+      "is_dir": true,
+      "realpath": "$TMPDIR/…"
+    },
+    {
+      "path": "$TMPDIR/…",
+      "exists": true,
+      "is_symlink": false,
+      "is_dir": false,
+      "realpath": "$TMPDIR/…"
+    }
+  ],
+  "tmp_verify": [
+    1,
+    []
+  ],
+  "tmp_verify_resolved": [
+    1,
+    []
+  ]
+}

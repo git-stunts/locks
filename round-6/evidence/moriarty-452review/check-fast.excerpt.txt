@@ -1,0 +1,547 @@
+Local clean-checkout fast-tier excerpt. Container home paths are omitted.
+SKIP test/cli-suite-claims.sh (complete tier only)
+SKIP test/cli-suite-concurrency.sh (complete tier only)
+SKIP test/cli-suite-integrity.sh (complete tier only)
+SKIP test/output-contract.py (complete tier only)
+SKIP test/test-clock.py (complete tier only)
+SKIP test/output-doc-tables.py (complete tier only)
+SKIP test/install.py (complete tier only)
+SKIP scripts/roadmap.py (complete tier only)
+SKIP test/store-recovery.py (complete tier only)
+SKIP test/store-maintenance.py (complete tier only)
+SKIP test/wrapper-lifecycle.py (complete tier only)
+SKIP test/utf8-json.py (complete tier only)
+SKIP test/time-arithmetic.py (complete tier only)
+SKIP test/frozen-name-grammar.py (complete tier only)
+SKIP test/input-contract.py (complete tier only)
+SKIP test/store-integrity.py (complete tier only)
+SKIP test/release-verify.py (complete tier only)
+SKIP test/release-intent.py (complete tier only)
+SKIP test/workflow-pins.py (complete tier only)
+SKIP test/parity-results.py (complete tier only)
+SKIP test/capacity.py (complete tier only)
+SKIP test/literal-paths.sh (complete tier only)
+SKIP test/directory-token-churn.sh (complete tier only)
+SKIP test/observation/receipt-controls.py (complete tier only)
+SKIP test/observation/study.py (complete tier only)
+PASS test/doctor-dev.sh 0.3 s
+PASS test/cli-suite-smoke.sh 0.4 s
+PASS test/docker-boundary.py 1.7 s
+PASS test/docker-resources.py 0.4 s
+PASS test/docker-slots.py 0.0 s
+PASS path '*'
+PASS path '?*'
+PASS path 'opaque-legacy-owner'
+PASS path 'owner-é-雪'
+PASS semaphore '*'
+PASS semaphore '?*'
+PASS semaphore 'opaque-legacy-owner'
+PASS semaphore 'owner-é-雪'
+PASS stored acquisition path b''
+PASS stored acquisition path b'bad\rvalue'
+PASS stored acquisition path b'bad-\x80'
+PASS stored acquisition path b'nu\x00l'
+PASS stored acquisition semaphore b''
+PASS stored acquisition semaphore b'bad\rvalue'
+PASS stored acquisition semaphore b'bad-\x80'
+PASS stored acquisition semaphore b'nu\x00l'
+PASS renewal guards
+PASS legacy migration hint path
+PASS root migration hint path
+PASS legacy migration hint semaphore
+PASS root migration hint semaphore
+PASS stale-acquisition
+PASS test/acquisition-identity.py 6.5 s
+PASS root-conflict
+PASS root-stale
+PASS root-sem-create
+PASS offline migration preserved object identity
+PASS SHA-1 state publication
+PASS SHA-256 state publication
+PASS test/state-coherence.py 1.4 s
+PASS damaged root: dangling
+PASS damaged root: chain
+PASS damaged root: cycle
+PASS damaged root: resolved
+PASS damaged root: empty
+PASS damaged root: malformed
+PASS damaged root: missing-object
+PASS symbol introduced at publication: first
+PASS symbol introduced at publication: existing-same
+PASS symbol introduced at publication: existing-different
+PASS symbol introduced at publication: migration
+PASS packed root remains valid authority
+PASS test/root-refs.py 1.5 s
+PASS GIT_LOCKS_NOW refuses selector None before all side effects
+PASS GIT_LOCKS_NOW refuses selector '' before all side effects
+PASS GIT_LOCKS_NOW refuses selector '0' before all side effects
+PASS GIT_LOCKS_NOW refuses selector 'true' before all side effects
+PASS GIT_LOCKS_NOW refuses selector '01' before all side effects
+PASS GIT_LOCKS_TRACE refuses selector None before all side effects
+PASS GIT_LOCKS_TRACE refuses selector '' before all side effects
+PASS GIT_LOCKS_TRACE refuses selector '0' before all side effects
+PASS GIT_LOCKS_TRACE refuses selector 'true' before all side effects
+PASS GIT_LOCKS_TRACE refuses selector '01' before all side effects
+PASS GIT_LOCKS_PAUSE_AFTER_READ refuses selector None before all side effects
+PASS GIT_LOCKS_PAUSE_AFTER_READ refuses selector '' before all side effects
+PASS GIT_LOCKS_PAUSE_AFTER_READ refuses selector '0' before all side effects
+PASS GIT_LOCKS_PAUSE_AFTER_READ refuses selector 'true' before all side effects
+PASS GIT_LOCKS_PAUSE_AFTER_READ refuses selector '01' before all side effects
+PASS GIT_LOCKS_PAUSE_BEFORE_COMMIT refuses selector None before all side effects
+PASS GIT_LOCKS_PAUSE_BEFORE_COMMIT refuses selector '' before all side effects
+PASS GIT_LOCKS_PAUSE_BEFORE_COMMIT refuses selector '0' before all side effects
+PASS GIT_LOCKS_PAUSE_BEFORE_COMMIT refuses selector 'true' before all side effects
+PASS GIT_LOCKS_PAUSE_BEFORE_COMMIT refuses selector '01' before all side effects
+PASS ambient future clock cannot expire a live production reservation
+PASS empty controls still require explicit opt-in
+PASS static output remains available without enabling ambient controls
+PASS explicit test mode retains normalized clock and expiry behavior
+PASS explicit test mode enables GIT_LOCKS_PAUSE_AFTER_READ and tracing
+PASS explicit test mode enables GIT_LOCKS_PAUSE_BEFORE_COMMIT and tracing
+PASS ordinary wrapper keeps the caller environment and releases its reservation
+PASS test/test-hooks.py 0.6 s
+PASS test/store-hooks.py 2.9 s
+PASS normal: environment
+PASS normal: config
+PASS normal: home
+PASS bare: environment
+PASS bare: config
+PASS bare: home
+PASS separate: environment
+PASS separate: config
+PASS separate: home
+PASS bad-config
+PASS unreadable-config
+PASS broken-head
+PASS broken-gitfile
+PASS bad-global-config
+PASS bad-explicit-git-dir
+PASS config-failure
+PASS discovery-failure
+PASS outside a repository remains supported
+PASS explicit selection precedence
+PASS store provenance
+PASS newline selector: environment
+PASS newline selector: config
+PASS newline selector: home
+PASS newline subject, repository=False
+PASS newline subject, repository=True
+PASS test/store-selection.py 1.5 s
+PASS outside unset default
+PASS outside unset empty-override
+PASS outside unset override
+PASS outside unset absolute
+PASS outside unset relative
+PASS outside empty default
+PASS outside empty empty-override
+PASS outside empty override
+PASS outside empty absolute
+PASS outside empty relative
+PASS outside valid default
+PASS normal unset default
+PASS normal unset empty-override
+PASS normal unset override
+PASS normal unset absolute
+PASS normal unset relative
+PASS normal unset config
+PASS normal unset self
+PASS normal empty default
+PASS normal empty empty-override
+PASS normal empty override
+PASS normal empty absolute
+PASS normal empty relative
+PASS normal empty config
+PASS normal empty self
+PASS normal valid default
+PASS linked unset default
+PASS linked unset empty-override
+PASS linked unset override
+PASS linked unset absolute
+PASS linked unset relative
+PASS linked unset config
+PASS linked unset self
+PASS linked empty default
+PASS linked empty empty-override
+PASS linked empty override
+PASS linked empty absolute
+PASS linked empty relative
+PASS linked empty config
+PASS linked empty self
+PASS linked valid default
+PASS malformed GIT_LOCKS_HOME claim
+PASS malformed GIT_LOCKS_HOME claim --job a --holder b
+PASS malformed GIT_LOCKS_HOME sem
+PASS malformed GIT_LOCKS_HOME sem acquire s
+PASS malformed GIT_LOCKS_HOME sem create s
+PASS malformed GIT_LOCKS_HOME with --job a --holder b x.md
+PASS malformed GIT_LOCKS_HOME extend --job a
+PASS malformed GIT_LOCKS_HOME release
+PASS malformed GIT_LOCKS_HOME show
+PASS malformed GIT_LOCKS_HOME ttl
+PASS malformed GIT_LOCKS_HOME check
+PASS malformed GIT_LOCKS_HOME sweep extra
+PASS malformed GIT_LOCKS_HOME doctor extra
+PASS malformed GIT_LOCKS_HOME batch extra
+PASS malformed GIT_LOCKS_HOME store extra
+PASS malformed GIT_LOCKS_HOME migrate
+PASS malformed GIT_LOCKS_HOME claim --job a --holder b /abs
+PASS malformed GIT_LOCKS_HOME check ok.md /abs
+PASS malformed GIT_LOCKS_HOME extend --job a --ttl 9223372036853775808
+PASS malformed GIT_LOCKS_HOME sem acquire s --job a --holder b --ttl 9223372036853775808
+PASS malformed GIT_LOCKS_HOME sem acquire s --job a --holder b --wait 9223372036853775808
+PASS malformed GIT_LOCKS_HOME batch: absolute path
+PASS malformed GIT_LOCKS_HOME batch: expiry overflow
+PASS malformed GIT_LOCKS_HOME batch: invalid parent
+PASS malformed GIT_LOCKS_STORE claim
+PASS malformed GIT_LOCKS_STORE claim --job a --holder b
+PASS malformed GIT_LOCKS_STORE sem
+PASS malformed GIT_LOCKS_STORE sem acquire s
+PASS malformed GIT_LOCKS_STORE sem create s
+PASS malformed GIT_LOCKS_STORE with --job a --holder b x.md
+PASS malformed GIT_LOCKS_STORE extend --job a
+PASS malformed GIT_LOCKS_STORE release
+PASS malformed GIT_LOCKS_STORE show
+PASS malformed GIT_LOCKS_STORE ttl
+PASS malformed GIT_LOCKS_STORE check
+PASS malformed GIT_LOCKS_STORE sweep extra
+PASS malformed GIT_LOCKS_STORE doctor extra
+PASS malformed GIT_LOCKS_STORE batch extra
+PASS malformed GIT_LOCKS_STORE store extra
+PASS malformed GIT_LOCKS_STORE migrate
+PASS malformed GIT_LOCKS_STORE claim --job a --holder b /abs
+PASS malformed GIT_LOCKS_STORE check ok.md /abs
+PASS malformed GIT_LOCKS_STORE extend --job a --ttl 9223372036853775808
+PASS malformed GIT_LOCKS_STORE sem acquire s --job a --holder b --ttl 9223372036853775808
+PASS malformed GIT_LOCKS_STORE sem acquire s --job a --holder b --wait 9223372036853775808
+PASS malformed GIT_LOCKS_STORE batch: absolute path
+PASS malformed GIT_LOCKS_STORE batch: expiry overflow
+PASS malformed GIT_LOCKS_STORE batch: invalid parent
+PASS test/store-home.py 3.7 s
+PASS rejects cycle
+PASS rejects unknown dependency
+PASS rejects self dependency
+PASS rejects duplicate edge
+PASS rejects unexplained edge
+PASS rejects optional work on release path
+PASS rejects duplicate task id
+PASS rejects duplicate metadata key
+PASS rejects reason copied outside Prerequisites
+PASS rejects prefix hash drift
+PASS rejects prompt text drift
+PASS rejects issue coverage drift
+PASS rejects missing source
+PASS rejects missing prerequisite prose
+PASS rejects unknown gate phase
+PASS rejects gate phase prose drift
+PASS rejects active inventory drift
+PASS rejects missing prior-task disposition
+PASS rejects unknown replacement successor
+PASS rejects unlisted task document
+PASS rejects extra valid task card
+PASS test/planning-graph.py 0.8 s
+PASS healthy
+PASS malformed
+PASS utf8
+PASS no-paths
+PASS bad-time
+PASS bad-alias
+PASS stray
+PASS orphan
+PASS mixed
+PASS valid-alias
+PASS sha1 bare-meta-beside-gen
+PASS sha1 bare-gen-beside-meta
+PASS sha1 bare-meta-alone
+PASS sha1 bare-meta-undecodable
+PASS sha1 bare-meta-misnamed
+PASS sha1 nested-meta-and-gen
+PASS sha256 bare-meta-beside-gen
+PASS sha256 bare-gen-beside-meta
+PASS sha256 bare-meta-alone
+PASS sha256 bare-meta-undecodable
+PASS sha256 bare-meta-misnamed
+PASS sha256 nested-meta-and-gen
+PASS test/doctor-findings.py 1.2 s
+PASS a healthy writable store has no operational observation
+PASS a packed root ref has no operational observation
+PASS a retained refs/locks/state.lock (file) is observed and kept
+PASS a retained packed-refs.lock (file) is observed and kept
+PASS a retained refs/locks/state.lock (dangling link) is observed and kept
+PASS a lock held by an active ref transaction is observed and kept
+PASS doctor keeps a coherent snapshot across writes and observes the active locker
+PASS a read-only objects is an inferred access observation
+PASS a read-only refs is an inferred access observation
+PASS a read-only refs/locks is an inferred access observation
+PASS a read-only . is an inferred access observation
+PASS read-only object fan-out directories are inferred access observations
+PASS an executable reference-transaction hook is an operational observation and is not run
+PASS an undecodable root record keeps record-decodes alone beside an observation
+PASS test/doctor-operational.py 1.1 s
+PASS test/renewal.py 2.8 s
+PASS acquire --acquisition different
+PASS acquire --acquisition matching
+PASS acquire --acquisition before reading
+PASS acquire --record different
+PASS acquire --record matching
+PASS acquire --record before reading
+PASS release --acquisition matching
+PASS release --record matching
+PASS release --acquisition --record matching
+PASS release --record --acquisition matching
+PASS release --acquisition stale
+PASS release --record stale
+PASS test/sem-acquire-guards.py 3.9 s
+evidence verifier: 53 checks passed
+PASS test/evidence-verifier.py 2.6 s
+PASS batch refuses NUL before first record
+PASS batch refuses NUL job
+PASS batch refuses NUL holder
+PASS batch refuses NUL note
+PASS batch refuses NUL path
+PASS batch refuses NUL after final record
+PASS batch refuses NUL after valid first record
+PASS stored NUL holder: list
+PASS stored NUL holder: check
+PASS stored NUL holder: show
+PASS stored NUL holder: release
+PASS stored NUL holder: sweep
+PASS stored NUL holder: claim
+PASS stored NUL holder: with
+PASS stored NUL holder: doctor
+PASS stored NUL path: list
+PASS stored NUL path: check
+PASS stored NUL path: show
+PASS stored NUL path: release
+PASS stored NUL path: sweep
+PASS stored NUL path: claim
+PASS stored NUL path: with
+PASS stored NUL path: doctor
+PASS stored NUL note: list
+PASS stored NUL note: check
+PASS stored NUL note: show
+PASS stored NUL note: release
+PASS stored NUL note: sweep
+PASS stored NUL note: claim
+PASS stored NUL note: with
+PASS stored NUL note: doctor
+PASS stored NUL unknown: list
+PASS stored NUL unknown: check
+PASS stored NUL unknown: show
+PASS stored NUL unknown: release
+PASS stored NUL unknown: sweep
+PASS stored NUL unknown: claim
+PASS stored NUL unknown: with
+PASS stored NUL unknown: doctor
+PASS stored NUL after record: list
+PASS stored NUL after record: check
+PASS stored NUL after record: show
+PASS stored NUL after record: release
+PASS stored NUL after record: sweep
+PASS stored NUL after record: claim
+PASS stored NUL after record: with
+PASS stored NUL after record: doctor
+PASS valid batch ending b''
+PASS valid batch ending b'\n'
+PASS valid batch ending b'\n\n\n'
+PASS wrapped child retains NUL and arbitrary byte streams
+PASS failed snapshot transport remains structured: nul
+PASS failed snapshot transport remains structured: exit
+PASS failed snapshot transport remains structured: header
+PASS capture allocation failure: list
+PASS capture allocation failure: batch
+PASS batch input read errors remain structured and do not publish
+PASS parent-only cancellation leaves no input reader or capture: SIGINT
+PASS parent-only cancellation leaves no input reader or capture: SIGTERM
+PASS parent-only cancellation leaves no input reader or capture: SIGHUP
+PASS test/nul-streams.py 3.2 s
+PASS the with help exception recognizes one renewal flag
+PASS the with help exception rejects an additional difference
+PASS the Bash synopsis does not get the with help exception
+PASS claim full help equals command help
+PASS claim header equals command help
+PASS batch full help equals command help
+PASS batch header equals command help
+PASS release full help equals command help
+PASS release header equals command help
+PASS check full help equals command help
+PASS check header equals command help
+PASS list full help equals command help
+PASS list header equals command help
+PASS sweep full help equals command help
+PASS sweep header equals command help
+PASS store full help equals command help
+PASS store header equals command help
+PASS show full help equals command help
+PASS show header equals command help
+PASS ttl full help equals command help
+PASS ttl header equals command help
+PASS extend full help equals command help
+PASS extend header equals command help
+PASS with full help equals command help
+PASS with header equals command help
+PASS sem full help equals command help
+PASS sem header equals command help
+PASS doctor full help equals command help
+PASS doctor header equals command help
+PASS migrate full help equals command help
+PASS migrate header equals command help
+PASS recover full help equals command help
+PASS recover header equals command help
+PASS gc full help equals command help
+PASS gc header equals command help
+PASS with documents parent
+PASS release permits both guards
+PASS semaphore release permits both guards
+PASS version full help
+PASS version header
+PASS schema full help
+PASS schema header
+PASS help full help
+PASS help header
+PASS no extra header synopsis
+PASS no extra full synopsis
+PASS reference: claim --job <id> --holder <name> [--ttl <s>] [--parent <id>] [--note <text>] <path>...
+PASS reference: batch < records
+PASS reference: release --job <id> [--record <oid>] [--acquisition <id>] [--job <id>...]
+PASS reference: check <path>...
+PASS reference: list [--no-init]
+PASS reference: sweep
+PASS reference: store [--objects]
+PASS reference: show --job <id>
+PASS reference: ttl --job <id>
+PASS reference: extend --job <id> --ttl <s> [--acquisition <id>]
+PASS reference: with --job <id> --holder <name> [--ttl <s>] [--wait <s>] [--sem <name[*count]>]... [--parent <id>] [--note <text>] [<path>...] -- <command>...
+PASS reference: doctor
+PASS reference: migrate --offline
+PASS reference: recover --offline --backup <dir>
+PASS reference: gc --offline
+PASS reference: sem create <name> --capacity <n>
+PASS reference: sem acquire <name> --job <id> --holder <name> [--ttl <s>] [--wait <s>]
+PASS reference: sem release <name> --job <id> [--record <oid>] [--acquisition <id>]
+PASS reference: sem show <name>
+PASS reference: sem list
+PASS reference: sem delete <name>
+PASS reference: version
+PASS reference: schema
+PASS reference: help
+PASS reference has no extra syntax
+PASS test/help-synopses.py 0.2 s
+PASS missing header marker: refuses, preserves executable, removes temporary output
+PASS duplicate usage marker: refuses, preserves executable, removes temporary output
+PASS duplicate command: refuses, preserves executable, removes temporary output
+PASS printf format directive: refuses, preserves executable, removes temporary output
+PASS wrong command name: refuses, preserves executable, removes temporary output
+PASS nonliteral synopsis: refuses, preserves executable, removes temporary output
+PASS test/build-help.py 0.1 s
+PASS test/git-floor-docs.py 0.0 s
+PASS sem create refuses --job
+PASS sem create refuses --holder
+PASS sem create refuses --ttl
+PASS sem create refuses --wait
+PASS sem create refuses --record
+PASS sem create refuses --acquisition
+PASS sem show refuses --job
+PASS sem show refuses --holder
+PASS sem show refuses --ttl
+PASS sem show refuses --wait
+PASS sem show refuses --record
+PASS sem show refuses --acquisition
+PASS sem delete refuses --job
+PASS sem delete refuses --holder
+PASS sem delete refuses --ttl
+PASS sem delete refuses --wait
+PASS sem delete refuses --record
+PASS sem delete refuses --acquisition
+PASS sem release refuses --holder
+PASS sem release refuses --ttl
+PASS sem release refuses --wait
+PASS sem release refuses --capacity
+PASS sem acquire refuses --capacity
+PASS documented forms succeed
+PASS test/sem-verb-options.py 7.7 s
+PASS test/unicode-locale.sh 0.2 s
+PASS test/unicode-locale-calibration.sh 0.3 s
+PASS test/root-cas-calibration.py 4.0 s
+PASS test/store-failures.py 8.2 s
+PASS test/store-bootstrap.py 3.8 s
+PASS directory, existing=False
+PASS common, existing=False
+PASS objects, existing=False
+PASS worktree, existing=False
+PASS index, existing=False
+PASS namespace, existing=False
+PASS count-config, existing=False
+PASS parameters-config, existing=False
+PASS global-config, existing=False
+PASS system-config, existing=False
+PASS default-hash, existing=False
+PASS combined, existing=False
+PASS directory, existing=True
+PASS common, existing=True
+PASS objects, existing=True
+PASS worktree, existing=True
+PASS index, existing=True
+PASS namespace, existing=True
+PASS count-config, existing=True
+PASS parameters-config, existing=True
+PASS global-config, existing=True
+PASS system-config, existing=True
+PASS default-hash, existing=True
+PASS combined, existing=True
+PASS subject discovery and child environment: self
+PASS subject discovery and child environment: config
+PASS immutable identity ignores tree replacement
+PASS immutable identity ignores blob replacement
+PASS environment alternates cannot repair a corrupt store
+PASS existing SHA-256 stores retain their format
+PASS test/store-environment.py 4.6 s
+PASS path ''
+PASS path '\n'
+PASS path '\r'
+PASS path 'two\nlines'
+PASS path 'two\rlines'
+PASS path 'bad-\udc80'
+PASS path 'matching'
+PASS path 'omitted'
+PASS path 'stale-acquisition'
+PASS path '*'
+PASS path '[0-9]*'
+PASS path '?*'
+PASS semaphore ''
+PASS semaphore '\n'
+PASS semaphore '\r'
+PASS semaphore 'two\nlines'
+PASS semaphore 'two\rlines'
+PASS semaphore 'bad-\udc80'
+PASS semaphore 'matching'
+PASS semaphore 'omitted'
+PASS semaphore 'stale-acquisition'
+PASS semaphore '*'
+PASS semaphore '[0-9]*'
+PASS semaphore '?*'
+PASS multi-job ''
+PASS multi-job '\n'
+PASS multi-job '\r'
+PASS multi-job 'two\nlines'
+PASS multi-job 'two\rlines'
+PASS multi-job 'bad-\udc80'
+PASS multi-job 'matching'
+PASS multi-job 'omitted'
+PASS semaphore guards matching False
+PASS semaphore guards matching True
+PASS semaphore guards stale-record False
+PASS semaphore guards stale-record True
+PASS semaphore guards stale-acquisition False
+PASS semaphore guards stale-acquisition True
+PASS semaphore guards record-as-acquisition False
+PASS path guards matching False
+PASS path guards matching True
+PASS path guards stale-record False
+PASS path guards stale-record True
+PASS path guards stale-acquisition False
+PASS path guards stale-acquisition True
+PASS path guards record-as-acquisition False
+PASS absent guard path
+PASS absent guard semaphore
+PASS test/release-guards.py 7.3 s
+test-tier: 30 suites in 73.1 s, 0 failed, 25 skipped

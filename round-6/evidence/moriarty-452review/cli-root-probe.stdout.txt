@@ -1,0 +1,7 @@
+Docker input: fresh local Git fixture; no remotes, host mounts, or network.
+{
+  "root": "/work/artifacts/tmpm7bpugvo/run",
+  "cli_returncode": 0,
+  "cli_stdout": "Verified 1 paths in .\n",
+  "cli_stderr": ""
+}

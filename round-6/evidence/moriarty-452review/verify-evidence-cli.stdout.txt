@@ -1,0 +1,7 @@
+Docker input: fresh local Git fixture; no remotes, host mounts, or network.
+Verified 89 paths in docs/studies/membership-observation/evidence
+Verified 6 paths in docs/benchmarks/results/2026-09-22
+Verified 108 paths in docs/benchmarks/results/2026-12-07-single-root
+Verified 8 paths in docs/studies/hierarchical-intentions/evidence
+Verified 2 paths in docs/studies/hierarchical-intentions/evidence/source
+Verified 1 paths in examples/cooperating-workers/recorded-run.json

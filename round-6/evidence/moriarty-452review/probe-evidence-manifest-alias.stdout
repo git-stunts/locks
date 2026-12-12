@@ -1,0 +1,6 @@
+Docker input: fresh local Git fixture; no remotes, host mounts, or network.
+{
+  "returncode": 1,
+  "stdout": "",
+  "stderr": "not a regular file: alias.json\n"
+}
