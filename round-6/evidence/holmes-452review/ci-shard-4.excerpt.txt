@@ -1,0 +1,7 @@
+CI run 48942834851 shard 4 excerpt for dde46345b01596020f065241e6e3113d93272ba5.
+Runner home paths are omitted from this excerpt.
+2026-12-12T06:41:08.2788338Z ##[group]GITHUB_TOKEN Permissions
+2026-12-12T06:41:26.3716175Z #7 0.381 $TMPDIR/… OK
+2026-12-12T06:44:03.4108096Z python3 test/release-verify.py
+2026-12-12T06:44:08.9797082Z Ran 25 tests in 5.427s
+2026-12-12T06:44:08.9797479Z OK
