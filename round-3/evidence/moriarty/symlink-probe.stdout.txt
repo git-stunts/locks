@@ -1,0 +1,34 @@
+Docker input: fresh local Git fixture; no remotes, host mounts, or network.
+{
+  "regular": {
+    "count": 1,
+    "failures": []
+  },
+  "symlink_manifest": {
+    "count": 0,
+    "failures": [
+      "not a regular file: alias.json"
+    ]
+  },
+  "directory_alias_file": {
+    "count": 1,
+    "failures": [
+      "not a directory in path: alias-dir/schema"
+    ]
+  },
+  "directory_alias_manifest": {
+    "count": 0,
+    "failures": [
+      "not a directory in path: alias-dir/schema"
+    ]
+  },
+  "listed_symlink": {
+    "count": 1,
+    "failures": [
+      "not a regular file: data/schema",
+      "not listed in sha256.json: data/other"
+    ]
+  }
+}
+verify_evidence_has_read_regular False
+integrity_has_read_regular True

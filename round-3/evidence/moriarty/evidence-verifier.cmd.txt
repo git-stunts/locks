@@ -1,0 +1,5 @@
+cwd=scratch/subject
+head=dde46345b01596020f065241e6e3113d93272ba5
+command=python3 scripts/docker-run.py python3 test/evidence-verifier.py
+started=2026-12-12T06:42:43Z
+finished=2026-12-12T06:42:46Z

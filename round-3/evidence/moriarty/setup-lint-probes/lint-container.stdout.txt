@@ -1,0 +1,13 @@
+Docker input: fresh local Git fixture; no remotes, host mounts, or network.
+BLE001 Do not catch blind exception: `Exception`
+  --> bs-artifacts-symlink-probe.py:34:12
+   |
+32 |         data = read_regular(output / "receipt.json")
+33 |         print("direct_read_regular", "ok", len(data))
+34 |     except Exception as error:
+   |            ^^^^^^^^^
+35 |         print("direct_read_regular", type(error).__name__, error)
+36 |     print("direct_verify", verify(output, "receipt.json", "."))
+   |
+
+make: *** [Makefile:40: lint-python] Error 1
