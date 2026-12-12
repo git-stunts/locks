@@ -4669,7 +4669,7 @@ recover_plan() { # classify records and the path index; plan repairs without wri
 
 recover_lock_scan() { # VAR: every *.lock under the store with its identity, one per line; RV_LOCKS gets the removable ones
   local _rl_list='' _rl_file _rl_rel _rl_tmp _rl_id _rl_hash _rl_format='%d:%i %Y %s'
-  _rl_tmp="$(mktemp "${TMPDIR:-/tmp}/git-locks-recover.XXXXXX")" || store_error 'cannot create a temporary file'
+  _rl_tmp="$(mktemp "${TMPDIR:-/tmp}/git-locks-recover.XXXXXX" 2>/dev/null)" || store_error 'cannot create a temporary file'
   if ! find "${RV_DIR}" -name '*.lock' -print0 >"${_rl_tmp}" 2>/dev/null; then
     rm -f -- "${_rl_tmp}"
     store_error 'cannot search the store for lock files'
@@ -4710,7 +4710,7 @@ recover_lock_scan() { # VAR: every *.lock under the store with its identity, one
 recover_manifest() ( # dir -> the manifest on stdout, then a "files bytes" line; 1 on a special file or a read error
   local dir="$1" entry info mode size target n=0 i=0 files=() hashes=() line work format='%a %s'
   local -a entries=() infos=()
-  work="$(mktemp -d "${TMPDIR:-/tmp}/git-locks-manifest.XXXXXX")" || exit 1
+  work="$(mktemp -d "${TMPDIR:-/tmp}/git-locks-manifest.XXXXXX" 2>/dev/null)" || exit 1
   trap 'rm -rf -- "${work}"' EXIT
   builtin cd -P -- "${dir}" || exit 1
   # Each step writes a file and is checked, so a failed find, stat or hash is never a short manifest.
@@ -4957,7 +4957,7 @@ gc_args() { # the arguments of gc; runs before the store is resolved, so nothing
 
 count_lines_v() { # VAR COMMAND...: the number of lines COMMAND prints; store-read when it fails
   local _cl_n _cl_scratch _cl_err=''
-  _cl_scratch="$(mktemp "${TMPDIR:-/tmp}/git-locks-count.XXXXXX")" || store_error 'cannot create a temporary file'
+  _cl_scratch="$(mktemp "${TMPDIR:-/tmp}/git-locks-count.XXXXXX" 2>/dev/null)" || store_error 'cannot create a temporary file'
   # Git's own diagnostic goes into the one error line, never onto stderr beside it.
   if ! _cl_n="$("${@:2}" 2>"${_cl_scratch}" | wc -l)"; then
     IFS= read -r -d '' _cl_err <"${_cl_scratch}"
@@ -5024,7 +5024,7 @@ gc_cancel() { # INT or TERM: end a running git gc, then fail closed
 
 gc_run() { # git gc with a prune horizon of now, in the background so a signal ends it
   local scratch rc detail=''
-  scratch="$(mktemp "${TMPDIR:-/tmp}/git-locks-gc.XXXXXX")" || store_write_error 'cannot create a temporary file'
+  scratch="$(mktemp "${TMPDIR:-/tmp}/git-locks-gc.XXXXXX" 2>/dev/null)" || store_write_error 'cannot create a temporary file'
   # The subshell becomes Git, so the PID is Git's. A kept or largest pack would keep unreachable objects.
   (
     store_git_exec -c core.hooksPath=/dev/null -c core.fsmonitor=false -c gc.keepLargestPack=false \

@@ -327,7 +327,9 @@ establishes their stated coverage, not the absence of other correctness defects.
 
 `test/observation/verify-evidence.py` checks the retained targets in its
 `TARGETS` list against their manifests. It reads the copied working tree,
-including staged and uncommitted evidence. A target fails when a listed file is
+including staged and uncommitted evidence. For both manifests and listed files,
+the verifier opens each path component without following symlinks and reads
+from the same regular file descriptor it inspected. A target fails when a listed file is
 missing, is unreadable, is non-regular, or has different bytes. An unlisted entry,
 an empty or unreadable subdirectory, or a listed path that is non-normalized or
 outside the target also fails verification. Flat manifest digests are lowercase
