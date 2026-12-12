@@ -1,6 +1,6 @@
 SHELL := /usr/bin/env bash
 # lib/*.sh are fragments of one script and only lint as the whole they build into (bin/git-locks).
-SCRIPTS := scripts/doctor-dev.sh test/doctor-dev.sh bin/git-locks test/candidate.sh test/test.sh test/cli-harness.sh test/cli-suite-smoke.sh test/cli-suite-claims.sh test/cli-suite-concurrency.sh test/cli-suite-integrity.sh test/family-replacement.sh test/literal-paths.sh test/unicode-locale.sh test/unicode-locale-calibration.sh test/observation/git-shim.sh test/directory-token-churn.sh test/unicode-missing-locale.sh examples/cooperating-workers/demo.sh examples/cooperating-workers/worker.sh scripts/hooks/pre-commit scripts/hooks/pre-push scripts/hooks/lint-host.sh scripts/build.sh scripts/benchmark-directory-tokens.sh scripts/require-docker.sh scripts/docker-entry.sh scripts/release-intent.sh
+SCRIPTS := scripts/hooks/lint-versions.sh scripts/doctor-dev.sh test/doctor-dev.sh bin/git-locks test/candidate.sh test/test.sh test/cli-harness.sh test/cli-suite-smoke.sh test/cli-suite-claims.sh test/cli-suite-concurrency.sh test/cli-suite-integrity.sh test/family-replacement.sh test/literal-paths.sh test/unicode-locale.sh test/unicode-locale-calibration.sh test/observation/git-shim.sh test/directory-token-churn.sh test/unicode-missing-locale.sh examples/cooperating-workers/demo.sh examples/cooperating-workers/worker.sh scripts/hooks/pre-commit scripts/hooks/pre-push scripts/hooks/lint-host.sh scripts/build.sh scripts/benchmark-directory-tokens.sh scripts/require-docker.sh scripts/docker-entry.sh scripts/release-intent.sh
 PREFIX ?= $(HOME)/.local
 # The Rust crate builds and tests only in the shared flyingrobots guarded runner (docs/development.md).
 DEVRUN ?= $(HOME)/git/devcontainers/bin/devrun
@@ -29,16 +29,15 @@ lint-host: # host shellcheck and shfmt without Docker, as the git hooks run them
 lint-container: lint-python
 	$(MAKE) lint-test-clocks
 	node scripts/require-docker.mjs
-	shellcheck -S style -o all $(SCRIPTS)
-	shfmt -d -i 2 -ci -bn $(SCRIPTS)
+	bash scripts/hooks/lint-host.sh
 	python3 test/test-shards.py
 
 # ruff check over every tracked Python file outside scripts/vendor/ (ruff.toml), in the guarded worker only. The
 # toolchain image pins ruff by version and per-architecture SHA-256; without it the target fails naming ruff.
 lint-python:
-	node scripts/require-docker.mjs
+	@node scripts/require-docker.mjs
 	@command -v ruff >/dev/null || { echo 'lint-python: ruff is not on PATH; the guarded toolchain image (scripts/docker/Dockerfile) pins it. The Python lint never skips and never runs on the host.' >&2; exit 1; }
-	ruff check
+	@ruff check --no-cache --quiet
 
 lint-test-clocks:
 	python3 scripts/test-clock-lint-test.py

@@ -90,14 +90,26 @@ while [ -n "${remaining}" ]; do
   remaining=${remaining#*:}
 done
 row prefix-bin "${prefix_bin}" 'on PATH' "${path_status}"
+script_dir=$(command -p dirname "$0") || exit 1
+# shellcheck source=scripts/hooks/lint-versions.sh
+. "${script_dir}/hooks/lint-versions.sh"
+unset SHELLCHECK_OPTS
 for tool in shellcheck shfmt; do
+  case "${tool}" in
+    shellcheck) required=${required_shellcheck} ;;
+    *) required=${required_shfmt} ;;
+  esac
   if ! command -v "${tool}" >/dev/null; then
-    row "${tool}" missing 'host hooks' fail
+    row "${tool}" missing "${required}" fail
   elif output=$("${tool}" --version 2>/dev/null) && [ -n "${output}" ]; then
-    output=$(printf '%s\n' "${output}" | command -p sed -E 's/.*version:[[:space:]]+([^[:space:]]+).*/\1/')
-    row "${tool}" "${output}" 'host hooks' ok
+    case "${tool}" in
+      shellcheck) output=$(printf '%s\n' "${output}" | command -p sed -n 's/^version: //p') ;;
+      *) output=${output#v} ;;
+    esac
+    if [ "${output}" = "${required}" ]; then status=ok; else status=fail; fi
+    row "${tool}" "${output}" "${required}" "${status}"
   else
-    row "${tool}" unavailable 'host hooks' fail
+    row "${tool}" unavailable "${required}" fail
   fi
 done
 printf '%d prerequisite(s) failed\n' "${failures}"
