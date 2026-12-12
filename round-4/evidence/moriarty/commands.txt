@@ -1,0 +1,16 @@
+working_directory: sealed review worktree at daaf0895699cca03a1f4ee42bb5d22cdd8529768
+command: python3 scripts/docker-run.py python3 test/renewal.py
+exit: 0
+stdout_log: evidence/holmes/renewal-suite.log
+
+command: python3 scripts/docker-run.py python3 test/output-contract.py
+exit: 0
+stdout_log: evidence/holmes/output-contract.log
+
+command: python3 scripts/docker-run.py python3 probe_renewal.py
+exit: 0
+stdout_log: evidence/moriarty/probe-renewal.log
+probe: evidence/moriarty/probe_renewal.py
+
+isolation: docker-run.py worker git-locks-tests, network none, no host mounts
+image: sha256:a37d660833763d2c8fec39bb187a804a3fd04e4ac947059f1f130b4c33fee69a
