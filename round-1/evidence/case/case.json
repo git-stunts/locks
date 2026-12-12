@@ -1,0 +1,206 @@
+{
+  "header": {
+    "case_id": "pr-534-86fd04f-r1",
+    "target": "git-stunts/locks PR #534, branch fix/533-wrapper-read-budgets, sealed head 86fd04f446354b5bf7619bdf4c754b66b6dbb274 against origin/main 6559cfd54d3b7d0709d3c3b3a30ebe89a500d03b",
+    "requested_decision": "Whether the sealed head of PR #534 is READY under the Baker Street gate. This is the Baker Street verdict only, not the repository merge gate and not merge authorization.",
+    "sealed_basis": {
+      "repository": "github.com/git-stunts/locks",
+      "head": "86fd04f446354b5bf7619bdf4c754b66b6dbb274",
+      "base": "6559cfd54d3b7d0709d3c3b3a30ebe89a500d03b",
+      "merge_base": "6559cfd54d3b7d0709d3c3b3a30ebe89a500d03b",
+      "branch": "fix/533-wrapper-read-budgets",
+      "worktree": "locks-wt-534 at the sealed head",
+      "prior_tip": "ab53ad47ccfeaa60694266fa30f258b9ccebbf14",
+      "parents": "ab53ad47ccfeaa60694266fa30f258b9ccebbf14 6559cfd54d3b7d0709d3c3b3a30ebe89a500d03b",
+      "dirty_inputs": "untracked .graft/logs/mcp-runtime.ndjson sha256 960609c0559cb6a7ce46376cdc94cf406714cf15dd12e851b53a07209b0c4de5, not attributed to HEAD",
+      "pr_title": "Bound Git reads during Bash and Rust wrapper verification and cleanup",
+      "pr_body_sha256": "ff9d65f079613fb1befa73f4d55077601ab044f6d490fb23c3760475d0d35cb1"
+    },
+    "scope": "FULL review of the pull request change against origin/main, plus merge integration of origin/main including #452. No local prior case exists for ab53ad47ccfeaa60694266fa30f258b9ccebbf14, so DELTA_ANCESTOR is not used.",
+    "exclusions": "Repository merge-gate items other than the Baker Street verdict: CI completion, unresolved threads, footprint currency, and fast-tier receipt for the head. Merge authorization. Suites are not executed in this triage.",
+    "budget": "Triage: source inspection of the pull request change, touched contracts, and merge integration. Stop when the scoped decision is supported.",
+    "authorized_actions": "Inspect, write case records, file Baker Street evidence, post the case and formal review. Do not merge or push the subject branch.",
+    "authorized_tools": "git, python3, gh, file reads.",
+    "execution": "Triage source inspection only. Direct host suite execution is not used.",
+    "write_directory": "case store for pr-534-86fd04f",
+    "evidence_locations": [
+      "review worktree at the sealed head",
+      "case store seal directory",
+      "https://github.com/git-stunts/locks/pull/534",
+      "https://github.com/git-stunts/locks/issues/532",
+      "https://github.com/git-stunts/locks/issues/533"
+    ],
+    "capabilities": {
+      "fresh_contexts": "unavailable: subagent must not spawn additional subagents",
+      "continuation": "same agent sequential passes",
+      "separate_worktrees": "available",
+      "bounded_execution": "available",
+      "remote_operations": "gh authenticated"
+    },
+    "separation": "Triage Holmes pass in the front-office context. Fresh contexts unavailable. Front office did not author the target.",
+    "phase": "decision-check",
+    "audience": "Maintainers deciding the Baker Street merge-gate requirement; operators of wrapper verification and cleanup; callers that parse lifecycle errors.",
+    "acceptance_criteria": [
+      "Bash applies the 10-second Git budget to snapshot reads during pre-launch verification and post-command cleanup, including batch reads and uncached path hashing.",
+      "A verification read that exceeds the budget is terminated and reported as store-read naming the timeout, with with-failed reason verification and exit 125, and the command does not launch.",
+      "A cleanup read that exceeds the budget is terminated and reported as store-read naming the timeout, with with-failed reason cleanup and exit 125.",
+      "Inherited descriptors must not keep verification or cleanup waiting past the budget.",
+      "The Rust preview uses the budgeted store for admission, reverification, renewal, and release, and bounded Git I/O returns at the deadline.",
+      "The merge of origin/main preserves the budget behavior and the integrated main changes.",
+      "The committed bin/git-locks matches the assembled library sources."
+    ],
+    "tier": "triage",
+    "plain": true,
+    "review_series": "github:git-stunts/locks/pull/534",
+    "round": 1,
+    "prior_case": "NONE",
+    "round_budget": 2,
+    "review_basis": "FULL",
+    "timestamp": "2026-12-12T07:05:12Z",
+    "author_overlap": "none: reviewer did not author this pull request",
+    "reviewer_basis": "SEQUENTIAL_SELF_CHECK"
+  },
+  "findings": [
+    {
+      "id": "F-1",
+      "mechanism": "Bounded Rust stdin writes wait for POLLOUT, then perform a blocking write of up to 512 bytes. Cancellation wakes poll and does not interrupt a blocked write. After the deadline, the runner joins the writer, so a remaining reader can keep the call from returning.",
+      "severity": "HIGH",
+      "status": "CONFIRMED",
+      "basis": ["SOURCE", "INFERENCE"],
+      "sources": [
+        "repo:crates/git-locks-core/src/git.rs#L327-L336@86fd04f446354b5bf7619bdf4c754b66b6dbb274",
+        "repo:crates/git-locks-core/src/git.rs#L471-L492@86fd04f446354b5bf7619bdf4c754b66b6dbb274",
+        "repo:crates/git-locks-core/src/unix/pipe.rs#L6-L41@86fd04f446354b5bf7619bdf4c754b66b6dbb274",
+        "seal/pipe-rules.txt"
+      ],
+      "disposition": "REQUIRED_REPAIR",
+      "impact": "A batch or hash input write can block when the pipe has some free space but not enough for the requested bytes. If a reader remains open and stops consuming, deadline cancellation does not wake the writer. Verification or cleanup can then wait past the 10-second budget and fail to report the timeout.",
+      "decision_relevance": "The reservation lifecycle requires every Git invocation on verification and cleanup to have a 10-second budget, and inherited descriptors must not keep those paths waiting past that budget. An open HIGH finding prevents READY.",
+      "origin": "INTRODUCED",
+      "prevalence": "The hang requires a write that blocks after POLLOUT and a reader that remains open. Prevalence was not measured. Severity follows the impact if triggered."
+    },
+    {
+      "id": "F-2",
+      "mechanism": "The Unreleased changelog entry names only the Bash wrapper, while the change also bounds Rust preview verification and cleanup reads.",
+      "severity": "LOW",
+      "status": "CONFIRMED",
+      "basis": ["SOURCE"],
+      "sources": [
+        "repo:CHANGELOG.md#L7@86fd04f446354b5bf7619bdf4c754b66b6dbb274",
+        "repo:crates/git-locks-core/src/bin/git-locks-preview/with.rs#L84-L165@86fd04f446354b5bf7619bdf4c754b66b6dbb274"
+      ],
+      "disposition": "FOLLOW_UP",
+      "impact": "A changelog reader sees the Bash budget and does not see the Rust preview change. The implemented behavior is present in both clients.",
+      "decision_relevance": "The omission does not change runtime behavior. It does not prevent the scoped decision by itself."
+    },
+    {
+      "id": "F-3",
+      "mechanism": "The pull request body cites verification for earlier heads, not the sealed head.",
+      "severity": "INFORMATIONAL",
+      "status": "CONFIRMED",
+      "basis": ["SOURCE"],
+      "sources": [
+        "seal/pr-body.txt"
+      ],
+      "disposition": "FOLLOW_UP",
+      "impact": "A reader of the body sees receipts for earlier heads. This examination covers the sealed head directly.",
+      "decision_relevance": "Receipt currency is outside the Baker Street verdict. The stale citation does not change the sealed behavior."
+    }
+  ],
+  "errata": [],
+  "rulings": [
+    {
+      "id": "C-1",
+      "claim": "Bash verification and cleanup snapshot reads, including batch reads and uncached path hashing, run under the 10-second Git budget.",
+      "assessment": "SUPPORTED"
+    },
+    {
+      "id": "C-2",
+      "claim": "A Bash verification timeout maps to store-read, with-failed reason verification, and exit 125, and the command does not launch.",
+      "assessment": "SUPPORTED"
+    },
+    {
+      "id": "C-3",
+      "claim": "A Bash cleanup timeout maps to store-read, with-failed reason cleanup, and exit 125.",
+      "assessment": "SUPPORTED"
+    },
+    {
+      "id": "C-4",
+      "claim": "Bash budgeted snapshot capture and input staging avoid waiting on inherited pipe descriptors.",
+      "assessment": "SUPPORTED"
+    },
+    {
+      "id": "C-5",
+      "claim": "The Rust preview uses one budgeted source for admission, reverification, renewal, and release.",
+      "assessment": "SUPPORTED"
+    },
+    {
+      "id": "C-6",
+      "claim": "Bounded Rust output workers return at the deadline when a writer remains on stdout or stderr.",
+      "assessment": "SUPPORTED"
+    },
+    {
+      "id": "C-7",
+      "claim": "Bounded Rust stdin writes return at the deadline even when a reader remains open.",
+      "assessment": "REFUTED"
+    },
+    {
+      "id": "C-8",
+      "claim": "The merge of origin/main preserves the budget behavior and the integrated main changes.",
+      "assessment": "SUPPORTED"
+    },
+    {
+      "id": "C-9",
+      "claim": "The committed bin/git-locks matches the assembled library sources.",
+      "assessment": "SUPPORTED"
+    }
+  ],
+  "path_to_ready": ["F-1"],
+  "followups": [],
+  "probe_triage": [
+    {
+      "id": "P-1",
+      "disposition": "ARCHIVE",
+      "rationale": "Triage performed source inspection only. No probe was executed. A later regression should retain a stdin reader outside the process group, advance the deadline while a write can block, and require the bounded call to return."
+    }
+  ],
+  "coverage_matrix": [
+    {
+      "row": "Polling or retry loops",
+      "status": "NOT_EXERCISED",
+      "detail": "Deadline polling, cancellation, and stdin writes were inspected in source. Runtime outcome pairs, remaining budget near expiry, and a retained stdin reader were not executed. This is a coverage limit. The stdin cancellation gap is established by source."
+    },
+    {
+      "row": "Saved positive evidence",
+      "status": "INAPPLICABLE",
+      "detail": "The change does not decide acceptance from a saved receipt."
+    },
+    {
+      "row": "Identity, switch, or readiness decisions",
+      "status": "EXERCISED",
+      "detail": "Source inspection covered GIT_ADMISSION_BUDGET selection, the budgeted Rust source, and pipe_ready cancellation. Runtime disagreement cases were not executed."
+    },
+    {
+      "row": "CLI and recovery commands",
+      "status": "INAPPLICABLE",
+      "detail": "The change adds no recovery command. Lifecycle error mapping was inspected in source."
+    },
+    {
+      "row": "Repository conventions",
+      "status": "EXERCISED",
+      "detail": "Source inspection, assembled-binary comparison, and git diff --check against origin/main were performed. Host lint and suites were not run."
+    }
+  ],
+  "decision": "CHANGES_REQUIRED",
+  "notes": [
+    "Review basis is FULL because no local prior case exists for ab53ad47ccfeaa60694266fa30f258b9ccebbf14.",
+    "Tier is triage because the requested decision is merge readiness answerable by source inspection of a bounded change, with the stdin cancellation defect established from source.",
+    "Repository preferences file .bakerstreetrc was absent at the subject worktree root. prepare_header applied ordinary defaults plus explicit --plain and --tier triage.",
+    "Watson, Moriarty, recall, and probe triage were not performed.",
+    "Fresh blind code pass was not performed. Earlier reviews of this change exist as pull request comments. A fresh context was unavailable. That coverage limit stays visible.",
+    "R-1 repairs F-1: make bounded stdin writes unable to block past cancellation, for example by writing without blocking and retrying through the cancellable poll, and join the writer only after it can finish. Add a regression that retains a stdin reader outside the process group and requires the bounded call to return at the deadline.",
+    "Path to READY: complete R-1 for F-1. F-2 and F-3 are follow-ups below HIGH severity.",
+    "Suites and the Rust preview were not executed in this case.",
+    "Valid only for the recorded artifacts, environment, and examined scope. Reassess affected claims when these change."
+  ]
+}
