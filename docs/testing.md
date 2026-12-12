@@ -12,7 +12,7 @@ python3 scripts/docker-run.py bash test/unicode-missing-locale.sh
 make study-observation OBSERVATION_OUT=/work/artifacts/observation-red
 ```
 
-`make lint` runs `make lint-container` in the worker: first `lint-python`, `ruff check` with the ruff release the toolchain image pins (`scripts/docker/Dockerfile`, version and per-architecture SHA-256; `ruff.toml` requires the same version and excludes `scripts/vendor/`), then shellcheck, shfmt and `test/test-shards.py`. Without ruff on `PATH`, `lint-python` fails with a message naming ruff; it never skips and never falls back to the host. `test/test-shards.py` fails when `lint-python` is not exactly that guarded `ruff check` after the Docker guard, or when `lint-container` does not run it, and it runs the real target with only `bash` and `node` on `PATH` to show the missing-ruff failure.
+`make lint` runs `make lint-container` in the worker: first `lint-python`, `ruff check --no-cache --quiet` with the ruff release the toolchain image pins (`scripts/docker/Dockerfile`, version and per-architecture SHA-256; `ruff.toml` requires the same version and excludes `scripts/vendor/`), then shellcheck, shfmt and `test/test-shards.py`. Without ruff on `PATH`, `lint-python` fails with a message naming ruff; it never skips and never falls back to the host. `test/test-shards.py` fails when `lint-python` is not exactly that guarded `ruff check` after the Docker guard, or when `lint-container` does not run it, and it runs the real target with only `bash` and `node` on `PATH` to show the missing-ruff failure.
 
 `make test-docker` is an alias for `make test`. CI uses this same runner, including
 the missing-locale regression. Direct test and benchmark entry points invoke

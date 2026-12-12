@@ -4,6 +4,7 @@ All notable changes to this project are recorded here. The format follows Keep a
 
 ## [Unreleased]
 
+- Keep guarded Python lint silent on success and disable its on-disk cache (#307).
 - Normalize Bash wrapper diagnostics for overlong paths, unresolved symlinks, and missing script interpreters, including Linux `Text file busy` when a missing-interpreter script stays open for writing (#306).
 - Check the opened file descriptor before reading retained evidence and checksum manifests (#267).
 - Check for ShellCheck 0.9.0 and shfmt 3.6.0 in the host hooks and guarded CI shell lint (#249).

@@ -16,6 +16,7 @@ import re
 import shutil
 import tempfile
 import textwrap
+import tomllib
 from unittest.mock import patch
 
 import yaml
@@ -66,7 +67,7 @@ PARITY_CONDITION = "    if: github.event_name != 'workflow_dispatch'"
 LINT_PYTHON = [
     ("command -v ruff >/dev/null || { echo 'lint-python: ruff is not on PATH; the guarded toolchain image"
      " (scripts/docker/Dockerfile) pins it. The Python lint never skips and never runs on the host.' >&2; exit 1; }"),
-    'ruff check',
+    'ruff check --no-cache --quiet',
 ]
 # Top-level test entry points that are deliberately in no shard, and where each one runs instead.
 ELSEWHERE = {
@@ -393,6 +394,68 @@ TESTS = ROOT / 'test'
 HOOKS = ROOT / 'scripts/hooks'
 CHECK_FAST = ROOT / 'scripts/check-fast.py'
 
+def ruff_policy_errors(source):
+    """Check explicit ignores, path exclusions, and overrides of default rule or file selection."""
+    config = tomllib.loads(source)
+    comments = []
+    # In valid TOML, a hash is either inside a string or starts a comment.
+    # Inserting text after it changes the parsed value only in the former case.
+    for line in re.finditer(r'[^\n]+', source):
+        for mark in re.finditer('#', line.group()):
+            offset = line.start() + mark.end()
+            try:
+                marked = tomllib.loads(source[:offset] + 'marker' + source[offset:])
+            except tomllib.TOMLDecodeError:
+                # Changing a quoted key can create a duplicate. Changing comment text cannot.
+                continue
+            if marked == config:
+                comments.append(line.group()[mark.end():].strip())
+                break
+
+    required = {}
+    def require(subject, setting):
+        required.setdefault(subject, set()).add(setting)
+
+    for key in ('include', 'extend', 'select'):
+        if key in config:
+            require(key, key)
+    if 'select' in config.get('lint', {}):
+        require('lint.select', 'lint.select')
+    for prefix, settings in (('', config), ('lint.', config.get('lint', {}))):
+        for key in ('ignore', 'extend-ignore', 'exclude', 'extend-exclude'):
+            for value in settings.get(key, []):
+                require(value, prefix + key)
+        for key in ('per-file-ignores', 'extend-per-file-ignores'):
+            for pattern, rules in settings.get(key, {}).items():
+                for rule in rules:
+                    require(f'{pattern} {rule}', prefix + key)
+    labels = {}
+    preferred = {}
+    for subject, settings in required.items():
+        for setting in settings:
+            entry = (setting, subject)
+            label = f'[{setting}] {subject}'
+            labels[label] = entry
+            preferred[entry] = label
+    for subject, settings in required.items():
+        if len(settings) == 1 and subject not in labels:
+            entry = (next(iter(settings)), subject)
+            labels[subject] = entry
+            preferred[entry] = subject
+
+    # A path can contain the delimiter. Credit only the longest matching label.
+    unexplained = set(preferred)
+    ordered = sorted(labels, key=len, reverse=True)
+    for comment in comments:
+        for label in ordered:
+            prefix = label + ': '
+            if comment.startswith(prefix) and comment[len(prefix):].strip():
+                unexplained.discard(labels[label])
+                break
+    return [f'ruff.toml needs a comment: # {label}: reason'
+            for label in sorted(preferred[entry] for entry in unexplained)]
+
+
 def cli_suite_errors(aggregate, complete):
     """The aggregate parity entry and complete tier run the same named CLI suites."""
     delegates = re.findall(r'^source "\$\{HERE\}/(cli-suite-[a-z-]+\.sh)"$', aggregate, re.MULTILINE)
@@ -418,10 +481,49 @@ def cli_suite_errors(aggregate, complete):
 cli_aggregate = (TESTS / 'test.sh').read_text()
 complete = recipe(MAKEFILE, 'test-container')
 errors = check(MAKEFILE, WORKFLOW, TESTS) + modes(ROOT) + cli_suite_errors(cli_aggregate, complete)
+errors += ruff_policy_errors((ROOT / 'ruff.toml').read_text())
 assert errors == [], '\n'.join(errors)
 
 with tempfile.TemporaryDirectory(prefix='git-locks-test-shards-') as tmp:
     scratch = Path(tmp)
+    # An explanation for one entry must not excuse any other rule or path.
+    policy = 'exclude = ["scripts/vendor"] # scripts/vendor: Third-party fixtures are tested separately\n'
+    for sample, unexplained in (
+            (policy.replace('"scripts/vendor"', '"scripts/vendor", "crates"'), 'crates'),
+            (policy + '\n[lint]\nignore = ["F401", "F841"] # F401: fixture imports register cases\n', 'F841'),
+            (policy + '\n[lint.per-file-ignores]\n"test/*.py" = ["E402"]\n', 'E402')):
+        expect(ruff_policy_errors(sample), unexplained)
+    for subject, setting in (
+            ('lint.select', '[lint]\nselect = ["E9"]'),
+            ('include', 'include = ["scripts/example.py"]'),
+            ('extend', 'extend = "other.toml"')):
+        changed = policy + '\n' + setting + '\n'
+        expect(ruff_policy_errors(changed), subject)
+        assert not ruff_policy_errors(changed + f'# {subject}: Coverage is maintained by the shared policy\n')
+    assert not ruff_policy_errors(policy)
+    indented = 'line-length = 88\n  force-exclude = true\n exclude = ["third#party"] # third#party: vendored files\n'
+    assert not ruff_policy_errors(indented)
+    expect(ruff_policy_errors(indented.split(' # ')[0]), 'third#party')
+    colon_paths = 'exclude = ["generated", "generated: snapshots"] # generated: snapshots: test data\n'
+    assert len(ruff_policy_errors(colon_paths)) == 1
+    assert not ruff_policy_errors(colon_paths + '# generated: build outputs\n')
+    hash_keys = ('[lint.per-file-ignores]\n'
+                 '"#.py" = ["F401"] # #.py F401: fixture imports\n'
+                 '"#marker.py" = ["E402"] # #marker.py E402: fixture setup\n')
+    assert not ruff_policy_errors(hash_keys)
+    collision = 'exclude = ["F401"] # F401: generated fixture path\n[lint]\nignore = ["F401"]\n'
+    expect(ruff_policy_errors(collision), '[lint.ignore] F401')
+    qualified = collision.replace('# F401:', '# [exclude] F401:')
+    assert len(ruff_policy_errors(qualified)) == 1
+    assert not ruff_policy_errors(qualified + '# [lint.ignore] F401: imports register fixtures\n')
+    literal = qualified.replace('exclude = ["F401"]', 'exclude = ["F401", "[exclude] F401"]')
+    literal += '# [lint.ignore] F401: fixture imports\n'
+    assert ruff_policy_errors(literal) == ['ruff.toml needs a comment: # [exclude] [exclude] F401: reason']
+    assert not ruff_policy_errors(literal + '# [exclude] [exclude] F401: generated directory\n')
+    scoped = policy + '\n[lint.per-file-ignores]\n"test/*.py" = ["E402"] # test/*.py E402: Guard runs before test imports\n'
+    assert not ruff_policy_errors(scoped)
+    expect(ruff_policy_errors(scoped.replace('"test/*.py"', '"*.py"')), '*.py E402')
+    assert not ruff_policy_errors(policy + '\n[lint]\nignore = ["F401"] # F401: fixture imports register cases\n')
     host_only = mutated(scratch, 'host-only.mk', MAKEFILE, '\n\tbash scripts/hooks/lint-host.sh\n\tpython3 test/test-shards.py', '\n\tpython3 test/test-shards.py')
     expect(check(host_only, WORKFLOW, TESTS), 'lint-container does not run the version-checked shell lint')
 
@@ -798,20 +900,23 @@ with (receipts / '.run.lock').open('a') as lock:
     # A Python lint that ignores ruff's findings, skips when ruff is missing, drops its Docker guard or is not run
     # by lint-container is reported.
     for name, old, new, needle in (
-            ('ignored', '\truff check\n', '\truff check || true\n', 'lint-python is not the Docker guard'),
-            ('skipped', 'exit 1; }\n\truff check', 'exit 0; }\n\truff check', 'lint-python is not the Docker guard'),
-            ('unguarded', '\tnode scripts/require-docker.mjs\n\t@command -v ruff', '\t@command -v ruff',
+            ('ignored', '\t@ruff check --no-cache --quiet\n', '\t@ruff check --no-cache --quiet || true\n', 'lint-python is not the Docker guard'),
+            ('skipped', 'exit 1; }\n\t@ruff check --no-cache --quiet', 'exit 0; }\n\t@ruff check --no-cache --quiet', 'lint-python is not the Docker guard'),
+            ('unguarded', '\t@node scripts/require-docker.mjs\n\t@command -v ruff', '\t@command -v ruff',
              'lint-python is not the Docker guard'),
             ('unrun', 'lint-container: lint-python\n', 'lint-container:\n', 'lint-container does not run lint-python')):
         expect(check(mutated(scratch, f'lint-python-{name}.mk', MAKEFILE, old, new), WORKFLOW, TESTS), needle)
     # The real lint-python target, run with only bash and node on PATH: without ruff it fails naming ruff and runs
-    # nothing; a ruff that reports findings fails it; a clean ruff passes, called exactly as `ruff check`.
+    # nothing; a ruff that reports findings fails it; a clean ruff passes, called with the quiet and cache-free flags.
     make = shutil.which('make')
     tools = scratch / 'lint-python-bin'
     tools.mkdir()
     for tool in ('bash', 'node'):
         (tools / tool).symlink_to(shutil.which(tool))
     calls = scratch / 'ruff-calls'
+    lint_env = dict(os.environ, PATH=str(tools))
+    for name in ('MAKEFLAGS', 'GNUMAKEFLAGS', 'MFLAGS'):
+        lint_env.pop(name, None)
 
     def lint_python(status=None):
         ruff = tools / 'ruff'
@@ -820,7 +925,7 @@ with (receipts / '.run.lock').open('a') as lock:
         else:
             ruff.write_text(f'#!/bin/sh\nprintf "%s\\n" "$*" >>"{calls}"\nexit {status}\n')
             ruff.chmod(0o755)
-        return subprocess.run([make, '-f', str(MAKEFILE), '-s', 'lint-python'], cwd=ROOT, env=dict(os.environ, PATH=str(tools)),
+        return subprocess.run([make, '--no-print-directory', '-f', str(MAKEFILE), 'lint-python'], cwd=ROOT, env=lint_env,
                               text=True, capture_output=True, check=False)
 
     missing = lint_python()
@@ -830,8 +935,8 @@ with (receipts / '.run.lock').open('a') as lock:
     findings = lint_python(1)
     assert findings.returncode != 0, findings
     clean = lint_python(0)
-    assert clean.returncode == 0, clean
-    assert calls.read_text() == 'check\ncheck\n', calls.read_text()
+    assert clean.returncode == 0 and not clean.stdout and not clean.stderr, clean
+    assert calls.read_text().splitlines() == ['check --no-cache --quiet'] * 2, calls.read_text()
 
 print(f'Fast tier: {len(fast)} suites, all in the complete tier and none in CI or a git hook; entry-point modes match their shebangs')
 print(f'Test shards: {len(shards)} shards cover every suite exactly once; lint-and-test requires all of them')
