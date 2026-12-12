@@ -1,0 +1,239 @@
+{
+  "header": {
+    "case_id": "pr-534-9f61148-r2",
+    "target": "git-stunts/locks PR #534, branch fix/533-wrapper-read-budgets, sealed head 9f61148729a9e44787de4711cbd2270f1c01ea6c against origin/main 6559cfd54d3b7d0709d3c3b3a30ebe89a500d03b",
+    "requested_decision": "Merge readiness of the current head 9f61148729a9e44787de4711cbd2270f1c01ea6c. The Baker Street verdict is one merge-gate requirement. Merge authorization is excluded.",
+    "sealed_basis": {
+      "repository": "github.com/git-stunts/locks",
+      "head": "9f61148729a9e44787de4711cbd2270f1c01ea6c",
+      "base": "6559cfd54d3b7d0709d3c3b3a30ebe89a500d03b",
+      "merge_base": "6559cfd54d3b7d0709d3c3b3a30ebe89a500d03b",
+      "branch": "fix/533-wrapper-read-budgets",
+      "worktree": "locks-wt-534 at the sealed head",
+      "parents": "86fd04f446354b5bf7619bdf4c754b66b6dbb274",
+      "dirty_inputs": "At seal, untracked .graft/logs/mcp-runtime.ndjson sha256 2d2d0608a32858eb106597f9749f3fa9b3f85e6f3aa079ee9145c8329e5520f8. During examination, uncommitted edits appeared and were not attributed to HEAD: crates/git-locks-core/src/git.rs sha256 254d55679509d29e1b0c83cd0a3632eccdc665d946ea8e5648f96097bf199f0f; crates/git-locks-core/src/git/bounded_tests.rs sha256 90f8d523d819ae8fb81104fbeb27f3a42d622c2a8f556dad8775272a93f69c1e; crates/git-locks-core/src/unix/pipe.rs sha256 de9db20384425aba10c72e862e251fcb3eac8e131bc95f9cf6d7d591fa7e11fd. Claims about the sealed head use committed blobs.",
+      "pr_title": "Bound Git reads during Bash and Rust wrapper verification and cleanup",
+      "pr_body_sha256": "ff9d65f079613fb1befa73f4d55077601ab044f6d490fb23c3760475d0d35cb1",
+      "tree": "0dcbf4dca413268c82d057c1613aa6090cec328c"
+    },
+    "scope": "DELTA_ANCESTOR from 86fd04f446354b5bf7619bdf4c754b66b6dbb274 to 9f61148729a9e44787de4711cbd2270f1c01ea6c. Examine the changed hunk, touched contracts, callers, and tests, and every prior finding not WITHDRAWN.",
+    "exclusions": "Merge authorization. Suites are not executed in this triage. Material not changed by the delta and not needed to recheck prior findings or touched contracts is not re-examined as a full review.",
+    "budget": "Triage: source inspection of the delta, touched contracts, callers, tests, and prior findings. Stop when the scoped decision is supported.",
+    "authorized_actions": "Inspect, write case records, file Baker Street evidence, post the case and formal review. Do not merge or push the subject branch.",
+    "authorized_tools": "git, python3, gh, file reads.",
+    "execution": "Triage source inspection only. Direct host suite execution is not used.",
+    "write_directory": "case store for pr-534-9f61148",
+    "evidence_locations": [
+      "review worktree at the sealed head",
+      "case store seal directory",
+      "prior case pr-534-86fd04f-r1",
+      "https://github.com/git-stunts/locks/pull/534",
+      "https://github.com/git-stunts/locks/issues/532",
+      "https://github.com/git-stunts/locks/issues/533"
+    ],
+    "capabilities": {
+      "fresh_contexts": "unavailable: subagent must not spawn additional subagents",
+      "continuation": "same agent sequential passes",
+      "separate_worktrees": "available",
+      "bounded_execution": "available",
+      "remote_operations": "gh authenticated"
+    },
+    "separation": "Triage Holmes pass in the front-office context. Fresh contexts unavailable. Front office did not author the target. Sequential pass has seen prior findings.",
+    "phase": "decision-check",
+    "audience": "Maintainers deciding merge readiness; operators of wrapper verification and cleanup; callers that parse lifecycle and publication errors.",
+    "acceptance_criteria": [
+      "Bash applies the 10-second Git budget to snapshot reads during pre-launch verification and post-command cleanup, including batch reads and uncached path hashing.",
+      "A verification read that exceeds the budget is terminated and reported as store-read naming the timeout, with with-failed reason verification and exit 125, and the command does not launch.",
+      "A cleanup read that exceeds the budget is terminated and reported as store-read naming the timeout, with with-failed reason cleanup and exit 125.",
+      "Inherited descriptors must not keep verification or cleanup waiting past the budget.",
+      "The Rust preview uses the budgeted store for admission, reverification, renewal, and release, and bounded Git I/O returns at the deadline.",
+      "A cancellation-pipe setup failure before Git starts is a known startup failure, not an uncertain publication.",
+      "The merge of origin/main remains clean against the sealed head and preserves the budget behavior.",
+      "The committed bin/git-locks matches the assembled library sources.",
+      "The Baker Street verdict is READY before the head is merge-ready. Repository merge-gate items observed during this examination are recorded and do not replace that verdict."
+    ],
+    "tier": "triage",
+    "plain": true,
+    "review_series": "github:git-stunts/locks/pull/534",
+    "round": 2,
+    "prior_case": {
+      "case_id": "pr-534-86fd04f-r1",
+      "reviewed_head": "86fd04f446354b5bf7619bdf4c754b66b6dbb274"
+    },
+    "round_budget": 2,
+    "review_basis": {
+      "method": "DELTA_ANCESTOR",
+      "from_head": "86fd04f446354b5bf7619bdf4c754b66b6dbb274",
+      "to_head": "9f61148729a9e44787de4711cbd2270f1c01ea6c"
+    },
+    "timestamp": "2026-12-12T07:10:03Z",
+    "author_overlap": "none: reviewer did not author this pull request",
+    "reviewer_basis": "SEQUENTIAL_SELF_CHECK"
+  },
+  "findings": [
+    {
+      "id": "F-1",
+      "mechanism": "Bounded Rust stdin writes wait for POLLOUT, then perform a blocking write of up to 512 bytes. Cancellation wakes poll and does not interrupt a blocked write. After the deadline, the runner joins the writer, so a remaining reader can keep the call from returning.",
+      "severity": "HIGH",
+      "status": "CONFIRMED",
+      "basis": ["SOURCE", "INFERENCE"],
+      "sources": [
+        "repo:crates/git-locks-core/src/git.rs#L327-L336@9f61148729a9e44787de4711cbd2270f1c01ea6c",
+        "repo:crates/git-locks-core/src/git.rs#L471-L492@9f61148729a9e44787de4711cbd2270f1c01ea6c",
+        "repo:crates/git-locks-core/src/unix/pipe.rs#L6-L41@9f61148729a9e44787de4711cbd2270f1c01ea6c",
+        "seal/pipe-rules.txt"
+      ],
+      "disposition": "REQUIRED_REPAIR",
+      "impact": "A batch or hash input write can block when the pipe has some free space but not enough for the requested bytes. If a reader remains open and stops consuming, deadline cancellation does not wake the writer. Verification or cleanup can then wait past the 10-second budget and fail to report the timeout.",
+      "decision_relevance": "The reservation lifecycle requires every Git invocation on verification and cleanup to have a 10-second budget, and inherited descriptors must not keep those paths waiting past that budget. An open HIGH finding prevents READY and therefore prevents merge readiness.",
+      "origin": "INTRODUCED",
+      "prevalence": "The hang requires a write that blocks after POLLOUT and a reader that remains open. Prevalence was not measured. Severity follows the impact if triggered."
+    },
+    {
+      "id": "F-2",
+      "mechanism": "The Unreleased changelog entry names only the Bash wrapper, while the change also bounds Rust preview verification and cleanup reads.",
+      "severity": "LOW",
+      "status": "CONFIRMED",
+      "basis": ["SOURCE"],
+      "sources": [
+        "repo:CHANGELOG.md#L7@9f61148729a9e44787de4711cbd2270f1c01ea6c",
+        "repo:crates/git-locks-core/src/bin/git-locks-preview/with.rs#L84-L165@9f61148729a9e44787de4711cbd2270f1c01ea6c"
+      ],
+      "disposition": "FOLLOW_UP",
+      "impact": "A changelog reader sees the Bash budget and does not see the Rust preview change. The implemented behavior is present in both clients.",
+      "decision_relevance": "The omission does not change runtime behavior. It does not prevent the scoped decision by itself."
+    },
+    {
+      "id": "F-3",
+      "mechanism": "The pull request body cites verification for earlier heads, not the sealed head.",
+      "severity": "INFORMATIONAL",
+      "status": "CONFIRMED",
+      "basis": ["SOURCE"],
+      "sources": [
+        "seal/pr-body.txt"
+      ],
+      "disposition": "FOLLOW_UP",
+      "impact": "A reader of the body sees receipts for earlier heads. This examination covers the sealed head directly.",
+      "decision_relevance": "Receipt currency is outside the Baker Street verdict. The stale citation does not change the sealed behavior."
+    }
+  ],
+  "errata": [],
+  "rulings": [
+    {
+      "id": "C-1",
+      "claim": "Bash verification and cleanup snapshot reads, including batch reads and uncached path hashing, run under the 10-second Git budget.",
+      "assessment": "SUPPORTED"
+    },
+    {
+      "id": "C-2",
+      "claim": "A Bash verification timeout maps to store-read, with-failed reason verification, and exit 125, and the command does not launch.",
+      "assessment": "SUPPORTED"
+    },
+    {
+      "id": "C-3",
+      "claim": "A Bash cleanup timeout maps to store-read, with-failed reason cleanup, and exit 125.",
+      "assessment": "SUPPORTED"
+    },
+    {
+      "id": "C-4",
+      "claim": "Bash budgeted snapshot capture and input staging avoid waiting on inherited pipe descriptors.",
+      "assessment": "SUPPORTED"
+    },
+    {
+      "id": "C-5",
+      "claim": "The Rust preview uses one budgeted source for admission, reverification, renewal, and release.",
+      "assessment": "SUPPORTED"
+    },
+    {
+      "id": "C-6",
+      "claim": "Bounded Rust output workers return at the deadline when a writer remains on stdout or stderr.",
+      "assessment": "SUPPORTED"
+    },
+    {
+      "id": "C-7",
+      "claim": "Bounded Rust stdin writes return at the deadline even when a reader remains open.",
+      "assessment": "REFUTED"
+    },
+    {
+      "id": "C-8",
+      "claim": "The sealed head merges cleanly with origin/main and keeps the budget behavior.",
+      "assessment": "SUPPORTED"
+    },
+    {
+      "id": "C-9",
+      "claim": "The committed bin/git-locks matches the assembled library sources.",
+      "assessment": "SUPPORTED"
+    },
+    {
+      "id": "C-10",
+      "claim": "A cancellation-pipe setup failure before Git starts is reported as Bounded::Spawn.",
+      "assessment": "SUPPORTED"
+    },
+    {
+      "id": "C-11",
+      "claim": "Publication treats a pre-spawn cancellation-pipe failure as a known startup failure rather than Publication::Uncertain.",
+      "assessment": "SUPPORTED"
+    },
+    {
+      "id": "C-12",
+      "claim": "Failures after Git starts remain Bounded::Io or Bounded::Deadline.",
+      "assessment": "SUPPORTED"
+    },
+    {
+      "id": "C-13",
+      "claim": "Prior finding F-1 is repaired at this head.",
+      "assessment": "REFUTED"
+    }
+  ],
+  "path_to_ready": ["F-1"],
+  "followups": [],
+  "probe_triage": [
+    {
+      "id": "P-1",
+      "disposition": "ARCHIVE",
+      "rationale": "Triage performed source inspection only. No probe was executed. A later regression should retain a stdin reader outside the process group, advance the deadline while a write can block, and require the bounded call to return."
+    }
+  ],
+  "coverage_matrix": [
+    {
+      "row": "Polling or retry loops",
+      "status": "NOT_EXERCISED",
+      "detail": "Deadline polling, cancellation, and stdin writes were inspected in source. Runtime outcome pairs, remaining budget near expiry, and a retained stdin reader were not executed. This is a coverage limit. The stdin cancellation gap is established by source."
+    },
+    {
+      "row": "Saved positive evidence",
+      "status": "INAPPLICABLE",
+      "detail": "The change does not decide acceptance from a saved receipt."
+    },
+    {
+      "row": "Identity, switch, or readiness decisions",
+      "status": "EXERCISED",
+      "detail": "Source inspection covered GIT_ADMISSION_BUDGET selection, the budgeted Rust source, pipe_ready cancellation, and the Spawn versus Io classification of a pre-spawn pipe failure. Runtime disagreement cases were not executed."
+    },
+    {
+      "row": "CLI and recovery commands",
+      "status": "INAPPLICABLE",
+      "detail": "The change adds no recovery command. Lifecycle and publication error mapping was inspected in source."
+    },
+    {
+      "row": "Repository conventions",
+      "status": "EXERCISED",
+      "detail": "Source inspection, assembled-binary comparison, and git diff --check against origin/main were performed. Host lint and suites were not run."
+    }
+  ],
+  "decision": "CHANGES_REQUIRED",
+  "notes": [
+    "Review basis is DELTA_ANCESTOR from 86fd04f446354b5bf7619bdf4c754b66b6dbb274 to 9f61148729a9e44787de4711cbd2270f1c01ea6c. The prior head is the parent of the sealed head.",
+    "Tier is triage because the requested decision is merge readiness of a one-line delta plus recheck of prior findings, answerable by source inspection. The user requested Holmes sequential triage only.",
+    "Repository preferences file .bakerstreetrc was absent at the subject worktree root. prepare_header applied ordinary defaults plus explicit --plain and --tier triage.",
+    "Watson, Moriarty, recall, and probe triage were not performed.",
+    "Fresh blind code pass was not performed. The delta is a material code revision reviewed by an investigator who saw earlier findings. A fresh context was unavailable. That coverage limit stays visible.",
+    "The delta maps cancellation-pipe setup failure to Bounded::Spawn, matching capture_output. Publication then reports a known startup failure rather than Publication::Uncertain. That change does not repair F-1.",
+    "R-1 repairs F-1: make bounded stdin writes unable to block past cancellation, for example by writing without blocking and retrying through the cancellable poll, and join the writer only after it can finish. Add a regression that retains a stdin reader outside the process group and requires the bounded call to return at the deadline.",
+    "Path to READY: complete R-1 for F-1. F-2 and F-3 are follow-ups below HIGH severity.",
+    "The head is not merge-ready. F-1 remains an open HIGH required repair. Observed merge-gate items also remain: lint-and-test for this head was in progress; hosted-fast for this head was in progress; the Footprint comment still names 86fd04f446354b5bf7619bdf4c754b66b6dbb274; the F-1 review thread remains unresolved; CodeRabbit CHANGES_REQUESTED remains.",
+    "Uncommitted edits to git.rs, pipe.rs, and bounded_tests.rs appeared during examination. They are not part of head 9f61148729a9e44787de4711cbd2270f1c01ea6c and were not treated as a repair of F-1. A later commit of that work needs its own examination.",
+    "Suites and the Rust preview were not executed in this case.",
+    "Valid only for the recorded artifacts, environment, and examined scope. Reassess affected claims when these change."
+  ]
+}
