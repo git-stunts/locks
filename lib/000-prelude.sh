@@ -45,7 +45,10 @@
 # interleavings and count reads with them. GIT_LOCKS_DOCTOR_APPEND=<file> adds
 # its lines to the doctor output recover classifies.
 # Capture the options Bash received from the caller before enabling our own.
-W_CALLER_SHELLOPTS=":${SHELLOPTS}:"
+if [[ ${1-} == with ]]; then
+  # cmd_with consumes this private argument before parsing the public ones.
+  set -- with ":${SHELLOPTS}:" "${@:2}"
+fi
 set -uo pipefail
 if ((BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4))); then
   # Older Bash treats empty arrays as unset under nounset. Reject before any
