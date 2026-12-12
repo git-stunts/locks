@@ -1,0 +1,195 @@
+RUN wrapper (fixture cleanup after wrapper exit)
+PASS fixture cleanup after wrapper exit
+RUN wrapper (shared command setup failure before full identity)
+PASS shared command setup failure before full identity
+RUN wrapper (probe readiness or wrapper exit)
+PASS probe readiness or wrapper exit
+RUN wrapper (path lost expired)
+PASS path lost expired
+RUN wrapper (path lost missing)
+PASS path lost missing
+RUN wrapper (path lost superseded)
+PASS path lost superseded
+RUN wrapper (sem lost expired)
+PASS sem lost expired
+RUN wrapper (sem lost missing)
+PASS sem lost missing
+RUN wrapper (sem lost superseded)
+PASS sem lost superseded
+RUN wrapper (both expired)
+PASS both expired
+RUN wrapper (lost preserves command failure)
+PASS lost preserves command failure
+RUN wrapper (command 125 still reports loss)
+PASS command 125 still reports loss
+RUN wrapper (forward signal 15)
+PASS forward signal 15
+RUN wrapper (forward signal 2)
+PASS forward signal 2
+RUN wrapper (terminate stubborn group)
+PASS terminate stubborn group
+RUN wrapper (active job path)
+PASS active job path
+RUN wrapper (active job sem)
+PASS active job sem
+RUN wrapper (active job both)
+PASS active job both
+RUN wrapper (cleanup fails)
+PASS cleanup fails
+RUN wrapper (atomic resources while waiting)
+PASS atomic resources while waiting
+RUN wrapper (stale admission race path)
+PASS stale admission race path
+RUN wrapper (stale admission race sem)
+PASS stale admission race sem
+RUN wrapper (stale admission race both)
+PASS stale admission race both
+RUN wrapper (stale admission race weighted)
+PASS stale admission race weighted
+RUN wrapper (stdin and command status)
+PASS stdin and command status
+RUN wrapper (exported SHELLOPTS nounset=False pipefail=False)
+PASS exported SHELLOPTS nounset=False pipefail=False
+RUN wrapper (exported SHELLOPTS nounset=True pipefail=False)
+PASS exported SHELLOPTS nounset=True pipefail=False
+RUN wrapper (exported SHELLOPTS nounset=False pipefail=True)
+PASS exported SHELLOPTS nounset=False pipefail=True
+RUN wrapper (exported SHELLOPTS nounset=True pipefail=True)
+PASS exported SHELLOPTS nounset=True pipefail=True
+RUN wrapper (unexported SHELLOPTS leaves command defaults)
+PASS unexported SHELLOPTS leaves command defaults
+RUN wrapper (unset application variables with SHELLOPTS exported=False)
+PASS unset application variables with SHELLOPTS exported=False
+RUN wrapper (unset application variables with SHELLOPTS exported=True)
+PASS unset application variables with SHELLOPTS exported=True
+RUN wrapper (command exit statuses)
+PASS command exit statuses
+RUN wrapper (unstartable command keyword)
+PASS unstartable command keyword
+RUN wrapper (unstartable command name)
+PASS unstartable command name
+RUN wrapper (unstartable command relative)
+PASS unstartable command relative
+RUN wrapper (unstartable command absolute)
+PASS unstartable command absolute
+RUN wrapper (unstartable command dangling symlink)
+PASS unstartable command dangling symlink
+RUN wrapper (unstartable command directory)
+PASS unstartable command directory
+RUN wrapper (unstartable command not executable)
+PASS unstartable command not executable
+RUN wrapper (unstartable command through a file)
+PASS unstartable command through a file
+RUN wrapper (unstartable command not executable on PATH)
+PASS unstartable command not executable on PATH
+RUN wrapper (launcher diagnostic long missing path)
+PASS launcher diagnostic long missing path
+RUN wrapper (launcher diagnostic overlong component)
+PASS launcher diagnostic overlong component
+RUN wrapper (launcher diagnostic symlink loop)
+PASS launcher diagnostic symlink loop
+RUN wrapper (launcher diagnostic symlink loop in parent)
+PASS launcher diagnostic symlink loop in parent
+RUN wrapper (launcher diagnostic dangling chain)
+PASS launcher diagnostic dangling chain
+RUN wrapper (launcher diagnostic missing interpreter)
+PASS launcher diagnostic missing interpreter
+RUN wrapper (launcher diagnostic missing interpreter on PATH)
+PASS launcher diagnostic missing interpreter on PATH
+RUN wrapper (launcher diagnostic missing interpreter with long argument)
+PASS launcher diagnostic missing interpreter with long argument
+RUN wrapper (launcher diagnostic missing interpreter named dash)
+PASS launcher diagnostic missing interpreter named dash
+RUN wrapper (launcher diagnostic missing interpreter in nested script)
+PASS launcher diagnostic missing interpreter in nested script
+RUN wrapper (launcher diagnostic missing interpreter in six scripts)
+PASS launcher diagnostic missing interpreter in six scripts
+RUN wrapper (launcher diagnostic unsearchable parent)
+PASS launcher diagnostic unsearchable parent
+RUN wrapper (application command names on PATH)
+PASS application command names on PATH
+RUN wrapper (missing interpreter with noexec scratch)
+PASS missing interpreter with noexec scratch
+RUN wrapper (missing interpreter text file busy)
+PASS missing interpreter text file busy
+RUN wrapper (wrapped command owns diagnostic text)
+PASS wrapped command owns diagnostic text
+RUN wrapper (remaining command group stops before cleanup)
+PASS remaining command group stops before cleanup
+RUN wrapper (blocked SIGCHLD in the caller)
+PASS blocked SIGCHLD in the caller
+RUN wrapper (launch fails closed)
+PASS launch fails closed
+RUN wrapper (failing ps preserves the terminal ownership contract)
+PASS failing ps preserves the terminal ownership contract
+RUN wrapper (denied ps still runs the command)
+PASS denied ps still runs the command
+RUN wrapper (missing ps still runs the command)
+PASS missing ps still runs the command
+RUN wrapper (denied ps preserves the terminal ownership contract)
+PASS denied ps preserves the terminal ownership contract
+RUN wrapper (denied ps cleanup before group publication)
+PASS denied ps cleanup before group publication
+RUN wrapper (denied ps terminal child exits on exec failure)
+PASS denied ps terminal child exits on exec failure
+RUN wrapper (denied ps preserves command status)
+PASS denied ps preserves command status
+RUN wrapper (denied ps still forwards INT)
+PASS denied ps still forwards INT
+RUN wrapper (terminal background late fork)
+PASS terminal background late fork
+RUN wrapper (terminal background incomplete records)
+PASS terminal background incomplete records
+RUN wrapper (terminal background ownership)
+PASS terminal background ownership
+RUN wrapper (terminal input)
+PASS terminal input
+RUN wrapper (terminal interrupt)
+PASS terminal interrupt
+RUN wrapper (terminal terminate)
+PASS terminal terminate
+RUN wrapper (terminal suspend)
+PASS terminal suspend
+RUN wrapper (terminal caller)
+PASS terminal caller
+RUN wrapper (terminal redirected)
+PASS terminal redirected
+RUN wrapper (terminal input typed ahead)
+PASS terminal input typed ahead
+RUN wrapper (interactive ctrl-z then fg)
+PASS interactive ctrl-z then fg
+RUN wrapper (interactive background then fg)
+PASS interactive background then fg
+RUN wrapper (child setpgid warning: ctrl-z and fg keep the shell terminal)
+PASS child setpgid warning: ctrl-z and fg keep the shell terminal
+RUN wrapper (exported SHELLOPTS monitor keeps the command in the foreground)
+PASS exported SHELLOPTS monitor keeps the command in the foreground
+RUN wrapper (exported monitor cleans up its session after caller exit)
+PASS exported monitor cleans up its session after caller exit
+RUN wrapper (exported monitor detects forked caller setup failure)
+PASS exported monitor detects forked caller setup failure
+RUN wrapper (exported monitor reaps a surviving fixture child)
+PASS exported monitor reaps a surviving fixture child
+RUN wrapper (publication boundary expired)
+PASS publication boundary expired
+RUN wrapper (publication boundary superseded)
+PASS publication boundary superseded
+RUN wrapper (publication boundary cancel)
+PASS publication boundary cancel
+RUN wrapper (publication boundary group-cancel)
+PASS publication boundary group-cancel
+RUN wrapper (publication boundary cleanup)
+PASS publication boundary cleanup
+RUN wrapper (publication boundary cleanup-cancel)
+PASS publication boundary cleanup-cancel
+RUN wrapper (publication boundary cancelled with an empty receipt)
+PASS publication boundary cancelled with an empty receipt
+RUN wrapper (weighted publication boundary slot-superseded)
+PASS weighted publication boundary slot-superseded
+RUN wrapper (weighted publication boundary cancel)
+PASS weighted publication boundary cancel
+RUN wrapper (weighted publication boundary slot-cleanup)
+PASS weighted publication boundary slot-cleanup
+RUN wrapper (weighted stale admission refuses late capacity)
+PASS weighted stale admission refuses late capacity
+wrapper lifecycle: 97 cases passed; 0 failed

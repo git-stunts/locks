@@ -1,0 +1,308 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 4d31aaa..ad60fb9 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -4,6 +4,7 @@ All notable changes to this project are recorded here. The format follows Keep a
+ 
+ ## [Unreleased]
+ 
++- Preserve application variables named `caller_shellopts` and `W_CALLER_SHELLOPTS` when the Bash wrapper restores caller options (#546).
+ - Apply the Bash wrapper’s 10-second Git budget to snapshot reads during verification and cleanup (#533).
+ - Accept a verified signed Linux executable as an opt-in parity candidate and retain its signed provenance separately from source-level Rust tests (#451).
+ - Guarded `extend` (Bash and the Rust preview) renews weighted semaphore slots together with the job and its paths, preserving slot counts and reporting the renewed semaphores (#392).
+diff --git a/README.md b/README.md
+index bdc1b00..7124f96 100644
+--- a/README.md
++++ b/README.md
+@@ -138,6 +138,7 @@ git locks doctor
+ ```
+ 
+ `with` acquires the paths, starts the command, and attempts release after it exits.
++Bash option restoration preserves the application’s exported `caller_shellopts` and `W_CALLER_SHELLOPTS` values.
+ A trailing `/` reserves a directory prefix.
+ `--wait 10` waits up to ten seconds for the locks.
+ Without `--wait`, a conflict returns immediately.
+diff --git a/bin/git-locks b/bin/git-locks
+index d89fcee..65b8ca5 100755
+--- a/bin/git-locks
++++ b/bin/git-locks
+@@ -63,7 +63,10 @@
+ # interleavings and count reads with them. GIT_LOCKS_DOCTOR_APPEND=<file> adds
+ # its lines to the doctor output recover classifies.
+ # Capture the options Bash received from the caller before enabling our own.
+-W_CALLER_SHELLOPTS=":${SHELLOPTS}:"
++if [[ ${1-} == with ]]; then
++  # cmd_with consumes this private argument before parsing the public ones.
++  set -- with ":${SHELLOPTS}:" "${@:2}"
++fi
+ set -uo pipefail
+ if ((BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4))); then
+   # Older Bash treats empty arrays as unset under nounset. Reject before any
+@@ -2871,7 +2874,9 @@ cmd_with() {
+   W_PARENT=''
+   W_NOTE=''
+   W_PATHS=()
+-  local wait=0 command=() seen_dashdash=0 a W_SEM_NAMES=()
++  # Keep the snapshot and command together as the supervisor's argument tail.
++  local wait=0 command=("$1") seen_dashdash=0 a W_SEM_NAMES=()
++  shift
+   local -A W_SEM_COUNTS=()
+   while (($# > 0)); do
+     a="$1"
+@@ -2928,7 +2933,7 @@ cmd_with() {
+     esac
+   done
+   [[ -n "${W_JOB}" && -n "${W_HOLDER}" ]] || usage
+-  ((${#command[@]} > 0)) || usage
++  ((${#command[@]} > 1)) || usage
+   ((${#W_SEM_NAMES[@]} + ${#W_PATHS[@]} > 0)) || usage
+   decimal_uint wait "${wait}" || fail '--wait is a decimal integer from 0 through 9223372036854775807 seconds' 2
+   # Validate everything before acquiring anything: the semaphore path does not pass through claim_args or cmd_sem.
+@@ -2998,7 +3003,7 @@ cmd_with() {
+         # the caller's group lets fg restore the terminal to that same group.
+         trap - INT TERM TSTP
+         exec env BASH_ENV=/dev/null "${BASH}" --noprofile --norc -c "${supervisor_body}; with_supervise \"\$@\"" \
+-          git-locks-supervisor "$$" "${work}" "${input_fd}" "${error_fd}" "${W_CALLER_SHELLOPTS}" "${command[@]}" 2>/dev/null
++          git-locks-supervisor "$$" "${work}" "${input_fd}" "${error_fd}" "${command[@]}" 2>/dev/null
+       ) &
+       W_SUPERVISOR=$!
+       exec {input_fd}<&-
+@@ -3049,12 +3054,11 @@ cmd_with() {
+   return "${status}"
+ }
+ 
+-with_supervise() { # wrapper-pid work input-fd error-fd caller-shellopts command...; fresh Bash
+-  local parent_pid="$1" work="$2" input_fd="$3" error_fd="$4" caller_shellopts="$5"
+-  shift 5
++with_supervise() { # wrapper-pid work input-fd error-fd option-snapshot command...; fresh Bash
++  local parent_pid="$1" work="$2" input_fd="$3" error_fd="$4"
++  shift 4
+   exec 2>&"${error_fd}"
+   exec {error_fd}>&-
+-  local command=("$@")
+   trap : INT TERM
+   trap - TSTP
+   # Keep Bash's initial terminal-group cache empty until the first foreground
+@@ -3069,8 +3073,9 @@ with_supervise() { # wrapper-pid work input-fd error-fd caller-shellopts command
+     set +m
+     input_fd="$1"
+     work="$2"
+-    caller_shellopts="$3"
+-    shift 3
++    shift 2
++    # $1 is the option snapshot; do not bind caller_shellopts — that name may
++    # already be an exported application variable (#546).
+     exec {input_fd}<&-
+     trap '\''result=$?; printf "%s\n" "${result}" >"${work}/status"'\'' EXIT
+     trap '\''exit 130'\'' INT
+@@ -3082,13 +3087,13 @@ with_supervise() { # wrapper-pid work input-fd error-fd caller-shellopts command
+     # number. Report known lookup failures before running the command. The
+     # command keeps its own stderr, including text that resembles a shell error.
+     (
+-      _git_locks_path="$1" _git_locks_reason="" _git_locks_status=126
+-      if [[ "$1" != */* ]]; then
++      _git_locks_path="$2" _git_locks_reason="" _git_locks_status=126
++      if [[ "$2" != */* ]]; then
+         _git_locks_path=""
+-        if ! _git_locks_kind="$(builtin type -t -- "$1")"; then
++        if ! _git_locks_kind="$(builtin type -t -- "$2")"; then
+           _git_locks_reason="command not found"
+         elif [[ "${_git_locks_kind}" == file || "${_git_locks_kind}" == keyword || "${_git_locks_kind}" == alias ]]; then
+-          if _git_locks_path="$(builtin type -P -- "$1" && printf x)"; then
++          if _git_locks_path="$(builtin type -P -- "$2" && printf x)"; then
+             # Strip the output delimiter and sentinel, preserving newlines in the name.
+             _git_locks_path="${_git_locks_path%??}"
+           else
+@@ -3220,7 +3225,7 @@ with_supervise() { # wrapper-pid work input-fd error-fd caller-shellopts command
+         fi
+       fi
+       if [[ -n "${_git_locks_reason}" ]]; then
+-        printf "git-locks: %s: %s\n" "$1" "${_git_locks_reason}" >&"${command_error}"
++        printf "git-locks: %s: %s\n" "$2" "${_git_locks_reason}" >&"${command_error}"
+         [[ "${_git_locks_reason}" == "command not found" ]] && exit 127
+         exit "${_git_locks_status}"
+       fi
+@@ -3228,11 +3233,12 @@ with_supervise() { # wrapper-pid work input-fd error-fd caller-shellopts command
+     # Bash exports its current options. Restore the caller settings for the
+     # two options the wrapper enabled if SHELLOPTS is exported.
+     if [[ ${SHELLOPTS@a} == *x* ]]; then
+-      [[ "${caller_shellopts}" == *:nounset:* ]] || set +u
+-      [[ "${caller_shellopts}" == *:pipefail:* ]] || set +o pipefail
++      [[ "$1" == *:nounset:* ]] || set +u
++      [[ "$1" == *:pipefail:* ]] || set +o pipefail
+     fi
++    shift
+     { "$@" 2>&"${command_error}" {command_error}>&-; } 2>/dev/null
+-  ' git-locks-command "${input_fd}" "${work}" "${caller_shellopts}" "${command[@]}" <&"${input_fd}" &
++  ' git-locks-command "${input_fd}" "${work}" "$@" <&"${input_fd}" &
+   local command_pid=$!
+   exec {input_fd}<&-
+   # The command cannot finish before fg: only foregrounding resumes this stop.
+diff --git a/lib/000-prelude.sh b/lib/000-prelude.sh
+index 976281e..462d994 100644
+--- a/lib/000-prelude.sh
++++ b/lib/000-prelude.sh
+@@ -45,7 +45,10 @@
+ # interleavings and count reads with them. GIT_LOCKS_DOCTOR_APPEND=<file> adds
+ # its lines to the doctor output recover classifies.
+ # Capture the options Bash received from the caller before enabling our own.
+-W_CALLER_SHELLOPTS=":${SHELLOPTS}:"
++if [[ ${1-} == with ]]; then
++  # cmd_with consumes this private argument before parsing the public ones.
++  set -- with ":${SHELLOPTS}:" "${@:2}"
++fi
+ set -uo pipefail
+ if ((BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4))); then
+   # Older Bash treats empty arrays as unset under nounset. Reject before any
+diff --git a/lib/160-with.sh b/lib/160-with.sh
+index 8fed3b1..e051284 100644
+--- a/lib/160-with.sh
++++ b/lib/160-with.sh
+@@ -90,7 +90,9 @@ cmd_with() {
+   W_PARENT=''
+   W_NOTE=''
+   W_PATHS=()
+-  local wait=0 command=() seen_dashdash=0 a W_SEM_NAMES=()
++  # Keep the snapshot and command together as the supervisor's argument tail.
++  local wait=0 command=("$1") seen_dashdash=0 a W_SEM_NAMES=()
++  shift
+   local -A W_SEM_COUNTS=()
+   while (($# > 0)); do
+     a="$1"
+@@ -147,7 +149,7 @@ cmd_with() {
+     esac
+   done
+   [[ -n "${W_JOB}" && -n "${W_HOLDER}" ]] || usage
+-  ((${#command[@]} > 0)) || usage
++  ((${#command[@]} > 1)) || usage
+   ((${#W_SEM_NAMES[@]} + ${#W_PATHS[@]} > 0)) || usage
+   decimal_uint wait "${wait}" || fail '--wait is a decimal integer from 0 through 9223372036854775807 seconds' 2
+   # Validate everything before acquiring anything: the semaphore path does not pass through claim_args or cmd_sem.
+@@ -217,7 +219,7 @@ cmd_with() {
+         # the caller's group lets fg restore the terminal to that same group.
+         trap - INT TERM TSTP
+         exec env BASH_ENV=/dev/null "${BASH}" --noprofile --norc -c "${supervisor_body}; with_supervise \"\$@\"" \
+-          git-locks-supervisor "$$" "${work}" "${input_fd}" "${error_fd}" "${W_CALLER_SHELLOPTS}" "${command[@]}" 2>/dev/null
++          git-locks-supervisor "$$" "${work}" "${input_fd}" "${error_fd}" "${command[@]}" 2>/dev/null
+       ) &
+       W_SUPERVISOR=$!
+       exec {input_fd}<&-
+@@ -268,12 +270,11 @@ cmd_with() {
+   return "${status}"
+ }
+ 
+-with_supervise() { # wrapper-pid work input-fd error-fd caller-shellopts command...; fresh Bash
+-  local parent_pid="$1" work="$2" input_fd="$3" error_fd="$4" caller_shellopts="$5"
+-  shift 5
++with_supervise() { # wrapper-pid work input-fd error-fd option-snapshot command...; fresh Bash
++  local parent_pid="$1" work="$2" input_fd="$3" error_fd="$4"
++  shift 4
+   exec 2>&"${error_fd}"
+   exec {error_fd}>&-
+-  local command=("$@")
+   trap : INT TERM
+   trap - TSTP
+   # Keep Bash's initial terminal-group cache empty until the first foreground
+@@ -288,8 +289,9 @@ with_supervise() { # wrapper-pid work input-fd error-fd caller-shellopts command
+     set +m
+     input_fd="$1"
+     work="$2"
+-    caller_shellopts="$3"
+-    shift 3
++    shift 2
++    # $1 is the option snapshot; do not bind caller_shellopts — that name may
++    # already be an exported application variable (#546).
+     exec {input_fd}<&-
+     trap '\''result=$?; printf "%s\n" "${result}" >"${work}/status"'\'' EXIT
+     trap '\''exit 130'\'' INT
+@@ -301,13 +303,13 @@ with_supervise() { # wrapper-pid work input-fd error-fd caller-shellopts command
+     # number. Report known lookup failures before running the command. The
+     # command keeps its own stderr, including text that resembles a shell error.
+     (
+-      _git_locks_path="$1" _git_locks_reason="" _git_locks_status=126
+-      if [[ "$1" != */* ]]; then
++      _git_locks_path="$2" _git_locks_reason="" _git_locks_status=126
++      if [[ "$2" != */* ]]; then
+         _git_locks_path=""
+-        if ! _git_locks_kind="$(builtin type -t -- "$1")"; then
++        if ! _git_locks_kind="$(builtin type -t -- "$2")"; then
+           _git_locks_reason="command not found"
+         elif [[ "${_git_locks_kind}" == file || "${_git_locks_kind}" == keyword || "${_git_locks_kind}" == alias ]]; then
+-          if _git_locks_path="$(builtin type -P -- "$1" && printf x)"; then
++          if _git_locks_path="$(builtin type -P -- "$2" && printf x)"; then
+             # Strip the output delimiter and sentinel, preserving newlines in the name.
+             _git_locks_path="${_git_locks_path%??}"
+           else
+@@ -439,7 +441,7 @@ with_supervise() { # wrapper-pid work input-fd error-fd caller-shellopts command
+         fi
+       fi
+       if [[ -n "${_git_locks_reason}" ]]; then
+-        printf "git-locks: %s: %s\n" "$1" "${_git_locks_reason}" >&"${command_error}"
++        printf "git-locks: %s: %s\n" "$2" "${_git_locks_reason}" >&"${command_error}"
+         [[ "${_git_locks_reason}" == "command not found" ]] && exit 127
+         exit "${_git_locks_status}"
+       fi
+@@ -447,11 +449,12 @@ with_supervise() { # wrapper-pid work input-fd error-fd caller-shellopts command
+     # Bash exports its current options. Restore the caller settings for the
+     # two options the wrapper enabled if SHELLOPTS is exported.
+     if [[ ${SHELLOPTS@a} == *x* ]]; then
+-      [[ "${caller_shellopts}" == *:nounset:* ]] || set +u
+-      [[ "${caller_shellopts}" == *:pipefail:* ]] || set +o pipefail
++      [[ "$1" == *:nounset:* ]] || set +u
++      [[ "$1" == *:pipefail:* ]] || set +o pipefail
+     fi
++    shift
+     { "$@" 2>&"${command_error}" {command_error}>&-; } 2>/dev/null
+-  ' git-locks-command "${input_fd}" "${work}" "${caller_shellopts}" "${command[@]}" <&"${input_fd}" &
++  ' git-locks-command "${input_fd}" "${work}" "$@" <&"${input_fd}" &
+   local command_pid=$!
+   exec {input_fd}<&-
+   # The command cannot finish before fg: only foregrounding resumes this stop.
+diff --git a/test/wrapper-lifecycle.py b/test/wrapper-lifecycle.py
+index 0022647..39dd5d3 100755
+--- a/test/wrapper-lifecycle.py
++++ b/test/wrapper-lifecycle.py
+@@ -411,11 +411,13 @@ def pass_through(base):
+ 
+ 
+ 
+-def caller_shell_options(base, exported, nounset, pipefail):
++def caller_shell_options(base, exported, nounset, pipefail, application_exported=True):
+     env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_') and k not in {
+-        'BASH_ENV', 'SHELLOPTS', 'LOCKS_TEST_UNSET',
++        'BASH_ENV', 'SHELLOPTS', 'LOCKS_TEST_UNSET', 'caller_shellopts', 'W_CALLER_SHELLOPTS',
+     }}
+     env.update(GIT_LOCKS_STORE=str(base / 'store.git'), GIT_LOCKS_TEST_HOOKS='1', GIT_LOCKS_NOW='100')
++    if application_exported:
++        env.update(caller_shellopts='application lower', W_CALLER_SHELLOPTS='application upper')
+     caller = '; '.join([
+         'set -f',
+         'set -u' if nounset else 'set +u',
+@@ -424,6 +426,7 @@ def caller_shell_options(base, exported, nounset, pipefail):
+         '"$@"',
+     ])
+     probe = (
++        'printf "application:<%s>:<%s>\n" "${caller_shellopts-unset}" "${W_CALLER_SHELLOPTS-unset}"\n'
+         'case $- in *f*) echo "noglob:on";; *) echo "noglob:off";; esac\n'
+         'false | true; printf "pipeline:%s\n" "$?"\n'
+         'printf "unset:<%s>\n" "$LOCKS_TEST_UNSET"'
+@@ -439,7 +442,8 @@ def caller_shell_options(base, exported, nounset, pipefail):
+     pipeline = int(exported and pipefail)
+     unset = '' if exported and nounset else 'unset:<>\n'
+     glob = 'on' if exported else 'off'
+-    assert direct.stdout == f'noglob:{glob}\npipeline:{pipeline}\n{unset}', direct
++    app = '<application lower>:<application upper>' if application_exported else '<unset>:<unset>'
++    assert direct.stdout == f'application:{app}\nnoglob:{glob}\npipeline:{pipeline}\n{unset}', direct
+     assert (wrapped.returncode, wrapped.stdout) == (direct.returncode, direct.stdout), (direct, wrapped)
+     events = []
+     diagnostics = []
+@@ -1964,6 +1968,9 @@ for nounset, pipefail in ((False, False), (True, False), (False, True), (True, T
+     case(f'exported SHELLOPTS nounset={nounset} pipefail={pipefail}',
+          lambda base, n=nounset, p=pipefail: caller_shell_options(base, True, n, p))
+ case('unexported SHELLOPTS leaves command defaults', lambda base: caller_shell_options(base, False, True, True))
++for exported in (False, True):
++    case(f'unset application variables with SHELLOPTS exported={exported}',
++         lambda base, e=exported: caller_shell_options(base, e, False, False, application_exported=False))
+ case('command exit statuses', command_statuses)
+ for kind in UNSTARTABLE:
+     case(f'unstartable command {kind}', lambda base, k=kind: unstartable(base, k))

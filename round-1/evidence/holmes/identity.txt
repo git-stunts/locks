@@ -1,0 +1,23 @@
+worktree=~/git/locks-wt-547
+HEAD=7aa8dc166498c1867a7a2e4e280dc05f882799bd
+TREE=6038a8a2944ed1d2de5cf51c251b632c3e5020e7
+BRANCH=fix/wrapper-application-environment
+PARENTS=93e40df05b126173d39d0f3c19d146d32209b93b 
+ORIGIN=git@github.com:git-stunts/locks.git
+?? .graft/logs/mcp-runtime.ndjson
+---
+commit 7aa8dc166498c1867a7a2e4e280dc05f882799bd
+Author:     James Ross <james@flyingrobots.dev>
+AuthorDate: Fri Dec 11 23:37:18 2026 -0800
+Commit:     James Ross <james@flyingrobots.dev>
+CommitDate: Fri Dec 11 23:37:18 2026 -0800
+
+    fix: restore option snapshot without clobbering caller_shellopts
+    
+    Binding the snapshot to a shell variable named caller_shellopts overwrote
+    an exported application variable of the same name. Keep it positional.
+    
+    Agent-Session: 827975f8-2614-4b33-a114-7d394ef2e608
+    Agent-Tool: Cursor
+origin/main=0d972c3790107d43e33c7fcbca9e58d2f72552f9
+merge-base=0d972c3790107d43e33c7fcbca9e58d2f72552f9

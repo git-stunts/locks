@@ -1,0 +1,3 @@
+assembled matches committed bin/git-locks
+8e184359567905eb839aed6e7d5035cad879922c359b32911af7aac58146e9f0  $TMPDIR/…
+8e184359567905eb839aed6e7d5035cad879922c359b32911af7aac58146e9f0  ~/git/locks-wt-547/bin/git-locks

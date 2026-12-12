@@ -1,0 +1,68 @@
+[
+  {
+    "path": "CHANGELOG.md",
+    "blob": "ad60fb9f8c7a26c4d189a03b825f5a5e6e4a5977",
+    "sha256": "822bcf1d9022d05ec97b34b7447642e312d665ab2669a18deadb1ae75a4b396d",
+    "bytes": 111753
+  },
+  {
+    "path": "README.md",
+    "blob": "7124f965384cfb1e72459e7ebc0a066434979fdc",
+    "sha256": "8faf958c550932ff5e184db63adb373996a4c5191f860ad28ffbb8c1245299b1",
+    "bytes": 17310
+  },
+  {
+    "path": "bin/git-locks",
+    "blob": "65b8ca57765bb04b7c23cc55489a3a61829bfafb",
+    "sha256": "8e184359567905eb839aed6e7d5035cad879922c359b32911af7aac58146e9f0",
+    "bytes": 253836
+  },
+  {
+    "path": "lib/000-prelude.sh",
+    "blob": "462d994903c479fcfd79bd96145cefa673c92d6a",
+    "sha256": "c5206ef2b427df20e32cffba30150f5fb9eaec6a3bce1fd87746021fe203e3eb",
+    "bytes": 12073
+  },
+  {
+    "path": "lib/160-with.sh",
+    "blob": "e0512842b85320b6a6c59b2dcb1c64181283d79a",
+    "sha256": "008248155f0a72af36359b2c0d72674fc3e81b2722abb58d79160dc25f23c38e",
+    "bytes": 29765
+  },
+  {
+    "path": "test/wrapper-lifecycle.py",
+    "blob": "39dd5d3508e10db4fa49961af5522a6fa911ba19",
+    "sha256": "c17138358b12920a28fa2370bc4dac705f9c2e5992e7d7a6c169d06370178c45",
+    "bytes": 92415
+  },
+  {
+    "path": "Makefile",
+    "blob": "be4352ddc10756e28c3397f7a79788cb09c41903",
+    "sha256": "77b0431c26a731c9cec6c5b6a2fd159c810e356f2c61e45cc51d60d3c95b1fb7",
+    "bytes": 9657
+  },
+  {
+    "path": "scripts/build.sh",
+    "blob": "1f704abcaa10b29a11b53656ec6f50414811aed9",
+    "sha256": "a2bf2aca19786948ea1ed85240f8c9588a42a144aa5eee3ad742cfbee4a64d68",
+    "bytes": 1351
+  },
+  {
+    "path": "lib/990-main.sh",
+    "blob": "9fabd8db9572d5171c60f8c0f2fc5dea85bebcfd",
+    "sha256": "3ce4f635e6a8e556b6eb81fac55b6db913181db91c174441e9e96da13d1eb7fb",
+    "bytes": 3370
+  },
+  {
+    "path": "docs/wrapper-lifetime.md",
+    "blob": "96c8f295112dc049004a2d19e68bb52389e70e0e",
+    "sha256": "c20d92cefde6a7291e33c8c82d7b9a529ecb667dc5a059bbf8c5a1826b66dc59",
+    "bytes": 25714
+  },
+  {
+    "path": "CONTRIBUTING.md",
+    "blob": "dd2d5c9ab9fb45a828dffa21e2fd68c477efbc96",
+    "sha256": "9f7ee9dfac034a8f869c4b7d72e664db8f1ef4569f0a6a04b6aaaf38dad160f0",
+    "bytes": 10472
+  }
+]

@@ -1,0 +1,4 @@
+normalized diagnostic regions equal: True
+head lines: 148 main lines: 148
+HEAD lookup uses $2 because $1 remains the option snapshot.
+main lookup uses $1 because the snapshot is bound to caller_shellopts and shifted away.
