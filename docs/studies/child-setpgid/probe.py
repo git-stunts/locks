@@ -106,14 +106,20 @@ def role(rows, name):
     return next(row for row in rows if row['role'] == name)
 
 
-def reap(report, session):
-    """Kill the probe's own session and every process group its snapshots recorded; nothing else."""
+def reap(report, session, term=None):
+    """Kill the probe's own session and every process group its snapshots recorded; nothing else.
+
+    A killed macOS session leader cannot finish exiting while its terminal holds unread output, so read that
+    first when the caller passes the terminal of an attempt that ended early.
+    """
     groups = {session} | {row['pgid'] for snap in report['snapshots'] for row in snap['processes'] if row.get('pgid')}
     for group in groups - {os.getpgrp()}:
         try:
             os.killpg(group, signal.SIGKILL)
         except OSError:  # already gone, or a group macOS no longer signals
             pass
+    if term is not None:
+        term.drain()
     try:
         os.waitpid(session, 0)
     except ChildProcessError:

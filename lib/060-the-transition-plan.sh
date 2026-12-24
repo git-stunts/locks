@@ -149,6 +149,10 @@ publish_within_budget() { # input [acquisition] -> update-ref status or an uncer
   TRANSACT_ERR=''
   IFS= read -r -d '' TRANSACT_ERR <"${PUBLISH_SCRATCH}"
   while [[ "${TRANSACT_ERR}" == *$'\n' ]]; do TRANSACT_ERR="${TRANSACT_ERR%$'\n'}"; done
+  # Rarely, Bash loses the status of a process substitution that has already
+  # exited. $? is then -1 here, or 255 once a subshell or return has passed it
+  # on. Git writes this line only once it committed.
+  if ((rc == 255 || rc == -1)) && [[ $'\n'"${TRANSACT_ERR}" == *$'\ncommit: ok' ]]; then rc=0; fi
   return "${rc}"
 }
 

@@ -207,6 +207,8 @@ fn asks_for_help(command: &str, args: &[OsString]) -> bool {
         match argument {
             b"--" => return false,
             b"--help" | b"-h" => return true,
+            // Reserve the Bash-only value position for help scanning only.
+            b"--existing-store" if command == "with" => position += 2,
             _ if values.iter().any(|option| option.as_bytes() == argument) => position += 2,
             _ => position += 1,
         }

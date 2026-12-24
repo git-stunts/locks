@@ -11,7 +11,7 @@
 #   git locks show --job <id>
 #   git locks ttl --job <id>
 #   git locks extend --job <id> --ttl <seconds> [--acquisition <id>]
-#   git locks with --job <id> --holder <name> [--ttl <seconds>] [--wait <seconds>] [--sem <name[*count]>]... [--parent <id>] [--note <text>] [<path>...] -- <command>...
+#   git locks with --job <id> --holder <name> [--existing-store <path>] [--ttl <seconds>] [--wait <seconds>] [--sem <name[*count]>]... [--parent <id>] [--note <text>] [<path>...] -- <command>...
 #   git locks doctor
 #   git locks migrate --offline
 #   git locks recover --offline --backup <dir>
@@ -99,7 +99,7 @@ usage: git locks claim --job <id> --holder <name> [--ttl <seconds>] [--parent <i
        git locks show --job <id>
        git locks ttl --job <id>
        git locks extend --job <id> --ttl <seconds> [--acquisition <id>]
-       git locks with --job <id> --holder <name> [--ttl <seconds>] [--wait <seconds>] [--sem <name[*count]>]... [--parent <id>] [--note <text>] [<path>...] -- <command>...
+       git locks with --job <id> --holder <name> [--existing-store <path>] [--ttl <seconds>] [--wait <seconds>] [--sem <name[*count]>]... [--parent <id>] [--note <text>] [<path>...] -- <command>...
        git locks doctor
        git locks migrate --offline
        git locks recover --offline --backup <dir>
@@ -134,7 +134,8 @@ ttl      the seconds a lock has left; exit 1 if there is none
 extend   move a live lock's expiry to now + ttl, keeping its paths and family; expired locks are refused.
          --acquisition guards against a replaced owner; without it, renewal addresses the current job
 with     acquire paths and all requested semaphore claims in one publication, verify, run, then release
-         the still-owned acquisitions. A live job or slot with that name is refused. --wait retries the whole
+         the still-owned acquisitions. --existing-store binds to the named bare repository at the current directory.
+         A live job or slot with that name is refused. --wait retries the whole
          admission once a second. The command owns stdin/stdout/stderr; lifecycle JSON goes to stderr.
          Return the command's status after healthy cleanup, 125 on lost ownership or lifecycle failure,
          or 130/143 on INT/TERM. Signals reach the command's group; after two seconds it is killed.
@@ -214,7 +215,7 @@ sub_usage_text() {
     show) printf 'usage: git locks show --job <id>\n' ;;
     ttl) printf 'usage: git locks ttl --job <id>\n' ;;
     extend) printf 'usage: git locks extend --job <id> --ttl <seconds> [--acquisition <id>]\n' ;;
-    with) printf 'usage: git locks with --job <id> --holder <name> [--ttl <seconds>] [--wait <seconds>] [--sem <name[*count]>]... [--parent <id>] [--note <text>] [<path>...] -- <command>...\n' ;;
+    with) printf 'usage: git locks with --job <id> --holder <name> [--existing-store <path>] [--ttl <seconds>] [--wait <seconds>] [--sem <name[*count]>]... [--parent <id>] [--note <text>] [<path>...] -- <command>...\n' ;;
     doctor) printf 'usage: git locks doctor\n' ;;
     migrate) printf 'usage: git locks migrate --offline\n' ;;
     recover) printf 'usage: git locks recover --offline --backup <dir>\n' ;;
@@ -609,7 +610,7 @@ dir_ref() { # VAR prefix: the directory token ref for a prefix; every claim that
 # ------------------------------------------------------- batched path identity
 
 hash_paths() { # path... -> PATH_HASH for every path, in one git process: each path becomes a file, hash-object hashes them all
-  local dir p i=0 files=() todo=() out h rc
+  local dir p i=0 files=() todo=() out h rc git_cwd=()
   local -A queued=()
   for p in "$@"; do
     [[ -n "${PATH_HASH[${p}]+x}" ]] && continue
@@ -624,11 +625,18 @@ hash_paths() { # path... -> PATH_HASH for every path, in one git process: each p
       rm -rf -- "${dir}"
       store_error 'cannot write temporary path-hashing input'
     fi
-    files+=("${i}")
+    if [[ "${STORE:-}" == . ]]; then
+      files+=("${dir}/${i}")
+    else
+      files+=("${i}")
+    fi
     i=$((i + 1))
   done
-  # Numeric filenames on stdin avoid command-line limits and quoting arbitrary
-  # temporary directory names. --no-filters hashes the same bytes as path_ref.
+  # Bound mode uses absolute names under /tmp and keeps the inherited cwd.
+  # Normal mode keeps numeric names in the caller-selected scratch directory:
+  # numbers avoid command-line limits and quoting arbitrary directory names.
+  # --no-filters hashes the same bytes as path_ref.
+  [[ "${STORE:-}" == . ]] || git_cwd=(-C "${dir}")
   if ((GIT_ADMISSION_BUDGET)); then
     # Validation may discover a new path after acquisition. Finish the name
     # list first and keep all three Git streams independent of producer pipes.
@@ -636,10 +644,10 @@ hash_paths() { # path... -> PATH_HASH for every path, in one git process: each p
       rm -rf -- "${dir}"
       store_error "cannot prepare path-hashing input: ${out}"
     fi
-    out="$({ capture_text g -C "${dir}" hash-object --no-filters --stdin-paths <"${dir}/names"; } 2>&1)"
+    out="$({ capture_text g "${git_cwd[@]}" hash-object --no-filters --stdin-paths <"${dir}/names"; } 2>&1)"
     rc=$?
   else
-    out="$(printf '%s\n' "${files[@]}" | g -C "${dir}" hash-object --no-filters --stdin-paths 2>&1)"
+    out="$(printf '%s\n' "${files[@]}" | g "${git_cwd[@]}" hash-object --no-filters --stdin-paths 2>&1)"
     rc=$?
   fi
   rm -rf -- "${dir}" || store_error 'cannot remove temporary path-hashing input'
@@ -660,6 +668,8 @@ STORE=''
 STORE_SOURCE=''  # the selector that chose STORE: env, config or default
 STORE_SELF=false # true when STORE is the same text as the subject's common Git directory
 STORE_INDEX=''   # only state_tree may select the private index used by store Git
+
+# --existing-store pins Git operations to the inherited cwd.
 
 store_git() (store_git_exec "$@") # isolate store plumbing; subject discovery and wrapped commands keep the caller's environment
 
@@ -813,11 +823,89 @@ store_missing() {
   exit 1
 }
 
+bind_existing_store() {
+  # Ordinary selectors resolve to absolute paths. Bound Git commands use the inherited cwd.
+  STORE=.
+  STORE_SOURCE="$1"
+  bound_store_current
+  bound_store_layout || exit "$?"
+  validate_store ''
+}
+
+bound_store_check_entries() {
+  local entry
+  for entry in "$@"; do
+    [[ ! -L "${entry}" ]] || store_error '--existing-store requires Git metadata without symbolic links'
+    [[ -d "${entry}" ]] || continue
+    if [[ ! -r "${entry}" || ! -x "${entry}" ]]; then
+      [[ ! -L "${entry}" ]] || store_error '--existing-store requires Git metadata without symbolic links'
+      [[ -e "${entry}" ]] || continue
+      store_error '--existing-store cannot inspect Git metadata'
+    fi
+    bound_store_check_entries "${entry}"/*
+  done
+}
+
+bound_store_layout() (
+  local entry linked
+  local native_scan=0
+  if find -P . -prune -ignore_readdir_race >/dev/null 2>&1; then native_scan=1; fi
+  if ((native_scan == 0)); then
+    set +f
+    unset GLOBIGNORE
+    shopt -u failglob
+    shopt -s dotglob nullglob
+  fi
+  for entry in ./HEAD ./config ./config.worktree ./packed-refs ./shallow; do
+    [[ ! -L "${entry}" ]] || store_error '--existing-store requires Git metadata without symbolic links'
+  done
+  # Inspect the metadata Git will read, including loose objects, and pack indexes.
+  # Physical traversal leaves links untouched and works with pathname expansion disabled.
+  for entry in ./refs ./objects ./logs ./info; do
+    [[ -e "${entry}" || -L "${entry}" ]] || continue
+    # Concurrent Git publications rename temporary entries during directory traversal.
+    if ((native_scan == 0)); then
+      bound_store_check_entries "${entry}"
+      continue
+    fi
+    linked="$(find -P "${entry}" -ignore_readdir_race -type l -print -quit)" || store_error '--existing-store cannot inspect Git metadata'
+    [[ -z "${linked}" ]] || store_error '--existing-store requires Git metadata without symbolic links'
+  done
+  for entry in ./commondir ./objects/info/alternates; do
+    [[ ! -e "${entry}" && ! -L "${entry}" ]] || store_error '--existing-store requires a standalone Git object store'
+  done
+)
+
+bound_store_current() {
+  [[ "${STORE}" != . || "${STORE_SOURCE}" -ef . ]] \
+    || store_error 'the existing store directory changed or differs from the working directory'
+}
+
+bound_store_ref_storage() { # the binding holds for Git's files backend; a URI can also name another repository
+  local storage='' rc=0
+  storage="$(g config --local --get extensions.refStorage 2>/dev/null)" || rc=$?
+  ((rc <= 1)) || store_error '--existing-store cannot read the ref storage format'
+  rc=0
+  g config --local --get extensions.objectStorage >/dev/null 2>&1 || rc=$?
+  ((rc == 1)) || store_error '--existing-store requires the default object storage'
+  [[ (-z "${storage}" || "${storage}" == files) && ! -e ./reftable && ! -L ./reftable ]] \
+    || store_error '--existing-store requires the files ref storage format'
+}
+
 validate_store() { # common Git dir, or empty outside a repository
   local result
-  [[ -d "${STORE}" && -f "${STORE}/HEAD" && -d "${STORE}/objects" ]] || store_error "not a Git lock store: ${STORE}; choose a missing path or an existing bare repository"
+  if [[ "${STORE}" == . ]]; then
+    [[ -f ./HEAD && -d ./objects ]] || store_error '--existing-store requires an existing bare repository as the working directory'
+    bound_store_ref_storage
+  else
+    [[ -d "${STORE}" && -f "${STORE}/HEAD" && -d "${STORE}/objects" ]] || store_error "not a Git lock store: ${STORE}; choose a missing path or an existing bare repository"
+  fi
   result="$(g rev-parse --is-bare-repository 2>&1)" || store_error "cannot open the lock store at ${STORE}: ${result}"
-  [[ "${STORE}" == "$1" || "${result}" == true ]] || store_error "the lock store must be bare; use self to share the subject repository"
+  if [[ "${STORE}" == . ]]; then
+    [[ "${result}" == true ]] || store_error '--existing-store requires a bare repository as the working directory'
+  else
+    [[ "${STORE}" == "$1" || "${result}" == true ]] || store_error 'the lock store must be bare; use self to share the subject repository'
+  fi
 }
 
 create_store() ( # private initialization; publish a complete directory on this filesystem
@@ -848,10 +936,30 @@ g() {
   store_git_with_options "${runner}" "$@"
 }
 
+bound_store_volume_path_v() { # VAR: macOS resolves this name to the working directory wherever that directory is
+  local _bs_path
+  _bs_path="$(/usr/bin/stat -f '/.vol/%d/%i' . 2>/dev/null)" || return 1
+  [[ -n "${_bs_path}" && "${_bs_path}" -ef . ]] || return 1
+  printf -v "$1" '%s' "${_bs_path}"
+}
+
 store_git_with_options() {
-  local runner="$1"
+  local runner="$1" directory="${STORE}" bound=''
   shift
-  "${runner}" -c core.hooksPath=/dev/null -c core.fsmonitor=false --git-dir="${STORE}" "$@"
+  # Git turns a relative lock file into an absolute path when it prepares a
+  # ref update, and commits through that path. Where the kernel names the
+  # working directory itself, that path cannot reach a replacement.
+  if [[ "${STORE}" == . ]]; then
+    if [[ /proc/self/cwd -ef . ]]; then
+      directory=/proc/self/cwd
+    elif bound_store_volume_path_v bound; then
+      # Git cannot walk to a /.vol name as its own directory, but it takes the
+      # absolute prefix from PWD while PWD names the working directory. Git
+      # compares the two by pathname first, so this narrows the race only.
+      local -x PWD="${bound}"
+    fi
+  fi
+  "${runner}" -c core.hooksPath=/dev/null -c core.fsmonitor=false --git-dir="${directory}" "$@"
 }
 # ------------------------------------------------------- immutable state trees
 #
@@ -1637,6 +1745,10 @@ publish_within_budget() { # input [acquisition] -> update-ref status or an uncer
   TRANSACT_ERR=''
   IFS= read -r -d '' TRANSACT_ERR <"${PUBLISH_SCRATCH}"
   while [[ "${TRANSACT_ERR}" == *$'\n' ]]; do TRANSACT_ERR="${TRANSACT_ERR%$'\n'}"; done
+  # Rarely, Bash loses the status of a process substitution that has already
+  # exited. $? is then -1 here, or 255 once a subshell or return has passed it
+  # on. Git writes this line only once it committed.
+  if ((rc == 255 || rc == -1)) && [[ $'\n'"${TRANSACT_ERR}" == *$'\ncommit: ok' ]]; then rc=0; fi
   return "${rc}"
 }
 
@@ -2874,8 +2986,9 @@ cmd_with() {
   W_PARENT=''
   W_NOTE=''
   W_PATHS=()
-  # Keep the snapshot and command together as the supervisor's argument tail.
-  local wait=0 command=("$1") seen_dashdash=0 a W_SEM_NAMES=()
+  # Keep the snapshot, the store binding and the command together: the first
+  # two become the head of the supervisor's argument tail.
+  local wait=0 command=("$1" '') seen_dashdash=0 a W_SEM_NAMES=()
   shift
   local -A W_SEM_COUNTS=()
   while (($# > 0)); do
@@ -2899,6 +3012,11 @@ cmd_with() {
       --ttl)
         [[ $# -ge 2 ]] || usage
         W_TTL="$2"
+        shift 2
+        ;;
+      --existing-store)
+        [[ $# -ge 2 ]] || fail '--existing-store requires an absolute path' 2
+        command[1]="x$2"
         shift 2
         ;;
       --wait)
@@ -2932,6 +3050,13 @@ cmd_with() {
         ;;
     esac
   done
+  # Keep the binding in positional parameters so parser state cannot shadow caller exports.
+  set -- "${command[1]}" "${TMPDIR+x}" "${TMPDIR-}"
+  command=("${command[0]}" "${command[@]:2}")
+  if [[ -n "$1" ]]; then
+    [[ "${1#x}" == /* && "${1#x}" != *$'\n'* ]] || fail '--existing-store requires an absolute path on one line' 2
+    valid_utf8 "${1#x}" || fail '--existing-store requires a UTF-8 path' 2
+  fi
   [[ -n "${W_JOB}" && -n "${W_HOLDER}" ]] || usage
   ((${#command[@]} > 1)) || usage
   ((${#W_SEM_NAMES[@]} + ${#W_PATHS[@]} > 0)) || usage
@@ -2946,9 +3071,15 @@ cmd_with() {
   paths_valid "${W_PATHS[@]}"
   ttl_in_range "${W_TTL}"
 
-  resolve_store
+  if [[ -z "$1" ]]; then
+    resolve_store
+  else
+    bind_existing_store "${1#x}"
+    # The caller's temporary directory can be inside the store that moves.
+    local TMPDIR=/tmp
+  fi
 
-  local work result rc verify_rc status=0 input_fd error_fd supervisor_body report_lost=1 uncertain=0
+  local work result rc verify_rc status=0 input_fd error_fd supervisor_body report_lost=1 uncertain=0 unverified=0
   local pass_pid='' pass_interrupted=0
   work="$(mktemp -d "${TMPDIR:-/tmp}/git-locks-with.XXXXXXXX" 2>&1)" || store_write_error "cannot prepare wrapper scratch space: ${work}"
   W_ACQUISITION=''
@@ -2988,7 +3119,10 @@ cmd_with() {
     verify_rc=$?
     if ((verify_rc != 0)); then
       printf '%s\n' "${result}" >&2
-      ((verify_rc == 1)) || with_failed verification
+      ((verify_rc == 1)) || {
+        with_failed verification
+        unverified=1
+      }
       status=125
       report_lost=0
     else
@@ -3002,8 +3136,16 @@ cmd_with() {
         # Reset the asynchronous shell's INT disposition before exec. Sharing
         # the caller's group lets fg restore the terminal to that same group.
         trap - INT TERM TSTP
-        exec env BASH_ENV=/dev/null "${BASH}" --noprofile --norc -c "${supervisor_body}; with_supervise \"\$@\"" \
-          git-locks-supervisor "$$" "${work}" "${input_fd}" "${error_fd}" "${command[@]}" 2>/dev/null
+        set -- "$2" "$3" "${BASH}" --noprofile --norc -c "${supervisor_body}; with_supervise \"\$@\"" \
+          git-locks-supervisor "$$" "${work}" "${input_fd}" "${error_fd}" "${1#x}" "${command[@]}"
+        if [[ "${STORE}" != . ]]; then
+          shift 2
+          exec env BASH_ENV=/dev/null "$@" 2>/dev/null
+        elif [[ -n "$1" ]]; then
+          exec env BASH_ENV=/dev/null "TMPDIR=$2" "${@:3}" 2>/dev/null
+        else
+          exec env -u TMPDIR BASH_ENV=/dev/null "${@:3}" 2>/dev/null
+        fi
       ) &
       W_SUPERVISOR=$!
       exec {input_fd}<&-
@@ -3032,6 +3174,10 @@ cmd_with() {
       if [[ -e "${work}/failure" ]]; then
         with_failed launch
         status=125
+      elif [[ -e "${work}/store-moved" ]]; then
+        with_failed verification
+        unverified=1
+        status=125
       else
         W_COMMAND_STATUS="${status}"
       fi
@@ -3047,6 +3193,14 @@ cmd_with() {
       ((rc == 125)) || with_failed cleanup
       status=125
     fi
+    result="$(bound_store_current 2>&1)" || {
+      # A move noticed before launch has been reported already.
+      if ((unverified == 0)); then
+        printf '%s\n' "${result}" >&2
+        with_failed verification
+      fi
+      status=125
+    }
   fi
   ((W_SIGNAL == 0)) || status="${W_SIGNAL}"
   trap - INT TERM TSTP
@@ -3054,7 +3208,7 @@ cmd_with() {
   return "${status}"
 }
 
-with_supervise() { # wrapper-pid work input-fd error-fd option-snapshot command...; fresh Bash
+with_supervise() { # wrapper-pid work input-fd error-fd expected-store option-snapshot command...; fresh Bash
   local parent_pid="$1" work="$2" input_fd="$3" error_fd="$4"
   shift 4
   exec 2>&"${error_fd}"
@@ -3074,14 +3228,20 @@ with_supervise() { # wrapper-pid work input-fd error-fd option-snapshot command.
     input_fd="$1"
     work="$2"
     shift 2
-    # $1 is the option snapshot; do not bind caller_shellopts — that name may
-    # already be an exported application variable (#546).
+    # $1 is the expected store and $2 the option snapshot; do not bind
+    # caller_shellopts - that name may already be an exported application
+    # variable (#546).
     exec {input_fd}<&-
     trap '\''result=$?; printf "%s\n" "${result}" >"${work}/status"'\'' EXIT
     trap '\''exit 130'\'' INT
     trap '\''exit 143'\'' TERM
     kill -STOP "${BASHPID}"
     while [[ ! -e "${work}/run" ]]; do sleep 0.01; done
+    if [[ -n "$1" && ! "$1" -ef . ]]; then
+      : >"${work}/store-moved"
+      exit 125
+    fi
+    shift
     exec {command_error}>&2
     # Bash prefixes a command-lookup error with this launcher and its line
     # number. Report known lookup failures before running the command. The
@@ -3317,6 +3477,7 @@ with_acquire_once() { # one root publication owns every requested resource: 0 ad
     if ((attempt > 0)); then
       replan_allowed || return
     fi
+    bound_store_current
     snapshot
     claim_reset
     sem_lines=()
@@ -3345,6 +3506,7 @@ with_acquire_once() { # one root publication owns every requested resource: 0 ad
       plan_sem_acquire "${name}" "${W_JOB}" "${W_HOLDER}" "${W_TTL}" "${W_ACQUISITION}" "${W_SEM_COUNTS[${name}]}" || return 1
       sem_lines+=("${SEM_ACQUIRED_LINE}")
     done
+    bound_store_current
     if transact; then
       ((${#sem_lines[@]} == 0)) || printf '%s\n' "${sem_lines[@]}"
       ((${#W_PATHS[@]} == 0)) || printf '%s\n' "${CLAIM_LINE}"
@@ -3455,6 +3617,7 @@ with_failed() { # cleanup|verification|launch -> lifecycle failed independently 
 
 with_verify() { # check ownership and liveness once more before launching the command
   local ref lost=0 name
+  bound_store_current
   GIT_ADMISSION_BUDGET=1 snapshot
   if ((${#W_PATHS[@]})); then
     ref="$(job_ref "${W_JOB}")"
@@ -3472,6 +3635,7 @@ with_verify() { # check ownership and liveness once more before launching the co
       lost=1
     fi
   done
+  bound_store_current
   return "${lost}"
 }
 
@@ -5069,8 +5233,6 @@ cmd_recover() {
 # against the root that was read), run git gc --prune=now, check the result
 # and measure again. Every failure is one error line and exit 2.
 
-GC_PID='' # the running git gc, so a signal can end it before maintenance exits
-
 gc_args() { # the arguments of gc; runs before the store is resolved, so nothing is read without --offline
   local offline=0
   while (($# > 0)); do
@@ -5154,28 +5316,358 @@ gc_retire_v() { # VAR: plan the removal of every dirs/ entry whose object no oth
   printf -v "$1" '%s' "${_gr_n}"
 }
 
-gc_cancel() { # INT or TERM: end a running git gc, then fail closed
-  local pid
-  trap '' INT TERM
-  # Every background job, not only GC_PID: a signal between starting git gc and recording its PID still ends it.
-  for pid in ${GC_PID} $(jobs -p); do kill -TERM "${pid}" 2>/dev/null; done
-  wait 2>/dev/null
-  store_write_error 'maintenance was cancelled by a signal; the store keeps its published root and may still hold unreachable objects: run git locks doctor, then git locks gc --offline again'
+GC_INSPECT_TICKS=150 # 20 ms waits for one process inspector to answer: three seconds
+GC_PHASE_TICKS=500   # 20 ms waits for all inspectors of one cooperative interval: ten seconds
+
+gc_ps() { # replaces the calling subshell; procps reports only the leader state unless threads are requested
+  local mode="$1"
+  shift
+  if [[ "${mode}" == live && "${BASH_VERSINFO[5]}" == *linux* ]]; then
+    exec ps -L "$@"
+  else
+    exec ps "$@"
+  fi
 }
 
-gc_run() { # git gc with a prune horizon of now, in the background so a signal ends it
-  local scratch rc size detail='' suffix='' limit=1024
-  scratch="$(mktemp "${TMPDIR:-/tmp}/git-locks-gc.XXXXXX" 2>/dev/null)" || store_write_error 'cannot create a temporary file'
-  # The subshell becomes Git, so the PID is Git's. A kept or largest pack would keep unreachable objects.
-  (
-    store_git_exec -c core.hooksPath=/dev/null -c core.fsmonitor=false -c gc.keepLargestPack=false \
-      -c gc.bigPackThreshold=0 --git-dir="${STORE}" gc --prune=now --quiet
-  ) </dev/null >"${scratch}" 2>&1 &
-  GC_PID=$!
-  wait "${GC_PID}"
-  rc=$?
+gc_inspect_v() { # as gc_inspect_once_v
+  # Bash can lose the status of a process substitution it has already reaped
+  # and report 255, which neither tool returns. Ask again, but not forever.
+  local _gi_try _gi_status
+  for ((_gi_try = 0; _gi_try < 3; _gi_try++)); do
+    gc_inspect_once_v "$@"
+    _gi_status=$?
+    ((_gi_status == 255)) || break
+  done
+  return "${_gi_status}"
+}
+
+gc_inspect_once_v() { # VAR COMMAND...: an inspector's output and status, or 124 past GC_INSPECT_TICKS (gc_ticks empty: no limit)
+  # Reading a process substitution keeps this shell in a builtin while the
+  # tool stalls: a trap can still run, and each timed read counts one tick.
+  # Counting reads, unlike reading a clock, survives a wall-clock step.
+  local _gi_fd _gi_text='' _gi_part _gi_rc _gi_waits=0
+  # wait collects the process substitution's exit status below.
+  # shellcheck disable=SC2312
+  exec {_gi_fd}< <("${@:2}" 2>/dev/null)
+  GC_INSPECTOR=$!
+  while :; do
+    _gi_part=''
+    IFS= read -r -d '' -t 0.02 -u "${_gi_fd}" _gi_part
+    _gi_rc=$?
+    _gi_text+="${_gi_part}"
+    ((_gi_rc > 128)) || break
+    [[ -n "${gc_ticks}" ]] || continue
+    gc_ticks=$((gc_ticks - 1))
+    _gi_waits=$((_gi_waits + 1))
+    if ((_gi_waits >= GC_INSPECT_TICKS)); then
+      gc_stop_inspector
+      exec {_gi_fd}<&-
+      return 124
+    fi
+  done
+  exec {_gi_fd}<&-
+  # A tool can end its output and still not exit. The limit covers that too.
+  while [[ -n "${gc_ticks}" ]] && kill -0 "${GC_INSPECTOR}" 2>/dev/null; do
+    gc_ticks=$((gc_ticks - 1))
+    _gi_waits=$((_gi_waits + 1))
+    if ((_gi_waits >= GC_INSPECT_TICKS)); then
+      gc_stop_inspector
+      return 124
+    fi
+    sleep 0.02
+  done
+  wait "${GC_INSPECTOR}" 2>/dev/null
+  _gi_rc=$?
+  GC_INSPECTOR=''
+  while [[ "${_gi_text}" == *$'\n' ]]; do _gi_text="${_gi_text%$'\n'}"; done
+  printf -v "$1" '%s' "${_gi_text}"
+  return "${_gi_rc}"
+}
+
+gc_stop_inspector() { # end and reap an inspector that a limit or a signal overtook
+  [[ -n "${GC_INSPECTOR}" ]] || return 0
+  kill -KILL "${GC_INSPECTOR}" 2>/dev/null
+  wait "${GC_INSPECTOR}" 2>/dev/null
+  GC_INSPECTOR=''
+}
+
+gc_ps_members_v() { # VAR PGID MODE: the group's members, or only those still running, one PID per line
+  # Cancellation runs these helpers inside a trap, where a bare return gives
+  # the status from before the trap. Every return here names its status.
+  local _gp_table _gp_pid _gp_state _gp_pgid _gp_found=''
+  gc_inspect_v _gp_table gc_ps "$3" -A -o pid= -o stat= -o pgid= || return "$?"
+  [[ -n "${_gp_table}" ]] || return 1
+  while IFS=$' \t' read -r _gp_pid _gp_state _gp_pgid; do
+    [[ "${_gp_pid}" =~ ^[0-9]+$ && -n "${_gp_state}" && "${_gp_pgid}" =~ ^[0-9]+$ ]] || return 1
+    [[ "${_gp_pgid}" == "$2" ]] || continue
+    if [[ "$3" == live ]]; then
+      [[ "${_gp_state}" == Z* ]] || _gp_found+="${_gp_found:+$'\n'}${_gp_pid}"
+    elif [[ "$3" == startup || "${_gp_pid}" != "$2" ]]; then
+      _gp_found+="${_gp_found:+$'\n'}${_gp_pid}"
+    fi
+  done <<<"${_gp_table}"
+  printf -v "$1" '%s' "${_gp_found}"
+}
+
+gc_group_members_v() { # VAR PGID MODE: confirm an empty pgrep selection against the process table
+  local _gm_pids _gm_pid _gm_found='' _gm_rc=0
+  if ! command -v pgrep >/dev/null 2>&1; then
+    gc_ps_members_v "$@"
+    return "$?"
+  fi
+  gc_inspect_v _gm_pids exec pgrep -g "$2" '.*' || _gm_rc=$?
+  if ((_gm_rc == 1)); then
+    gc_ps_members_v "$@"
+    return "$?"
+  fi
+  ((_gm_rc == 0)) || return "${_gm_rc}"
+  while IFS= read -r _gm_pid; do
+    # The coprocess leader stays alive until the coordinator closes its pipe.
+    [[ -n "${_gm_pid}" && ("$3" == startup || "${_gm_pid}" != "$2") ]] || continue
+    _gm_found+="${_gm_found:+$'\n'}${_gm_pid}"
+  done <<<"${_gm_pids}"
+  printf -v "$1" '%s' "${_gm_found}"
+}
+
+gc_start_confirmed() {
+  # The anchor writes only after the fork: a suffix of ready, or Git's
+  # status if ready was consumed, proves it cannot start another worker.
+  # A zero-time Bash read tests readability without taking another byte.
+  [[ "${started:-}" == ready ]] || IFS= read -r -t 0 -u "${anchor_output}"
+}
+
+gc_wait_group() { # PGID: the Git leader may exit while a repack still handles TERM
+  local group="$1" mode="${2:-cancel}" members current processes pid_group state readable first=1 remaining=50 status
+  # A finishing group has no limit: Git already reported, and a signal interrupts the wait.
+  local gc_ticks=''
+  [[ "${mode}" == finish ]] || gc_ticks="${GC_PHASE_TICKS}"
+  while kill -0 -- "-${group}" 2>/dev/null; do
+    # A healthy startup anchor eventually acknowledges that Git was forked.
+    # From then on it only holds the group alive and waits for our EOF.
+    if [[ "${mode}" == startup ]] && gc_start_confirmed; then
+      mode=cancel
+      anchor_ready=1
+    fi
+    # Bound cooperative TERM processing even if helpers keep replacing themselves.
+    if [[ "${mode}" != finish ]]; then
+      ((remaining > 0 && gc_ticks > 0)) || return 2
+      remaining=$((remaining - 1))
+    fi
+    # Both BSD and procps pgrep select a process group. Query ps only for
+    # the selected PIDs, checking their group in case a PID was reused.
+    status=0
+    gc_group_members_v members "${group}" "${mode}" || status=$?
+    if ((status == 124 && first)); then
+      # A stalled inspector must not withhold TERM. The group still gets one
+      # cooperative interval before a second stall escalates.
+      kill -TERM -- "-${group}" 2>/dev/null || true
+      first=0
+      gc_ticks="${GC_PHASE_TICKS}"
+      continue
+    fi
+    ((status == 0)) || return 1
+    [[ -n "${members}" ]] || return 0
+    # Process inventories cannot identify exactly which helpers received a
+    # group broadcast. Give every recipient one uninterrupted cleanup interval.
+    if [[ "${mode}" != finish ]] && ((first)); then
+      kill -TERM -- "-${group}" 2>/dev/null || true
+      first=0
+    fi
+    readable=0
+    status=0
+    gc_inspect_v processes gc_ps live -p "${members//$'\n'/,}" -o pgid= -o stat= || status=$?
+    ((status != 124)) || return 1
+    if ((status == 0)); then
+      readable=1
+      while IFS=$' \t' read -r pid_group state; do
+        [[ "${pid_group}" =~ ^[0-9]+$ && -n "${state}" ]] || return 1
+        if [[ "${pid_group}" == "${group}" && "${state}" != Z* ]]; then
+          sleep 0.02
+          continue 2
+        fi
+      done <<<"${processes}"
+    fi
+    # A member could fork between the PID inventory and ps, then exit.
+    # Only a stable set of exited members proves that no helper still runs.
+    gc_group_members_v current "${group}" "${mode}" || return 1
+    [[ -n "${current}" ]] || return 0
+    if [[ "${members}" == "${current}" ]]; then
+      return "$((1 - readable))"
+    fi
+  done
+}
+
+gc_force_group() { # PGID: observe only after the final group signal, which includes the anchor
+  local live gc_ticks
+  kill -KILL -- "-$1" 2>/dev/null || true
+  while :; do
+    gc_ticks="${GC_PHASE_TICKS}"
+    gc_ps_members_v live "$1" live || return 1
+    [[ -n "${live}" ]] || return 0
+    sleep 0.02
+  done
+} 2>/dev/null # Bash may report the killed coprocess while waiting; the caller emits the JSON failure.
+
+gc_cancel_error() { # completed shutdown detail, including its trailing separator
+  # One cancellation prints one line.
+  trap '' HUP INT TERM
+  store_write_error "maintenance was cancelled by a signal; ${1}the store keeps its published root and may still hold unreachable objects: run git locks doctor, then git locks gc --offline again" 2>&"${GC_STDERR}"
+}
+
+gc_cancel() { # HUP, INT or TERM: end a running git gc, then fail closed
+  local observation='' status=0 anchor_ready=0
+  trap '' HUP INT TERM
+  {
+    gc_stop_inspector # the signal can interrupt one
+    if [[ -n "${GC_PID}" ]]; then
+      gc_wait_group "${GC_PID}" "${1:-cancel}" || status=$?
+      if ((status != 0)); then
+        if ((status == 2)); then
+          observation='GC group did not exit after TERM; requested SIGKILL; '
+        else
+          observation='could not inspect the remaining GC group; requested SIGKILL; '
+        fi
+        gc_force_group "${GC_PID}" || observation+='could not confirm GC group exit; '
+        gc_release_anchor
+      elif [[ "${1:-}" == startup ]] && ((anchor_ready == 0)); then
+        gc_release_anchor
+      else
+        gc_release_anchor resume
+      fi
+    fi
+  } 2>/dev/null # Bash reports an anchor that was killed from outside; only the JSON error belongs on stderr.
+  [[ -z "${scratch}" ]] || rm -f -- "${scratch}"
+  gc_cancel_error "${observation}"
+}
+
+gc_release_anchor() { # discard the signal target before allowing its process to exit
+  local anchor="${GC_PID}"
   GC_PID=''
+  # Git and its helpers have settled. A stopped anchor must resume to
+  # consume EOF. Use the shell-owned job and never resume a forced group.
+  if [[ "${1:-}" == resume ]]; then
+    kill -CONT '%?GC_ANCHOR' 2>/dev/null || true
+  fi
+  exec {anchor_input}>&-
+  wait "${anchor}" 2>/dev/null || true
+}
+
+gc_startup_gate() { # test-only FIFO gate using builtins so the pre-launch group has no helper
+  local gate="$1"
+  test_hooks_enabled && [[ -n "${gate}" && -p "${gate}.ready" && -p "${gate}" ]] || return 0
+  printf '%s %s\n' "${BASHPID}" "$2" >"${gate}.ready"
+  IFS= read -r _ <"${gate}"
+}
+
+gc_cancel_before_launch() { # no launch permission was sent: only the shell-owned job can exist
+  trap '' HUP INT TERM
+  {
+    kill -KILL '%?GC_ANCHOR' || true
+    gc_release_anchor
+  } 2>/dev/null
+  rm -f -- "${scratch}"
+  gc_cancel_error ''
+}
+
+gc_run() { # a private group leader holds its identity until all cancellation signals have been sent
+  local scratch rc size detail='' suffix='' limit=1024 anchor_input anchor_output started
+  scratch="$(mktemp "${TMPDIR:-/tmp}/git-locks-gc.XXXXXX" 2>/dev/null)" || store_write_error 'cannot create a temporary file'
+  ((cancel_requested == 0)) || gc_cancel
+  # Bash writes a notice to stderr when it reaps an anchor killed from outside.
+  # The waits below discard it; a trap that interrupts one reports here.
+  exec {GC_STDERR}>&2
+  set -m
+  coproc GC_ANCHOR {
+    set +m
+    exec {GC_STDERR}>&-
+    gc_startup_gate "${GIT_LOCKS_GC_BEFORE_LAUNCH:-}" 0
+    # This caught handler protects the anchor across the Git launch.
+    # The exec child resets it; Git must still receive normal group TERM.
+    trap ':' HUP INT TERM
+    printf 'anchored\n'
+    # A group TERM can interrupt read after the coordinator has accepted
+    # the anchor. Keep ownership until a launch record or genuine pipe EOF.
+    until IFS= read -r permission; do
+      (($? > 128)) || exit 0
+    done
+    [[ "${permission}" == launch ]] || exit 0
+    # Git and its helpers inherit this pipe on descriptor 3. If the anchor
+    # dies, the coordinator reads EOF only after the last of them exits.
+    (store_git_exec -c core.hooksPath=/dev/null -c core.fsmonitor=false -c gc.keepLargestPack=false \
+      -c gc.bigPackThreshold=0 --git-dir="${STORE}" gc --prune=now --quiet) </dev/null 3>&1 >"${scratch}" 2>&1 &
+    git_pid=$!
+    trap '' HUP INT TERM
+    gc_startup_gate "${GIT_LOCKS_GC_BEFORE_READY:-}" "${git_pid}"
+    printf 'ready\n'
+    wait "${git_pid}" 2>/dev/null
+    printf '%s\n' "$?"
+    # EOF is the parent's acknowledgement, including on a normal exit.
+    IFS= read -r _ || true
+  }
+  GC_PID=$!
+  set +m
+  anchor_input="${GC_ANCHOR[1]}"
+  # Bash closes a coprocess's own descriptors when it reaps it. Keep a copy, so
+  # losing the anchor cannot hide a worker that still holds the other end.
+  exec {anchor_output}<&"${GC_ANCHOR[0]}"
+  # Until the anchor has installed its handler, never use its numeric
+  # group ID. It cannot spawn Git until this coordinator authorizes launch.
+  trap gc_cancel_before_launch HUP INT TERM
+  ((cancel_requested == 0)) || gc_cancel_before_launch
+  if ! IFS= read -r -u "${anchor_output}" started || [[ "${started}" != anchored ]]; then
+    trap '' HUP INT TERM
+    gc_release_anchor
+    rm -f -- "${scratch}"
+    store_write_error 'the GC anchor exited before launch authorization'
+  fi
+  trap 'cancel_requested=1' HUP INT TERM
+  ((cancel_requested == 0)) || gc_cancel_before_launch
+  # A lost anchor makes this a write to a closed pipe: the read below reports it.
+  trap '' PIPE
+  { printf 'launch\n' >&"${anchor_input}"; } 2>/dev/null
+  trap - PIPE
+  trap 'gc_cancel startup' HUP INT TERM
+  ((cancel_requested == 0)) || gc_cancel startup
+  while ! IFS= read -r -u "${anchor_output}" started; do
+    # A deferred signal can interrupt read before the ready record arrives.
+    # Otherwise this is EOF: the anchor, Git and every helper have exited.
+    if [[ -z "${GC_ANCHOR_PID:-}" ]]; then
+      trap '' HUP INT TERM
+      gc_release_anchor
+      rm -f -- "${scratch}"
+      store_write_error 'the GC group exited before launch acknowledgement' 2>&"${GC_STDERR}"
+    fi
+  done 2>/dev/null
+  trap gc_cancel HUP INT TERM
+  ((cancel_requested == 0)) || gc_cancel
+  if [[ "${started}" == ready ]]; then
+    IFS= read -r -u "${anchor_output}" rc || rc=''
+  fi 2>/dev/null
+  # Keep the anchor and the cancellation trap until even orphaned helpers
+  # have exited. A later signal cannot strand a worker after this proof.
+  test_gate "${GIT_LOCKS_PAUSE_AT_GC_HANDOFF:-}"
+  if ! gc_wait_group "${GC_PID}" finish 2>/dev/null; then
+    trap 'cancel_requested=1' HUP INT TERM
+    detail='cannot inspect the remaining GC group; requested SIGKILL'
+    gc_force_group "${GC_PID}" || detail+='; could not confirm GC group exit'
+    gc_release_anchor
+    rm -f -- "${scratch}"
+    trap 'gc_cancel_error "${detail}; "' HUP INT TERM
+    ((cancel_requested == 0)) || gc_cancel_error "${detail}; "
+    trap '' HUP INT TERM # one failure prints one line
+    store_write_error "${detail}"
+  fi
+  trap 'cancel_requested=1' HUP INT TERM
+  gc_release_anchor resume
+  trap gc_cancel HUP INT TERM
+  ((cancel_requested == 0)) || gc_cancel
+  if [[ -z "${rc}" ]]; then
+    trap '' HUP INT TERM
+    rm -f -- "${scratch}"
+    store_write_error 'the GC anchor exited before it reported the status of git gc; the store keeps its published root'
+  fi
   if ((rc != 0)); then
+    trap '' HUP INT TERM # one failure prints one line
     # Size counts raw bytes even when a NUL ends the text that Bash can display.
     size="$(wc -c <"${scratch}")"
     IFS= read -r -d '' -n "${limit}" detail <"${scratch}"
@@ -5230,7 +5722,8 @@ gc_check_object_directory() {
 
 cmd_gc() {
   local locks first before after retired next input _j1 root=null need avail
-  trap gc_cancel INT TERM
+  local GC_PID='' GC_STDERR=2 GC_INSPECTOR='' scratch='' cancel_requested=0 gc_ticks=''
+  trap gc_cancel HUP INT TERM
   store_physical
   if ((RV_SELF)); then # self, or any other name of the subject's own Git directory
     fail "gc refuses self mode: the store is the project's own Git directory, whose other refs and objects it must not prune; maintain a dedicated store" 2
@@ -5249,6 +5742,7 @@ cmd_gc() {
     first="${locks%%$'\n'*}"
     store_write_error "a lock file remains in the store (${first%% *}): a client is running or was killed; with every client stopped, run git locks recover --offline --backup <dir>"
   fi
+  gc_ps_members_v first "$$" live || store_write_error 'cannot inspect GC process groups with ps; nothing was written'
   # The whole store is read and validated before anything is written: an unknown entry or schema is store-read.
   SNAP_LOADED=0
   snapshot
@@ -5270,13 +5764,15 @@ cmd_gc() {
       store_write_error "could not publish the maintained root; nothing was pruned: ${TRANSACT_ERR}"
     fi
   fi
+  # A trap can run before mktemp returns its path or before $! is assigned.
+  trap 'cancel_requested=1' HUP INT TERM
   gc_run
   SNAP_LOADED=0
   snapshot
   [[ "${STATE_OID}" == "${next}" ]] || store_write_error 'the root moved during maintenance: a client is running; run git locks doctor'
   recover_healthy || store_error 'after maintenance git locks doctor reports findings: run git locks doctor'
   objects_json_v after maintained
-  trap - INT TERM
+  trap - HUP INT TERM
   json_str _j1 "${STORE}"
   [[ -z "${next}" ]] || root="\"${next}\""
   printf '{"event":"maintained","store":%s,"root":%s,"retired":%s,"before":%s,"after":%s}\n' \
@@ -5329,6 +5825,31 @@ command_args() { # cmd args...: refuse a malformed command; parsers set globals,
   esac
 }
 
+scan_command_help() {
+  local with_option='' a
+  for a in "$@"; do
+    if [[ "${with_option}" == --existing-store ]]; then
+      with_option=''
+      continue
+    fi
+    [[ "${a}" == '--' ]] && break # what follows belongs to the wrapped command
+    if [[ "${a}" == '--help' || "${a}" == '-h' ]]; then
+      sub_usage "${cmd}"
+      exit 0
+    fi
+    if [[ "${cmd}" == with ]]; then
+      if [[ -n "${with_option}" ]]; then
+        with_option=''
+      else
+        case "${a}" in
+          --job | --holder | --ttl | --wait | --parent | --sem | --note | --existing-store) with_option="${a}" ;;
+          *) ;;
+        esac
+      fi
+    fi
+  done
+}
+
 main() {
   (($# > 0)) || usage
   local cmd="$1" a line no_init=0 clock
@@ -5351,13 +5872,7 @@ main() {
     claim | batch | release | check | list | sweep | store | show | ttl | extend | with | sem | doctor | migrate | recover | gc) ;;
     *) usage ;;
   esac
-  for a in "$@"; do
-    [[ "${a}" == '--' ]] && break # what follows belongs to the wrapped command
-    if [[ "${a}" == '--help' || "${a}" == '-h' ]]; then
-      sub_usage "${cmd}"
-      exit 0
-    fi
-  done
+  scan_command_help "$@"
   if [[ "${cmd}" == list ]]; then
     if (($# == 1)) && [[ "$1" == --no-init ]]; then
       no_init=1

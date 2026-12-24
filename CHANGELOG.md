@@ -4,6 +4,10 @@ All notable changes to this project are recorded here. The format follows Keep a
 
 ## [Unreleased]
 
+- Stop reporting a committed `with` or `sem acquire` publication as `store-write` when Bash loses the exit status of the Git process it already reaped. The error named Git's own `commit: ok`, and the reservation stayed held until it expired.
+- Cancelling offline GC (Bash and the Rust preview) sends one TERM to Git's process group, sends SIGKILL if a member remains after a bounded interval or the group cannot be inspected, waits for the group to exit, removes its diagnostic scratch file, and names any escalation in the error. A stalled `ps` or `pgrep` cannot hold up cancellation, and losing the Bash anchor process no longer lets the CLI return while Git still runs. `gc --offline` now refuses before any write when `ps` cannot report process IDs, groups and states (#262).
+- Record that the Rust preview's `with --renew` stops its command after a suspension under `stty tostop` on macOS and Linux x86-64 as well as Linux arm64, and add a workflow that repeats the x86-64 run (#581, #582).
+- Cancelling offline GC (Bash and the Rust preview) sends one TERM to Git's process group, sends SIGKILL if a member remains after a bounded interval or the group cannot be inspected, waits for the group to exit, removes its diagnostic scratch file, and names any escalation in the error. In Bash, a terminal hangup cancels GC the same way. A stalled `ps` or `pgrep` cannot hold up cancellation, and losing the Bash anchor process no longer lets the CLI return while Git still runs. `gc --offline` now refuses before any write when `ps` cannot report process IDs, groups and states (#262).
 - Defer Rust preview renewal diagnostics until supervision has stopped the command and attempted to reclaim its terminal after an operational failure (#299).
 - Bound Rust preview renewal publication by the earlier of the wrapper's cycle deadline and the observed members' earliest expiry (#305). A manual `extend` can shorten the same acquisition, so the wrapper's original TTL alone is insufficient. An elapsed bound stops publication at the gate and triggers a fresh read for loss reporting. An in-flight Git update can still commit before timeout is observed. The renewal tests cover a shortened lease and a competing acquisition, and record the Bash reference's snapshot-time behavior when no competing write changes the root.
 - Preserve application variables named `caller_shellopts` and `W_CALLER_SHELLOPTS` when the Bash wrapper restores caller options (#546).
@@ -78,6 +82,8 @@ All notable changes to this project are recorded here. The format follows Keep a
 - Tighten `test/git-compatibility.py`: below the Git floor, each scenario must fail on the store read with the `--no-recurse` refusal; a fixture or validation error no longer counts as evidence of the floor.
 
 ### Added
+
+- Add the Bash-only `with --existing-store <path>` to bind reservations to the bare repository already open as the current directory. The wrapper skips initialization, refuses to launch when it detects a pathname mismatch, and attempts exact cleanup in the originally opened directory. On Linux, a repository that takes the path during a ref update keeps its own refs and lock files; on macOS the race is narrowed, not closed (#200).
 
 - Run the shared CLI fixtures against the Bash executable and Rust preview on Linux (#167). The complete validation targets retain per-cell results and evidence, with Rust-only renewal reported separately.
 - The Rust preview runs `recover --offline --backup <dir>` (#297). It selects an existing store, applies the offline recovery classification, verifies a backup before a repair, and publishes any repaired root only over the authority it read.

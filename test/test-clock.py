@@ -26,7 +26,7 @@ import tempfile
 import threading
 
 import jsonschema
-from candidate import CLI  # bin/git-locks, or LOCKS_TEST_CANDIDATE
+from candidate import CLI, REFERENCE  # bin/git-locks, or LOCKS_TEST_CANDIDATE
 
 BASE = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
 VALIDATOR = jsonschema.Draft202012Validator(json.loads((ROOT / 'schema/git-locks.schema.json').read_text()))
@@ -517,6 +517,10 @@ elif [[ " $* " == *' update-ref --no-deref --stdin'* ]]; then
       printf 'publishing\\n' >"${STUB_DIR}/publish.ready"
       read -r _ <"${STUB_DIR}/publish.go"
       ;;
+    lost-status)
+      "${STUB_REAL_GIT}" "$@"
+      exit 255 # what Bash's wait reports when it has lost the status
+      ;;
     *)
       if [[ ! -e "${STUB_DIR}/stalled" ]]; then
         : >"${STUB_DIR}/stalled"
@@ -642,6 +646,28 @@ def first_pass_attempts(base, command):
 for command in ('with', 'sem'):
     case(f'--wait 0 {command} makes 200 publication attempts in its one pass',
          lambda base, c=command: first_pass_attempts(base, c))
+
+
+def lost_status(base, command):
+    """Bash can lose the status of a publication it already reaped; Git's own receipt says it committed."""
+    env, _ = fixture(base)
+    if command == 'with':
+        args = ('with', '--job', 'w', '--holder', 'bob', 'x.md', '--', 'touch', str(base / 'ran'))
+    else:
+        assert run(env, 'sem', 'create', 's', '--capacity', '1').returncode == 0
+        args = ('sem', 'acquire', 's', '--job', 'w', '--holder', 'bob')
+    result = Run(stub_git(base, env, 'lost-status'), *args).finish()
+    assert result.returncode == 0, result
+    if command == 'with':
+        assert (base / 'ran').exists() and run(env, 'show', '--job', 'w').returncode == 1, result
+    else:
+        assert json.loads(run(env, 'sem', 'show', 's').stdout)['slots'][0]['job'] == 'w', result
+
+
+if CLI == REFERENCE:  # the Rust preview reads its child's status itself, so 255 there is Git's own
+    for command in ('with', 'sem'):
+        case(f'a {command} publication that Git committed succeeds when Bash loses its exit status',
+             lambda base, c=command: lost_status(base, c))
 
 
 BUDGET_DETAIL = ('could not publish the state root: the Git call exceeded its 10-second budget and was terminated; '
