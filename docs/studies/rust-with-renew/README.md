@@ -60,9 +60,9 @@ These results match the documented stop sequence:
 
 No attempt printed `with-failed`. The process snapshot shows the command leading its own group, which was the terminal's foreground group while it ran.
 
-## Suspension under `tostop` (Linux, in Docker)
+## Suspension under `tostop` (Linux and macOS)
 
-[#299](https://github.com/git-stunts/locks/issues/299) asks whether the wrapper can stop itself with SIGTTOU by printing a renewal error while the command holds the terminal. It could, and deferring that line removes it. This run is in the guarded Docker worker, so it shows Linux terminal behavior only. No macOS run of these two conditions exists.
+[#299](https://github.com/git-stunts/locks/issues/299) asks whether the wrapper can stop itself with SIGTTOU by printing a renewal error while the command holds the terminal. It could, and deferring that line removes it. It was run on three platforms: Linux arm64 and x86-64 in the guarded Docker worker, and macOS 26.7.3 arm64 natively ([#581](https://github.com/git-stunts/locks/issues/581), [#582](https://github.com/git-stunts/locks/issues/582)).
 
 Each attempt sets `stty tostop` in the interactive shell and starts the wrapper. Once the command holds the terminal, the probe sends Ctrl-Z, checks that the shell holds the terminal, sends `fg`, and waits until the command's group holds it again. Then the clock moves one second and a renewal cycle falls due:
 
@@ -71,20 +71,29 @@ Each attempt sets `stty tostop` in the interactive shell and starts the wrapper.
 
 | Binary | Conditions above | Reservation lost | Failed renewal |
 | --- | --- | --- | --- |
-| [with the fix](evidence/linux-tostop-report.json) (`14e7ce89…4808`, commit `ececaea5`) | 6 of 6 pass | 3 of 3 pass | 3 of 3 pass |
-| [without it](evidence/linux-tostop-unfixed-report.json) (`b9686e81…07c7`, `main` at `b3beefc1`) | 6 of 6 pass | 3 of 3 pass | 0 of 3 pass |
+| macOS arm64, [with the fix](evidence/macos-tostop-report.json) (`4857592e…29c1`, commit `dd78d90e`) | 6 of 6 pass | 3 of 3 pass | 3 of 3 pass |
+| macOS arm64, [without it](evidence/macos-tostop-unfixed-report.json) (`0cf07cc8…d1f8`, commit `b3beefc1`) | 6 of 6 pass | 3 of 3 pass | 0 of 3 pass |
+| Linux x86-64, [with the fix](evidence/linux-x86-64-tostop-report.json) (`f0e594ec…1278`, commit `dd78d90e`) | 6 of 6 pass | 3 of 3 pass | 3 of 3 pass |
+| Linux x86-64, [without it](evidence/linux-x86-64-tostop-unfixed-report.json) (`96d5a55c…49c4`, commit `b3beefc1`) | 6 of 6 pass | 3 of 3 pass | 0 of 3 pass |
+| Linux arm64, [with the fix](evidence/linux-tostop-report.json) (`14e7ce89…4808`, commit `ececaea5`) | 6 of 6 pass | 3 of 3 pass | 3 of 3 pass |
+| Linux arm64, [without it](evidence/linux-tostop-unfixed-report.json) (`b9686e81…07c7`, `main` at `b3beefc1`) | 6 of 6 pass | 3 of 3 pass | 0 of 3 pass |
 
-Without the fix, all three failed renewals stopped the wrapper before it had told the command to stop. The command kept running without a renewed lease. With the fix, the command gets TERM first, the wrapper prints `error` and then `with-failed` (reason `renewal`), exits 125, releases what it held, and the shell has the terminal again.
+Without the fix, all three failed renewals on each platform stopped the wrapper before it had told the command to stop. The command kept running without a renewed lease. With the fix, the command gets TERM first, the wrapper prints `error` and then `with-failed` (reason `renewal`), exits 125, releases what it held, and the shell has the terminal again.
 
 Build each binary statically as [development](../../development.md#rust-preview-binary) describes, place it in the checkout, and run:
 
 ```sh
 python3 scripts/docker-run.py python3 docs/studies/rust-with-renew/probe.py --executable <candidate>/git-locks-preview --commit <commit> --out /work/artifacts/renew --label linux-tostop --repeat 3
 ```
+The [terminal witness workflow](../../../.github/workflows/terminal-witness.yml) does this on Linux x86-64 whenever the probe or the workflow changes. It also builds both macOS binaries.
+
+The macOS run used those binaries and the probe's files fetched from GitHub by commit, in an empty directory under `/private/tmp`, so no Git Locks code ran from a working repository. `env -i` gave it its own home directory and no Git configuration, hooks or templates. `sandbox-exec` refused network access, reads under `/Users`, signals to other processes, and writes outside that directory other than to terminal devices; each refusal was checked first. Only `/bin/ps`, which is setuid, ran outside the sandbox.
+
+The first macOS run without the fix hung in the probe itself, after it had recorded the failure: a killed macOS shell cannot exit while its terminal holds unread output. The probe now reads that output first, and both macOS reports come from the repaired probe.
 
 ## Limits
 
 - Pseudo-terminals stand in for a terminal emulator, and the interactive caller is Bash, not zsh.
 - Three attempts per condition can catch a frequent race, not a rare one.
-- Only a `missing` loss on a terminal is probed natively. Other losses are covered by the Linux suite: superseded, expired, an operational failure, a stalled Git read, and a command that exits during a cycle.
+- Only a `missing` loss and a failed renewal are probed on a terminal. Other losses are covered by the Linux suite: superseded, expired, a stalled Git read, and a command that exits during a cycle.
 - No control build was run to show that a check fails without renewal. Without `--renew` the command blocks on the terminal and nothing stops it, so such a run waits instead of failing. The probe takes its terminal-ownership checks from #266, whose control showed that they detect a missing restore.

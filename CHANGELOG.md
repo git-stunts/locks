@@ -4,6 +4,7 @@ All notable changes to this project are recorded here. The format follows Keep a
 
 ## [Unreleased]
 
+- Record that the Rust preview's `with --renew` stops its command after a suspension under `stty tostop` on macOS and Linux x86-64 as well as Linux arm64, and add a workflow that repeats the x86-64 run (#581, #582).
 - Defer Rust preview renewal diagnostics until supervision has stopped the command and attempted to reclaim its terminal after an operational failure (#299).
 - Bound Rust preview renewal publication by the earlier of the wrapper's cycle deadline and the observed members' earliest expiry (#305). A manual `extend` can shorten the same acquisition, so the wrapper's original TTL alone is insufficient. An elapsed bound stops publication at the gate and triggers a fresh read for loss reporting. An in-flight Git update can still commit before timeout is observed. The renewal tests cover a shortened lease and a competing acquisition, and record the Bash reference's snapshot-time behavior when no competing write changes the root.
 - Preserve application variables named `caller_shellopts` and `W_CALLER_SHELLOPTS` when the Bash wrapper restores caller options (#546).
