@@ -1475,6 +1475,20 @@ signal.pause()
             stop(process)
 
 
+def await_pipe_read(process, exited):
+    """The CLI is blocked reading a pipe. A CLI that returned instead fails here, while Git is still held."""
+    events = poll()
+    events.register(exited, POLLIN)
+    while True:
+        assert not events.poll(0), 'the CLI returned while Git still ran'
+        state = Path('/proc', str(process.pid), 'stat').read_text().rsplit(')', 1)[1].split()[0]
+        wchan = Path('/proc', str(process.pid), 'wchan').read_text()
+        # A kernel that hides wait channels answers 0; sleeping is then the best evidence there is.
+        if state == 'S' and ('pipe_read' in wchan or wchan == '0'):
+            return
+        os.sched_yield()
+
+
 def lost_starting_anchor(cancel, started=False):
     """Killing the anchor after it forked Git must not let the CLI return while Git runs (#526)."""
     with tempfile.TemporaryDirectory(prefix='locks-maintenance-') as tmp:
@@ -1516,6 +1530,7 @@ with open({str(release)!r}, 'rb', buffering=0) as gate:
                         if cancel:
                             process.terminate()
                         else:
+                            await_pipe_read(process, cli_exit)
                             release_git.write(b'x')
                         await_gc_exit(cli_exit, 'GC CLI after losing its anchor')
                         assert_gc_exited(git_exit, 'Git after its anchor was lost')
@@ -1532,8 +1547,11 @@ with open({str(release)!r}, 'rb', buffering=0) as gate:
                 stop(process)
 
 
-def stalled_inspector(tool, once=False, interrupt=False):
-    """An inspector that never answers cannot withhold TERM, the escalation or the CLI's own exit (#526)."""
+def stalled_inspector(tool, once=False, interrupt=False, closed=False):
+    """An inspector that never answers cannot withhold TERM, the escalation or the CLI's own exit (#526).
+
+    With `closed`, it ends its output first, so only its exit is missing.
+    """
     with tempfile.TemporaryDirectory(prefix='locks-maintenance-') as tmp:
         fixture = Store(Path(tmp))
         fixture.ok('claim', '--job', 'keep', '--holder', 'alice', 'dir/file')
@@ -1548,6 +1566,7 @@ def stalled_inspector(tool, once=False, interrupt=False):
 if [ -e '{identity}' ] && {{ [ {int(once)} = 0 ] || [ ! -e '{stalled}' ]; }}; then
     echo $$ >> '{stalled}'
     [ {int(once)} = 0 ] || echo stalled > '{ready}'
+    [ {int(closed)} = 0 ] || exec >&-
     read -r _ < '{never}'
 fi
 exec '{real}' "$@"
@@ -1616,6 +1635,8 @@ def lost_inspector_status():
 case('an inspector that always loses its status is refused')(lost_inspector_status)
 case('a stalled pgrep cannot withhold TERM or escalation')(lambda: stalled_inspector('pgrep'))
 case('a stalled ps cannot withhold escalation')(lambda: stalled_inspector('ps'))
+case('a pgrep that ends its output and stalls cannot withhold TERM')(lambda: stalled_inspector('pgrep', closed=True))
+case('a ps that ends its output and stalls cannot withhold escalation')(lambda: stalled_inspector('ps', closed=True))
 case('Ctrl-C during a lookup cancels instead of failing the inspection')(
     lambda: stalled_inspector('pgrep', once=True, interrupt=True))
 case('cancellation interrupts a lookup that stalls after Git exits')(lambda: stalled_inspector('pgrep', once=True))
