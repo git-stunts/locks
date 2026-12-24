@@ -794,7 +794,7 @@ def _():
         assert fixture.ok('list').stdout == listed
 
 
-def cancel_gc_tree(reject_group_lookup=False):
+def cancel_gc_tree(reject_group_lookup=False, number=signal.SIGTERM):
     with tempfile.TemporaryDirectory(prefix='locks-maintenance-') as tmp:
         fixture = Store(Path(tmp))
         fixture.ok('claim', '--job', 'keep', '--holder', 'alice', 'dir/file')
@@ -827,7 +827,7 @@ Path({str(status)!r}).write_text(f'{{os.getpid()}} {{child}} {{os.waitstatus_to_
         try:
             until_ready(process, ready)
             scratch, = fixture.base.glob('git-locks-gc.*')
-            os.kill(process.pid, signal.SIGTERM)
+            os.killpg(process.pid, number)  # Git has a group of its own, so only the CLI can pass this on
             result = finish(process)
         finally:
             if process.poll() is None:
@@ -843,6 +843,9 @@ Path({str(status)!r}).write_text(f'{{os.getpid()}} {{child}} {{os.waitstatus_to_
 case('cancelling GC signals and reaps Git and its child and removes its scratch file')(cancel_gc_tree)
 case('cancelling GC confirms group membership when pgrep rejects its group option')(
     lambda: cancel_gc_tree(reject_group_lookup=True))
+if CLI == REFERENCE:
+    case('a terminal hangup cancels GC instead of leaving Git to prune alone')(
+        lambda: cancel_gc_tree(number=signal.SIGHUP))
 
 
 def await_gc_exit(handle, name):
