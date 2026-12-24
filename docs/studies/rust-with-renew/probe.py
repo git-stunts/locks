@@ -169,7 +169,7 @@ def attempt(run, condition):
     except Exception as error:  # noqa: BLE001 - recorded in the report; the attempt fails
         report['error'] = repr(error)
     finally:
-        base.reap(report, pid)
+        base.reap(report, pid, term if 'error' in report else None)
         os.close(fd)
     text = term.data.decode(errors='replace')
     report['events'] = [json.loads(line) for line in base.re.findall(r'^\{"event".*\}(?=\s*$)', text, base.re.M)]
