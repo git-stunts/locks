@@ -150,6 +150,10 @@ def refused_ref_storage(base):
     git(store, 'config', '--file', 'config', 'extensions.refStorage', 'files')
     assert wrap(store, env, 'true').returncode == 0
     git(store, 'config', '--file', 'config', '--unset', 'extensions.refStorage')
+    git(store, 'config', '--file', 'config', 'extensions.objectStorage', f'files://{other}')
+    result = wrap(store, env, sys.executable, '-c', 'print("unexpected launch")')
+    assert result.returncode == 2 and not result.stdout and 'object storage' in result.stderr, result
+    git(store, 'config', '--file', 'config', '--unset', 'extensions.objectStorage')
     (store / 'reftable').mkdir()
     result = wrap(store, env, 'true')
     assert result.returncode == 2 and 'ref storage' in result.stderr, result
@@ -301,6 +305,9 @@ launched = Path(os.environ['TEST_LAUNCHED'])
 due = launched.exists() or os.environ['TEST_PHASE'] == 'admission'
 if 'update-ref' not in args or '--stdin' not in args or moved.exists() or not due:
     os.execv(git, [git, *args])
+# A swap inside Git's own lookup of its working directory cannot be timed from
+# here, so require the name that leaves Git no pathname to look up.
+assert '--git-dir=/proc/self/cwd' in args, args
 steps = [line for line in sys.stdin.read().splitlines() if line not in ('start', 'prepare', 'commit')]
 with subprocess.Popen([git, *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as transaction:
     transaction.stdin.write('\\n'.join(['start', *steps, 'prepare', '']))

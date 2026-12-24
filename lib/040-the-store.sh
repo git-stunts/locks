@@ -221,6 +221,9 @@ bound_store_ref_storage() { # the binding holds for Git's files backend; a URI c
   local storage='' rc=0
   storage="$(g config --local --get extensions.refStorage 2>/dev/null)" || rc=$?
   ((rc <= 1)) || store_error '--existing-store cannot read the ref storage format'
+  rc=0
+  g config --local --get extensions.objectStorage >/dev/null 2>&1 || rc=$?
+  ((rc == 1)) || store_error '--existing-store requires the default object storage'
   [[ (-z "${storage}" || "${storage}" == files) && ! -e ./reftable && ! -L ./reftable ]] \
     || store_error '--existing-store requires the files ref storage format'
 }
@@ -269,25 +272,28 @@ g() {
   store_git_with_options "${runner}" "$@"
 }
 
-bound_store_pwd_v() { # VAR: a name for the working directory that follows it when another repository takes its path
-  local _bs_path=/proc/self/cwd
-  if [[ ! -d "${_bs_path}" ]]; then
-    # macOS resolves /.vol/<device>/<inode> to that directory wherever it is.
-    _bs_path="$(/usr/bin/stat -f '/.vol/%d/%i' . 2>/dev/null)"
-  fi
+bound_store_volume_path_v() { # VAR: macOS resolves this name to the working directory wherever that directory is
+  local _bs_path
+  _bs_path="$(/usr/bin/stat -f '/.vol/%d/%i' . 2>/dev/null)" || return 1
   [[ -n "${_bs_path}" && "${_bs_path}" -ef . ]] || return 1
   printf -v "$1" '%s' "${_bs_path}"
 }
 
 store_git_with_options() {
-  local runner="$1" bound=''
+  local runner="$1" directory="${STORE}" bound=''
   shift
-  if [[ "${STORE}" == . ]] && bound_store_pwd_v bound; then
-    # Git turns a relative lock file into an absolute path when it prepares a
-    # ref update and commits through that path. It takes the prefix from PWD
-    # when PWD names the working directory, so give it one that cannot name a
-    # replacement.
-    local -x PWD="${bound}"
+  # Git turns a relative lock file into an absolute path when it prepares a
+  # ref update, and commits through that path. Where the kernel names the
+  # working directory itself, that path cannot reach a replacement.
+  if [[ "${STORE}" == . ]]; then
+    if [[ /proc/self/cwd -ef . ]]; then
+      directory=/proc/self/cwd
+    elif bound_store_volume_path_v bound; then
+      # Git cannot walk to a /.vol name as its own directory, but it takes the
+      # absolute prefix from PWD while PWD names the working directory. Git
+      # compares the two by pathname first, so this narrows the race only.
+      local -x PWD="${bound}"
+    fi
   fi
-  "${runner}" -c core.hooksPath=/dev/null -c core.fsmonitor=false --git-dir="${STORE}" "$@"
+  "${runner}" -c core.hooksPath=/dev/null -c core.fsmonitor=false --git-dir="${directory}" "$@"
 }
