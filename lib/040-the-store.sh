@@ -261,7 +261,11 @@ g() {
 }
 
 store_git_with_options() {
-  local runner="$1"
+  local runner="$1" directory="${STORE}"
   shift
-  "${runner}" -c core.hooksPath=/dev/null -c core.fsmonitor=false --git-dir="${STORE}" "$@"
+  # Git turns a relative directory into an absolute lock-file path when it
+  # prepares a ref update, and commits through that path. Where the system names
+  # a process's working directory itself, a replacement cannot receive the update.
+  [[ "${STORE}" != . || ! -d /proc/self/cwd ]] || directory=/proc/self/cwd
+  "${runner}" -c core.hooksPath=/dev/null -c core.fsmonitor=false --git-dir="${directory}" "$@"
 }

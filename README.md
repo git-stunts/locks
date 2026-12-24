@@ -29,6 +29,8 @@ Bash and Git provide the store. No daemon is required. **Locks are advisory:** e
 
 ## Install
 
+Run `make doctor-dev` in a checkout for the [development prerequisites](docs/development.md#change-and-verify).
+
 Requirements: **Bash 4.4+** (older Bash is refused at startup; see [Bash compatibility](docs/bash-compatibility.md)), **Git 2.39+** (every store read needs `symbolic-ref --no-recurse`; see [Git compatibility](docs/git-compatibility.md) for the tested releases and the supported `files` ref backend), and, for the terminal foreground handoff in `git locks with`, `ps` with `pgid` and `tpgid` support (Linux and macOS). Where the shell cannot execute `ps` (status 126 or 127), for example in a sandbox that forbids setuid binaries, `with` still runs and supervises its command, without handing it the terminal's foreground (see [Wrapper lifetime](docs/wrapper-lifetime.md#cancellation)).
 On macOS, put a newer Bash on `PATH`; `/bin/bash` 3.2 is insufficient.
 
@@ -41,7 +43,7 @@ git locks version
 ```
 
 Use `make install PREFIX=/your/prefix` for another location.
-Installation copies a snapshot. Repeat the command to upgrade.
+Installation copies a snapshot. Repeat the command to upgrade. The previous executable stays available until the new copy is ready.
 
 ### Verify a download
 
@@ -136,6 +138,7 @@ git locks doctor
 ```
 
 `with` acquires the paths, starts the command, and attempts release after it exits.
+Bash option restoration preserves the application’s exported `caller_shellopts` and `W_CALLER_SHELLOPTS` values.
 A trailing `/` reserves a directory prefix.
 `--wait 10` waits up to ten seconds for the locks.
 Without `--wait`, a conflict returns immediately.
@@ -149,6 +152,8 @@ stores exit 2.
 Use `--sem NAME` for one slot, or `--sem 'NAME*COUNT'` for a count from one
 through 4,294,967,295. Supply each name once. Capacity refusal publishes no
 reservations and leaves the command unstarted.
+The wrapper reports command lookup failures and missing script interpreters on stderr.
+[Launcher diagnostics](docs/wrapper-lifetime.md#cancellation)
 
 Weighted slots use the `git-locks-slot/2` record format. Upgrade every client that accesses a shared store before using weighted slots, and wait for every `git locks with` started by a 0.8.0 client to exit, or stop it. A client that reads only the old one-slot format, such as 0.8.0, rejects a weighted record instead of counting it as one slot. While the record remains, that client refuses the whole store, not only the weighted semaphore: `doctor` exits 1 with a `sem-record` finding, and every other command that reads the store exits 2 with `store-read`. A 0.8.0 `with` that was already running when the record appeared, and exits while it remains, exits 125 even when its command succeeded, and its reservations stay held until they expire or are released with `git locks release --job JOB` and `git locks sem release NAME --job JOB`. A 0.8.0 client also keeps only the last `--sem`, so run invocations with repeated `--sem` only through 0.9.0 or later. [Decision record](docs/decisions/weighted-semaphore-admission.md) Clients 0.1.x and 0.2.x do not read the current store format at all and grant conflicting claims; never run them against it.
 
@@ -183,7 +188,9 @@ Tests cover specified cases; they do not prove correctness for every possible ex
 
 ## Limits
 
-No ordinary command runs Git garbage collection, so superseded state accumulates as unreachable objects until you maintain it. To maintain a dedicated store, stop every client, including `with` wrappers, and run `git locks gc --offline`: it refuses self mode, a store with refs outside `refs/locks/`, lock files, an unreadable or unhealthy store and too little free space before any write, then reclaims everything the current state does not reach. Run it when `git locks store --objects` reports more unreachable objects or KiB than you accept; nothing needs migrating first, and a store you never maintain behaves as before ([maintenance](docs/usage.md#maintenance)). Run any other pruning maintenance, which is `git gc` with any prune horizon including the two-week default, `git prune`, `git repack -a -d`, or any `git maintenance run`, only after every client, including `with` wrappers, has stopped. A pruning `gc` beside running clients is unsupported: Git documents that a concurrent `gc` can delete an object another process is about to reference, which here could leave a published state naming a missing object, so the store refuses to open (exit 2, `store-read`) until it is restored from a backup or retired offline ([offline recovery](docs/state-integrity.md#offline-recovery)). Beside running clients, use only a non-deleting repack, such as `git --git-dir=<store> repack -A -d`, which packs live objects but frees little, because it keeps every unreachable object. Your own Git configuration applies to commands you run against the store, so check that its aliases and `gc.*`, `repack.*` and `maintenance.*` keys do not make them prune. In `self` mode the store is your project's own Git directory: ordinary commands such as `git commit` start automatic maintenance, and scheduled maintenance can run too, which with Git's default settings can delete unreachable objects older than the project's `gc.pruneExpire`; that breaks this rule while clients run. Use a dedicated store unless the project's automatic and scheduled maintenance cannot prune and nobody runs pruning commands in the project while clients run. Clients older than 0.3.0 do not refuse a current store; they grant conflicting claims, so never run them against it. Publication is atomic if a process crashes, though a writer killed mid-publication, or a `gc` killed while packing refs, can leave `refs/locks/state.lock`, which blocks writes until you confirm that process has stopped and remove it: with every client stopped, `git locks recover --offline --backup <dir>` backs up the store and removes it, along with the other damage that grants nothing. The store sets no fsync options (setting `core.fsync` in the store narrows the window but does not close it), so a power loss or operating-system crash can roll back recent reservations or leave a store that refuses to open; a job that resumes after the reboot can still believe it holds a reservation the rolled-back store no longer contains. The [storage lifecycle decision](docs/decisions/storage-lifecycle.md) states the full contract.
+No ordinary command runs Git garbage collection, so superseded state accumulates as unreachable objects until you maintain it. To maintain a dedicated store, stop every client, including `with` wrappers, and run `git locks gc --offline`: it refuses self mode, a store with refs outside `refs/locks/`, lock files, an unreadable or unhealthy store and too little free space before any write, then reclaims everything the current state does not reach and checks that the packed count equals the number of objects reachable from the published root and that no loose objects, unreachable objects or garbage files remain. If a reflog, kept pack or local GC setting preserves extra objects, the command reports a store-write error and exits 2. The Bash implementation requires a writable temporary directory for object counting (`TMPDIR`, or `/tmp` by default). Run maintenance when `git locks store --objects` reports more unreachable objects or KiB than you accept; nothing needs migrating first, and a store you never maintain behaves as before ([maintenance](docs/usage.md#maintenance)). Run any other pruning maintenance, which is `git gc` with any prune horizon including the two-week default, `git prune`, `git repack -a -d`, or any `git maintenance run`, only after every client, including `with` wrappers, has stopped. A pruning `gc` beside running clients is unsupported: Git documents that a concurrent `gc` can delete an object another process is about to reference, which here could leave a published state naming a missing object, so the store refuses to open (exit 2, `store-read`) until it is restored from a backup or retired offline ([offline recovery](docs/state-integrity.md#offline-recovery)). Beside running clients, use only a non-deleting repack, such as `git --git-dir=<store> repack -A -d`, which packs live objects but frees little, because it keeps every unreachable object. Your own Git configuration applies to commands you run against the store, so check that its aliases and `gc.*`, `repack.*` and `maintenance.*` keys do not make them prune. In `self` mode the store is your project's own Git directory: ordinary commands such as `git commit` start automatic maintenance, and scheduled maintenance can run too, which with Git's default settings can delete unreachable objects older than the project's `gc.pruneExpire`; that breaks this rule while clients run. Use a dedicated store unless the project's automatic and scheduled maintenance cannot prune and nobody runs pruning commands in the project while clients run. Clients older than 0.3.0 do not refuse a current store; they grant conflicting claims, so never run them against it. Publication is atomic if a process crashes, though a writer killed mid-publication, or a `gc` killed while packing refs, can leave `refs/locks/state.lock`, which blocks writes until you confirm that process has stopped and remove it: with every client stopped, `git locks recover --offline --backup <dir>` backs up the store and removes it, along with the other damage that grants nothing. The store sets no fsync options (setting `core.fsync` in the store narrows the window but does not close it), so a power loss or operating-system crash can roll back recent reservations or leave a store that refuses to open; a job that resumes after the reboot can still believe it holds a reservation the rolled-back store no longer contains. The [storage lifecycle decision](docs/decisions/storage-lifecycle.md) states the full contract.
+
+If Git garbage collection fails, the CLI reports the Git exit status and up to 1,024 bytes of its diagnostic output. A longer diagnostic ends with `[truncated]`.
 
 ## How it works
 
@@ -215,6 +222,7 @@ Rust callers can use [PublicationGuard](docs/development.md#repository-publicati
 - [State protocol and offline upgrade](docs/state-protocol.md)
 - [Git-backed design options: libraries, indexing, notifications, and fencing](docs/design-options.md)
 - [Development and releases](docs/development.md), [test isolation](docs/testing.md), and [changelog](CHANGELOG.md)
+- [Contributing and merge review](CONTRIBUTING.md#merge-review)
 
 ## License
 

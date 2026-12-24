@@ -185,7 +185,7 @@ pub(crate) enum GroupSignal {
     Continue,
     /// SIGKILL.
     Kill,
-    /// Signal 0: only whether a member remains.
+    /// After the leader has been reaped, whether any group member remains.
     Probe,
 }
 
@@ -919,6 +919,23 @@ impl Group {
     ///
     /// `kill` failed for another reason.
     pub(crate) fn signal(self, signal: GroupSignal) -> io::Result<bool> {
+        #[cfg(target_os = "linux")]
+        if signal == GroupSignal::Probe {
+            let target = group::private_group_target(self.0)?;
+            // The stop loop probes only after Child has reaped the leader and
+            // preserved its status. A namespace init or existing subreaper
+            // may also own exited descendants. Only consume statuses for
+            // children in this group; foreign children cannot be reaped here.
+            // SAFETY: target is a negative group ID below -1, the status
+            // pointer may be null, and WNOHANG never waits for a live child.
+            // Limit each pass so new orphan exits cannot starve signal and
+            // grace processing. A nonempty group is probed again by the loop.
+            for _ in 0..32 {
+                if unsafe { libc::waitpid(target, std::ptr::null_mut(), libc::WNOHANG) } <= 0 {
+                    break;
+                }
+            }
+        }
         match group::signal_private_group(self.0, signal.number()) {
             Ok(()) => Ok(true),
             Err(error) => group_signal_error(error),
@@ -1018,6 +1035,99 @@ mod tests {
     use std::io;
 
     use super::group_signal_error;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_reaped_leaders_group_retains_live_members_and_reaps_owned_zombies() {
+        use std::os::unix::process::CommandExt as _;
+        use std::process::{Command, Stdio};
+
+        let mut leader = Command::new("cat")
+            .process_group(0)
+            .stdin(Stdio::piped())
+            .spawn()
+            .expect("spawn group leader");
+        let group = super::Group(i32::try_from(leader.id()).expect("PID fits pid_t"));
+        let mut member = Command::new("cat")
+            .process_group(group.0)
+            .stdin(Stdio::piped())
+            .spawn()
+            .expect("spawn live group member");
+        drop(leader.stdin.take());
+        assert!(leader.wait().expect("reap group leader").success());
+        let live = group.signal(super::GroupSignal::Probe);
+        drop(member.stdin.take());
+        let mut status = std::mem::MaybeUninit::<libc::siginfo_t>::uninit();
+        // SAFETY: this is our child and the output points to writable siginfo storage.
+        // WNOWAIT leaves its status for the group's cleanup probe.
+        assert_eq!(
+            unsafe {
+                libc::waitid(
+                    libc::P_PID,
+                    member.id(),
+                    status.as_mut_ptr(),
+                    libc::WEXITED | libc::WNOWAIT,
+                )
+            },
+            0
+        );
+        let empty = group.signal(super::GroupSignal::Probe);
+        let remaining = member.wait(); // also cleans up if the probe regresses
+        assert!(live.expect("probe live group"));
+        assert!(!empty.expect("probe exited group"));
+        assert_eq!(remaining.unwrap_err().raw_os_error(), Some(libc::ECHILD));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_zombie_kept_by_another_parent_still_gets_the_conservative_grace() {
+        use std::io::{BufRead as _, BufReader};
+        use std::os::unix::process::CommandExt as _;
+        use std::process::{Command, Stdio};
+
+        let mut leader = Command::new("cat")
+            .process_group(0)
+            .stdin(Stdio::piped())
+            .spawn()
+            .expect("spawn group leader");
+        let group = super::Group(i32::try_from(leader.id()).expect("PID fits pid_t"));
+        // This parent stays outside the group and alone owns the zombie.
+        let mut parent = Command::new("python3")
+            .args([
+                "-c",
+                r"import os, sys
+pid = os.fork()
+if pid == 0:
+    os.setpgid(0, int(sys.argv[1]))
+    os._exit(0)
+info = os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT)
+assert info.si_status == 0
+print('zombie', flush=True)
+sys.stdin.read()
+os.waitpid(pid, 0)",
+            ])
+            .arg(group.0.to_string())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("spawn owning parent");
+        let mut event = String::new();
+        BufReader::new(parent.stdout.take().unwrap())
+            .read_line(&mut event)
+            .unwrap();
+        assert_eq!(event, "zombie\n");
+        drop(leader.stdin.take());
+        assert!(leader.wait().unwrap().success());
+        let foreign = group.signal(super::GroupSignal::Probe);
+        drop(parent.stdin.take());
+        assert!(parent.wait().unwrap().success());
+        assert!(foreign.expect("foreign zombie keeps the group"));
+        assert!(
+            !group
+                .signal(super::GroupSignal::Probe)
+                .expect("empty group")
+        );
+    }
 
     #[test]
     fn a_group_that_denies_signalling_is_still_present() {

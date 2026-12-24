@@ -7,6 +7,7 @@ ROOT = Path(__file__).resolve().parents[1]
 subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
 
 import fnmatch
+import io
 import json
 import os
 import pty
@@ -180,6 +181,41 @@ def probe_ready_or_exit(base):
         assert terminal.data == b'unterminated\nRC-127\n', terminal.data
 
 
+def probe_ungated_launch(base):
+    probe = runpy.run_path(str(ROOT / 'docs/studies/child-setpgid/probe.py'))
+    probe['LAYOUT']['roles'] = ('command', 'wrapper')
+    run = Mock(base=base)
+    terminal = probe['Term'](0)
+    terminal.send = Mock()
+    report = {}
+    # Fail synchronously if the ungated path tries to create or wait on a FIFO.
+    chunks = [b'RC-12', b'7\r\nOWNER-FG\r\n', probe['PROMPT'], b'OWN-42']
+    with patch.object(os, 'read', side_effect=chunks), \
+            patch.object(os, 'mkfifo', side_effect=AssertionError('unexpected test gate')), \
+            patch.dict(probe['failed_launch'].__globals__, foreground=lambda fd: 17):
+        probe['failed_launch'](run, report, terminal, 17, 0, 'preview -- command', pause=False)
+    line = terminal.send.call_args_list[0].args[0]
+    assert 'GIT_LOCKS_TEST_HOOKS' not in line and 'GIT_LOCKS_PAUSE_IN_LAUNCH' not in line, line
+    assert report == {'exit_status': 127, 'caller_owns_terminal_after': True, 'shell_owns_terminal_after': True}
+
+
+def probe_condition_selection(base):
+    probe = runpy.run_path(str(ROOT / 'docs/studies/child-setpgid/probe.py'))
+    executable = base / 'git-locks'
+    executable.touch(mode=0o755)
+    for layout, requested in [('bash', []), ('preview', []), ('preview', ['failed launch ungated'])]:
+        record = Mock(return_value={})
+        args = ['probe.py', '--executable', str(executable), '--layout', layout, '--out', str(base), *requested]
+        with patch.object(sys, 'argv', args), patch.dict(probe['CONDITIONS'], dict.fromkeys(probe['CONDITIONS'], record)), \
+                patch.dict(probe['main'].__globals__, Run=Mock(), describe=lambda path: {}), patch('builtins.print'):
+            probe['main']()
+        seen = [call.args[1] for call in record.call_args_list]
+        if requested:
+            assert seen == requested, seen
+        else:
+            assert len(seen) == 13 and 'failed launch' in seen and 'failed launch ungated' not in seen, seen
+
+
 def start(base, env, kind='path', code=0, stubborn=False, wait_ready=True, background=False):
     ready, gate = base / 'ready', base / 'gate'
     if not background:
@@ -199,8 +235,13 @@ ownership.write_text(json.dumps(group))
 ownership.replace(base / 'identity')
 if (base / 'fixture-stopped').exists():
     sys.exit(1)
-child = subprocess.Popen([sys.executable, '-c', 'import signal; signal.pause()'])
+# The child installs its own INT disposition before reporting readiness.
+child = subprocess.Popen([sys.executable, '-c',
+    'import os, signal; signal.signal(signal.SIGINT, signal.SIG_DFL); '
+    'os.write(1, b"R"); signal.pause()'], stdout=subprocess.PIPE)
 try:
+    with child.stdout as ready_pipe:
+        assert ready_pipe.read(1) == b'R', 'child exited before signal setup'
     ownership.write_text(json.dumps(dict(group, child=child.pid)))
     ownership.replace(base / 'identity')
     with os.fdopen(os.open(base / 'gate', os.O_RDWR), 'rb') as release:
@@ -243,7 +284,7 @@ def interrupted_shared_command_setup(base):
             raise OSError('injected full identity failure')
         return real_replace(staged, target)
 
-    child = Mock(pid=123)
+    child = Mock(pid=123, stdout=io.BytesIO(b'R'))
     with patch.object(sys, 'argv', [str(script), str(base), '0', 'normal']), \
             patch.object(signal, 'signal'), patch.object(subprocess, 'Popen', return_value=child) as spawn:
         with patch.object(Path, 'replace', fail_full_identity):
@@ -405,11 +446,13 @@ def pass_through(base):
 
 
 
-def caller_shell_options(base, exported, nounset, pipefail):
+def caller_shell_options(base, exported, nounset, pipefail, application_exported=True):
     env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_') and k not in {
-        'BASH_ENV', 'SHELLOPTS', 'LOCKS_TEST_UNSET',
+        'BASH_ENV', 'SHELLOPTS', 'LOCKS_TEST_UNSET', 'caller_shellopts', 'W_CALLER_SHELLOPTS',
     }}
     env.update(GIT_LOCKS_STORE=str(base / 'store.git'), GIT_LOCKS_TEST_HOOKS='1', GIT_LOCKS_NOW='100')
+    if application_exported:
+        env.update(caller_shellopts='application lower', W_CALLER_SHELLOPTS='application upper')
     caller = '; '.join([
         'set -f',
         'set -u' if nounset else 'set +u',
@@ -418,6 +461,7 @@ def caller_shell_options(base, exported, nounset, pipefail):
         '"$@"',
     ])
     probe = (
+        'printf "application:<%s>:<%s>\n" "${caller_shellopts-unset}" "${W_CALLER_SHELLOPTS-unset}"\n'
         'case $- in *f*) echo "noglob:on";; *) echo "noglob:off";; esac\n'
         'false | true; printf "pipeline:%s\n" "$?"\n'
         'printf "unset:<%s>\n" "$LOCKS_TEST_UNSET"'
@@ -433,7 +477,8 @@ def caller_shell_options(base, exported, nounset, pipefail):
     pipeline = int(exported and pipefail)
     unset = '' if exported and nounset else 'unset:<>\n'
     glob = 'on' if exported else 'off'
-    assert direct.stdout == f'noglob:{glob}\npipeline:{pipeline}\n{unset}', direct
+    app = '<application lower>:<application upper>' if application_exported else '<unset>:<unset>'
+    assert direct.stdout == f'application:{app}\nnoglob:{glob}\npipeline:{pipeline}\n{unset}', direct
     assert (wrapped.returncode, wrapped.stdout) == (direct.returncode, direct.stdout), (direct, wrapped)
     events = []
     diagnostics = []
@@ -460,6 +505,7 @@ def command_statuses(base):
 
 
 UNSTARTABLE = {  # kind: (command, status, reason)
+    'keyword': ('if', 127, 'command not found'),
     'name': ('no-such-command-xyz', 127, 'command not found'),
     'relative': ('./missing', 127, 'command not found'),
     'absolute': (None, 127, 'command not found'),
@@ -496,46 +542,164 @@ def unstartable(base, kind):
     assert not invoke(env, 'list').stdout
 
 
-def symlink_loop(base):
-    # A loop is ELOOP, not a missing command: Bash's status 126 and its own
-    # message stay, as for every failure the wrapper does not classify.
-    env = setup(base)
-    (base / 'loop1').symlink_to(base / 'loop2')
-    (base / 'loop2').symlink_to(base / 'loop1')
-    for command in ('./loop1', './loop1/tool'):
-        result = subprocess.run([CLI, 'with', '--job', 'w', '--holder', 'alice', 'x.md', '--', command],
-                                check=False, env=env, cwd=base, text=True, capture_output=True)
-        assert result.returncode == 126, result
-        lines = result.stderr.splitlines()
-        diagnostics = [line for line in lines if not line.startswith('{')]
-        assert len(diagnostics) == 1 and diagnostics[0].endswith(f'{command}: Too many levels of symbolic links'), result.stderr
-        assert 'command not found' not in result.stderr, result.stderr
-        assert [row['event'] for row in rows('\n'.join(line for line in lines if line.startswith('{')))] == ['claimed', 'released']
-    assert not invoke(env, 'list').stdout
-
-
-def unclassified_statuses(base):
-    # Failures the wrapper leaves to Bash keep the status Bash itself gives
-    # them: a missing path of 256 bytes or more (127, or 126 for a name too
-    # long) and a script whose #! interpreter is missing (126 or 127,
-    # depending on the Bash version). Their message is a follow-up.
-    env = setup(base)
+def launch_diagnostic(base, label):
+    # Bash itself is the independent exit-status oracle on each supported
+    # version. The wrapper owns the prefix and still releases the reservation.
+    env = dict(setup(base), LC_ALL='C')
     comparison_bash = os.environ.get('GIT_LOCKS_TEST_WRAPPER_BASH', 'bash')
     (base / 'interpreted').write_text('#!/nonexistent/interpreter\n')
     (base / 'interpreted').chmod(0o755)
-    long_missing = './' + 'd' * 200 + '/' + 'e' * 60
-    too_long = './' + 'n' * 300
-    for command in (long_missing, too_long, './interpreted'):
+    env['OLDPWD'] = str(base)
+    for depth in range(6):
+        script = base / f'chain-{depth}'
+        script.write_text(f'#!./chain-{depth + 1}\n')
+        script.chmod(0o755)
+    (base / 'nested-script').write_text('#!./interpreted\n')
+    (base / 'nested-script').chmod(0o755)
+    (base / 'dash-interpreter').write_text('#!-\n')
+    (base / 'dash-interpreter').chmod(0o755)
+    (base / 'long-shebang-arg').write_text('#!/nonexistent/interpreter\t' + 'arg' * 100 + '\n')
+    (base / 'long-shebang-arg').chmod(0o755)
+    (base / 'loop1').symlink_to('loop2')
+    (base / 'loop2').symlink_to('loop1')
+    (base / 'broken1').symlink_to('broken2')
+    (base / 'broken2').symlink_to('missing')
+    restricted = base / 'restricted'
+    restricted.mkdir()
+    restricted.chmod(0o000)
+    cases = {
+        'long missing path': ('./' + 'd' * 200 + '/' + 'e' * 60, 'command not found'),
+        'overlong component': ('./' + 'n' * (os.pathconf(base, 'PC_NAME_MAX') + 1), 'File name too long'),
+        'symlink loop': ('./loop1', 'Too many levels of symbolic links'),
+        'symlink loop in parent': ('./loop1/tool', 'Too many levels of symbolic links'),
+        'dangling chain': ('./broken1', 'command not found'),
+        'missing interpreter in six scripts': ('./chain-0', 'No such file or directory'),
+        'missing interpreter in nested script': ('./nested-script', 'No such file or directory'),
+        'missing interpreter named dash': ('./dash-interpreter', 'No such file or directory'),
+        'missing interpreter': ('./interpreted', 'No such file or directory'),
+        'missing interpreter on PATH': ('interpreted', 'No such file or directory'),
+        'missing interpreter with long argument': ('./long-shebang-arg', 'No such file or directory'),
+        'unsearchable parent': ('./restricted/tool', 'Permission denied'),
+    }
+    command, reason = cases[label]
+    if label == 'missing interpreter on PATH':
+        env['PATH'] = str(base) + os.pathsep + env['PATH']
+    try:
+        if label == 'unsearchable parent':
+            assert os.geteuid() != 0, 'lookup permission fixture requires the worker user'
         plain = subprocess.run([comparison_bash, '--noprofile', '--norc', '-c', '"$@"', 'bash', command],
-                               check=False, env=env, cwd=base, text=True, capture_output=True)
+                               check=False, env=env, cwd=base, capture_output=True)
         assert plain.returncode in (126, 127), (command, plain)
         result = subprocess.run([CLI, 'with', '--job', 'w', '--holder', 'alice', 'x.md', '--', command],
                                 check=False, env=env, cwd=base, text=True, capture_output=True)
-        assert result.returncode == plain.returncode, (command, plain.returncode, result)
+        expected = 127 if label.startswith('missing interpreter') and not Path(CLI).samefile(REFERENCE) else plain.returncode
+        assert result.returncode == expected, (command, expected, result)
         lines = result.stderr.splitlines()
-        assert len([line for line in lines if not line.startswith('{')]) == 1, result.stderr
-        assert [row['event'] for row in rows('\n'.join(line for line in lines if line.startswith('{')))] == ['claimed', 'released']
+        diagnostics = [line for line in lines if not line.startswith('{')]
+        if Path(CLI).samefile(REFERENCE):
+            assert diagnostics == [f'git-locks: {command}: {reason}'], result.stderr
+        else:
+            assert len(diagnostics) == 1, result.stderr
+        lifecycle = rows('\n'.join(line for line in lines if line.startswith('{')))
+        assert [event['event'] for event in lifecycle] == ['claimed', 'released'], lifecycle
+        assert not invoke(env, 'list').stdout
+    finally:
+        restricted.chmod(0o700)
+
+
+def application_names_on_path(base):
+    env = setup(base)
+    env['PATH'] = str(base) + os.pathsep + env['PATH']
+    (base / 'report').mkdir()
+    for name in ('if', '_git_locks_missing_interpreter', '_git_locks_missing_interpreter_status', 'command_not_found_handle', 'report\n'):
+        tool = base / name
+        tool.write_text('#!/bin/sh\necho dispatched\nexit 7\n')
+        tool.chmod(0o755)
+        result = invoke(env, 'with', '--job', 'w', '--holder', 'alice', 'x.md', '--', name)
+        assert (result.returncode, result.stdout.strip()) == (7, 'dispatched'), result
+    shebang = base / 'hash-interpreter'
+    shebang.write_text('#!/bin/sh#comment\nexit 7\n')
+    shebang.chmod(0o755)
+    comparison_bash = os.environ.get('GIT_LOCKS_TEST_WRAPPER_BASH', 'bash')
+    plain = subprocess.run([comparison_bash, '-c', '"$@"', 'bash', str(shebang)], check=False, cwd=base, env=env, capture_output=True)
+    wrapped = invoke(env, 'with', '--job', 'w', '--holder', 'alice', 'x.md', '--', str(shebang))
+    assert wrapped.returncode == plain.returncode, (wrapped, plain)
+    script = base / 'task.sh'
+    script.write_text('command_not_found_handle\n')
+    result = invoke(env, 'with', '--job', 'w', '--holder', 'alice', 'x.md', '--', 'source', str(script))
+    assert (result.returncode, result.stdout.strip()) == (7, 'dispatched'), result
+
+
+
+def missing_interpreter_text_file_busy(base):
+    # Linux refuses exec of a write-open executable with ETXTBSY before it reads
+    # the shebang. Keep one writable descriptor open across both invocations so
+    # the wrapper cannot close the race by finishing before the second open.
+    env = dict(setup(base), LC_ALL='C')
+    comparison_bash = os.environ.get('GIT_LOCKS_TEST_WRAPPER_BASH', 'bash')
+    script = base / 'busy-interpreted'
+    script.write_text('#!/nonexistent/interpreter\n')
+    script.chmod(0o755)
+    command = './busy-interpreted'
+    busy = os.open(script, os.O_WRONLY)
+    try:
+        plain = subprocess.run(
+            [comparison_bash, '--noprofile', '--norc', '-c', '"$@"', 'bash', command],
+            check=False, env=env, cwd=base, capture_output=True)
+        assert plain.returncode == 126, plain
+        assert b'Text file busy' in plain.stderr, plain.stderr
+        result = subprocess.run(
+            [CLI, 'with', '--job', 'w', '--holder', 'alice', 'x.md', '--', command],
+            check=False, env=env, cwd=base, text=True, capture_output=True)
+        assert result.returncode == 126, result
+        lines = result.stderr.splitlines()
+        diagnostics = [line for line in lines if not line.startswith('{')]
+        assert diagnostics == [f'git-locks: {command}: Text file busy'], result.stderr
+        lifecycle = rows('\n'.join(line for line in lines if line.startswith('{')))
+        assert [event['event'] for event in lifecycle] == ['claimed', 'released'], lifecycle
+        assert not invoke(env, 'list').stdout
+    finally:
+        os.close(busy)
+
+
+def missing_interpreter_with_noexec_scratch(base):
+    # The guard's /dev/shm is writable but does not permit executable files.
+    # A permission error from a scratch probe must not become the child's status.
+    env = dict(setup(base), LC_ALL='C')
+    comparison_bash = os.environ.get('GIT_LOCKS_TEST_WRAPPER_BASH', 'bash')
+    script = base / 'interpreted'
+    script.write_text('#!/nonexistent/interpreter\n')
+    script.chmod(0o755)
+    plain = subprocess.run([comparison_bash, '--noprofile', '--norc', '-c', '"$@"', 'bash', str(script)],
+                           env=env, capture_output=True, check=False)
+    assert plain.returncode in (126, 127), plain
+    with tempfile.TemporaryDirectory(dir='/dev/shm') as scratch:
+        probe = Path(scratch) / 'probe'
+        probe.write_text('#!/bin/sh\nexit 0\n')
+        probe.chmod(0o755)
+        assert not os.access(probe, os.X_OK), 'fixture directory must prevent execution'
+        result = invoke(dict(env, TMPDIR=scratch), 'with', '--job', 'w', '--holder', 'alice', 'x.md',
+                        '--', str(script))
+    assert result.returncode == plain.returncode, (plain.returncode, result)
+    diagnostics = [line for line in result.stderr.splitlines() if not line.startswith('{')]
+    assert diagnostics == [f'git-locks: {script}: No such file or directory'], result.stderr
+    lifecycle = rows('\n'.join(line for line in result.stderr.splitlines() if line.startswith('{')))
+    assert [event['event'] for event in lifecycle] == ['claimed', 'released'], lifecycle
     assert not invoke(env, 'list').stdout
+
+
+def command_owns_diagnostic(base):
+    env = setup(base)
+    message = 'git-locks-command: line 80: tool: File name too long'
+    script = base / 'command-stderr'
+    script.write_text('#!/bin/sh\nprintf "%s\\n" "$1" >&2\nexit 126\n')
+    script.chmod(0o755)
+    result = invoke(env, 'with', '--job', 'w', '--holder', 'alice', 'x.md', '--', str(script), message)
+    assert result.returncode == 126 and result.stdout == '', result
+    lines = result.stderr.splitlines()
+    assert [line for line in lines if not line.startswith('{')] == [message], result.stderr
+    lifecycle = rows('\n'.join(line for line in lines if line.startswith('{')))
+    assert [event['event'] for event in lifecycle] == ['claimed', 'released'], lifecycle
 
 
 def leftover_child(base):
@@ -841,7 +1005,12 @@ def terminal(base, mode):
     script.write_text("""import json, os, signal, subprocess, sys
 from pathlib import Path
 signal.signal(signal.SIGINT, signal.SIG_DFL)
-child = subprocess.Popen([sys.executable, '-c', 'import signal; signal.pause()'])
+# The child installs its own INT disposition before reporting readiness.
+child = subprocess.Popen([sys.executable, '-c',
+    'import os, signal; signal.signal(signal.SIGINT, signal.SIG_DFL); '
+    'os.write(1, b"R"); signal.pause()'], stdout=subprocess.PIPE)
+assert child.stdout.read(1) == b'R'
+child.stdout.close()
 Path(sys.argv[1]).write_text(json.dumps({'pid': os.getpid(), 'child': child.pid, 'group': os.getpgrp(), 'supervisor': os.getppid()}))
 print('TERMINAL READY', flush=True)
 line = input()
@@ -1338,17 +1507,21 @@ def exported_monitor(base):
     SHELLOPTS. Measure the launched Bash's monitor option for the reference or when the caller selects
     LOCKS_TEST_EXPECT_MONITOR=on or off. Other candidates run the original terminal and release probe.
     """
+    with adopt_fixture_orphans():
+        run_exported_monitor(base)
+
+
+def run_exported_monitor(base):
     env = setup(base)
     env.update(TERM='dumb')
     script = base / 'terminal.py'
     script.write_text("""import json, os, subprocess, sys
 from pathlib import Path
 child = subprocess.Popen([sys.executable, '-c', 'import signal; signal.pause()'])
-# The parent is the command shell; its parent, the supervisor, shares the wrapper's group.
-supervisor = int(Path(f'/proc/{os.getppid()}/stat').read_text().rsplit(')', 1)[1].split()[1])
-Path(sys.argv[1]).write_text(json.dumps({'pid': os.getpid(), 'child': child.pid, 'group': os.getpgrp(),
-                                         'shell_group': os.getpgid(os.getppid()),
-                                         'wrapper_group': os.getpgid(supervisor)}))
+identity = Path(sys.argv[1])
+staged = identity.with_suffix('.next')
+staged.write_text(json.dumps({'pid': os.getpid(), 'child': child.pid, 'group': os.getpgrp()}))
+staged.replace(identity)
 print('TERMINAL READY', flush=True)
 print('TERMINAL INPUT:' + input(), flush=True)
 sys.exit(17)
@@ -1365,9 +1538,14 @@ sys.exit(17)
                        'command', str(options)]
     pid, fd = pty.fork()
     if pid == 0:
-        os.execvpe('bash', ['bash', '--norc', '--noprofile', '-c',
-                            'set -m; export SHELLOPTS; "$@"; echo "RC-$?"; read -r line; echo "CALLER-INPUT:$line"',
-                            'caller', CLI, 'with', '--job', 'w', '--holder', 'alice', 'x.md', '--', *command], env)
+        try:
+            os.execvpe('bash', ['bash', '--norc', '--noprofile', '-c',
+                                'set -m; export SHELLOPTS; "$@"; echo "RC-$?"; read -r line; echo "CALLER-INPUT:$line"',
+                                'caller', CLI, 'with', '--job', 'w', '--holder', 'alice', 'x.md', '--', *command], env)
+        except (OSError, ValueError) as error:
+            print(f'PTY caller setup failed: {error}', file=sys.stderr, flush=True)
+        finally:
+            os._exit(1)
     output = b''
 
     def expect(marker):
@@ -1395,10 +1573,9 @@ sys.exit(17)
         assert os.tcgetpgrp(fd) == pid, 'the wrapper did not return the terminal to its caller'
         os.write(fd, b'caller\n')
         expect(b'CALLER-INPUT:caller')
-        # Reap the caller without draining the terminal to end-of-file: a surviving descendant would hold it open.
-        _, value = os.waitpid(pid, 0)
-        pid = None
-        assert os.waitstatus_to_exitcode(value) == 0, value
+        # Observe exit without releasing the session ID or draining the terminal.
+        status = os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT)
+        assert (status.si_code, status.si_status) == (os.CLD_EXITED, 0), status
         listing = invoke(env, 'list')
         assert listing.returncode == 0 and not listing.stdout, ('the reservation outlived the command', listing)
         path = Path(f'/proc/{identity["child"]}/stat')
@@ -1408,18 +1585,127 @@ sys.exit(17)
             assert ('m' in flags) == (expected_monitor == 'on'), (
                 'unexpected monitor option in the command Bash', expected_monitor, flags, CLI)
     finally:
-        if pid is not None:
-            groups = {pid}
-            if (base / 'identity').exists():
-                data = json.loads((base / 'identity').read_text())
-                groups.update((data['group'], data['shell_group'], data['wrapper_group']))
-            for group in groups - {os.getpgrp()}:
-                try:
-                    os.killpg(group, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-            os.waitpid(pid, 0)
-        os.close(fd)
+        try:
+            reap_background_session(pid)
+        finally:
+            try:
+                os.waitpid(pid, 0)
+            finally:
+                os.close(fd)
+
+
+def exported_monitor_cleanup(base):
+    from unittest.mock import Mock, patch
+
+    caller, descriptor = 4101, 90
+    command_group, wrapper_group = 4102, 4103
+    (base / 'identity').write_text(json.dumps({
+        'child': 4105, 'group': command_group, 'shell_group': command_group, 'wrapper_group': wrapper_group,
+    }))
+
+    for caller_exited in (True, False):
+        status = b'17' if caller_exited else b'99'
+        transcript = b'TERMINAL READY\nTERMINAL INPUT:typed\nRC-' + status + b'\nCALLER-INPUT:caller\n'
+        lookup = Mock(return_value=subprocess.CompletedProcess(['list'], 0, 'unexpected reservation', ''))
+        fixture_cleanup = Mock()
+        with (
+            patch.dict(globals(), {'setup': lambda _: {}, 'invoke': lookup}),
+            patch.dict(os.environ, {'LOCKS_TEST_EXPECT_MONITOR': 'off'}),
+            patch.object(pty, 'fork', return_value=(caller, descriptor)),
+            patch.object(os, 'read', side_effect=(transcript, b'')),
+            patch.object(os, 'write'),
+            patch.object(os, 'tcgetpgrp', side_effect=(command_group, caller)),
+            patch.object(os, 'killpg') as stale_group_signal,
+            patch.dict(globals(), reap_background_session=fixture_cleanup),
+            patch.object(os, 'waitid', return_value=Mock(si_code=os.CLD_EXITED, si_status=0)) as observe,
+            patch.object(os, 'waitpid', return_value=(caller, 0)) as reap,
+            patch.object(os, 'close') as close,
+        ):
+            try:
+                run_exported_monitor(base)
+            except AssertionError as failure:
+                expected = 'the reservation outlived the command' if caller_exited else 'wrapper exit status'
+                assert expected in str(failure), failure
+            else:
+                raise AssertionError('the injected fixture failure went undetected')
+        stale_group_signal.assert_not_called()
+        fixture_cleanup.assert_called_once_with(caller)
+        assert observe.call_count == int(caller_exited)
+        reap.assert_called_once_with(caller, 0)
+        close.assert_called_once_with(descriptor)
+
+
+def exported_monitor_surviving_child(base):
+    # An extra fixture child survives the caller and holds no terminal fds.
+    # The recorded command identity does not name this child.
+    execute, run = os.execvpe, invoke
+    identity = base / 'survivor.pid'
+    survivor = None
+    failure = AssertionError('injected after monitor caller exit')
+
+    def exec_with_survivor(file, args, env):
+        # The PTY caller starts the survivor before exec. Its parent already
+        # owns the caller and terminal through the regular fixture cleanup.
+        reader, writer = os.pipe()
+        child = os.fork()
+        if child == 0:
+            os.setpgid(0, 0)
+            os.close(reader)
+            signal.signal(signal.SIGHUP, signal.SIG_IGN)
+            for stream in (0, 1, 2):
+                os.close(stream)
+            os.write(writer, b'r')
+            os.close(writer)
+            signal.pause()
+            os._exit(1)
+        os.close(writer)
+        with os.fdopen(reader, 'rb') as ready:
+            if ready.read(1) != b'r':
+                os._exit(1)
+        assert os.getpgid(child) == child and child != os.getpgrp()
+        identity.write_text(str(child))
+        execute(file, args, env)
+
+    def interrupt_after_exit(env, *args):
+        nonlocal survivor
+        if args == ('list',):
+            survivor = os.pidfd_open(int(identity.read_text()))
+            raise failure
+        return run(env, *args)
+
+    try:
+        with patch.object(os, 'execvpe', exec_with_survivor), patch.dict(globals(), invoke=interrupt_after_exit):
+            try:
+                exported_monitor(base)
+            except AssertionError as error:
+                assert error is failure, error
+            else:
+                raise AssertionError('expected interruption after caller exit')
+        assert survivor is not None and select.select([survivor], [], [], 0)[0], 'fixture child outlived cleanup'
+        try:
+            signal.pidfd_send_signal(survivor, 0)
+        except ProcessLookupError:
+            pass
+        else:
+            raise AssertionError('fixture child exited without being reaped')
+    finally:
+        if survivor is not None:
+            try:
+                signal.pidfd_send_signal(survivor, signal.SIGKILL)
+                os.waitid(os.P_PIDFD, survivor, os.WEXITED)
+            except (ProcessLookupError, ChildProcessError):
+                pass
+            os.close(survivor)
+
+
+def exported_monitor_setup_failure(base):
+    with patch.object(os, 'execvpe', side_effect=OSError('injected setup failure')):
+        try:
+            exported_monitor(base)
+        except AssertionError as error:
+            assert b'PTY caller setup failed: injected setup failure' in error.args[0][2], error
+        else:
+            raise AssertionError('the parent accepted a failed PTY launch')
 
 
 def check_cleanup_generation(baseline, admitted, released):
@@ -1697,6 +1983,8 @@ def case(label, body):
 case('fixture cleanup after wrapper exit', cleanup_after_wrapper_exit)
 case('shared command setup failure before full identity', interrupted_shared_command_setup)
 case('probe readiness or wrapper exit', probe_ready_or_exit)
+case('probe ungated launch', probe_ungated_launch)
+case('probe condition selection', probe_condition_selection)
 for kind in ('path', 'sem'):
     for mode in ('expired', 'missing', 'superseded'):
         case(f'{kind} lost {mode}', lambda base, k=kind, m=mode: lost(base, k, m))
@@ -1717,11 +2005,21 @@ for nounset, pipefail in ((False, False), (True, False), (False, True), (True, T
     case(f'exported SHELLOPTS nounset={nounset} pipefail={pipefail}',
          lambda base, n=nounset, p=pipefail: caller_shell_options(base, True, n, p))
 case('unexported SHELLOPTS leaves command defaults', lambda base: caller_shell_options(base, False, True, True))
+for exported in (False, True):
+    case(f'unset application variables with SHELLOPTS exported={exported}',
+         lambda base, e=exported: caller_shell_options(base, e, False, False, application_exported=False))
 case('command exit statuses', command_statuses)
 for kind in UNSTARTABLE:
     case(f'unstartable command {kind}', lambda base, k=kind: unstartable(base, k))
-case('unstartable command symlink loop', symlink_loop)
-case('unstartable command left to Bash keeps its status', unclassified_statuses)
+for kind in ('long missing path', 'overlong component', 'symlink loop', 'symlink loop in parent',
+             'dangling chain', 'missing interpreter', 'missing interpreter on PATH',
+             'missing interpreter with long argument', 'missing interpreter named dash', 'missing interpreter in nested script', 'missing interpreter in six scripts', 'unsearchable parent'):
+    case(f'launcher diagnostic {kind}', lambda base, k=kind: launch_diagnostic(base, k))
+if Path(CLI).samefile(REFERENCE):
+    case('application command names on PATH', application_names_on_path)
+    case('missing interpreter with noexec scratch', missing_interpreter_with_noexec_scratch)
+    case('missing interpreter text file busy', missing_interpreter_text_file_busy)
+case('wrapped command owns diagnostic text', command_owns_diagnostic)
 case('remaining command group stops before cleanup', leftover_child)
 case('blocked SIGCHLD in the caller', blocked_child_signal)
 case('launch fails closed', launch_error)
@@ -1743,6 +2041,9 @@ case('interactive ctrl-z then fg', lambda base: interactive_job(base, 'suspend')
 case('interactive background then fg', lambda base: interactive_job(base, 'background'))
 case('child setpgid warning: ctrl-z and fg keep the shell terminal', suspended_shell_keeps_terminal)
 case('exported SHELLOPTS monitor keeps the command in the foreground', exported_monitor)
+case('exported monitor cleans up its session after caller exit', exported_monitor_cleanup)
+case('exported monitor detects forked caller setup failure', exported_monitor_setup_failure)
+case('exported monitor reaps a surviving fixture child', exported_monitor_surviving_child)
 for mode in ('expired', 'superseded', 'cancel', 'group-cancel', 'cleanup', 'cleanup-cancel'):
     case(f'publication boundary {mode}', lambda base, m=mode: publication_boundary(base, m))
 case('publication boundary cancelled with an empty receipt', lambda base: publication_boundary(base, 'empty-receipt-cancel'))

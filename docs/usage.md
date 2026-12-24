@@ -85,11 +85,11 @@ Put the actual command on one shell line, or use shell continuation characters.
 `with` acquires all paths and all named semaphore slots in one publication. Repeat `--sem` for distinct names and append `*COUNT` to request multiple slots.
 A live job or slot with the same name causes refusal. The wrapper checks ownership before it starts the command.
 
-`--existing-store <path>` requires an absolute path to the standalone bare repository already open as the process's current directory. In this mode Git Locks skips store discovery and initialization. It starts store operations from the inherited directory. Do not move the store while a Git ref update is in flight. The wrapped command inherits the same working directory. The mode refuses linked Git metadata and alternate object stores that can redirect operations outside the opened directory.
+`--existing-store <path>` requires an absolute path to the standalone bare repository already open as the process's current directory. In this mode Git Locks skips store discovery and initialization. It starts store operations from the inherited directory. On Linux, a Git ref update stays in the opened directory even when another repository takes its path while the update is prepared. On macOS, do not move the store while a Git ref update is in flight. The wrapped command inherits the same working directory. The mode refuses linked Git metadata and alternate object stores that can redirect operations outside the opened directory.
 
 Git Locks checks the path before publication and just before the command starts. A mismatch detected before launch prevents the command from running. A move that races a store update can briefly leave a reservation in the original directory. Git Locks attempts exact cleanup there and reports exit 125 for a mismatch detected after admission. A signal retains its usual exit status. The wrapper uses private scratch under `/tmp` in this mode. The wrapped command still receives the caller's `TMPDIR`.
 
-Freeze admissions and drain every client before renaming or replacing a store. Git can retain absolute lockfile paths after preparing a ref update. A directory move during that interval can interrupt cleanup or let the in-flight update reach a replacement. [Git Locks #200](https://github.com/git-stunts/locks/issues/200)
+Freeze admissions and drain every client before renaming or replacing a store. A move can interrupt cleanup, and a reservation whose cleanup failed lasts until it expires. On macOS, Git also retains absolute lockfile paths after preparing a ref update, so a move during that interval can let the in-flight update reach a replacement. On Linux, Git Locks addresses the repository through `/proc/self/cwd`, which follows the opened directory; without `/proc`, the macOS limit applies. [Git Locks #200](https://github.com/git-stunts/locks/issues/200)
 
 `--wait N` keeps retrying a refused admission once a second until the deadline, N seconds after the command checked its arguments, which it does before it reads the store: the first attempt always runs to its end, and no later attempt or replan starts in a second past the deadline. Each admission publication has a 10-second Git budget; a publication terminated at it is a `store-write` error with exit 2 ([Time](time.md#waiting)). A failed attempt holds no partial reservation. [Deadline tracking](https://github.com/git-stunts/locks/issues/151)
 Without it, refusal exits immediately and the command does not start.
@@ -169,7 +169,7 @@ Workers must agree on one admission method for a shared resource.
 
 ## Maintenance
 
-No command prunes the store by itself: every publication writes a new root tree, and the previous root and every compare-and-swap candidate that lost become unreachable objects that stay until you maintain the store. `git locks store --objects` reports the loose, packed and unreachable object counts and the size in KiB; when they grow past what you accept, maintain the store.
+No command prunes the store by itself: every publication writes a new root tree, and the previous root and every compare-and-swap candidate that lost become unreachable objects that stay until you maintain the store. `git locks store --objects` reports the loose, packed and unreachable object counts and the size in KiB; when they grow past what you accept, maintain the store. The Bash implementation requires a writable temporary directory for object counting (`TMPDIR`, or `/tmp` by default).
 
 ```sh
 # Stop every client first: workers, `with` wrappers and their cleanup, and anything that retries later.
@@ -192,7 +192,7 @@ The [public input contract](contract.md) states which names, option values and a
 | `list [--no-init]` | Report all reservations, including expired ones. With `--no-init`, report a missing store without creating it. |
 | `show --job <id>` | Report one reservation and its remaining lifetime. |
 | `ttl --job <id>` | Report expiry and remaining seconds. |
-| `extend --job <id> --ttl <s> [--acquisition <id>]` | Renew a live reservation. |
+| `extend --job <id> --ttl <s> [--acquisition <id>]` | Renew a live reservation. In the Bash reference, guarded renewal updates its paths and semaphore slots together. A superseded or expired slot refuses the whole renewal. The `extended` reply lists renewed semaphore names in `semaphores` when slots were renewed. |
 | `release --job <id> [--record <oid>] [--acquisition <id>] [--job <id>...]` | Release jobs and descendants. Conditions apply to the preceding job; both must match if both are supplied. |
 | `batch < records` | Acquire the input records together, or none. |
 | `with --job <id> --holder <name> [--existing-store <path>] [--ttl <s>] [--wait <s>] [--sem <name[*count]>]... [--parent <id>] [--note <text>] [<path>...] -- <command>...` | Acquire, run, and attempt release. See the wrapper syntax above. The Rust preview also takes `--renew` (TTL at least 3): it renews every member while the command runs and stops the command when one is lost ([wrapper lifetime](wrapper-lifetime.md#renewal-with---renew)); the Bash reference refuses it. |
@@ -201,7 +201,7 @@ The [public input contract](contract.md) states which names, option values and a
 | `doctor` | Check one snapshot without repair. Report findings and the inspected basis. List impediments to writing the store (Git lock files, directories the caller cannot write, executable hooks) in `operational`; they do not change `healthy` or the exit status. See [diagnosis](state-integrity.md#diagnosis-and-recovery). |
 | `migrate --offline` | Import legacy state after all old clients stop. See the [upgrade procedure](state-protocol.md#upgrade). |
 | `recover --offline --backup <dir>` | After every client stops, repair the damage that grants nothing (expired malformed records, the path index, stale lock files) and refuse the rest without writing. It first copies the store to the new directory `<dir>` and writes `<dir>.receipt.json`. See [offline recovery](state-integrity.md#offline-recovery). |
-| `gc --offline` | After every client stops, reclaim the objects the [storage lifecycle](decisions/storage-lifecycle.md) does not retain in a dedicated store: retire the `dirs/` entries that alone keep a record, then run `git gc --prune=now`. Refuses self mode, a lock file, an unreadable or unhealthy store and too little free space before any write. See [maintenance](#maintenance). |
+| `gc --offline` | After every client stops, reclaim the objects the [storage lifecycle](decisions/storage-lifecycle.md) does not retain in a dedicated store: retire the `dirs/` entries that alone keep a record, then run `git gc --prune=now`. Refuses self mode, any ref outside `refs/locks/`, a lock file, an unreadable or unhealthy store and too little free space before any write. See [maintenance](#maintenance). |
 | `version`, `schema`, `help` | Report version, output schema, or usage. |
 
 | Semaphore command | Result |

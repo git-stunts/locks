@@ -24,10 +24,23 @@ hash_paths() { # path... -> PATH_HASH for every path, in one git process: each p
     i=$((i + 1))
   done
   # Bound mode uses absolute names under /tmp and keeps the inherited cwd.
-  # Normal mode keeps numeric names in the caller-selected scratch directory.
+  # Normal mode keeps numeric names in the caller-selected scratch directory:
+  # numbers avoid command-line limits and quoting arbitrary directory names.
+  # --no-filters hashes the same bytes as path_ref.
   [[ "${STORE}" == . ]] || git_cwd=(-C "${dir}")
-  out="$(printf '%s\n' "${files[@]}" | g "${git_cwd[@]}" hash-object --no-filters --stdin-paths 2>&1)"
-  rc=$?
+  if ((GIT_ADMISSION_BUDGET)); then
+    # Validation may discover a new path after acquisition. Finish the name
+    # list first and keep all three Git streams independent of producer pipes.
+    if ! out="$({ printf '%s\n' "${files[@]}" >"${dir}/names"; } 2>&1)"; then
+      rm -rf -- "${dir}"
+      store_error "cannot prepare path-hashing input: ${out}"
+    fi
+    out="$({ capture_text g "${git_cwd[@]}" hash-object --no-filters --stdin-paths <"${dir}/names"; } 2>&1)"
+    rc=$?
+  else
+    out="$(printf '%s\n' "${files[@]}" | g "${git_cwd[@]}" hash-object --no-filters --stdin-paths 2>&1)"
+    rc=$?
+  fi
   rm -rf -- "${dir}" || store_error 'cannot remove temporary path-hashing input'
   ((rc == 0)) || store_error "hash-object exited ${rc}: ${out}"
   i=0

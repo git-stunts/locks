@@ -4,6 +4,23 @@ All notable changes to this project are recorded here. The format follows Keep a
 
 ## [Unreleased]
 
+- Preserve application variables named `caller_shellopts` and `W_CALLER_SHELLOPTS` when the Bash wrapper restores caller options (#546).
+- Apply the Bash wrapper’s 10-second Git budget to snapshot reads during verification and cleanup (#533).
+- Accept a verified signed Linux executable as an opt-in parity candidate and retain its signed provenance separately from source-level Rust tests (#451).
+- Guarded `extend` (Bash and the Rust preview) renews weighted semaphore slots together with the job and its paths, preserving slot counts and reporting the renewed semaphores (#392).
+- Keep guarded Python lint silent on success and disable its on-disk cache (#307).
+- Normalize Bash wrapper diagnostics for overlong paths, unresolved symlinks, and missing script interpreters, including Linux `Text file busy` when a missing-interpreter script stays open for writing (#306).
+- Check the opened file descriptor before reading retained evidence and checksum manifests (#267).
+- Check for ShellCheck 0.9.0 and shfmt 3.6.0 in the host hooks and guarded CI shell lint (#249).
+- Keep Bash scratch-file creation failures within the structured diagnostics for object counting, offline garbage collection, and recovery (#262).
+- Register the Bash fallback differences for offline GC on a store named with a `.lock` suffix (X20) and for shell builtins passed to `with` (X43) in the executable input catalogue (#285).
+- Record native macOS Rust preview terminal ownership after an ungated failed launch, including a negative control with restoration removed (#289).
+- Offline GC now reports a store-write error when the packed count differs from the reachable count or when loose objects, garbage files or objects outside the published root remain after repacking (#262).
+- Refuse Bash and Rust preview offline GC on a linked object directory or a store configured with object alternates (#262).
+- Bound Git output in offline GC errors to a 1,024-byte excerpt with a truncation marker (#262).
+- Document the dedicated-store ref check for offline maintenance, the physical store path in its result, and the temporary directory used by object counting (#262).
+- Add `make doctor-dev` to report development tools, storage, and install path readiness (#83).
+- Replace the installed Bash executable atomically after staging a complete copy. A failed copy leaves the previous executable in place (#357).
 - Preserve the evidence from each local Linux parity run in its own directory on both worker Git and the supported floor (#514).
 - Retain repeated publication, cancellation, and stale-owner schedule results in the guarded Linux parity report (#173).
 - On Unix the Rust preview terminates the owned Git process group when a bounded call times out, before waiting for its pipes (#294).
@@ -60,7 +77,7 @@ All notable changes to this project are recorded here. The format follows Keep a
 
 ### Added
 
-- Add the Bash-only `with --existing-store <path>` to bind reservations to the bare repository already open as the current directory. The wrapper skips initialization, refuses to launch when it detects a pathname mismatch, and attempts exact cleanup in the originally opened directory (#200).
+- Add the Bash-only `with --existing-store <path>` to bind reservations to the bare repository already open as the current directory. The wrapper skips initialization, refuses to launch when it detects a pathname mismatch, and attempts exact cleanup in the originally opened directory. On Linux, a repository that takes the path while a ref update is prepared keeps its own refs and lock files; on macOS, drain every client before moving the store (#200).
 
 - Run the shared CLI fixtures against the Bash executable and Rust preview on Linux (#167). The complete validation targets retain per-cell results and evidence, with Rust-only renewal reported separately.
 - The Rust preview runs `recover --offline --backup <dir>` (#297). It selects an existing store, applies the offline recovery classification, verifies a backup before a repair, and publishes any repaired root only over the authority it read.
@@ -118,6 +135,8 @@ All notable changes to this project are recorded here. The format follows Keep a
 - Freeze the public output contract (#74). Every line shape in `schema/git-locks.schema.json` now has a `title` and the annotations `x-stream` and `x-exit`: for each command that prints it, the stream it uses (inside `with`, every lifecycle line is on stderr and the command owns stdout) and the exit statuses that command can end with. Validators ignore the annotations. `error` lines are split into the exit-2 reasons and `failed` (exit 1); the set of valid lines is unchanged. `$defs/acquisition` states the accepted text rule (one nonempty line with no carriage return, line feed or NUL, compared byte for byte) without the generator's pattern, and `$defs/record` says a record id is neither a reservation lifetime nor a fencing token. `test/output-contract.py`, run by `make test`, runs fixtures for every command outcome against `bin/git-locks` in scratch stores, checks each line's schema branch, stream and exit status, and fails when a line shape, a command that prints it, a documented field, or a `reason`, `state` or `detail` value has no fixture. `sweep` now reports `{"event":"skipped","job":...,"reason":"changed underneath"}` on stderr for an expired lock it saw but could not delete, because it was removed, replaced, or every publication lost to concurrent writers; before, it dropped such a lock silently. The exit status stays 0. `docs/state-protocol.md` states the stored record formats field by field, including `git-locks-slot/1` and `git-locks-slot/2`, and that stored numbers with leading zeros, such as `count: 02`, read as the decimal they spell.
 
 ### Changed
+
+- Require recorded author self-review, successful complete CI, and findings reconciliation for every merge to `main`. Safety-critical changes also require independent review of the exact head (#92).
 
 - The Rust relationship checker follows each parent chain once (#217). Mutation still refuses the first cycle member in byte order, and diagnosis reports every cycle member in that same order.
 

@@ -105,12 +105,22 @@ impl Writer<'_> {
                     acquisition: acquisition.map(str::to_owned),
                 };
                 let planned = plan_extend(state, &request, now, hash)?;
+                let names = planned
+                    .semaphores
+                    .iter()
+                    .map(|name| json_string(name))
+                    .collect::<Vec<_>>();
+                let slots = if names.is_empty() {
+                    String::new()
+                } else {
+                    format!(",\"semaphores\":[{}]", names.join(","))
+                };
                 Ok(match planned.decision {
                     ExtendDecision::Extended { job, expires, .. } => Pass::Publish {
                         plan: planned.plan,
                         blobs: planned.blobs,
                         value: Decision::output(format!(
-                            "{{\"event\":\"extended\",\"job\":{},\"expires\":{expires}}}",
+                            "{{\"event\":\"extended\",\"job\":{},\"expires\":{expires}{slots}}}",
                             json_string(&job)
                         )),
                     },
@@ -292,7 +302,9 @@ impl Planner for Writer<'_> {
 fn plan_failure(error: &LifecycleError) -> Decision {
     let reason = match error {
         LifecycleError::Expiry { .. } => Reason::Usage,
-        LifecycleError::Conflict(_) | LifecycleError::Record { .. } => Reason::Failed,
+        LifecycleError::Slot(_) | LifecycleError::Conflict(_) | LifecycleError::Record { .. } => {
+            Reason::Failed
+        }
     };
     Decision::error(reason, &error.to_string())
 }

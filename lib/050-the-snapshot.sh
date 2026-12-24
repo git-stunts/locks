@@ -14,11 +14,16 @@ declare -A R_INVALID=() # oid -> structural parse error (duplicate field, header
 SNAP_LOADED=0
 DIAGNOSTIC_READ=0
 
-capture_text() ( # COMMAND... -> complete non-NUL output, or plain error detail and nonzero status
+capture_text() { # COMMAND... -> retain the configured record-capture location
+  capture_text_at "${TMPDIR:-/tmp}" "$@"
+}
+
+capture_text_at() ( # directory COMMAND... -> complete non-NUL output, or plain error detail and nonzero status
   # Command substitution and ordinary read discard NUL bytes. Capture bytes in
   # a private file first, then use NUL as read's delimiter to detect them.
-  local temporary='' text='' rc read_rc
-  temporary="$(mktemp "${TMPDIR:-/tmp}/git-locks-read.XXXXXXXX" 2>&1)" || {
+  local directory="$1" temporary='' text='' rc read_rc
+  shift
+  temporary="$(mktemp "${directory}/git-locks-read.XXXXXXXX" 2>&1)" || {
     printf 'cannot prepare text capture: %s' "${temporary}"
     return 2
   }
@@ -79,16 +84,50 @@ valid_state_entry_name() {
   [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ && "/$1/" != *'/../'* && "/$1/" != *'/./'* && "$1" != *'//'* ]]
 }
 
+snapshot_batch() { # object IDs -> one cat-file batch
+  if ((GIT_ADMISSION_BUDGET == 0)); then
+    printf '%s\n' "$@" | sort -u | capture_text g cat-file --batch
+  else
+    # Open the record capture before staging input so failure preserves its diagnostic.
+    capture_text snapshot_budgeted_batch "$@"
+  fi
+}
+
+snapshot_budgeted_batch() (
+  # Finish the producer before starting Git. An inherited input descriptor
+  # can then neither block a writer nor delay the timeout of a batch read.
+  local batch_path
+  batch_path="$(mktemp "${TMPDIR:-/tmp}/git-locks-batch.XXXXXXXX")" || return 2
+  trap 'rm -f -- "${batch_path}"' EXIT
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  printf '%s\n' "$@" | sort -u >"${batch_path}" || return 2
+  g cat-file --batch <"${batch_path}"
+)
+
 snapshot() {
   NOW_CACHED='' # a lost publication or a new wait attempt needs a fresh lease clock
   local -A refs=() blobs=()
   local rows ref oid oids=() rc mode kind path symref root_target
-  rows="$(g for-each-ref --format='%(refname) %(objectname) %(symref)' "${NS}/" 2>&1)"
+  # A Git helper can outlive its parent. Keep bounded calls' stdout and
+  # stderr on a regular file so an inherited writer cannot hold this
+  # command substitution open after the budgeted Git process is reaped.
+  local read_git=(g)
+  if ((GIT_ADMISSION_BUDGET)); then
+    local directory="${TMPDIR:-/tmp}"
+    # Preflight precedes command scratch allocation. Spool only Git metadata in
+    # a private system temp file if the configured location is unavailable.
+    # Records and command scratch still require the configured directory.
+    [[ -d "${directory}" && -w "${directory}" && -x "${directory}" ]] || directory=/tmp
+    read_git=(capture_text_at "${directory}" g)
+  fi
+  rows="$("${read_git[@]}" for-each-ref --format='%(refname) %(objectname) %(symref)' "${NS}/" 2>&1)"
   rc=$?
   ((rc == 0)) || store_error "for-each-ref exited ${rc}: ${rows}"
   # Enumeration omits dangling and cyclic symbolic refs. Inspect the root
   # itself without following it before treating an omitted root as absent.
-  root_target="$(g symbolic-ref --quiet --no-recurse "${STATE_REF}" 2>&1)"
+  root_target="$("${read_git[@]}" symbolic-ref --quiet --no-recurse "${STATE_REF}" 2>&1)"
   rc=$?
   ((rc != 0)) || store_error 'state authority must use a direct ref, not a symbolic ref'
   [[ ${rc} == 1 && -z "${root_target}" ]] || store_error "cannot inspect state root: ${root_target}"
@@ -108,9 +147,9 @@ snapshot() {
   done <<<"${rows}"
   if [[ -n "${STATE_OID}" ]]; then
     ((${#refs[@]} == 0)) || store_error 'state root and legacy refs coexist; restore the store before use'
-    kind="$(g cat-file -t "${STATE_OID}" 2>&1)" || store_error "cannot read state root: ${kind}"
+    kind="$("${read_git[@]}" cat-file -t "${STATE_OID}" 2>&1)" || store_error "cannot read state root: ${kind}"
     [[ "${kind}" == tree ]] || store_error 'state root is not a tree'
-    rows="$(g ls-tree -r "${STATE_OID}" 2>&1)" || store_error "cannot read state tree: ${rows}"
+    rows="$("${read_git[@]}" ls-tree -r "${STATE_OID}" 2>&1)" || store_error "cannot read state tree: ${rows}"
     local line meta
     # Split on the first tab only: ls-tree does not quote spaces, so reading
     # the name as an IFS field would strip leading and trailing spaces and
@@ -136,7 +175,7 @@ snapshot() {
   if ((${#oids[@]} > 0)); then
     local out
     out="$(
-      printf '%s\n' "${oids[@]}" | sort -u | capture_text g cat-file --batch 2>&1
+      snapshot_batch "${oids[@]}" 2>&1
       rc=$?
       printf x # preserve trailing newlines on success and failure
       exit "${rc}"
@@ -230,7 +269,9 @@ refs_under() { # prefix -> "ref oid" lines, sorted by ref, from the snapshot
   ensure_snapshot
   local ref
   for ref in "${!REF_OID[@]}"; do
-    [[ "${ref}" == "$1"* ]] && printf '%s %s\n' "${ref}" "${REF_OID[${ref}]}"
+    if [[ "${ref}" == "$1"* ]]; then
+      printf '%s %s\n' "${ref}" "${REF_OID[${ref}]}" || return 1
+    fi
   done | sort
 }
 

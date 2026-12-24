@@ -255,6 +255,68 @@ os.execv(git, [git, *args])
     assert 'changed' in result.stderr, result
 
 
+def tree(store):
+    """Every file of a repository with its bytes: any stray write shows."""
+    return {str(path.relative_to(store)): path.read_bytes() for path in store.rglob('*') if path.is_file()}
+
+
+def replaced_during_prepared_update(base, phase, end):
+    """Swap in another repository between Git's prepare and its commit or abort."""
+    store, env = setup(base)
+    moved, other = base / 'moved.git', base / 'other.git'
+    shutil.copytree(store, other)
+    # The replacement has a live update of its own under the names ours uses.
+    (other / 'refs/locks/state.lock').write_text('another client\n')
+    before = tree(other)
+    shim = base / 'git'
+    shim.write_text(f'#!{sys.executable}\n' + '''
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+args = sys.argv[1:]
+git = os.environ['TEST_REAL_GIT']
+store, moved, other = (Path(os.environ[name]) for name in ('TEST_STORE', 'TEST_MOVED', 'TEST_OTHER'))
+launched = Path(os.environ['TEST_LAUNCHED'])
+due = launched.exists() or os.environ['TEST_PHASE'] == 'admission'
+if 'update-ref' not in args or '--stdin' not in args or moved.exists() or not due:
+    os.execv(git, [git, *args])
+steps = [line for line in sys.stdin.read().splitlines() if line not in ('start', 'prepare', 'commit')]
+with subprocess.Popen([git, *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as transaction:
+    transaction.stdin.write('\\n'.join(['start', *steps, 'prepare', '']))
+    transaction.stdin.flush()
+    assert transaction.stdout.readline() == 'start: ok\\n'
+    assert transaction.stdout.readline() == 'prepare: ok\\n'
+    store.rename(moved)
+    other.rename(store)
+    transaction.stdin.write(os.environ['TEST_END'] + '\\n')
+    transaction.stdin.close()
+    transaction.stdout.read()
+if os.environ['TEST_END'] == 'abort':
+    sys.exit('fatal: fixture rolled the transaction back')
+sys.exit(transaction.returncode)
+''')
+    shim.chmod(0o700)
+    launched = base / 'launched'
+    env.update(PATH=str(base) + os.pathsep + env['PATH'], TEST_REAL_GIT=GIT, TEST_STORE=str(store),
+               TEST_MOVED=str(moved), TEST_OTHER=str(other), TEST_PHASE=phase, TEST_END=end,
+               TEST_LAUNCHED=str(launched))
+    result = wrap(store, env, sys.executable, '-c', 'import pathlib, sys; pathlib.Path(sys.argv[1]).touch()',
+                  str(launched))
+    assert moved.is_dir(), result
+    assert launched.exists() == (phase == 'cleanup'), result
+    assert result.returncode != 0, result
+    after = tree(store)
+    assert after == before, (sorted(set(after) ^ set(before)), result)
+    assert not list(moved.rglob('*.lock')), result
+    if (phase, end) == ('cleanup', 'abort'):
+        # A release that Git rolled back is reported, and the lease then expires.
+        assert '"reason":"cleanup"' in result.stderr, result
+    else:
+        assert_no_grant(moved, env)
+
+
 def changed_during_wrapped_command(base):
     store, env = setup(base)
     scratch = store / 'nested-tmp'
@@ -293,6 +355,10 @@ def main():
         ('refused-redirected-reflog', refused_redirected_reflog),
         ('moved', lambda base: changed_before_publication(base, False)),
         ('replaced', lambda base: changed_before_publication(base, True)),
+        ('replaced-while-admission-commits', lambda base: replaced_during_prepared_update(base, 'admission', 'commit')),
+        ('replaced-while-admission-aborts', lambda base: replaced_during_prepared_update(base, 'admission', 'abort')),
+        ('replaced-while-cleanup-commits', lambda base: replaced_during_prepared_update(base, 'cleanup', 'commit')),
+        ('replaced-while-cleanup-aborts', lambda base: replaced_during_prepared_update(base, 'cleanup', 'abort')),
         ('changed-during-command', changed_during_wrapped_command),
     ):
         with tempfile.TemporaryDirectory(prefix='locks-store-identity-') as directory:
