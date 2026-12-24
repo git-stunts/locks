@@ -12,6 +12,12 @@ administratively with the Bash reference and moves the clock one second: the cyc
 wrapper must stop the command's group with TERM, print `lost` with reason `missing` and the command's status 143,
 exit 125, and leave the terminal with its caller.
 
+The two `tostop` conditions (git-stunts/locks#299) set `stty tostop`, suspend the running job with Ctrl-Z and resume it
+with `fg` before the failing cycle. In one the reservation is gone; in the other another client's ref lock makes the
+renewal fail, and its error line must wait until the command has been told to stop. A wrapper that writes to the
+terminal before that is itself stopped by SIGTTOU while the command keeps running.
+
+Docker (Linux evidence): run it through `scripts/docker-run.py` with a statically linked binary.
 Native (macOS evidence):
   python3 docs/studies/rust-with-renew/probe.py --executable PATH/git-locks-preview --out DIR [--repeat N]
 """
@@ -30,12 +36,18 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'child-setpgid'))
 import probe as base  # the #139/#266 terminal harness, importable after the sys.path insert
 
 ROOT = base.ROOT
+FAILED_RENEWAL = 'tostop, Ctrl-Z, fg, failed renewal'
+TOSTOP = ('tostop, Ctrl-Z, fg, reservation lost', FAILED_RENEWAL)
+CONDITIONS = ('foreground, interactive Bash', 'caller without job control', *TOSTOP)
 START = 1_000_000
 COMMAND = '''import json, os, signal, subprocess, sys
 from pathlib import Path
 run = Path(sys.argv[1])
 def caught(signum, _):
     (run / f'signal-{signum}').touch()
+    if (run / 'hold').exists():
+        print('COMMAND-TERM', flush=True)
+        (run / 'hold').read_text()  # a FIFO: end once the probe has removed the competing lock
     sys.exit(128 + signum)
 signal.signal(signal.SIGINT, caught)
 signal.signal(signal.SIGTERM, caught)
@@ -79,6 +91,21 @@ class Run:
         os.rename(staged, self.clock)
 
 
+def suspend_and_resume(run, term, report, shell, fd):
+    """Ctrl-Z to the shell's prompt, then fg until the command's group owns the terminal again."""
+    term.send('\x1a')
+    term.expect(rb'\[1\]\+ +Stopped')
+    term.expect(base.PROMPT)
+    report['shell_held_terminal_while_stopped'] = base.foreground(fd) == shell
+    term.send('fg\n')
+    group = json.loads((run.base / 'identity').read_text())['pgrp']
+    while base.foreground(fd) != group:
+        if base.PROMPT in term.data[term.mark:]:
+            raise AssertionError('the shell prompted again instead of resuming the command')
+        os.sched_yield()
+    report['command_held_terminal_after_fg'] = True
+
+
 def attempt(run, condition):
     pid, fd = pty.fork()
     if pid == 0:
@@ -88,6 +115,10 @@ def attempt(run, condition):
     report = {'condition': condition, 'snapshots': []}
     try:
         term.expect(base.PROMPT)
+        if condition in TOSTOP:
+            term.send('set -b; stty tostop; stty -a | grep -c -- " tostop"\n')
+            term.expect(rb'\n1\r?\n')
+            term.expect(base.PROMPT)
         if condition == 'caller without job control':
             # A `bash -c` caller has no job control: only the wrapper can give it the terminal back.
             term.send('bash --norc --noprofile -c ' + shlex.quote(f'{run.line()}; echo RC-$?; {base.OWNER}') + '\n')
@@ -99,11 +130,27 @@ def attempt(run, condition):
         report['command_held_terminal'] = ready.group(1) == b'FG'
         report['snapshots'].append({'moment': 'command ready', 'terminal_foreground': base.foreground(fd),
                                     'shell': pid, 'processes': base.lineage(run.base, pid)})
-        released = run.reference('release', '--job', 'w')
-        report['administrative_release'] = {'status': released.returncode, 'stdout': released.stdout.strip()}
+        if condition in TOSTOP:
+            suspend_and_resume(run, term, report, pid, fd)
+        if condition == FAILED_RENEWAL:
+            lock = run.base / 'store.git/refs/locks/state.lock'
+            lock.touch()
+            os.mkfifo(run.base / 'hold')
+        else:
+            released = run.reference('release', '--job', 'w')
+            report['administrative_release'] = {'status': released.returncode, 'stdout': released.stdout.strip()}
         # One interval of the test clock: the cycle that falls due finds the job missing.
         run.set_clock(START + 1)
-        term.expect(rb'\{"event":"lost"[^\n]*\}')
+        if condition == FAILED_RENEWAL:
+            before = term.mark
+            if term.expect(rb'COMMAND-TERM|\[1\]\+ +Stopped').group(0) != b'COMMAND-TERM':
+                raise AssertionError('the wrapper stopped itself before it told the command to stop')
+            report['error_before_term'] = b'"event":"error"' in term.data[before:term.mark]
+            lock.unlink()
+            (run.base / 'hold').write_text('go\n')
+            term.expect(rb'\{"event":"with-failed"[^\n]*\}')
+        elif term.expect(rb'\{"event":"lost"[^\n]*\}|\[1\]\+ +Stopped').group(0).startswith(b'['):
+            raise AssertionError('the wrapper stopped itself before it reported the loss')
         if condition == 'caller without job control':
             report['exit_status'] = int(term.expect(rb'RC-(\d+)').group(1))
             report['caller_owns_terminal_after'] = term.expect(rb'OWNER-(FG|BG)').group(1) == b'FG'
@@ -136,8 +183,33 @@ def attempt(run, condition):
     return report
 
 
+def resumed(report):
+    return report.get('shell_held_terminal_while_stopped') is True and report.get('command_held_terminal_after_fg') is True
+
+
+def failed_renewal_verdict(report):
+    """Whether a renewal that failed operationally stopped the command before anything reached the terminal."""
+    events = [event.get('event') for event in report.get('events', [])]
+    failed = [event for event in report.get('events', []) if event.get('event') == 'with-failed']
+    return {
+        'no error': 'error' not in report,
+        'command held the terminal': report.get('command_held_terminal') is True,
+        'suspended to the shell and resumed': resumed(report),
+        'command got TERM and read nothing': report.get('signals_seen_by_command') == ['signal-15']
+        and not report.get('command_read_input'),
+        'error line only after TERM': report.get('error_before_term') is False and events.count('error') == 1,
+        'with-failed, reason renewal': len(failed) == 1 and failed[0].get('reason') == 'renewal',
+        'exit 125': report.get('exit_status') == 125,
+        'descendant ended': report.get('descendant_survived') is False,
+        'store empty': report.get('store_empty_after') is True,
+        'shell holds the terminal after': report.get('shell_owns_terminal_after') is True,
+    }
+
+
 def verdict(report):
     """Whether the attempt shows the documented stop-on-loss on a terminal."""
+    if report['condition'] == FAILED_RENEWAL:
+        return failed_renewal_verdict(report)
     lost = [event for event in report.get('events', []) if event.get('event') == 'lost']
     checks = {
         'no error': 'error' not in report,
@@ -154,12 +226,13 @@ def verdict(report):
         'store empty': report.get('store_empty_after') is True,
         'shell holds the terminal after': report.get('shell_owns_terminal_after') is True,
     }
+    if report['condition'] in TOSTOP:
+        checks['suspended to the shell and resumed'] = resumed(report)
     if report['condition'] == 'caller without job control':
         checks['caller holds the terminal after'] = report.get('caller_owns_terminal_after') is True
     return checks
 
 
-CONDITIONS = ('foreground, interactive Bash', 'caller without job control')
 
 
 def main():
@@ -168,11 +241,12 @@ def main():
     parser.add_argument('--out', required=True)
     parser.add_argument('--label', default='native-renew')
     parser.add_argument('--repeat', type=int, default=3)
+    parser.add_argument('--commit', help='the commit the executable was built from (default: this checkout)')
     args = parser.parse_args()
     base.LAYOUT['roles'] = ('command', 'wrapper')
     executable = os.path.abspath(args.executable)
     header = base.describe(executable)
-    header['commit'] = subprocess.run(['git', '-C', str(ROOT), 'rev-parse', 'HEAD'], capture_output=True, text=True,
+    header['commit'] = args.commit or subprocess.run(['git', '-C', str(ROOT), 'rev-parse', 'HEAD'], capture_output=True, text=True,
                                       check=True).stdout.strip()
     header['reference_sha256'] = hashlib.sha256((ROOT / 'bin/git-locks').read_bytes()).hexdigest()
     print(json.dumps(header), flush=True)
