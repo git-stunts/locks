@@ -260,12 +260,25 @@ g() {
   store_git_with_options "${runner}" "$@"
 }
 
+bound_store_pwd_v() { # VAR: a name for the working directory that follows it when another repository takes its path
+  local _bs_path=/proc/self/cwd
+  if [[ ! -d "${_bs_path}" ]]; then
+    # macOS resolves /.vol/<device>/<inode> to that directory wherever it is.
+    _bs_path="$(/usr/bin/stat -f '/.vol/%d/%i' . 2>/dev/null)"
+  fi
+  [[ -n "${_bs_path}" && "${_bs_path}" -ef . ]] || return 1
+  printf -v "$1" '%s' "${_bs_path}"
+}
+
 store_git_with_options() {
-  local runner="$1" directory="${STORE}"
+  local runner="$1" bound=''
   shift
-  # Git turns a relative directory into an absolute lock-file path when it
-  # prepares a ref update, and commits through that path. Where the system names
-  # a process's working directory itself, a replacement cannot receive the update.
-  [[ "${STORE}" != . || ! -d /proc/self/cwd ]] || directory=/proc/self/cwd
-  "${runner}" -c core.hooksPath=/dev/null -c core.fsmonitor=false --git-dir="${directory}" "$@"
+  if [[ "${STORE}" == . ]] && bound_store_pwd_v bound; then
+    # Git turns a relative lock file into an absolute path when it prepares a
+    # ref update and commits through that path. It takes the prefix from PWD
+    # when PWD names the working directory, so give it one that cannot name a
+    # replacement.
+    local -x PWD="${bound}"
+  fi
+  "${runner}" -c core.hooksPath=/dev/null -c core.fsmonitor=false --git-dir="${STORE}" "$@"
 }
