@@ -56,7 +56,8 @@ its own decisions.
 `extend` requires the selected reservation to be live at the snapshot's clock:
 `expires > now`. Equality is expired. An expired acquisition is refused with
 `reason: expired`, exit 1, without changing the root. Acquire a new reservation
-with `claim` after expiry; extending the old acquisition cannot revive it.
+with `claim` after expiry; an `extend` that reads the old acquisition expired
+cannot revive it (for one paused after planning, see below).
 
 Workers should retain the `acquisition` from their successful claim and pass it
 to `extend --job <id> --ttl <seconds> --acquisition <id>`. A different current
@@ -76,6 +77,12 @@ Manual renewal with `extend` sets expiry to `now + ttl`, which may shorten the p
 While the command keeps running, the supervisor checks for lost reservations on each renewal cycle. It schedules the next check `floor(TTL / 3)` seconds after the last successful cycle's lease-clock sample, counting admission as the first cycle. At the default four-hour TTL, a loss just after a store read can go undetected for about 80 minutes before the next scheduled check. A stopped or blocked wrapper can check later. Once the supervisor detects the loss, it begins stopping the command's group. The wrapper reports the loss after supervision and cleanup, so the diagnostic can arrive after detection. [Wrapper lifetime](wrapper-lifetime.md#renewal-with---renew)
 
 The snapshot's liveness check is separate from wall time and publication. A process can pause after planning. Git's root comparison detects competing store changes and cannot detect that time has passed. Renewal and stopping the command cannot fence a paused writer or retract changes outside the store.
+
+Supervised renewal checks that every member is still owned and live. A competing acquisition changes the root, so a late renewal must reread the store and cannot overwrite the winner. To handle expiry without a competing writer, the Rust preview bounds publication by the earlier of the wrapper's cycle deadline and the earliest expiry found in the observed records. It reserves up to one second for the resolution of the lease clock. The stored expiry matters because a manual `extend` can shorten the same acquisition.
+
+The supervisor also rereads lease time at the publication gate to catch a forward wall-clock step after planning. A plan that misses either time check writes no root. The wrapper rereads the store solely to classify the refusal and reports `lost` for members it now finds expired, missing or superseded, or `with-failed` with reason `renewal` if they are still live. The Git subprocess receives the same deadline. A Git ref update and the supervisor's time check are separate operations. A timed-out ref update can have committed, and the supervisor treats success observed after the bound as a failed cycle and attempts guarded cleanup. The elapsed-time bound assumes the lease clock does not advance faster than monotonic time.
+
+Manual `extend` checks liveness at its snapshot in both implementations. The tests pause a live manual extension, move the lease clock past expiry without writing the root, and show that the extension can still publish. See `test/renewal.py` and the Rust `commit` and `preview_with` tests for the deterministic schedules ([#305](https://github.com/git-stunts/locks/issues/305)).
 
 ## Waiting
 
