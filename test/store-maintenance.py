@@ -1475,7 +1475,7 @@ signal.pause()
             stop(process)
 
 
-def lost_starting_anchor(cancel):
+def lost_starting_anchor(cancel, started=False):
     """Killing the anchor after it forked Git must not let the CLI return while Git runs (#526)."""
     with tempfile.TemporaryDirectory(prefix='locks-maintenance-') as tmp:
         fixture = Store(Path(tmp))
@@ -1500,6 +1500,11 @@ with open({str(release)!r}, 'rb', buffering=0) as gate:
                       os.fdopen(os.pidfd_open(git_pid), 'rb') as git_exit,
                       os.fdopen(os.pidfd_open(process.pid), 'rb') as cli_exit):
                     try:
+                        if started:
+                            gate.write_text('go\n')
+                            # Next the anchor waits for Git's status. A kernel that hides this answers 0.
+                            while Path('/proc', str(anchor), 'wchan').read_text() not in ('do_wait', '0'):
+                                os.sched_yield()
                         signal.pidfd_send_signal(anchor_exit.fileno(), signal.SIGKILL)
                         await_gc_exit(anchor_exit, 'killed anchor')
                         # The CLI has seen the loss once it reaps the anchor.
@@ -1514,6 +1519,7 @@ with open({str(release)!r}, 'rb', buffering=0) as gate:
                         detail = one_error(finish(process), 'store-write')['detail']
                         assert ('cancelled' in detail) == cancel, detail
                         assert 'SIGKILL' not in detail, detail
+                        assert 'git gc exited' not in detail, 'the CLI invented a status for Git: ' + detail
                         assert not list(fixture.base.glob('git-locks-gc.*'))
                     finally:
                         kill_gc_fixture(git_exit)
@@ -1521,7 +1527,7 @@ with open({str(release)!r}, 'rb', buffering=0) as gate:
                 stop(process)
 
 
-def stalled_inspector(tool, once=False):
+def stalled_inspector(tool, once=False, interrupt=False):
     """An inspector that never answers cannot withhold TERM, the escalation or the CLI's own exit (#526)."""
     with tempfile.TemporaryDirectory(prefix='locks-maintenance-') as tmp:
         fixture = Store(Path(tmp))
@@ -1561,7 +1567,10 @@ signal.pause()
         try:
             until_ready(process, ready)
             if once:
-                process.terminate()
+                if interrupt:
+                    os.killpg(process.pid, signal.SIGINT)  # as a terminal's Ctrl-C reaches the CLI's whole group
+                else:
+                    process.terminate()
                 detail = one_error(finish(process), 'store-write')['detail']
                 assert 'cancelled' in detail and 'SIGKILL' not in detail, detail
             else:
@@ -1584,12 +1593,15 @@ signal.pause()
 
 case('a stalled pgrep cannot withhold TERM or escalation')(lambda: stalled_inspector('pgrep'))
 case('a stalled ps cannot withhold escalation')(lambda: stalled_inspector('ps'))
+case('Ctrl-C during a lookup cancels instead of failing the inspection')(
+    lambda: stalled_inspector('pgrep', once=True, interrupt=True))
 case('cancellation interrupts a lookup that stalls after Git exits')(lambda: stalled_inspector('pgrep', once=True))
 
 
 if CLI == REFERENCE:
     case('Bash waits for Git to exit after its starting anchor is killed')(lambda: lost_starting_anchor(False))
     case('Bash cancels Git after its starting anchor is killed')(lambda: lost_starting_anchor(True))
+    case('Bash reports an unknown status when its waiting anchor is killed')(lambda: lost_starting_anchor(False, started=True))
     case('Bash cancellation reaps a stopped anchor after Git exits')(stopped_bash_anchor)
     case('Bash cancels the owned job or group before startup acknowledgement')(stopped_starting_anchor)
     case('Bash cancellation accepts a partially consumed startup acknowledgement')(partial_start_acknowledgement)

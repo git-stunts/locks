@@ -90,7 +90,8 @@ gc_retire_v() { # VAR: plan the removal of every dirs/ entry whose object no oth
   printf -v "$1" '%s' "${_gr_n}"
 }
 
-GC_INSPECT_TICKS=150 # 20 ms waits one group observation phase may spend on process inspectors: three seconds
+GC_INSPECT_TICKS=150 # 20 ms waits for one process inspector to answer: three seconds
+GC_PHASE_TICKS=500   # 20 ms waits for all inspectors of one cooperative interval: ten seconds
 
 gc_ps() { # replaces the calling subshell; procps reports only the leader state unless threads are requested
   local mode="$1"
@@ -102,11 +103,11 @@ gc_ps() { # replaces the calling subshell; procps reports only the leader state 
   fi
 }
 
-gc_inspect_v() { # VAR COMMAND...: an inspector's output and status, or 124 once gc_ticks (empty: no limit) runs out
+gc_inspect_v() { # VAR COMMAND...: an inspector's output and status, or 124 past GC_INSPECT_TICKS (gc_ticks empty: no limit)
   # Reading a process substitution keeps this shell in a builtin while the
   # tool stalls: a trap can still run, and each timed read counts one tick.
   # Counting reads, unlike reading a clock, survives a wall-clock step.
-  local _gi_fd _gi_text='' _gi_part _gi_rc
+  local _gi_fd _gi_text='' _gi_part _gi_rc _gi_waits=0
   # wait collects the process substitution's exit status below.
   # shellcheck disable=SC2312
   exec {_gi_fd}< <("${@:2}" 2>/dev/null)
@@ -119,7 +120,8 @@ gc_inspect_v() { # VAR COMMAND...: an inspector's output and status, or 124 once
     ((_gi_rc > 128)) || break
     [[ -n "${gc_ticks}" ]] || continue
     gc_ticks=$((gc_ticks - 1))
-    if ((gc_ticks <= 0)); then
+    _gi_waits=$((_gi_waits + 1))
+    if ((_gi_waits >= GC_INSPECT_TICKS)); then
       gc_stop_inspector
       exec {_gi_fd}<&-
       return 124
@@ -129,6 +131,12 @@ gc_inspect_v() { # VAR COMMAND...: an inspector's output and status, or 124 once
   wait "${GC_INSPECTOR}" 2>/dev/null
   _gi_rc=$?
   GC_INSPECTOR=''
+  # Bash can lose the status of a process substitution it has already reaped
+  # and report 255, which neither tool returns. Ask again.
+  if ((_gi_rc == 255)); then
+    gc_inspect_v "$@"
+    return "$?"
+  fi
   while [[ "${_gi_text}" == *$'\n' ]]; do _gi_text="${_gi_text%$'\n'}"; done
   printf -v "$1" '%s' "${_gi_text}"
   return "${_gi_rc}"
@@ -190,7 +198,7 @@ gc_wait_group() { # PGID: the Git leader may exit while a repack still handles T
   local group="$1" mode="${2:-cancel}" members current processes pid_group state readable first=1 remaining=50 status
   # A finishing group has no limit: Git already reported, and a signal interrupts the wait.
   local gc_ticks=''
-  [[ "${mode}" == finish ]] || gc_ticks="${GC_INSPECT_TICKS}"
+  [[ "${mode}" == finish ]] || gc_ticks="${GC_PHASE_TICKS}"
   while kill -0 -- "-${group}" 2>/dev/null; do
     # A healthy startup anchor eventually acknowledges that Git was forked.
     # From then on it only holds the group alive and waits for our EOF.
@@ -200,7 +208,7 @@ gc_wait_group() { # PGID: the Git leader may exit while a repack still handles T
     fi
     # Bound cooperative TERM processing even if helpers keep replacing themselves.
     if [[ "${mode}" != finish ]]; then
-      ((remaining > 0)) || return 2
+      ((remaining > 0 && gc_ticks > 0)) || return 2
       remaining=$((remaining - 1))
     fi
     # Both BSD and procps pgrep select a process group. Query ps only for
@@ -212,7 +220,7 @@ gc_wait_group() { # PGID: the Git leader may exit while a repack still handles T
       # cooperative interval before a second stall escalates.
       kill -TERM -- "-${group}" 2>/dev/null || true
       first=0
-      gc_ticks="${GC_INSPECT_TICKS}"
+      gc_ticks="${GC_PHASE_TICKS}"
       continue
     fi
     ((status == 0)) || return 1
@@ -251,7 +259,7 @@ gc_force_group() { # PGID: observe only after the final group signal, which incl
   local live gc_ticks
   kill -KILL -- "-$1" 2>/dev/null || true
   while :; do
-    gc_ticks="${GC_INSPECT_TICKS}"
+    gc_ticks="${GC_PHASE_TICKS}"
     gc_ps_members_v live "$1" live || return 1
     [[ -n "${live}" ]] || return 0
     sleep 0.02
@@ -369,7 +377,10 @@ gc_run() { # a private group leader holds its identity until all cancellation si
   fi
   trap 'cancel_requested=1' INT TERM
   ((cancel_requested == 0)) || gc_cancel_before_launch
-  printf 'launch\n' >&"${anchor_input}"
+  # A lost anchor makes this a write to a closed pipe: the read below reports it.
+  trap '' PIPE
+  { printf 'launch\n' >&"${anchor_input}"; } 2>/dev/null
+  trap - PIPE
   trap 'gc_cancel startup' INT TERM
   ((cancel_requested == 0)) || gc_cancel startup
   while ! IFS= read -r -u "${anchor_output}" started; do
@@ -383,9 +394,8 @@ gc_run() { # a private group leader holds its identity until all cancellation si
   done 2>/dev/null
   trap gc_cancel INT TERM
   ((cancel_requested == 0)) || gc_cancel
-  rc=1
   if [[ "${started}" == ready ]]; then
-    IFS= read -r -u "${anchor_output}" rc || rc=1
+    IFS= read -r -u "${anchor_output}" rc || rc=''
   fi 2>/dev/null
   # Keep the anchor and the cancellation trap until even orphaned helpers
   # have exited. A later signal cannot strand a worker after this proof.
@@ -398,13 +408,20 @@ gc_run() { # a private group leader holds its identity until all cancellation si
     rm -f -- "${scratch}"
     trap 'gc_cancel_error "${detail}; "' INT TERM
     ((cancel_requested == 0)) || gc_cancel_error "${detail}; "
+    trap '' INT TERM # one failure prints one line
     store_write_error "${detail}"
   fi
   trap 'cancel_requested=1' INT TERM
   gc_release_anchor resume
   trap gc_cancel INT TERM
   ((cancel_requested == 0)) || gc_cancel
+  if [[ -z "${rc}" ]]; then
+    trap '' INT TERM
+    rm -f -- "${scratch}"
+    store_write_error 'the GC anchor exited before it reported the status of git gc; the store keeps its published root'
+  fi
   if ((rc != 0)); then
+    trap '' INT TERM # one failure prints one line
     # Size counts raw bytes even when a NUL ends the text that Bash can display.
     size="$(wc -c <"${scratch}")"
     IFS= read -r -d '' -n "${limit}" detail <"${scratch}"

@@ -25,7 +25,7 @@ use std::fmt::Write as _;
 use std::fs;
 use std::io::{Read as _, Seek as _};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::process::ExitStatusExt as _;
+use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::mpsc;
@@ -697,36 +697,37 @@ fn gc_ps(inspect_threads: bool) -> Command {
     ps
 }
 
-/// How long one group observation phase waits for its process inspectors.
+/// How long cancellation waits for one process inspector to answer.
 const INSPECTION_LIMIT: Duration = Duration::from_secs(3);
+
+/// How long one cooperative interval lasts when its inspectors are slow.
+const COOPERATION_LIMIT: Duration = Duration::from_secs(10);
 
 /// What ends the wait for an inspector that does not answer.
 #[derive(Clone, Copy)]
 enum Patience<'c> {
-    /// Cancellation is under way: the phase ends at this instant.
-    Until(Instant),
+    /// Cancellation is under way: each inspector gets [`INSPECTION_LIMIT`].
+    Limited,
     /// Nothing is being cancelled yet: wait, but not past INT or TERM.
     UntilSignal(&'c SignalChannel),
 }
 
 impl Patience<'_> {
-    /// One cancellation phase, starting now.
-    fn phase() -> Self {
-        Self::Until(Instant::now() + INSPECTION_LIMIT)
-    }
-
-    fn exhausted(self) -> bool {
+    fn exhausted(self, started: Instant) -> bool {
         match self {
-            Self::Until(limit) => Instant::now() >= limit,
+            Self::Limited => started.elapsed() >= INSPECTION_LIMIT,
             Self::UntilSignal(channel) => channel.received().is_some(),
         }
     }
 }
 
 /// Run `ps` or `pgrep` for its output. One that outlasts `patience` is killed
-/// and reaped, and reported as [`std::io::ErrorKind::TimedOut`].
+/// and reaped, and reported as [`std::io::ErrorKind::TimedOut`]. It runs in a
+/// process group of its own, so a terminal's INT cannot end the inspection.
 fn inspect(command: &mut Command, patience: Patience<'_>) -> std::io::Result<Output> {
+    let started = Instant::now();
     let mut child = command
+        .process_group(0)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -760,7 +761,7 @@ fn inspect(command: &mut Command, patience: Patience<'_>) -> std::io::Result<Out
             }
             (_, pending) => output = pending,
         }
-        if patience.exhausted() {
+        if patience.exhausted(started) {
             let _ = child.kill();
             let _ = child.wait();
             return Err(std::io::Error::new(
@@ -889,9 +890,12 @@ fn observe_gc_group(
 
 fn settle_gc_group(group: Group, leader: u32) -> std::io::Result<GcGroup> {
     let mut term_due = true;
-    let mut patience = Patience::phase();
+    let mut started = Instant::now();
     for _ in 0..50 {
-        match observe_gc_group(group, leader, &mut term_due, patience) {
+        if started.elapsed() >= COOPERATION_LIMIT {
+            break;
+        }
+        match observe_gc_group(group, leader, &mut term_due, Patience::Limited) {
             Ok(GcGroup::Settled) => return Ok(GcGroup::Settled),
             Ok(GcGroup::Pending) => {}
             // A stalled inspector must not withhold TERM. The group still
@@ -899,7 +903,7 @@ fn settle_gc_group(group: Group, leader: u32) -> std::io::Result<GcGroup> {
             Err(error) if term_due && error.kind() == std::io::ErrorKind::TimedOut => {
                 group.signal(GroupSignal::Forward(Signal::Terminate))?;
                 term_due = false;
-                patience = Patience::phase();
+                started = Instant::now();
             }
             Err(error) => return Err(error),
         }
@@ -911,7 +915,7 @@ fn settle_gc_group(group: Group, leader: u32) -> std::io::Result<GcGroup> {
 /// waitable until every remaining member has exited or observation fails.
 fn force_gc_group(group: Group, leader: u32) -> std::io::Result<()> {
     group.signal(GroupSignal::Kill)?;
-    while !ps_group_members(leader, true, Patience::phase())?.is_empty() {
+    while !ps_group_members(leader, true, Patience::Limited)?.is_empty() {
         std::thread::sleep(Duration::from_millis(20));
     }
     Ok(())
@@ -1011,6 +1015,7 @@ fn prune(
                     Ok(GcGroup::Pending) => continue,
                     // A signal ended the wait: cancel at the top of the loop.
                     Err(error) if error.kind() == std::io::ErrorKind::TimedOut => continue,
+                    Err(_) if channel.received().is_some() => continue,
                     Err(_) => {
                         return Ok(forced_handoff(
                             group,
