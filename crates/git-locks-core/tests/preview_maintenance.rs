@@ -1450,13 +1450,6 @@ with os.fdopen(os.pidfd_open(int(sys.argv[1])), 'rb') as exited:
     }
 
     fn finish(mut self) {
-        use std::io::Write as _;
-
-        self.release
-            .as_mut()
-            .expect("the fixture still owns the gate")
-            .write_all(b"check for queued TERM\n")
-            .expect("release the descendant");
         drop(self.release.take());
         assert!(
             self.observer
@@ -1506,21 +1499,19 @@ if 'gc' not in sys.argv[1:]:
 leader = os.getpid()
 descendant = os.fork()
 if descendant == 0:
-    # Hold TERM pending until the fixture has observed the CLI's exit.
-    signal.signal(signal.SIGTERM, signal.SIG_DFL)
-    signal.pthread_sigmask(signal.SIG_BLOCK, {{signal.SIGTERM}})
+    def terminated(_number, _frame):
+        # Outlive TERM until the CLI inspects the group, or the fixture closes.
+        Path('{receipt}').write_text('TERM\n')
+        if os.read(release_fd, 64):
+            Path('{receipt}').write_text('TERM, then settlement\n')
+        os._exit(0)
     release_fd = os.open('{release}', os.O_RDONLY | os.O_NONBLOCK)
     os.set_blocking(release_fd, True)
-    with os.fdopen(release_fd) as release:
-        Path('{identity}').write_text('%s %s %s\n' % (leader, os.getpid(), os.getpgrp()))
-        Path('{ready}').write_text('descendant ready\n')
-        if not release.readline():
-            Path('{receipt}').write_text('released by fixture cleanup\n')
-            os._exit(1)
-    if signal.SIGTERM in signal.sigpending():
-        Path('{receipt}').write_text('TERM\n')
-    signal.pthread_sigmask(signal.SIG_UNBLOCK, {{signal.SIGTERM}})
-    Path('{receipt}').write_text('descendant was not terminated by TERM\n')
+    signal.signal(signal.SIGTERM, terminated)
+    Path('{identity}').write_text('%s %s %s\n' % (leader, os.getpid(), os.getpgrp()))
+    Path('{ready}').write_text('descendant ready\n')
+    if not os.read(release_fd, 64):
+        Path('{receipt}').write_text('released by fixture cleanup\n')
     os._exit(1)
 os.waitpid(descendant, 0)
 os._exit(1)
@@ -1530,6 +1521,19 @@ os._exit(1)
             ready = ready.display(),
             release = release.display(),
             receipt = receipt.display(),
+        ),
+    );
+    // The state query that settles the group releases a helper that has its TERM.
+    fixture.shim(
+        "ps",
+        &format!(
+            r#"#!/bin/sh
+case " $* " in *" -p "*) ! grep -qx TERM '{receipt}' 2>/dev/null || echo settled > '{release}' ;; esac
+PATH=${{PATH#*:}}
+exec ps "$@"
+"#,
+            receipt = receipt.display(),
+            release = release.display(),
         ),
     );
     let (pid, events) = until_ready(
@@ -1560,11 +1564,11 @@ fn sigterm_during_git_gc_terminates_a_descendant_in_the_git_group() {
     let published = fixture.stored();
     signal("TERM", pid);
     let run = exited(&events);
-    guard.finish();
     assert_eq!(
-        fs::read_to_string(receipt).expect("signal receipt"),
-        "TERM\n"
+        fs::read_to_string(receipt).expect("signal receipt before CLI exit"),
+        "TERM, then settlement\n"
     );
+    guard.finish();
     assert_eq!((run.exit, run.stdout.as_str()), (Some(2), ""), "{run:?}");
     assert_eq!(run.reason(), "store-write", "{run:?}");
     assert!(run.stderr.contains("cancelled"), "{run:?}");
