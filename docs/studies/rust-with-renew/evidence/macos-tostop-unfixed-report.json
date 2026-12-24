@@ -1,0 +1,1221 @@
+{
+  "header": {
+    "platform": "macOS-26.7.3-arm64-arm-64bit-Mach-O",
+    "system": "Darwin",
+    "kernel": "25.6.0",
+    "bash_on_path": "GNU bash, version 5.3.20(1)-release (aarch64-apple-darwin25.6.0)",
+    "env_bash": "GNU bash, version 5.3.20(1)-release (aarch64-apple-darwin25.6.0)",
+    "executable": "<candidate>/git-locks-preview",
+    "executable_sha256": "0cf07cc836ca1f79204287c746ec6adf0b984773ec3b5e2888c8c0f18b41d1f8",
+    "version": "{\"name\":\"git-locks\",\"version\":\"0.9.0\"}",
+    "has_supervisor": true,
+    "macos": "26.7.3 25G342",
+    "commit": "b3beefc1fcfd95721aa62a275c3d5d8608371f58",
+    "reference_sha256": "686314c575c5c4e7ec9f5af46a550bfc64a7a08cfa86418bf1983021f81be8e1"
+  },
+  "results": [
+    {
+      "condition": "foreground, interactive Bash",
+      "snapshots": [
+        {
+          "moment": "command ready",
+          "terminal_foreground": 41535,
+          "shell": 41451,
+          "processes": [
+            {
+              "pid": 41536,
+              "ppid": 41535,
+              "pgid": 41535,
+              "tpgid": 41535,
+              "sess": "0",
+              "stat": "S+",
+              "args": "sleep 300",
+              "role": "descendant"
+            },
+            {
+              "pid": 41535,
+              "ppid": 41452,
+              "pgid": 41535,
+              "tpgid": 41535,
+              "sess": "0",
+              "stat": "S+",
+              "args": "/opt/homebrew/Cellar/python@3.15/3.15.3/Frameworks/Python.framework/Versions/3.15/Resources/Python.app/Contents/MacOS/Py",
+              "role": "command"
+            },
+            {
+              "pid": 41452,
+              "ppid": 41451,
+              "pgid": 41452,
+              "tpgid": 41535,
+              "sess": "0",
+              "stat": "S",
+              "args": "<candidate>/git-locks-preview with --renew --ttl 3 --job w --holder alice x.md -- python3 <run>/command.py <run>",
+              "role": "wrapper"
+            },
+            {
+              "pid": 41451,
+              "ppid": 41415,
+              "pgid": 41451,
+              "tpgid": 41535,
+              "sess": "0",
+              "stat": "Ss",
+              "args": "bash --norc --noprofile --noediting -i",
+              "role": "ancestor"
+            }
+          ]
+        }
+      ],
+      "command_held_terminal": true,
+      "administrative_release": {
+        "status": 0,
+        "stdout": "{\"event\":\"released\",\"job\":\"w\",\"paths\":1}"
+      },
+      "exit_status": 125,
+      "shell_owns_terminal_after": true,
+      "events": [
+        {
+          "event": "claimed",
+          "job": "w",
+          "holder": "alice",
+          "claimed": 1000000,
+          "expires": 1000003,
+          "paths": [
+            "x.md"
+          ],
+          "record": "727abab81ad9d5cc77f7e2cdb83167673b0d4b6c",
+          "acquisition": "1000000-41452-1301209718"
+        },
+        {
+          "event": "lost",
+          "reason": "missing",
+          "job": "w",
+          "acquisition": "1000000-41452-1301209718",
+          "command_status": 143
+        }
+      ],
+      "command_read_input": false,
+      "descendant_survived": false,
+      "store_empty_after": true,
+      "signals_seen_by_command": [
+        "signal-15"
+      ],
+      "transcript": "@@P@@ <candidate>/git-locks-preview with --renew --ttl 3 --job w --holder alice x.md -- python3 <run>/command.py <run>\r\n{\"event\":\"claimed\",\"job\":\"w\",\"holder\":\"alice\",\"claimed\":1000000,\"expires\":1000003,\"paths\":[\"x.md\"],\"record\":\"727abab81ad9d5cc77f7e2cdb83167673b0d4b6c\",\"acquisition\":\"1000000-41452-1301209718\"}\r\nCOMMAND-READY-FG\r\n{\"event\":\"lost\",\"reason\":\"missing\",\"job\":\"w\",\"acquisition\":\"1000000-41452-1301209718\",\"command_status\":143}\r\n@@P@@ echo RC-$?\r\nRC-125\r\n@@P@@ echo OWN-$((6*7))\r\nOWN-42\r\n@@P@@ exit\r\nexit\r\n",
+      "attempt": 0,
+      "checks": {
+        "no error": true,
+        "command held the terminal": true,
+        "administrative release succeeded": true,
+        "one lost line, reason missing, command_status 143": true,
+        "no released or with-failed line": true,
+        "exit 125": true,
+        "command got TERM and read nothing": true,
+        "descendant ended": true,
+        "store empty": true,
+        "shell holds the terminal after": true
+      }
+    },
+    {
+      "condition": "foreground, interactive Bash",
+      "snapshots": [
+        {
+          "moment": "command ready",
+          "terminal_foreground": 41839,
+          "shell": 41750,
+          "processes": [
+            {
+              "pid": 41844,
+              "ppid": 41839,
+              "pgid": 41839,
+              "tpgid": 41839,
+              "sess": "0",
+              "stat": "S+",
+              "args": "sleep 300",
+              "role": "descendant"
+            },
+            {
+              "pid": 41839,
+              "ppid": 41751,
+              "pgid": 41839,
+              "tpgid": 41839,
+              "sess": "0",
+              "stat": "S+",
+              "args": "/opt/homebrew/Cellar/python@3.15/3.15.3/Frameworks/Python.framework/Versions/3.15/Resources/Python.app/Contents/MacOS/Py",
+              "role": "command"
+            },
+            {
+              "pid": 41751,
+              "ppid": 41750,
+              "pgid": 41751,
+              "tpgid": 41839,
+              "sess": "0",
+              "stat": "S",
+              "args": "<candidate>/git-locks-preview with --renew --ttl 3 --job w --holder alice x.md -- python3 <run>/command.py <run>",
+              "role": "wrapper"
+            },
+            {
+              "pid": 41750,
+              "ppid": 41415,
+              "pgid": 41750,
+              "tpgid": 41839,
+              "sess": "0",
+              "stat": "Ss",
+              "args": "bash --norc --noprofile --noediting -i",
+              "role": "ancestor"
+            }
+          ]
+        }
+      ],
+      "command_held_terminal": true,
+      "administrative_release": {
+        "status": 0,
+        "stdout": "{\"event\":\"released\",\"job\":\"w\",\"paths\":1}"
+      },
+      "exit_status": 125,
+      "shell_owns_terminal_after": true,
+      "events": [
+        {
+          "event": "claimed",
+          "job": "w",
+          "holder": "alice",
+          "claimed": 1000000,
+          "expires": 1000003,
+          "paths": [
+            "x.md"
+          ],
+          "record": "d88fd9bf2ebe857b366e125caea23bba779e3ba1",
+          "acquisition": "1000000-41751-1685403264"
+        },
+        {
+          "event": "lost",
+          "reason": "missing",
+          "job": "w",
+          "acquisition": "1000000-41751-1685403264",
+          "command_status": 143
+        }
+      ],
+      "command_read_input": false,
+      "descendant_survived": false,
+      "store_empty_after": true,
+      "signals_seen_by_command": [
+        "signal-15"
+      ],
+      "attempt": 1,
+      "checks": {
+        "no error": true,
+        "command held the terminal": true,
+        "administrative release succeeded": true,
+        "one lost line, reason missing, command_status 143": true,
+        "no released or with-failed line": true,
+        "exit 125": true,
+        "command got TERM and read nothing": true,
+        "descendant ended": true,
+        "store empty": true,
+        "shell holds the terminal after": true
+      }
+    },
+    {
+      "condition": "foreground, interactive Bash",
+      "snapshots": [
+        {
+          "moment": "command ready",
+          "terminal_foreground": 42228,
+          "shell": 42092,
+          "processes": [
+            {
+              "pid": 42233,
+              "ppid": 42228,
+              "pgid": 42228,
+              "tpgid": 42228,
+              "sess": "0",
+              "stat": "S+",
+              "args": "sleep 300",
+              "role": "descendant"
+            },
+            {
+              "pid": 42228,
+              "ppid": 42096,
+              "pgid": 42228,
+              "tpgid": 42228,
+              "sess": "0",
+              "stat": "S+",
+              "args": "/opt/homebrew/Cellar/python@3.15/3.15.3/Frameworks/Python.framework/Versions/3.15/Resources/Python.app/Contents/MacOS/Py",
+              "role": "command"
+            },
+            {
+              "pid": 42096,
+              "ppid": 42092,
+              "pgid": 42096,
+              "tpgid": 42228,
+              "sess": "0",
+              "stat": "S",
+              "args": "<candidate>/git-locks-preview with --renew --ttl 3 --job w --holder alice x.md -- python3 <run>/command.py <run>",
+              "role": "wrapper"
+            },
+            {
+              "pid": 42092,
+              "ppid": 41415,
+              "pgid": 42092,
+              "tpgid": 42228,
+              "sess": "0",
+              "stat": "Ss",
+              "args": "bash --norc --noprofile --noediting -i",
+              "role": "ancestor"
+            }
+          ]
+        }
+      ],
+      "command_held_terminal": true,
+      "administrative_release": {
+        "status": 0,
+        "stdout": "{\"event\":\"released\",\"job\":\"w\",\"paths\":1}"
+      },
+      "exit_status": 125,
+      "shell_owns_terminal_after": true,
+      "events": [
+        {
+          "event": "claimed",
+          "job": "w",
+          "holder": "alice",
+          "claimed": 1000000,
+          "expires": 1000003,
+          "paths": [
+            "x.md"
+          ],
+          "record": "17f025059a1fd11dfc2fd125bf3a77e0ff210aa4",
+          "acquisition": "1000000-42096-0352006669"
+        },
+        {
+          "event": "lost",
+          "reason": "missing",
+          "job": "w",
+          "acquisition": "1000000-42096-0352006669",
+          "command_status": 143
+        }
+      ],
+      "command_read_input": false,
+      "descendant_survived": false,
+      "store_empty_after": true,
+      "signals_seen_by_command": [
+        "signal-15"
+      ],
+      "attempt": 2,
+      "checks": {
+        "no error": true,
+        "command held the terminal": true,
+        "administrative release succeeded": true,
+        "one lost line, reason missing, command_status 143": true,
+        "no released or with-failed line": true,
+        "exit 125": true,
+        "command got TERM and read nothing": true,
+        "descendant ended": true,
+        "store empty": true,
+        "shell holds the terminal after": true
+      }
+    },
+    {
+      "condition": "caller without job control",
+      "snapshots": [
+        {
+          "moment": "command ready",
+          "terminal_foreground": 42632,
+          "shell": 42499,
+          "processes": [
+            {
+              "pid": 42647,
+              "ppid": 42632,
+              "pgid": 42632,
+              "tpgid": 42632,
+              "sess": "0",
+              "stat": "S+",
+              "args": "sleep 300",
+              "role": "descendant"
+            },
+            {
+              "pid": 42632,
+              "ppid": 42506,
+              "pgid": 42632,
+              "tpgid": 42632,
+              "sess": "0",
+              "stat": "S+",
+              "args": "/opt/homebrew/Cellar/python@3.15/3.15.3/Frameworks/Python.framework/Versions/3.15/Resources/Python.app/Contents/MacOS/Py",
+              "role": "command"
+            },
+            {
+              "pid": 42506,
+              "ppid": 42501,
+              "pgid": 42501,
+              "tpgid": 42632,
+              "sess": "0",
+              "stat": "S",
+              "args": "<candidate>/git-locks-preview with --renew --ttl 3 --job w --holder alice x.md -- python3 <run>/command.py <run>",
+              "role": "wrapper"
+            },
+            {
+              "pid": 42501,
+              "ppid": 42499,
+              "pgid": 42501,
+              "tpgid": 42632,
+              "sess": "0",
+              "stat": "S",
+              "args": "bash --norc --noprofile -c <candidate>/git-locks-preview with --renew --ttl 3 --job w --holder alice x.md -- python3 <ru",
+              "role": "ancestor"
+            },
+            {
+              "pid": 42499,
+              "ppid": 41415,
+              "pgid": 42499,
+              "tpgid": 42632,
+              "sess": "0",
+              "stat": "Ss",
+              "args": "bash --norc --noprofile --noediting -i",
+              "role": "ancestor"
+            }
+          ]
+        }
+      ],
+      "command_held_terminal": true,
+      "administrative_release": {
+        "status": 0,
+        "stdout": "{\"event\":\"released\",\"job\":\"w\",\"paths\":1}"
+      },
+      "exit_status": 125,
+      "caller_owns_terminal_after": true,
+      "shell_owns_terminal_after": true,
+      "events": [
+        {
+          "event": "claimed",
+          "job": "w",
+          "holder": "alice",
+          "claimed": 1000000,
+          "expires": 1000003,
+          "paths": [
+            "x.md"
+          ],
+          "record": "65e054b3487fa18ff82d8d5a1432d0248d00f19a",
+          "acquisition": "1000000-42506-2748922625"
+        },
+        {
+          "event": "lost",
+          "reason": "missing",
+          "job": "w",
+          "acquisition": "1000000-42506-2748922625",
+          "command_status": 143
+        }
+      ],
+      "command_read_input": false,
+      "descendant_survived": false,
+      "store_empty_after": true,
+      "signals_seen_by_command": [
+        "signal-15"
+      ],
+      "transcript": "@@P@@ bash --norc --noprofile -c '<candidate>/git-locks-preview with --renew --ttl 3 --job w --holder alice x.md -- python3 <run>/command.py <run>; echo RC-$?; python3 -c '\"'\"'import os; print(\"OWNER\" + \"-\" + (\"FG\" if os.tcgetpgrp(0) == os.getpgrp() else \"BG\"))'\"'\"''\r\n{\"event\":\"claimed\",\"job\":\"w\",\"holder\":\"alice\",\"claimed\":1000000,\"expires\":1000003,\"paths\":[\"x.md\"],\"record\":\"65e054b3487fa18ff82d8d5a1432d0248d00f19a\",\"acquisition\":\"1000000-42506-2748922625\"}\r\nCOMMAND-READY-FG\r\n{\"event\":\"lost\",\"reason\":\"missing\",\"job\":\"w\",\"acquisition\":\"1000000-42506-2748922625\",\"command_status\":143}\r\nRC-125\r\nOWNER-FG\r\n@@P@@ echo OWN-$((6*7))\r\nOWN-42\r\n@@P@@ exit\r\nexit\r\n",
+      "attempt": 0,
+      "checks": {
+        "no error": true,
+        "command held the terminal": true,
+        "administrative release succeeded": true,
+        "one lost line, reason missing, command_status 143": true,
+        "no released or with-failed line": true,
+        "exit 125": true,
+        "command got TERM and read nothing": true,
+        "descendant ended": true,
+        "store empty": true,
+        "shell holds the terminal after": true,
+        "caller holds the terminal after": true
+      }
+    },
+    {
+      "condition": "caller without job control",
+      "snapshots": [
+        {
+          "moment": "command ready",
+          "terminal_foreground": 43204,
+          "shell": 43014,
+          "processes": [
+            {
+              "pid": 43242,
+              "ppid": 43204,
+              "pgid": 43204,
+              "tpgid": 43204,
+              "sess": "0",
+              "stat": "S+",
+              "args": "sleep 300",
+              "role": "descendant"
+            },
+            {
+              "pid": 43204,
+              "ppid": 43024,
+              "pgid": 43204,
+              "tpgid": 43204,
+              "sess": "0",
+              "stat": "S+",
+              "args": "/opt/homebrew/Cellar/python@3.15/3.15.3/Frameworks/Python.framework/Versions/3.15/Resources/Python.app/Contents/MacOS/Py",
+              "role": "command"
+            },
+            {
+              "pid": 43024,
+              "ppid": 43019,
+              "pgid": 43019,
+              "tpgid": 43204,
+              "sess": "0",
+              "stat": "S",
+              "args": "<candidate>/git-locks-preview with --renew --ttl 3 --job w --holder alice x.md -- python3 <run>/command.py <run>",
+              "role": "wrapper"
+            },
+            {
+              "pid": 43019,
+              "ppid": 43014,
+              "pgid": 43019,
+              "tpgid": 43204,
+              "sess": "0",
+              "stat": "S",
+              "args": "bash --norc --noprofile -c <candidate>/git-locks-preview with --renew --ttl 3 --job w --holder alice x.md -- python3 <ru",
+              "role": "ancestor"
+            },
+            {
+              "pid": 43014,
+              "ppid": 41415,
+              "pgid": 43014,
+              "tpgid": 43204,
+              "sess": "0",
+              "stat": "Ss",
+              "args": "bash --norc --noprofile --noediting -i",
+              "role": "ancestor"
+            }
+          ]
+        }
+      ],
+      "command_held_terminal": true,
+      "administrative_release": {
+        "status": 0,
+        "stdout": "{\"event\":\"released\",\"job\":\"w\",\"paths\":1}"
+      },
+      "exit_status": 125,
+      "caller_owns_terminal_after": true,
+      "shell_owns_terminal_after": true,
+      "events": [
+        {
+          "event": "claimed",
+          "job": "w",
+          "holder": "alice",
+          "claimed": 1000000,
+          "expires": 1000003,
+          "paths": [
+            "x.md"
+          ],
+          "record": "0d236ddb08c97653c9d46420d5c3cc5346ce5447",
+          "acquisition": "1000000-43024-0154615731"
+        },
+        {
+          "event": "lost",
+          "reason": "missing",
+          "job": "w",
+          "acquisition": "1000000-43024-0154615731",
+          "command_status": 143
+        }
+      ],
+      "command_read_input": false,
+      "descendant_survived": false,
+      "store_empty_after": true,
+      "signals_seen_by_command": [
+        "signal-15"
+      ],
+      "attempt": 1,
+      "checks": {
+        "no error": true,
+        "command held the terminal": true,
+        "administrative release succeeded": true,
+        "one lost line, reason missing, command_status 143": true,
+        "no released or with-failed line": true,
+        "exit 125": true,
+        "command got TERM and read nothing": true,
+        "descendant ended": true,
+        "store empty": true,
+        "shell holds the terminal after": true,
+        "caller holds the terminal after": true
+      }
+    },
+    {
+      "condition": "caller without job control",
+      "snapshots": [
+        {
+          "moment": "command ready",
+          "terminal_foreground": 44134,
+          "shell": 43797,
+          "processes": [
+            {
+              "pid": 44186,
+              "ppid": 44134,
+              "pgid": 44134,
+              "tpgid": 44134,
+              "sess": "0",
+              "stat": "S+",
+              "args": "sleep 300",
+              "role": "descendant"
+            },
+            {
+              "pid": 44134,
+              "ppid": 43820,
+              "pgid": 44134,
+              "tpgid": 44134,
+              "sess": "0",
+              "stat": "S+",
+              "args": "/opt/homebrew/Cellar/python@3.15/3.15.3/Frameworks/Python.framework/Versions/3.15/Resources/Python.app/Contents/MacOS/Py",
+              "role": "command"
+            },
+            {
+              "pid": 43820,
+              "ppid": 43812,
+              "pgid": 43812,
+              "tpgid": 44134,
+              "sess": "0",
+              "stat": "S",
+              "args": "<candidate>/git-locks-preview with --renew --ttl 3 --job w --holder alice x.md -- python3 <run>/command.py <run>",
+              "role": "wrapper"
+            },
+            {
+              "pid": 43812,
+              "ppid": 43797,
+              "pgid": 43812,
+              "tpgid": 44134,
+              "sess": "0",
+              "stat": "S",
+              "args": "bash --norc --noprofile -c <candidate>/git-locks-preview with --renew --ttl 3 --job w --holder alice x.md -- python3 <ru",
+              "role": "ancestor"
+            },
+            {
+              "pid": 43797,
+              "ppid": 41415,
+              "pgid": 43797,
+              "tpgid": 44134,
+              "sess": "0",
+              "stat": "Ss",
+              "args": "bash --norc --noprofile --noediting -i",
+              "role": "ancestor"
+            }
+          ]
+        }
+      ],
+      "command_held_terminal": true,
+      "administrative_release": {
+        "status": 0,
+        "stdout": "{\"event\":\"released\",\"job\":\"w\",\"paths\":1}"
+      },
+      "exit_status": 125,
+      "caller_owns_terminal_after": true,
+      "shell_owns_terminal_after": true,
+      "events": [
+        {
+          "event": "claimed",
+          "job": "w",
+          "holder": "alice",
+          "claimed": 1000000,
+          "expires": 1000003,
+          "paths": [
+            "x.md"
+          ],
+          "record": "a0f4ccb1a183fbdd31b6c27fdc8d5fff759344b9",
+          "acquisition": "1000000-43820-1736815446"
+        },
+        {
+          "event": "lost",
+          "reason": "missing",
+          "job": "w",
+          "acquisition": "1000000-43820-1736815446",
+          "command_status": 143
+        }
+      ],
+      "command_read_input": false,
+      "descendant_survived": false,
+      "store_empty_after": true,
+      "signals_seen_by_command": [
+        "signal-15"
+      ],
+      "attempt": 2,
+      "checks": {
+        "no error": true,
+        "command held the terminal": true,
+        "administrative release succeeded": true,
+        "one lost line, reason missing, command_status 143": true,
+        "no released or with-failed line": true,
+        "exit 125": true,
+        "command got TERM and read nothing": true,
+        "descendant ended": true,
+        "store empty": true,
+        "shell holds the terminal after": true,
+        "caller holds the terminal after": true
+      }
+    },
+    {
+      "condition": "tostop, Ctrl-Z, fg, reservation lost",
+      "snapshots": [
+        {
+          "moment": "command ready",
+          "terminal_foreground": 45148,
+          "shell": 44930,
+          "processes": [
+            {
+              "pid": 45187,
+              "ppid": 45148,
+              "pgid": 45148,
+              "tpgid": 45148,
+              "sess": "0",
+              "stat": "S+",
+              "args": "sleep 300",
+              "role": "descendant"
+            },
+            {
+              "pid": 45148,
+              "ppid": 44954,
+              "pgid": 45148,
+              "tpgid": 45148,
+              "sess": "0",
+              "stat": "S+",
+              "args": "/opt/homebrew/Cellar/python@3.15/3.15.3/Frameworks/Python.framework/Versions/3.15/Resources/Python.app/Contents/MacOS/Py",
+              "role": "command"
+            },
+            {
+              "pid": 44954,
+              "ppid": 44930,
+              "pgid": 44954,
+              "tpgid": 45148,
+              "sess": "0",
+              "stat": "S",
+              "args": "<candidate>/git-locks-preview with --renew --ttl 3 --job w --holder alice x.md -- python3 <run>/command.py <run>",
+              "role": "wrapper"
+            },
+            {
+              "pid": 44930,
+              "ppid": 41415,
+              "pgid": 44930,
+              "tpgid": 45148,
+              "sess": "0",
+              "stat": "Ss",
+              "args": "bash --norc --noprofile --noediting -i",
+              "role": "ancestor"
+            }
+          ]
+        }
+      ],
+      "command_held_terminal": true,
+      "shell_held_terminal_while_stopped": true,
+      "command_held_terminal_after_fg": true,
+      "administrative_release": {
+        "status": 0,
+        "stdout": "{\"event\":\"released\",\"job\":\"w\",\"paths\":1}"
+      },
+      "exit_status": 125,
+      "shell_owns_terminal_after": true,
+      "events": [
+        {
+          "event": "claimed",
+          "job": "w",
+          "holder": "alice",
+          "claimed": 1000000,
+          "expires": 1000003,
+          "paths": [
+            "x.md"
+          ],
+          "record": "833b9b4d18dd65f8b5b5673cf879c7c083ccbcd1",
+          "acquisition": "1000000-44954-2746216543"
+        },
+        {
+          "event": "lost",
+          "reason": "missing",
+          "job": "w",
+          "acquisition": "1000000-44954-2746216543",
+          "command_status": 143
+        }
+      ],
+      "command_read_input": false,
+      "descendant_survived": false,
+      "store_empty_after": true,
+      "signals_seen_by_command": [
+        "signal-15"
+      ],
+      "transcript": "@@P@@ set -b; stty tostop; stty -a | grep -c -- \" tostop\"\r\n1\r\n@@P@@ <candidate>/git-locks-preview with --renew --ttl 3 --job w --holder alice x.md -- python3 <run>/command.py <run>\r\n{\"event\":\"claimed\",\"job\":\"w\",\"holder\":\"alice\",\"claimed\":1000000,\"expires\":1000003,\"paths\":[\"x.md\"],\"record\":\"833b9b4d18dd65f8b5b5673cf879c7c083ccbcd1\",\"acquisition\":\"1000000-44954-2746216543\"}\r\nCOMMAND-READY-FG\r\n^Z\r\n[1]+  Stopped                    <candidate>/git-locks-preview with --renew --ttl 3 --job w --holder alice x.md -- python3 <run>/command.py <run>\r\r\n@@P@@ fg\r\n<candidate>/git-locks-preview with --renew --ttl 3 --job w --holder alice x.md -- python3 <run>/command.py <run>\r\n{\"event\":\"lost\",\"reason\":\"missing\",\"job\":\"w\",\"acquisition\":\"1000000-44954-2746216543\",\"command_status\":143}\r\n@@P@@ echo RC-$?\r\nRC-125\r\n@@P@@ echo OWN-$((6*7))\r\nOWN-42\r\n@@P@@ exit\r\nexit\r\n",
+      "attempt": 0,
+      "checks": {
+        "no error": true,
+        "command held the terminal": true,
+        "administrative release succeeded": true,
+        "one lost line, reason missing, command_status 143": true,
+        "no released or with-failed line": true,
+        "exit 125": true,
+        "command got TERM and read nothing": true,
+        "descendant ended": true,
+        "store empty": true,
+        "shell holds the terminal after": true,
+        "suspended to the shell and resumed": true
+      }
+    },
+    {
+      "condition": "tostop, Ctrl-Z, fg, reservation lost",
+      "snapshots": [
+        {
+          "moment": "command ready",
+          "terminal_foreground": 45777,
+          "shell": 45637,
+          "processes": [
+            {
+              "pid": 45788,
+              "ppid": 45777,
+              "pgid": 45777,
+              "tpgid": 45777,
+              "sess": "0",
+              "stat": "S+",
+              "args": "sleep 300",
+              "role": "descendant"
+            },
+            {
+              "pid": 45777,
+              "ppid": 45652,
+              "pgid": 45777,
+              "tpgid": 45777,
+              "sess": "0",
+              "stat": "S+",
+              "args": "/opt/homebrew/Cellar/python@3.15/3.15.3/Frameworks/Python.framework/Versions/3.15/Resources/Python.app/Contents/MacOS/Py",
+              "role": "command"
+            },
+            {
+              "pid": 45652,
+              "ppid": 45637,
+              "pgid": 45652,
+              "tpgid": 45777,
+              "sess": "0",
+              "stat": "S",
+              "args": "<candidate>/git-locks-preview with --renew --ttl 3 --job w --holder alice x.md -- python3 <run>/command.py <run>",
+              "role": "wrapper"
+            },
+            {
+              "pid": 45637,
+              "ppid": 41415,
+              "pgid": 45637,
+              "tpgid": 45777,
+              "sess": "0",
+              "stat": "Ss",
+              "args": "bash --norc --noprofile --noediting -i",
+              "role": "ancestor"
+            }
+          ]
+        }
+      ],
+      "command_held_terminal": true,
+      "shell_held_terminal_while_stopped": true,
+      "command_held_terminal_after_fg": true,
+      "administrative_release": {
+        "status": 0,
+        "stdout": "{\"event\":\"released\",\"job\":\"w\",\"paths\":1}"
+      },
+      "exit_status": 125,
+      "shell_owns_terminal_after": true,
+      "events": [
+        {
+          "event": "claimed",
+          "job": "w",
+          "holder": "alice",
+          "claimed": 1000000,
+          "expires": 1000003,
+          "paths": [
+            "x.md"
+          ],
+          "record": "82e9c08163b1cbeb5a947ccb74220305ac4d389d",
+          "acquisition": "1000000-45652-2119023636"
+        },
+        {
+          "event": "lost",
+          "reason": "missing",
+          "job": "w",
+          "acquisition": "1000000-45652-2119023636",
+          "command_status": 143
+        }
+      ],
+      "command_read_input": false,
+      "descendant_survived": false,
+      "store_empty_after": true,
+      "signals_seen_by_command": [
+        "signal-15"
+      ],
+      "attempt": 1,
+      "checks": {
+        "no error": true,
+        "command held the terminal": true,
+        "administrative release succeeded": true,
+        "one lost line, reason missing, command_status 143": true,
+        "no released or with-failed line": true,
+        "exit 125": true,
+        "command got TERM and read nothing": true,
+        "descendant ended": true,
+        "store empty": true,
+        "shell holds the terminal after": true,
+        "suspended to the shell and resumed": true
+      }
+    },
+    {
+      "condition": "tostop, Ctrl-Z, fg, reservation lost",
+      "snapshots": [
+        {
+          "moment": "command ready",
+          "terminal_foreground": 46244,
+          "shell": 46101,
+          "processes": [
+            {
+              "pid": 46260,
+              "ppid": 46244,
+              "pgid": 46244,
+              "tpgid": 46244,
+              "sess": "0",
+              "stat": "S+",
+              "args": "sleep 300",
+              "role": "descendant"
+            },
+            {
+              "pid": 46244,
+              "ppid": 46112,
+              "pgid": 46244,
+              "tpgid": 46244,
+              "sess": "0",
+              "stat": "S+",
+              "args": "/opt/homebrew/Cellar/python@3.15/3.15.3/Frameworks/Python.framework/Versions/3.15/Resources/Python.app/Contents/MacOS/Py",
+              "role": "command"
+            },
+            {
+              "pid": 46112,
+              "ppid": 46101,
+              "pgid": 46112,
+              "tpgid": 46244,
+              "sess": "0",
+              "stat": "S",
+              "args": "<candidate>/git-locks-preview with --renew --ttl 3 --job w --holder alice x.md -- python3 <run>/command.py <run>",
+              "role": "wrapper"
+            },
+            {
+              "pid": 46101,
+              "ppid": 41415,
+              "pgid": 46101,
+              "tpgid": 46244,
+              "sess": "0",
+              "stat": "Ss",
+              "args": "bash --norc --noprofile --noediting -i",
+              "role": "ancestor"
+            }
+          ]
+        }
+      ],
+      "command_held_terminal": true,
+      "shell_held_terminal_while_stopped": true,
+      "command_held_terminal_after_fg": true,
+      "administrative_release": {
+        "status": 0,
+        "stdout": "{\"event\":\"released\",\"job\":\"w\",\"paths\":1}"
+      },
+      "exit_status": 125,
+      "shell_owns_terminal_after": true,
+      "events": [
+        {
+          "event": "claimed",
+          "job": "w",
+          "holder": "alice",
+          "claimed": 1000000,
+          "expires": 1000003,
+          "paths": [
+            "x.md"
+          ],
+          "record": "0f35200bcd9b3e13855b7169e3cde2919ff4a5ea",
+          "acquisition": "1000000-46112-2582814267"
+        },
+        {
+          "event": "lost",
+          "reason": "missing",
+          "job": "w",
+          "acquisition": "1000000-46112-2582814267",
+          "command_status": 143
+        }
+      ],
+      "command_read_input": false,
+      "descendant_survived": false,
+      "store_empty_after": true,
+      "signals_seen_by_command": [
+        "signal-15"
+      ],
+      "attempt": 2,
+      "checks": {
+        "no error": true,
+        "command held the terminal": true,
+        "administrative release succeeded": true,
+        "one lost line, reason missing, command_status 143": true,
+        "no released or with-failed line": true,
+        "exit 125": true,
+        "command got TERM and read nothing": true,
+        "descendant ended": true,
+        "store empty": true,
+        "shell holds the terminal after": true,
+        "suspended to the shell and resumed": true
+      }
+    },
+    {
+      "condition": "tostop, Ctrl-Z, fg, failed renewal",
+      "snapshots": [
+        {
+          "moment": "command ready",
+          "terminal_foreground": 46444,
+          "shell": 46410,
+          "processes": [
+            {
+              "pid": 46445,
+              "ppid": 46444,
+              "pgid": 46444,
+              "tpgid": 46444,
+              "sess": "0",
+              "stat": "S+",
+              "args": "sleep 300",
+              "role": "descendant"
+            },
+            {
+              "pid": 46444,
+              "ppid": 46414,
+              "pgid": 46444,
+              "tpgid": 46444,
+              "sess": "0",
+              "stat": "S+",
+              "args": "/opt/homebrew/Cellar/python@3.15/3.15.3/Frameworks/Python.framework/Versions/3.15/Resources/Python.app/Contents/MacOS/Py",
+              "role": "command"
+            },
+            {
+              "pid": 46414,
+              "ppid": 46410,
+              "pgid": 46414,
+              "tpgid": 46444,
+              "sess": "0",
+              "stat": "S",
+              "args": "<candidate>/git-locks-preview with --renew --ttl 3 --job w --holder alice x.md -- python3 <run>/command.py <run>",
+              "role": "wrapper"
+            },
+            {
+              "pid": 46410,
+              "ppid": 41415,
+              "pgid": 46410,
+              "tpgid": 46444,
+              "sess": "0",
+              "stat": "Ss",
+              "args": "bash --norc --noprofile --noediting -i",
+              "role": "ancestor"
+            }
+          ]
+        }
+      ],
+      "command_held_terminal": true,
+      "shell_held_terminal_while_stopped": true,
+      "command_held_terminal_after_fg": true,
+      "error": "AssertionError('the wrapper stopped itself before it told the command to stop')",
+      "events": [
+        {
+          "event": "claimed",
+          "job": "w",
+          "holder": "alice",
+          "claimed": 1000000,
+          "expires": 1000003,
+          "paths": [
+            "x.md"
+          ],
+          "record": "abaa2e18a0dca3d7e4782f723e94d16eb169895e",
+          "acquisition": "1000000-46414-2975811309"
+        }
+      ],
+      "command_read_input": false,
+      "descendant_survived": false,
+      "store_empty_after": false,
+      "signals_seen_by_command": [],
+      "transcript": "@@P@@ set -b; stty tostop; stty -a | grep -c -- \" tostop\"\r\n1\r\n@@P@@ <candidate>/git-locks-preview with --renew --ttl 3 --job w --holder alice x.md -- python3 <run>/command.py <run>\r\n{\"event\":\"claimed\",\"job\":\"w\",\"holder\":\"alice\",\"claimed\":1000000,\"expires\":1000003,\"paths\":[\"x.md\"],\"record\":\"abaa2e18a0dca3d7e4782f723e94d16eb169895e\",\"acquisition\":\"1000000-46414-2975811309\"}\r\nCOMMAND-READY-FG\r\n^Z\r\n[1]+  Stopped                    <candidate>/git-locks-preview with --renew --ttl 3 --job w --holder alice x.md -- python3 <run>/command.py <run>\r\r\n@@P@@ fg\r\n<candidate>/git-locks-preview with --renew --ttl 3 --job w --holder alice x.md -- python3 <run>/command.py <run>\r\n\r\n[1]+  Stopped                    <candidate>/git-locks-preview with --renew --ttl 3 --job w --holder alice x.md -- python3 <run>/command.py <run>\r\r\n@@P@@ ",
+      "attempt": 0,
+      "checks": {
+        "no error": false,
+        "command held the terminal": true,
+        "suspended to the shell and resumed": true,
+        "command got TERM and read nothing": false,
+        "error line only after TERM": false,
+        "with-failed, reason renewal": false,
+        "exit 125": false,
+        "descendant ended": true,
+        "store empty": false,
+        "shell holds the terminal after": false
+      }
+    },
+    {
+      "condition": "tostop, Ctrl-Z, fg, failed renewal",
+      "snapshots": [
+        {
+          "moment": "command ready",
+          "terminal_foreground": 46559,
+          "shell": 46530,
+          "processes": [
+            {
+              "pid": 46560,
+              "ppid": 46559,
+              "pgid": 46559,
+              "tpgid": 46559,
+              "sess": "0",
+              "stat": "S+",
+              "args": "sleep 300",
+              "role": "descendant"
+            },
+            {
+              "pid": 46559,
+              "ppid": 46534,
+              "pgid": 46559,
+              "tpgid": 46559,
+              "sess": "0",
+              "stat": "S+",
+              "args": "/opt/homebrew/Cellar/python@3.15/3.15.3/Frameworks/Python.framework/Versions/3.15/Resources/Python.app/Contents/MacOS/Py",
+              "role": "command"
+            },
+            {
+              "pid": 46534,
+              "ppid": 46530,
+              "pgid": 46534,
+              "tpgid": 46559,
+              "sess": "0",
+              "stat": "S",
+              "args": "<candidate>/git-locks-preview with --renew --ttl 3 --job w --holder alice x.md -- python3 <run>/command.py <run>",
+              "role": "wrapper"
+            },
+            {
+              "pid": 46530,
+              "ppid": 41415,
+              "pgid": 46530,
+              "tpgid": 46559,
+              "sess": "0",
+              "stat": "Ss",
+              "args": "bash --norc --noprofile --noediting -i",
+              "role": "ancestor"
+            }
+          ]
+        }
+      ],
+      "command_held_terminal": true,
+      "shell_held_terminal_while_stopped": true,
+      "command_held_terminal_after_fg": true,
+      "error": "AssertionError('the wrapper stopped itself before it told the command to stop')",
+      "events": [
+        {
+          "event": "claimed",
+          "job": "w",
+          "holder": "alice",
+          "claimed": 1000000,
+          "expires": 1000003,
+          "paths": [
+            "x.md"
+          ],
+          "record": "b4096499eae9a05ffabac1651f2f85da0ef46fc8",
+          "acquisition": "1000000-46534-0821002703"
+        }
+      ],
+      "command_read_input": false,
+      "descendant_survived": false,
+      "store_empty_after": false,
+      "signals_seen_by_command": [],
+      "transcript": "@@P@@ set -b; stty tostop; stty -a | grep -c -- \" tostop\"\r\n1\r\n@@P@@ <candidate>/git-locks-preview with --renew --ttl 3 --job w --holder alice x.md -- python3 <run>/command.py <run>\r\n{\"event\":\"claimed\",\"job\":\"w\",\"holder\":\"alice\",\"claimed\":1000000,\"expires\":1000003,\"paths\":[\"x.md\"],\"record\":\"b4096499eae9a05ffabac1651f2f85da0ef46fc8\",\"acquisition\":\"1000000-46534-0821002703\"}\r\nCOMMAND-READY-FG\r\n^Z\r\n[1]+  Stopped                    <candidate>/git-locks-preview with --renew --ttl 3 --job w --holder alice x.md -- python3 <run>/command.py <run>\r\r\n@@P@@ fg\r\n<candidate>/git-locks-preview with --renew --ttl 3 --job w --holder alice x.md -- python3 <run>/command.py <run>\r\n\r\n[1]+  Stopped                    <candidate>/git-locks-preview with --renew --ttl 3 --job w --holder alice x.md -- python3 <run>/command.py <run>\r\r\n@@P@@ ",
+      "attempt": 1,
+      "checks": {
+        "no error": false,
+        "command held the terminal": true,
+        "suspended to the shell and resumed": true,
+        "command got TERM and read nothing": false,
+        "error line only after TERM": false,
+        "with-failed, reason renewal": false,
+        "exit 125": false,
+        "descendant ended": true,
+        "store empty": false,
+        "shell holds the terminal after": false
+      }
+    },
+    {
+      "condition": "tostop, Ctrl-Z, fg, failed renewal",
+      "snapshots": [
+        {
+          "moment": "command ready",
+          "terminal_foreground": 46647,
+          "shell": 46618,
+          "processes": [
+            {
+              "pid": 46648,
+              "ppid": 46647,
+              "pgid": 46647,
+              "tpgid": 46647,
+              "sess": "0",
+              "stat": "S+",
+              "args": "sleep 300",
+              "role": "descendant"
+            },
+            {
+              "pid": 46647,
+              "ppid": 46622,
+              "pgid": 46647,
+              "tpgid": 46647,
+              "sess": "0",
+              "stat": "S+",
+              "args": "/opt/homebrew/Cellar/python@3.15/3.15.3/Frameworks/Python.framework/Versions/3.15/Resources/Python.app/Contents/MacOS/Py",
+              "role": "command"
+            },
+            {
+              "pid": 46622,
+              "ppid": 46618,
+              "pgid": 46622,
+              "tpgid": 46647,
+              "sess": "0",
+              "stat": "S",
+              "args": "<candidate>/git-locks-preview with --renew --ttl 3 --job w --holder alice x.md -- python3 <run>/command.py <run>",
+              "role": "wrapper"
+            },
+            {
+              "pid": 46618,
+              "ppid": 41415,
+              "pgid": 46618,
+              "tpgid": 46647,
+              "sess": "0",
+              "stat": "Ss",
+              "args": "bash --norc --noprofile --noediting -i",
+              "role": "ancestor"
+            }
+          ]
+        }
+      ],
+      "command_held_terminal": true,
+      "shell_held_terminal_while_stopped": true,
+      "command_held_terminal_after_fg": true,
+      "error": "AssertionError('the wrapper stopped itself before it told the command to stop')",
+      "events": [
+        {
+          "event": "claimed",
+          "job": "w",
+          "holder": "alice",
+          "claimed": 1000000,
+          "expires": 1000003,
+          "paths": [
+            "x.md"
+          ],
+          "record": "a89529e088cee84ff1da9646c2ba944c15bf6679",
+          "acquisition": "1000000-46622-0289629704"
+        }
+      ],
+      "command_read_input": false,
+      "descendant_survived": false,
+      "store_empty_after": false,
+      "signals_seen_by_command": [],
+      "transcript": "@@P@@ set -b; stty tostop; stty -a | grep -c -- \" tostop\"\r\n1\r\n@@P@@ <candidate>/git-locks-preview with --renew --ttl 3 --job w --holder alice x.md -- python3 <run>/command.py <run>\r\n{\"event\":\"claimed\",\"job\":\"w\",\"holder\":\"alice\",\"claimed\":1000000,\"expires\":1000003,\"paths\":[\"x.md\"],\"record\":\"a89529e088cee84ff1da9646c2ba944c15bf6679\",\"acquisition\":\"1000000-46622-0289629704\"}\r\nCOMMAND-READY-FG\r\n^Z\r\n[1]+  Stopped                    <candidate>/git-locks-preview with --renew --ttl 3 --job w --holder alice x.md -- python3 <run>/command.py <run>\r\r\n@@P@@ fg\r\n<candidate>/git-locks-preview with --renew --ttl 3 --job w --holder alice x.md -- python3 <run>/command.py <run>\r\n\r\n[1]+  Stopped                    <candidate>/git-locks-preview with --renew --ttl 3 --job w --holder alice x.md -- python3 <run>/command.py <run>\r\r\n@@P@@ ",
+      "attempt": 2,
+      "checks": {
+        "no error": false,
+        "command held the terminal": true,
+        "suspended to the shell and resumed": true,
+        "command got TERM and read nothing": false,
+        "error line only after TERM": false,
+        "with-failed, reason renewal": false,
+        "exit 125": false,
+        "descendant ended": true,
+        "store empty": false,
+        "shell holds the terminal after": false
+      }
+    }
+  ]
+}

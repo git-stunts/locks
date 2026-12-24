@@ -93,7 +93,7 @@ The schedule runs on the process's monotonic clock, so a step of the wall clock 
 
 A wrapper that is itself stopped (SIGSTOP, or because its command stopped) renews nothing while stopped; when it continues past a lease's expiry, the next cycle reports the loss. Renewal and stopping cannot fence a paused writer or retract effects outside the store: a command that writes between its lease's expiry and its TERM overlaps the next owner ([TTL remains a cooperative obligation](#ttl-remains-a-cooperative-obligation)).
 
-On a terminal, renewal's stop works as it does without one: native macOS evidence shows a foreground command stopped after an administrative release, with `lost` (reason `missing`, status 143), exit 125 and the terminal back with its caller ([renewal terminal receipt](studies/rust-with-renew/README.md)). A Linux run in the Docker worker adds `stty tostop`, Ctrl-Z and `fg` before a lost reservation and before a failed renewal.
+On a terminal, renewal's stop works as it does without one: native macOS evidence shows a foreground command stopped after an administrative release, with `lost` (reason `missing`, status 143), exit 125 and the terminal back with its caller ([renewal terminal receipt](studies/rust-with-renew/README.md)). Runs on macOS and on Linux (arm64 and x86-64, in the Docker worker) add `stty tostop`, Ctrl-Z and `fg` before a lost reservation and before a failed renewal.
 
 ## TTL remains a cooperative obligation
 

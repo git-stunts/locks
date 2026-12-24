@@ -1,0 +1,91 @@
+name: Renewal terminal witness
+
+# Evidence for docs/studies/rust-with-renew, run when the probe or this file changes. Not a required check.
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/terminal-witness.yml
+      - docs/studies/rust-with-renew/probe.py
+
+permissions:
+  contents: read
+
+env:
+  FIXED: dd78d90ebdc5007403e573c67a7aefbdc514c10a # main with git-stunts/locks#364
+  UNFIXED: b3beefc1fcfd95721aa62a275c3d5d8608371f58 # main before it
+
+jobs:
+  witness:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            rustflags: -C target-feature=+crt-static # runs in the worker's older C library
+          - runner: macos-15
+            target: aarch64-apple-darwin
+            rustflags: ''
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Build the preview with and without the fix
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          RUSTFLAGS: ${{ matrix.rustflags }}
+          MACOSX_DEPLOYMENT_TARGET: '11.0'
+        run: |
+          set -euo pipefail
+          test "$(rustc -vV | sed -n 's/^host: //p')" = "$TARGET"
+          for name in fixed unfixed; do
+            if [ "$name" = fixed ]; then commit="$FIXED"; else commit="$UNFIXED"; fi
+            git checkout --detach "$commit"
+            CARGO_TARGET_DIR="$RUNNER_TEMP/build-$name" \
+              cargo build --release --locked --bin git-locks-preview --target "$TARGET"
+            mkdir -p "$RUNNER_TEMP/witness/$name"
+            cp "$RUNNER_TEMP/build-$name/$TARGET/release/git-locks-preview" "$RUNNER_TEMP/witness/$name/"
+            git rev-parse HEAD > "$RUNNER_TEMP/witness/$name/commit"
+          done
+          git checkout --detach "$GITHUB_SHA"
+          cd "$RUNNER_TEMP/witness"
+          shasum -a 256 fixed/git-locks-preview unfixed/git-locks-preview | tee SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: witness-${{ matrix.target }}
+          path: ${{ runner.temp }}/witness/
+          if-no-files-found: error
+
+      - name: Run the probe in the guarded worker, without host mounts or networking
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
+          cp -R "$RUNNER_TEMP/witness" witness
+          probe() { # NAME LABEL
+            python3 scripts/docker-run.py python3 docs/studies/rust-with-renew/probe.py \
+              --executable "/work/source/witness/$1/git-locks-preview" --commit "$(cat "witness/$1/commit")" \
+              --out /work/artifacts/renew --label "$2" --repeat 3
+          }
+          probe fixed linux-x86-64-tostop
+          # Without the fix the probe must fail, or its pass above proves nothing.
+          if probe unfixed linux-x86-64-tostop-unfixed; then
+            echo 'the probe passed without the fix' >&2
+            exit 1
+          fi
+          report="$(find .test-results -name linux-x86-64-tostop-unfixed-report.json)"
+          jq -e '[.results[] | select(.checks | all | not) | .condition] == [range(3) | "tostop, Ctrl-Z, fg, failed renewal"]' "$report"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        if: always() && runner.os == 'Linux'
+        with:
+          name: witness-reports-linux-x86-64
+          path: .test-results/
+          include-hidden-files: true
+          if-no-files-found: error
