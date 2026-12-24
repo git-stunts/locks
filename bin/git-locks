@@ -63,7 +63,10 @@
 # interleavings and count reads with them. GIT_LOCKS_DOCTOR_APPEND=<file> adds
 # its lines to the doctor output recover classifies.
 # Capture the options Bash received from the caller before enabling our own.
-W_CALLER_SHELLOPTS=":${SHELLOPTS}:"
+if [[ ${1-} == with ]]; then
+  # cmd_with consumes this private argument before parsing the public ones.
+  set -- with ":${SHELLOPTS}:" "${@:2}"
+fi
 set -uo pipefail
 if ((BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4))); then
   # Older Bash treats empty arrays as unset under nounset. Reject before any
@@ -2871,7 +2874,9 @@ cmd_with() {
   W_PARENT=''
   W_NOTE=''
   W_PATHS=()
-  local wait=0 command=() seen_dashdash=0 a W_SEM_NAMES=()
+  # Keep the snapshot and command together as the supervisor's argument tail.
+  local wait=0 command=("$1") seen_dashdash=0 a W_SEM_NAMES=()
+  shift
   local -A W_SEM_COUNTS=()
   while (($# > 0)); do
     a="$1"
@@ -2928,7 +2933,7 @@ cmd_with() {
     esac
   done
   [[ -n "${W_JOB}" && -n "${W_HOLDER}" ]] || usage
-  ((${#command[@]} > 0)) || usage
+  ((${#command[@]} > 1)) || usage
   ((${#W_SEM_NAMES[@]} + ${#W_PATHS[@]} > 0)) || usage
   decimal_uint wait "${wait}" || fail '--wait is a decimal integer from 0 through 9223372036854775807 seconds' 2
   # Validate everything before acquiring anything: the semaphore path does not pass through claim_args or cmd_sem.
@@ -2998,7 +3003,7 @@ cmd_with() {
         # the caller's group lets fg restore the terminal to that same group.
         trap - INT TERM TSTP
         exec env BASH_ENV=/dev/null "${BASH}" --noprofile --norc -c "${supervisor_body}; with_supervise \"\$@\"" \
-          git-locks-supervisor "$$" "${work}" "${input_fd}" "${error_fd}" "${W_CALLER_SHELLOPTS}" "${command[@]}" 2>/dev/null
+          git-locks-supervisor "$$" "${work}" "${input_fd}" "${error_fd}" "${command[@]}" 2>/dev/null
       ) &
       W_SUPERVISOR=$!
       exec {input_fd}<&-
@@ -3049,12 +3054,11 @@ cmd_with() {
   return "${status}"
 }
 
-with_supervise() { # wrapper-pid work input-fd error-fd caller-shellopts command...; fresh Bash
-  local parent_pid="$1" work="$2" input_fd="$3" error_fd="$4" caller_shellopts="$5"
-  shift 5
+with_supervise() { # wrapper-pid work input-fd error-fd option-snapshot command...; fresh Bash
+  local parent_pid="$1" work="$2" input_fd="$3" error_fd="$4"
+  shift 4
   exec 2>&"${error_fd}"
   exec {error_fd}>&-
-  local command=("$@")
   trap : INT TERM
   trap - TSTP
   # Keep Bash's initial terminal-group cache empty until the first foreground
@@ -3069,8 +3073,9 @@ with_supervise() { # wrapper-pid work input-fd error-fd caller-shellopts command
     set +m
     input_fd="$1"
     work="$2"
-    caller_shellopts="$3"
-    shift 3
+    shift 2
+    # $1 is the option snapshot; do not bind caller_shellopts — that name may
+    # already be an exported application variable (#546).
     exec {input_fd}<&-
     trap '\''result=$?; printf "%s\n" "${result}" >"${work}/status"'\'' EXIT
     trap '\''exit 130'\'' INT
@@ -3082,13 +3087,13 @@ with_supervise() { # wrapper-pid work input-fd error-fd caller-shellopts command
     # number. Report known lookup failures before running the command. The
     # command keeps its own stderr, including text that resembles a shell error.
     (
-      _git_locks_path="$1" _git_locks_reason="" _git_locks_status=126
-      if [[ "$1" != */* ]]; then
+      _git_locks_path="$2" _git_locks_reason="" _git_locks_status=126
+      if [[ "$2" != */* ]]; then
         _git_locks_path=""
-        if ! _git_locks_kind="$(builtin type -t -- "$1")"; then
+        if ! _git_locks_kind="$(builtin type -t -- "$2")"; then
           _git_locks_reason="command not found"
         elif [[ "${_git_locks_kind}" == file || "${_git_locks_kind}" == keyword || "${_git_locks_kind}" == alias ]]; then
-          if _git_locks_path="$(builtin type -P -- "$1" && printf x)"; then
+          if _git_locks_path="$(builtin type -P -- "$2" && printf x)"; then
             # Strip the output delimiter and sentinel, preserving newlines in the name.
             _git_locks_path="${_git_locks_path%??}"
           else
@@ -3220,7 +3225,7 @@ with_supervise() { # wrapper-pid work input-fd error-fd caller-shellopts command
         fi
       fi
       if [[ -n "${_git_locks_reason}" ]]; then
-        printf "git-locks: %s: %s\n" "$1" "${_git_locks_reason}" >&"${command_error}"
+        printf "git-locks: %s: %s\n" "$2" "${_git_locks_reason}" >&"${command_error}"
         [[ "${_git_locks_reason}" == "command not found" ]] && exit 127
         exit "${_git_locks_status}"
       fi
@@ -3228,11 +3233,12 @@ with_supervise() { # wrapper-pid work input-fd error-fd caller-shellopts command
     # Bash exports its current options. Restore the caller settings for the
     # two options the wrapper enabled if SHELLOPTS is exported.
     if [[ ${SHELLOPTS@a} == *x* ]]; then
-      [[ "${caller_shellopts}" == *:nounset:* ]] || set +u
-      [[ "${caller_shellopts}" == *:pipefail:* ]] || set +o pipefail
+      [[ "$1" == *:nounset:* ]] || set +u
+      [[ "$1" == *:pipefail:* ]] || set +o pipefail
     fi
+    shift
     { "$@" 2>&"${command_error}" {command_error}>&-; } 2>/dev/null
-  ' git-locks-command "${input_fd}" "${work}" "${caller_shellopts}" "${command[@]}" <&"${input_fd}" &
+  ' git-locks-command "${input_fd}" "${work}" "$@" <&"${input_fd}" &
   local command_pid=$!
   exec {input_fd}<&-
   # The command cannot finish before fg: only foregrounding resumes this stop.
