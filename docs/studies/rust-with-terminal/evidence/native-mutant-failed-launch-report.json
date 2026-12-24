@@ -1,0 +1,121 @@
+{
+  "header": {
+    "platform": "macOS-26.7.3-arm64-arm-64bit-Mach-O",
+    "system": "Darwin",
+    "kernel": "25.6.0",
+    "bash_on_path": "GNU bash, version 5.3.20(1)-release (aarch64-apple-darwin25.6.0)",
+    "env_bash": "GNU bash, version 5.3.20(1)-release (aarch64-apple-darwin25.6.0)",
+    "executable": "<repo>/.test-results/289-mutant/git-locks",
+    "executable_sha256": "504bafea1c0bc5704818288f1ae08a81ba004dcd9f0e5aa76f4e8f065c97f6e9",
+    "version": "{\"name\":\"git-locks\",\"version\":\"0.9.0\"}",
+    "has_supervisor": true,
+    "macos": "26.7.3 25G342",
+    "layout": "preview",
+    "beside_executable_sha256": {
+      "git-locks": "504bafea1c0bc5704818288f1ae08a81ba004dcd9f0e5aa76f4e8f065c97f6e9"
+    },
+    "git_locks_on_path": "<repo>/.test-results/289-mutant/git-locks",
+    "candidate_source_commit": "46ebdadfdddd2a11af5421136eae822b8317f5fe",
+    "candidate_source_change": "Removed report.restore(terminal) only from the Err arm of command.spawn() in Group::spawn.",
+    "candidate_unix_rs_sha256": "cc624ac3210d87e6888e207d5b4e4dbcf80798d735e74a5b1965ca9a9fc0696f"
+  },
+  "results": [
+    {
+      "condition": "failed launch ungated",
+      "snapshots": [],
+      "exit_status": 127,
+      "caller_owns_terminal_after": false,
+      "shell_owns_terminal_after": true,
+      "warning_lines": [],
+      "job_control_lines": [],
+      "events": [
+        {
+          "event": "claimed",
+          "job": "w",
+          "holder": "alice",
+          "claimed": 1796868142,
+          "expires": 1796882542,
+          "paths": [
+            "x.md"
+          ],
+          "record": "1d8f99c60bd79e9a2fff3e7b865f4d5211492ca1",
+          "acquisition": "1796868142-57785-1898421549"
+        },
+        {
+          "event": "released",
+          "job": "w",
+          "paths": 1
+        }
+      ],
+      "command_status": [],
+      "reservation_released": true,
+      "signals_seen_by_command": [],
+      "transcript": "@@P@@ set -b\r\n@@P@@ bash --norc --noprofile -c '<repo>/.test-results/289-mutant/git-locks with --job w --holder alice x.md -- <run>/no-such-command; echo RC-$?; python3 -c '\"'\"'import os; print(\"OWNER\" + \"-\" + (\"FG\" if os.tcgetpgrp(0) == os.getpgrp() else \"BG\"))'\"'\"''\r\n{\"event\":\"claimed\",\"job\":\"w\",\"holder\":\"alice\",\"claimed\":1796868142,\"expires\":1796882542,\"paths\":[\"x.md\"],\"record\":\"1d8f99c60bd79e9a2fff3e7b865f4d5211492ca1\",\"acquisition\":\"1796868142-57785-1898421549\"}\r\ngit-locks: <run>/no-such-command: command not found\r\n{\"event\":\"released\",\"job\":\"w\",\"paths\":1}\r\nRC-127\r\nOWNER-BG\r\n@@P@@ echo OWN-$((6*7))\r\nOWN-42\r\n@@P@@ exit\r\nexit\r\n",
+      "attempt": 0
+    },
+    {
+      "condition": "failed launch ungated",
+      "snapshots": [],
+      "exit_status": 127,
+      "caller_owns_terminal_after": false,
+      "shell_owns_terminal_after": true,
+      "warning_lines": [],
+      "job_control_lines": [],
+      "events": [
+        {
+          "event": "claimed",
+          "job": "w",
+          "holder": "alice",
+          "claimed": 1796868142,
+          "expires": 1796882542,
+          "paths": [
+            "x.md"
+          ],
+          "record": "685d495a7b6c7a156bb024c83602ad0e8fbdc804",
+          "acquisition": "1796868142-57873-2144405014"
+        },
+        {
+          "event": "released",
+          "job": "w",
+          "paths": 1
+        }
+      ],
+      "command_status": [],
+      "reservation_released": true,
+      "signals_seen_by_command": [],
+      "attempt": 1
+    },
+    {
+      "condition": "failed launch ungated",
+      "snapshots": [],
+      "exit_status": 127,
+      "caller_owns_terminal_after": false,
+      "shell_owns_terminal_after": true,
+      "warning_lines": [],
+      "job_control_lines": [],
+      "events": [
+        {
+          "event": "claimed",
+          "job": "w",
+          "holder": "alice",
+          "claimed": 1796868143,
+          "expires": 1796882543,
+          "paths": [
+            "x.md"
+          ],
+          "record": "d38a583a15c7e78bcb3712af6cdb08f670a8ade3",
+          "acquisition": "1796868143-57964-2165813364"
+        },
+        {
+          "event": "released",
+          "job": "w",
+          "paths": 1
+        }
+      ],
+      "command_status": [],
+      "reservation_released": true,
+      "signals_seen_by_command": [],
+      "attempt": 2
+    }
+  ]
+}

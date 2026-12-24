@@ -9,12 +9,14 @@ stops the CLI from announcing makes the case fail when the process exits first;
 one that leaves it blocked is ended by the test runner's job limit, not by a deadline
 in the case.
 """
+import contextlib
 import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 subprocess.run(['node', str(ROOT / 'scripts/require-docker.mjs')], check=True)
 
+import hashlib
 import json
 import os
 import queue
@@ -485,7 +487,23 @@ stall_git() {
   fi
   : <"${STUB_DIR}/never" # a FIFO that no writer opens: only a signal ends this wait
 }
-if [[ "${STUB_MODE}" == admission ]]; then
+if [[ "${STUB_MODE}" == wrapper-read ]]; then
+  if [[ " $* " == *' update-ref --no-deref --stdin'* ]]; then
+    "${STUB_REAL_GIT}" "$@" || exit
+    : >"${STUB_DIR}/published"
+    exit 0
+  fi
+  if [[ "${STUB_WRAPPER_READ}" == 'hash-object --no-filters --stdin-paths' &&
+        " $* " == *' for-each-ref '* && -e "${STUB_PHASE_MARKER}" && ! -e "${STUB_DIR}/new-path" ]]; then
+    : >"${STUB_DIR}/new-path"
+    printf 'waiting for concurrent path\\n' >"${STUB_DIR}/publish.ready"
+    read -r _ <"${STUB_DIR}/publish.go"
+  fi
+  if [[ " $* " == *" ${STUB_WRAPPER_READ} "* && -e "${STUB_PHASE_MARKER}" && ! -e "${STUB_DIR}/stalled" ]]; then
+    : >"${STUB_DIR}/stalled"
+    stall_git "$$"
+  fi
+elif [[ "${STUB_MODE}" == admission ]]; then
   if [[ " $* " == *" ${STUB_ADMISSION_CALL} "* ]]; then
     if [[ "${STUB_SKIP_FIRST}" == 1 && ! -e "${STUB_DIR}/first-read" ]]; then
       : >"${STUB_DIR}/first-read"
@@ -707,6 +725,116 @@ case('a stalled publication times out when Git advances the clock at launch',
 
 case('a stalled publication keeps its budget after closing the completion descriptor',
      lambda base: stalled_publication(base, 'with', 'close-completion'))
+
+
+def stalled_wrapper_read(base, phase, operation="for-each-ref"):
+    env, clock = fixture(base)
+    marker = base / 'ran'
+    armed = base / 'published' if phase == 'verification' else marker
+    shim = dict(stub_git(base, env, 'wrapper-read'), STUB_PHASE_MARKER=str(armed), STUB_WRAPPER_READ=operation)
+    waiter = Run(shim, 'with', '--job', 'w', '--holder', 'bob', 'x.md', '--', 'touch', str(marker))
+    path_hash = operation == 'hash-object --no-filters --stdin-paths'
+    if path_hash:
+        assert waiter.ready(base / 'publish.ready').strip() == 'waiting for concurrent path'
+        hold(env, 'independent', 'other.md')
+        proceed(base)
+    pid = waiter.ready(base / 'stall.ready').strip()
+    assert pid.isdecimal(), pid
+    # Keep writable references to the Git capture open across wrapper exit.
+    # Only retain regular files. A pipe is already a failed isolation check.
+    with contextlib.ExitStack() as held:
+        captured = []
+        descriptors = (0, 1, 2) if operation == 'cat-file --batch' or path_hash else (1, 2)
+        if Path(CLI) == ROOT / 'bin/git-locks':
+            for fd in descriptors:
+                path = Path(f'/proc/{pid}/fd/{fd}')
+                if path.is_file():
+                    captured.append(held.enter_context(path.open('rb' if fd == 0 else 'ab')))
+        else:
+            # Keep a writer outside Git's process group until the Rust wrapper
+            # returns. Group termination alone cannot produce stderr EOF.
+            held.enter_context(Path(f'/proc/{pid}/fd/2').open('wb', buffering=0))
+        set_clock(clock, T + 10)
+        result = waiter.finish()
+        if Path(CLI) == ROOT / 'bin/git-locks':
+            assert len(captured) == len(descriptors) and all(not stream.closed for stream in captured), captured
+    assert result.returncode == 125 and not result.stdout, result
+    rows = lines(result.stderr)
+    assert any(row.get('reason') == 'store-read' and '10-second budget' in row['detail'] for row in rows), rows
+    failures = [row for row in rows if row['event'] == 'with-failed']
+    assert len(failures) == 1 and failures[0]['reason'] == phase, rows
+    assert failures[0]['command_status'] == (None if phase == 'verification' else 0), failures
+    if phase == 'verification':
+        assert run(env, 'show', '--job', 'w').returncode == 1, 'verification failure leaked the reservation'
+    assert marker.exists() == (phase == 'cleanup')
+    assert not Path(f'/proc/{pid}').exists(), 'stalled Git child was not reaped'
+
+    if path_hash:
+        scratch = Path(env['TMPDIR'])
+        for prefix in ('git-locks-hashes.', 'git-locks-read.', 'git-locks-batch.'):
+            assert not list(scratch.glob(prefix + '*')), list(scratch.iterdir())
+
+
+for phase in ('verification', 'cleanup'):
+    case(f'with bounds snapshot reads during {phase}', lambda base, target=phase: stalled_wrapper_read(base, target))
+
+    if Path(CLI) == ROOT / 'bin/git-locks':
+        case(f'with bounds batch input and output during {phase}',
+             lambda base, target=phase: stalled_wrapper_read(base, target, 'cat-file --batch'))
+        case(f'with bounds uncached path hashing during {phase}',
+             lambda base, target=phase: stalled_wrapper_read(base, target, 'hash-object --no-filters --stdin-paths'))
+
+
+def large_snapshot_batch(base):
+    # More than a MiB of distinct IDs, with duplicates and reversed order.
+    # The stand-in for cat-file only inspects the transport and reads its bytes.
+    ordered = [f'{i:040x}\n' for i in range(32768)]
+    inputs = base / 'batch-input'
+    inputs.write_text(''.join(reversed(ordered)) + ordered[0])
+    script = """
+set -uo pipefail
+source lib/050-the-snapshot.sh
+GIT_ADMISSION_BUDGET=1
+g() { [[ "$*" == "cat-file --batch" && -f /dev/stdin ]] || return 1; sha256sum; }
+mapfile -t oids < "$1"
+snapshot_batch "${oids[@]}"
+"""
+    observed = subprocess.run(['bash', '-c', script, 'batch', str(inputs)], cwd=ROOT,
+                              capture_output=True, text=True, check=False)
+    expected = hashlib.sha256(''.join(ordered).encode()).hexdigest()
+    assert observed.returncode == 0 and observed.stdout.split()[0] == expected, observed
+
+
+def failed_hash_input(base):
+    scratch = base / 'hash-scratch'
+    (scratch / 'names').mkdir(parents=True)
+    called = base / 'git-called'
+    script = r"""
+set -uo pipefail
+source lib/005-utf8.sh
+source lib/010-json.sh
+source lib/020-errors.sh
+source lib/035-path-hashes.sh
+source lib/050-the-snapshot.sh
+declare -A PATH_HASH=()
+GIT_ADMISSION_BUDGET=1
+scratch="$1" called="$2"
+mktemp() { printf '%s\n' "${scratch}"; }
+g() { touch "${called}"; }
+hash_paths 'owned.md'
+"""
+    result = subprocess.run(['bash', '-c', script, 'hash-input', str(scratch), str(called)],
+                            cwd=ROOT, capture_output=True, text=True, check=False)
+    assert result.returncode == 2 and not result.stdout, result
+    row, = lines(result.stderr)
+    assert row['event'] == 'error' and row['reason'] == 'store-read', row
+    assert row['detail'].startswith('cannot prepare path-hashing input:'), row
+    assert not scratch.exists() and not called.exists()
+
+
+if Path(CLI) == ROOT / 'bin/git-locks':
+    case('bounded batch input stages the complete sorted unique object list', large_snapshot_batch)
+    case('hash input staging failure emits one structured error before Git', failed_hash_input)
 
 
 def stalled_admission_git(base, command, git_call, reason, skip_first, advance_on_launch=False):

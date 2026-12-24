@@ -53,6 +53,9 @@ mod semaphore;
 #[cfg(unix)]
 #[path = "unix/group.rs"]
 mod unix_group;
+#[cfg(unix)]
+#[path = "unix/pipe.rs"]
+mod unix_pipe;
 mod wait;
 
 pub use offline::ObjectInventory;
