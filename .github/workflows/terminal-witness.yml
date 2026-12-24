@@ -17,7 +17,7 @@ env:
   UNFIXED: b3beefc1fcfd95721aa62a275c3d5d8608371f58 # main before it
 
 jobs:
-  build:
+  witness:
     strategy:
       fail-fast: false
       matrix:
@@ -53,6 +53,7 @@ jobs:
             cp "$RUNNER_TEMP/build-$name/$TARGET/release/git-locks-preview" "$RUNNER_TEMP/witness/$name/"
             git rev-parse HEAD > "$RUNNER_TEMP/witness/$name/commit"
           done
+          git checkout --detach "$GITHUB_SHA"
           cd "$RUNNER_TEMP/witness"
           shasum -a 256 fixed/git-locks-preview unfixed/git-locks-preview | tee SHA256SUMS
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
@@ -61,25 +62,13 @@ jobs:
           path: ${{ runner.temp }}/witness/
           if-no-files-found: error
 
-  linux-x86-64:
-    needs: build
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
-        with:
-          name: witness-x86_64-unknown-linux-gnu
-          path: witness
       - name: Run the probe in the guarded worker, without host mounts or networking
+        if: runner.os == 'Linux'
         shell: bash
         run: |
           set -euo pipefail
           test "$(uname -m)" = x86_64
-          (cd witness && sha256sum --check SHA256SUMS)
-          chmod 755 witness/fixed/git-locks-preview witness/unfixed/git-locks-preview
+          cp -R "$RUNNER_TEMP/witness" witness
           probe() { # NAME LABEL
             python3 scripts/docker-run.py python3 docs/studies/rust-with-renew/probe.py \
               --executable "/work/source/witness/$1/git-locks-preview" --commit "$(cat "witness/$1/commit")" \
@@ -94,7 +83,7 @@ jobs:
           report="$(find .test-results -name linux-x86-64-tostop-unfixed-report.json)"
           jq -e '[.results[] | select(.checks | all | not) | .condition] == [range(3) | "tostop, Ctrl-Z, fg, failed renewal"]' "$report"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
-        if: always()
+        if: always() && runner.os == 'Linux'
         with:
           name: witness-reports-linux-x86-64
           path: .test-results/
