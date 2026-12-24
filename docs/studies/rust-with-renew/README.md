@@ -37,7 +37,7 @@ Each attempt does the following:
 
 Every wait is a line read from the terminal, or a process exit.
 
-There are two conditions, with 3 attempts each:
+The native run has two conditions, with 3 attempts each:
 
 - **Foreground, interactive Bash:** the wrapper is a job of an interactive Bash.
 - **Caller without job control:** the wrapper runs under a `bash -c` started from that interactive shell. Nothing but the wrapper can give that `bash -c` the terminal back, so it checks from its own group whether it holds the terminal (`caller_owns_terminal_after`).
@@ -59,6 +59,28 @@ These results match the documented stop sequence:
 - The wrapper prints one `lost` line with the command's status, and exits 125.
 
 No attempt printed `with-failed`. The process snapshot shows the command leading its own group, which was the terminal's foreground group while it ran.
+
+## Suspension under `tostop` (Linux, in Docker)
+
+[#299](https://github.com/git-stunts/locks/issues/299) asks whether the wrapper can stop itself with SIGTTOU by printing a renewal error while the command holds the terminal. It could, and deferring that line removes it. This run is in the guarded Docker worker, so it shows Linux terminal behavior only. No macOS run of these two conditions exists.
+
+Each attempt sets `stty tostop` in the interactive shell and starts the wrapper. Once the command holds the terminal, the probe sends Ctrl-Z, checks that the shell holds the terminal, sends `fg`, and waits until the command's group holds it again. Then the clock moves one second and a renewal cycle falls due:
+
+- **Reservation lost:** the job was released administratively, as in the conditions above.
+- **Failed renewal:** a competing `state.lock` in the store makes the publication fail. The command's TERM handler reports to the terminal and waits, and the probe removes the lock before letting it end.
+
+| Binary | Conditions above | Reservation lost | Failed renewal |
+| --- | --- | --- | --- |
+| [with the fix](evidence/linux-tostop-report.json) (`14e7ce89…4808`, commit `ececaea5`) | 6 of 6 pass | 3 of 3 pass | 3 of 3 pass |
+| [without it](evidence/linux-tostop-unfixed-report.json) (`b9686e81…07c7`, `main` at `b3beefc1`) | 6 of 6 pass | 3 of 3 pass | 0 of 3 pass |
+
+Without the fix, all three failed renewals stopped the wrapper before it had told the command to stop. The command kept running without a renewed lease. With the fix, the command gets TERM first, the wrapper prints `error` and then `with-failed` (reason `renewal`), exits 125, releases what it held, and the shell has the terminal again.
+
+Build each binary statically as [development](../../development.md#rust-preview-binary) describes, place it in the checkout, and run:
+
+```sh
+python3 scripts/docker-run.py python3 docs/studies/rust-with-renew/probe.py --executable <candidate>/git-locks-preview --commit <commit> --out /work/artifacts/renew --label linux-tostop --repeat 3
+```
 
 ## Limits
 
