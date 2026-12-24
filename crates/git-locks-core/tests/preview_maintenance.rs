@@ -1417,11 +1417,13 @@ fn sigterm_during_git_gc_is_store_write_and_keeps_a_healthy_store() {
 
 struct GcDescendant {
     release: Option<fs::File>,
+    pid: String,
     observer: Option<std::process::Child>,
 }
 
 impl GcDescendant {
     fn observe(&mut self, pid: &str) {
+        pid.clone_into(&mut self.pid);
         self.observer = Some(
             Command::new("python3")
                 .args([
@@ -1447,6 +1449,14 @@ with os.fdopen(os.pidfd_open(int(sys.argv[1])), 'rb') as exited:
             .read_exact(&mut ready)
             .expect("the observer opened the descendant pidfd");
         assert_eq!(ready, *b"1");
+    }
+
+    /// Whether the descendant has exited by now, reaped or not.
+    fn has_exited(&self) -> bool {
+        fs::read_to_string(format!("/proc/{}/stat", self.pid)).map_or(true, |text| {
+            text.rsplit_once(") ")
+                .is_some_and(|(_, fields)| fields.starts_with(['Z', 'X']))
+        })
     }
 
     fn finish(mut self) {
@@ -1483,6 +1493,7 @@ fn gc_with_descendant(fixture: &Fixture) -> (GcDescendant, u32, mpsc::Receiver<E
                 .open(&release)
                 .expect("hold the descendant release FIFO open"),
         ),
+        pid: String::new(),
         observer: None,
     };
     let identity = fixture.root.join("descendant.identity");
@@ -1564,6 +1575,10 @@ fn sigterm_during_git_gc_terminates_a_descendant_in_the_git_group() {
     let published = fixture.stored();
     signal("TERM", pid);
     let run = exited(&events);
+    assert!(
+        guard.has_exited(),
+        "the descendant outlived the CLI: {run:?}"
+    );
     assert_eq!(
         fs::read_to_string(receipt).expect("signal receipt before CLI exit"),
         "TERM, then settlement\n"

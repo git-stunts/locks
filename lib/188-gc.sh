@@ -140,6 +140,16 @@ gc_inspect_once_v() { # VAR COMMAND...: an inspector's output and status, or 124
     fi
   done
   exec {_gi_fd}<&-
+  # A tool can end its output and still not exit. The limit covers that too.
+  while [[ -n "${gc_ticks}" ]] && kill -0 "${GC_INSPECTOR}" 2>/dev/null; do
+    gc_ticks=$((gc_ticks - 1))
+    _gi_waits=$((_gi_waits + 1))
+    if ((_gi_waits >= GC_INSPECT_TICKS)); then
+      gc_stop_inspector
+      return 124
+    fi
+    sleep 0.02
+  done
   wait "${GC_INSPECTOR}" 2>/dev/null
   _gi_rc=$?
   GC_INSPECTOR=''
