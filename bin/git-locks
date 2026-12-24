@@ -5502,13 +5502,14 @@ gc_force_group() { # PGID: observe only after the final group signal, which incl
 } 2>/dev/null # Bash may report the killed coprocess while waiting; the caller emits the JSON failure.
 
 gc_cancel_error() { # completed shutdown detail, including its trailing separator
-  trap '' INT TERM  # one cancellation prints one line
+  # One cancellation prints one line.
+  trap '' HUP INT TERM
   store_write_error "maintenance was cancelled by a signal; ${1}the store keeps its published root and may still hold unreachable objects: run git locks doctor, then git locks gc --offline again" 2>&"${GC_STDERR}"
 }
 
-gc_cancel() { # INT or TERM: end a running git gc, then fail closed
+gc_cancel() { # HUP, INT or TERM: end a running git gc, then fail closed
   local observation='' status=0 anchor_ready=0
-  trap '' INT TERM
+  trap '' HUP INT TERM
   {
     gc_stop_inspector # the signal can interrupt one
     if [[ -n "${GC_PID}" ]]; then
@@ -5552,7 +5553,7 @@ gc_startup_gate() { # test-only FIFO gate using builtins so the pre-launch group
 }
 
 gc_cancel_before_launch() { # no launch permission was sent: only the shell-owned job can exist
-  trap '' INT TERM
+  trap '' HUP INT TERM
   {
     kill -KILL '%?GC_ANCHOR' || true
     gc_release_anchor
@@ -5575,7 +5576,7 @@ gc_run() { # a private group leader holds its identity until all cancellation si
     gc_startup_gate "${GIT_LOCKS_GC_BEFORE_LAUNCH:-}" 0
     # This caught handler protects the anchor across the Git launch.
     # The exec child resets it; Git must still receive normal group TERM.
-    trap ':' INT TERM
+    trap ':' HUP INT TERM
     printf 'anchored\n'
     # A group TERM can interrupt read after the coordinator has accepted
     # the anchor. Keep ownership until a launch record or genuine pipe EOF.
@@ -5588,7 +5589,7 @@ gc_run() { # a private group leader holds its identity until all cancellation si
     (store_git_exec -c core.hooksPath=/dev/null -c core.fsmonitor=false -c gc.keepLargestPack=false \
       -c gc.bigPackThreshold=0 --git-dir="${STORE}" gc --prune=now --quiet) </dev/null 3>&1 >"${scratch}" 2>&1 &
     git_pid=$!
-    trap '' INT TERM
+    trap '' HUP INT TERM
     gc_startup_gate "${GIT_LOCKS_GC_BEFORE_READY:-}" "${git_pid}"
     printf 'ready\n'
     wait "${git_pid}" 2>/dev/null
@@ -5604,33 +5605,33 @@ gc_run() { # a private group leader holds its identity until all cancellation si
   exec {anchor_output}<&"${GC_ANCHOR[0]}"
   # Until the anchor has installed its handler, never use its numeric
   # group ID. It cannot spawn Git until this coordinator authorizes launch.
-  trap gc_cancel_before_launch INT TERM
+  trap gc_cancel_before_launch HUP INT TERM
   ((cancel_requested == 0)) || gc_cancel_before_launch
   if ! IFS= read -r -u "${anchor_output}" started || [[ "${started}" != anchored ]]; then
-    trap '' INT TERM
+    trap '' HUP INT TERM
     gc_release_anchor
     rm -f -- "${scratch}"
     store_write_error 'the GC anchor exited before launch authorization'
   fi
-  trap 'cancel_requested=1' INT TERM
+  trap 'cancel_requested=1' HUP INT TERM
   ((cancel_requested == 0)) || gc_cancel_before_launch
   # A lost anchor makes this a write to a closed pipe: the read below reports it.
   trap '' PIPE
   { printf 'launch\n' >&"${anchor_input}"; } 2>/dev/null
   trap - PIPE
-  trap 'gc_cancel startup' INT TERM
+  trap 'gc_cancel startup' HUP INT TERM
   ((cancel_requested == 0)) || gc_cancel startup
   while ! IFS= read -r -u "${anchor_output}" started; do
     # A deferred signal can interrupt read before the ready record arrives.
     # Otherwise this is EOF: the anchor, Git and every helper have exited.
     if [[ -z "${GC_ANCHOR_PID:-}" ]]; then
-      trap '' INT TERM
+      trap '' HUP INT TERM
       gc_release_anchor
       rm -f -- "${scratch}"
       store_write_error 'the GC group exited before launch acknowledgement' 2>&"${GC_STDERR}"
     fi
   done 2>/dev/null
-  trap gc_cancel INT TERM
+  trap gc_cancel HUP INT TERM
   ((cancel_requested == 0)) || gc_cancel
   if [[ "${started}" == ready ]]; then
     IFS= read -r -u "${anchor_output}" rc || rc=''
@@ -5639,27 +5640,27 @@ gc_run() { # a private group leader holds its identity until all cancellation si
   # have exited. A later signal cannot strand a worker after this proof.
   test_gate "${GIT_LOCKS_PAUSE_AT_GC_HANDOFF:-}"
   if ! gc_wait_group "${GC_PID}" finish 2>/dev/null; then
-    trap 'cancel_requested=1' INT TERM
+    trap 'cancel_requested=1' HUP INT TERM
     detail='cannot inspect the remaining GC group; requested SIGKILL'
     gc_force_group "${GC_PID}" || detail+='; could not confirm GC group exit'
     gc_release_anchor
     rm -f -- "${scratch}"
-    trap 'gc_cancel_error "${detail}; "' INT TERM
+    trap 'gc_cancel_error "${detail}; "' HUP INT TERM
     ((cancel_requested == 0)) || gc_cancel_error "${detail}; "
-    trap '' INT TERM # one failure prints one line
+    trap '' HUP INT TERM # one failure prints one line
     store_write_error "${detail}"
   fi
-  trap 'cancel_requested=1' INT TERM
+  trap 'cancel_requested=1' HUP INT TERM
   gc_release_anchor resume
-  trap gc_cancel INT TERM
+  trap gc_cancel HUP INT TERM
   ((cancel_requested == 0)) || gc_cancel
   if [[ -z "${rc}" ]]; then
-    trap '' INT TERM
+    trap '' HUP INT TERM
     rm -f -- "${scratch}"
     store_write_error 'the GC anchor exited before it reported the status of git gc; the store keeps its published root'
   fi
   if ((rc != 0)); then
-    trap '' INT TERM # one failure prints one line
+    trap '' HUP INT TERM # one failure prints one line
     # Size counts raw bytes even when a NUL ends the text that Bash can display.
     size="$(wc -c <"${scratch}")"
     IFS= read -r -d '' -n "${limit}" detail <"${scratch}"
@@ -5715,7 +5716,7 @@ gc_check_object_directory() {
 cmd_gc() {
   local locks first before after retired next input _j1 root=null need avail
   local GC_PID='' GC_STDERR=2 GC_INSPECTOR='' scratch='' cancel_requested=0 gc_ticks=''
-  trap gc_cancel INT TERM
+  trap gc_cancel HUP INT TERM
   store_physical
   if ((RV_SELF)); then # self, or any other name of the subject's own Git directory
     fail "gc refuses self mode: the store is the project's own Git directory, whose other refs and objects it must not prune; maintain a dedicated store" 2
@@ -5757,14 +5758,14 @@ cmd_gc() {
     fi
   fi
   # A trap can run before mktemp returns its path or before $! is assigned.
-  trap 'cancel_requested=1' INT TERM
+  trap 'cancel_requested=1' HUP INT TERM
   gc_run
   SNAP_LOADED=0
   snapshot
   [[ "${STATE_OID}" == "${next}" ]] || store_write_error 'the root moved during maintenance: a client is running; run git locks doctor'
   recover_healthy || store_error 'after maintenance git locks doctor reports findings: run git locks doctor'
   objects_json_v after maintained
-  trap - INT TERM
+  trap - HUP INT TERM
   json_str _j1 "${STORE}"
   [[ -z "${next}" ]] || root="\"${next}\""
   printf '{"event":"maintained","store":%s,"root":%s,"retired":%s,"before":%s,"after":%s}\n' \
