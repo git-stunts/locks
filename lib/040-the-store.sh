@@ -231,8 +231,8 @@ bound_store_ref_storage() { # the binding holds for Git's files backend; a URI c
 validate_store() { # common Git dir, or empty outside a repository
   local result
   if [[ "${STORE}" == . ]]; then
-    bound_store_ref_storage
     [[ -f ./HEAD && -d ./objects ]] || store_error '--existing-store requires an existing bare repository as the working directory'
+    bound_store_ref_storage
   else
     [[ -d "${STORE}" && -f "${STORE}/HEAD" && -d "${STORE}/objects" ]] || store_error "not a Git lock store: ${STORE}; choose a missing path or an existing bare repository"
   fi

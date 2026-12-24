@@ -183,7 +183,7 @@ cmd_with() {
     local TMPDIR=/tmp
   fi
 
-  local work result rc verify_rc status=0 input_fd error_fd supervisor_body report_lost=1 uncertain=0
+  local work result rc verify_rc status=0 input_fd error_fd supervisor_body report_lost=1 uncertain=0 unverified=0
   local pass_pid='' pass_interrupted=0
   work="$(mktemp -d "${TMPDIR:-/tmp}/git-locks-with.XXXXXXXX" 2>&1)" || store_write_error "cannot prepare wrapper scratch space: ${work}"
   W_ACQUISITION=''
@@ -223,7 +223,10 @@ cmd_with() {
     verify_rc=$?
     if ((verify_rc != 0)); then
       printf '%s\n' "${result}" >&2
-      ((verify_rc == 1)) || with_failed verification
+      ((verify_rc == 1)) || {
+        with_failed verification
+        unverified=1
+      }
       status=125
       report_lost=0
     else
@@ -277,6 +280,7 @@ cmd_with() {
         status=125
       elif [[ -e "${work}/store-moved" ]]; then
         with_failed verification
+        unverified=1
         status=125
       else
         W_COMMAND_STATUS="${status}"
@@ -294,8 +298,11 @@ cmd_with() {
       status=125
     fi
     result="$(bound_store_current 2>&1)" || {
-      printf '%s\n' "${result}" >&2
-      with_failed verification
+      # A move noticed before launch has been reported already.
+      if ((unverified == 0)); then
+        printf '%s\n' "${result}" >&2
+        with_failed verification
+      fi
       status=125
     }
   fi
