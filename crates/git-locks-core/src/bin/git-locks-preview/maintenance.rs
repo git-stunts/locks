@@ -84,6 +84,16 @@ pub(crate) fn validated(store: &Store, snapshot: &Snapshot, now: u64) -> Result<
 /// minus those a ref, a reflog or the index reaches, what a prune horizon
 /// of now removes.
 pub(crate) fn objects(store: &Store) -> Result<String, Decision> {
+    measure_objects(store, Reachability::Store)
+}
+
+#[derive(Clone, Copy)]
+enum Reachability<'a> {
+    Store,
+    Maintained(Option<&'a str>),
+}
+
+fn measure_objects(store: &Store, scope: Reachability<'_>) -> Result<String, Decision> {
     let read = |detail: String| Decision::error(Reason::StoreRead, &detail);
     let output = store
         .object_statistics()
@@ -98,7 +108,7 @@ pub(crate) fn objects(store: &Store) -> Result<String, Decision> {
     for line in rows.lines() {
         let (key, value) = line.split_once(": ").unwrap_or((line, ""));
         let key = match key {
-            "count" | "in-pack" | "size" | "size-pack" | "size-garbage" => key,
+            "count" | "in-pack" | "size" | "size-pack" | "garbage" | "size-garbage" => key,
             _ => continue,
         };
         let value = crate::grammar::decimal(value.as_bytes())
@@ -112,38 +122,55 @@ pub(crate) fn objects(store: &Store) -> Result<String, Decision> {
             .ok_or_else(|| read(format!("count-objects did not report every count: {rows}")))
     };
     let (loose, packed) = (count("count")?, count("in-pack")?);
+    let garbage = count("garbage")?;
     let kib = count("size")?
         .saturating_add(count("size-pack")?)
         .saturating_add(count("size-garbage")?);
-    let total = count_lines(store, ObjectInventory::All)?;
-    let reach = count_lines(store, ObjectInventory::Reachable)?;
+    let total = count_lines("cat-file", store.count_inventory(ObjectInventory::All))?;
+    let reach = match scope {
+        Reachability::Store => count_lines(
+            "rev-list",
+            store.count_inventory(ObjectInventory::Reachable),
+        )?,
+        Reachability::Maintained(Some(root)) => {
+            count_lines("rev-list", store.count_root_inventory(root))?
+        }
+        Reachability::Maintained(None) => 0,
+    };
     if reach > total {
         return Err(read(format!(
             "the store reaches {reach} objects but holds {total}"
         )));
     }
+    let unreachable = total - reach;
+    if matches!(scope, Reachability::Maintained(_))
+        && (loose != 0 || unreachable != 0 || packed != reach || garbage != 0)
+    {
+        return Err(Decision::error(
+            Reason::StoreWrite,
+            &format!(
+                "maintenance growth bound failed: {loose} loose objects, {packed} packed copies for {reach} reachable objects, {garbage} garbage files, {unreachable} objects unreachable from the published root; inspect reflogs, kept packs and store-local gc configuration"
+            ),
+        ));
+    }
     Ok(format!(
-        "{{\"loose\":{loose},\"packed\":{packed},\"unreachable\":{},\"kib\":{kib}}}",
-        total - reach
+        "{{\"loose\":{loose},\"packed\":{packed},\"unreachable\":{unreachable},\"kib\":{kib}}}"
     ))
 }
 
 /// `count_lines_v`: the number of lines Git prints; `store-read` with Git's
 /// own diagnostic when it fails.
-fn count_lines(store: &Store, inventory: ObjectInventory) -> Result<u64, Decision> {
-    let command = match inventory {
-        ObjectInventory::All => "cat-file",
-        ObjectInventory::Reachable => "rev-list",
-    };
+fn count_lines(
+    command: &str,
+    result: std::io::Result<(u64, std::process::ExitStatus, Vec<u8>)>,
+) -> Result<u64, Decision> {
     let failed = |detail: &str| {
         Decision::error(
             Reason::StoreRead,
             &format!("git {command} failed while counting objects: {detail}"),
         )
     };
-    let (lines, status, stderr) = store
-        .count_inventory(inventory)
-        .map_err(|error| failed(&error.to_string()))?;
+    let (lines, status, stderr) = result.map_err(|error| failed(&error.to_string()))?;
     if !status.success() {
         return Err(failed(&display(stderr.trim_ascii_end())));
     }
@@ -435,7 +462,7 @@ fn maintain(environment: &Environment) -> Result<Decision, Decision> {
             ));
         }
         stop()?;
-        objects(&store)
+        measure_objects(&store, Reachability::Maintained(next.as_deref()))
     })();
     // An interrupted Git read may report a failure before we observe the signal.
     stop()?;

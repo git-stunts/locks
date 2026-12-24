@@ -56,6 +56,20 @@ impl Store {
         self.offline_runner().count_output_lines(args)
     }
 
+    /// Count the objects reachable from the published state tree alone.
+    ///
+    /// # Errors
+    /// Returns an I/O error if Git cannot run or its output cannot be read.
+    pub fn count_root_inventory(&self, root: &str) -> io::Result<(u64, ExitStatus, Vec<u8>)> {
+        self.offline_runner().count_output_lines(&[
+            "rev-list",
+            "--objects",
+            "--end-of-options",
+            root,
+            "--",
+        ])
+    }
+
     /// List the names of every ref in the store.
     ///
     /// # Errors
