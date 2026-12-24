@@ -625,7 +625,7 @@ hash_paths() { # path... -> PATH_HASH for every path, in one git process: each p
       rm -rf -- "${dir}"
       store_error 'cannot write temporary path-hashing input'
     fi
-    if [[ "${STORE}" == . ]]; then
+    if [[ "${STORE:-}" == . ]]; then
       files+=("${dir}/${i}")
     else
       files+=("${i}")
@@ -636,7 +636,7 @@ hash_paths() { # path... -> PATH_HASH for every path, in one git process: each p
   # Normal mode keeps numeric names in the caller-selected scratch directory:
   # numbers avoid command-line limits and quoting arbitrary directory names.
   # --no-filters hashes the same bytes as path_ref.
-  [[ "${STORE}" == . ]] || git_cwd=(-C "${dir}")
+  [[ "${STORE:-}" == . ]] || git_cwd=(-C "${dir}")
   if ((GIT_ADMISSION_BUDGET)); then
     # Validation may discover a new path after acquisition. Finish the name
     # list first and keep all three Git streams independent of producer pipes.
