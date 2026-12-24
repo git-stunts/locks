@@ -195,9 +195,9 @@ bound_store_layout() (
   for entry in ./HEAD ./config ./config.worktree ./packed-refs ./shallow; do
     [[ ! -L "${entry}" ]] || store_error '--existing-store requires Git metadata without symbolic links'
   done
-  # Inspect the metadata Git will read, including loose objects, pack indexes and reftable files.
+  # Inspect the metadata Git will read, including loose objects, and pack indexes.
   # Physical traversal leaves links untouched and works with pathname expansion disabled.
-  for entry in ./refs ./objects ./logs ./reftable ./info; do
+  for entry in ./refs ./objects ./logs ./info; do
     [[ -e "${entry}" || -L "${entry}" ]] || continue
     # Concurrent Git publications rename temporary entries during directory traversal.
     if ((native_scan == 0)); then
@@ -217,9 +217,18 @@ bound_store_current() {
     || store_error 'the existing store directory changed or differs from the working directory'
 }
 
+bound_store_ref_storage() { # the binding holds for Git's files backend; a URI can also name another repository
+  local storage='' rc=0
+  storage="$(g config --local --get extensions.refStorage 2>/dev/null)" || rc=$?
+  ((rc <= 1)) || store_error '--existing-store cannot read the ref storage format'
+  [[ (-z "${storage}" || "${storage}" == files) && ! -e ./reftable && ! -L ./reftable ]] \
+    || store_error '--existing-store requires the files ref storage format'
+}
+
 validate_store() { # common Git dir, or empty outside a repository
   local result
   if [[ "${STORE}" == . ]]; then
+    bound_store_ref_storage
     [[ -f ./HEAD && -d ./objects ]] || store_error '--existing-store requires an existing bare repository as the working directory'
   else
     [[ -d "${STORE}" && -f "${STORE}/HEAD" && -d "${STORE}/objects" ]] || store_error "not a Git lock store: ${STORE}; choose a missing path or an existing bare repository"

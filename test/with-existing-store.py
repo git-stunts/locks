@@ -136,6 +136,25 @@ def refused_redirected_refs(base):
     assert 'symbolic links' in result.stderr, result
 
 
+def refused_ref_storage(base):
+    """Git writes a reftable store, and one a URI names, by a path the binding does not control."""
+    store, env = setup(base)
+    other = base / 'other.git'
+    shutil.copytree(store, other)
+    before = tree(other)
+    for value in ('reftable', f'files://{other}'):
+        git(store, 'config', '--file', 'config', 'extensions.refStorage', value)
+        result = wrap(store, env, sys.executable, '-c', 'print("unexpected launch")')
+        assert result.returncode == 2 and not result.stdout, result
+        assert 'ref storage' in result.stderr and tree(other) == before, result
+    git(store, 'config', '--file', 'config', 'extensions.refStorage', 'files')
+    assert wrap(store, env, 'true').returncode == 0
+    git(store, 'config', '--file', 'config', '--unset', 'extensions.refStorage')
+    (store / 'reftable').mkdir()
+    result = wrap(store, env, 'true')
+    assert result.returncode == 2 and 'ref storage' in result.stderr, result
+
+
 def packed_store_checks(base):
     store, env = setup(base)
     git(store, 'repack', '-ad')
@@ -346,6 +365,7 @@ def main():
         ('healthy', successful_wrapper),
         ('concurrent-publication', publication_during_layout_scan),
         ('caller-environment', caller_environment_survives),
+        ('refused-ref-storage', refused_ref_storage),
         ('packed-store', packed_store_checks),
         ('fallback-layout', fallback_layout_scan),
         ('fallback-directory-disappears', fallback_directory_disappears),
