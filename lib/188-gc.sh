@@ -378,6 +378,7 @@ gc_run() { # a private group leader holds its identity until all cancellation si
   trap gc_cancel_before_launch INT TERM
   ((cancel_requested == 0)) || gc_cancel_before_launch
   if ! IFS= read -r -u "${anchor_output}" started || [[ "${started}" != anchored ]]; then
+    trap '' INT TERM
     gc_release_anchor
     rm -f -- "${scratch}"
     store_write_error 'the GC anchor exited before launch authorization'
