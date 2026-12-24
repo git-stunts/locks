@@ -5,6 +5,8 @@ STORE_SOURCE=''  # the selector that chose STORE: env, config or default
 STORE_SELF=false # true when STORE is the same text as the subject's common Git directory
 STORE_INDEX=''   # only state_tree may select the private index used by store Git
 
+# --existing-store pins Git operations to the inherited cwd.
+
 store_git() (store_git_exec "$@") # isolate store plumbing; subject discovery and wrapped commands keep the caller's environment
 
 store_git_exec() { # replaces the calling subshell with store Git, so the subshell's PID is Git's
@@ -157,11 +159,89 @@ store_missing() {
   exit 1
 }
 
+bind_existing_store() {
+  # Ordinary selectors resolve to absolute paths. Bound Git commands use the inherited cwd.
+  STORE=.
+  STORE_SOURCE="$1"
+  bound_store_current
+  bound_store_layout || exit "$?"
+  validate_store ''
+}
+
+bound_store_check_entries() {
+  local entry
+  for entry in "$@"; do
+    [[ ! -L "${entry}" ]] || store_error '--existing-store requires Git metadata without symbolic links'
+    [[ -d "${entry}" ]] || continue
+    if [[ ! -r "${entry}" || ! -x "${entry}" ]]; then
+      [[ ! -L "${entry}" ]] || store_error '--existing-store requires Git metadata without symbolic links'
+      [[ -e "${entry}" ]] || continue
+      store_error '--existing-store cannot inspect Git metadata'
+    fi
+    bound_store_check_entries "${entry}"/*
+  done
+}
+
+bound_store_layout() (
+  local entry linked
+  local native_scan=0
+  if find -P . -prune -ignore_readdir_race >/dev/null 2>&1; then native_scan=1; fi
+  if ((native_scan == 0)); then
+    set +f
+    unset GLOBIGNORE
+    shopt -u failglob
+    shopt -s dotglob nullglob
+  fi
+  for entry in ./HEAD ./config ./config.worktree ./packed-refs ./shallow; do
+    [[ ! -L "${entry}" ]] || store_error '--existing-store requires Git metadata without symbolic links'
+  done
+  # Inspect the metadata Git will read, including loose objects, and pack indexes.
+  # Physical traversal leaves links untouched and works with pathname expansion disabled.
+  for entry in ./refs ./objects ./logs ./info; do
+    [[ -e "${entry}" || -L "${entry}" ]] || continue
+    # Concurrent Git publications rename temporary entries during directory traversal.
+    if ((native_scan == 0)); then
+      bound_store_check_entries "${entry}"
+      continue
+    fi
+    linked="$(find -P "${entry}" -ignore_readdir_race -type l -print -quit)" || store_error '--existing-store cannot inspect Git metadata'
+    [[ -z "${linked}" ]] || store_error '--existing-store requires Git metadata without symbolic links'
+  done
+  for entry in ./commondir ./objects/info/alternates; do
+    [[ ! -e "${entry}" && ! -L "${entry}" ]] || store_error '--existing-store requires a standalone Git object store'
+  done
+)
+
+bound_store_current() {
+  [[ "${STORE}" != . || "${STORE_SOURCE}" -ef . ]] \
+    || store_error 'the existing store directory changed or differs from the working directory'
+}
+
+bound_store_ref_storage() { # the binding holds for Git's files backend; a URI can also name another repository
+  local storage='' rc=0
+  storage="$(g config --local --get extensions.refStorage 2>/dev/null)" || rc=$?
+  ((rc <= 1)) || store_error '--existing-store cannot read the ref storage format'
+  rc=0
+  g config --local --get extensions.objectStorage >/dev/null 2>&1 || rc=$?
+  ((rc == 1)) || store_error '--existing-store requires the default object storage'
+  [[ (-z "${storage}" || "${storage}" == files) && ! -e ./reftable && ! -L ./reftable ]] \
+    || store_error '--existing-store requires the files ref storage format'
+}
+
 validate_store() { # common Git dir, or empty outside a repository
   local result
-  [[ -d "${STORE}" && -f "${STORE}/HEAD" && -d "${STORE}/objects" ]] || store_error "not a Git lock store: ${STORE}; choose a missing path or an existing bare repository"
+  if [[ "${STORE}" == . ]]; then
+    bound_store_ref_storage
+    [[ -f ./HEAD && -d ./objects ]] || store_error '--existing-store requires an existing bare repository as the working directory'
+  else
+    [[ -d "${STORE}" && -f "${STORE}/HEAD" && -d "${STORE}/objects" ]] || store_error "not a Git lock store: ${STORE}; choose a missing path or an existing bare repository"
+  fi
   result="$(g rev-parse --is-bare-repository 2>&1)" || store_error "cannot open the lock store at ${STORE}: ${result}"
-  [[ "${STORE}" == "$1" || "${result}" == true ]] || store_error "the lock store must be bare; use self to share the subject repository"
+  if [[ "${STORE}" == . ]]; then
+    [[ "${result}" == true ]] || store_error '--existing-store requires a bare repository as the working directory'
+  else
+    [[ "${STORE}" == "$1" || "${result}" == true ]] || store_error 'the lock store must be bare; use self to share the subject repository'
+  fi
 }
 
 create_store() ( # private initialization; publish a complete directory on this filesystem
@@ -192,8 +272,28 @@ g() {
   store_git_with_options "${runner}" "$@"
 }
 
+bound_store_volume_path_v() { # VAR: macOS resolves this name to the working directory wherever that directory is
+  local _bs_path
+  _bs_path="$(/usr/bin/stat -f '/.vol/%d/%i' . 2>/dev/null)" || return 1
+  [[ -n "${_bs_path}" && "${_bs_path}" -ef . ]] || return 1
+  printf -v "$1" '%s' "${_bs_path}"
+}
+
 store_git_with_options() {
-  local runner="$1"
+  local runner="$1" directory="${STORE}" bound=''
   shift
-  "${runner}" -c core.hooksPath=/dev/null -c core.fsmonitor=false --git-dir="${STORE}" "$@"
+  # Git turns a relative lock file into an absolute path when it prepares a
+  # ref update, and commits through that path. Where the kernel names the
+  # working directory itself, that path cannot reach a replacement.
+  if [[ "${STORE}" == . ]]; then
+    if [[ /proc/self/cwd -ef . ]]; then
+      directory=/proc/self/cwd
+    elif bound_store_volume_path_v bound; then
+      # Git cannot walk to a /.vol name as its own directory, but it takes the
+      # absolute prefix from PWD while PWD names the working directory. Git
+      # compares the two by pathname first, so this narrows the race only.
+      local -x PWD="${bound}"
+    fi
+  fi
+  "${runner}" -c core.hooksPath=/dev/null -c core.fsmonitor=false --git-dir="${directory}" "$@"
 }

@@ -90,8 +90,9 @@ cmd_with() {
   W_PARENT=''
   W_NOTE=''
   W_PATHS=()
-  # Keep the snapshot and command together as the supervisor's argument tail.
-  local wait=0 command=("$1") seen_dashdash=0 a W_SEM_NAMES=()
+  # Keep the snapshot, the store binding and the command together: the first
+  # two become the head of the supervisor's argument tail.
+  local wait=0 command=("$1" '') seen_dashdash=0 a W_SEM_NAMES=()
   shift
   local -A W_SEM_COUNTS=()
   while (($# > 0)); do
@@ -115,6 +116,11 @@ cmd_with() {
       --ttl)
         [[ $# -ge 2 ]] || usage
         W_TTL="$2"
+        shift 2
+        ;;
+      --existing-store)
+        [[ $# -ge 2 ]] || fail '--existing-store requires an absolute path' 2
+        command[1]="x$2"
         shift 2
         ;;
       --wait)
@@ -148,6 +154,13 @@ cmd_with() {
         ;;
     esac
   done
+  # Keep the binding in positional parameters so parser state cannot shadow caller exports.
+  set -- "${command[1]}" "${TMPDIR+x}" "${TMPDIR-}"
+  command=("${command[0]}" "${command[@]:2}")
+  if [[ -n "$1" ]]; then
+    [[ "${1#x}" == /* && "${1#x}" != *$'\n'* ]] || fail '--existing-store requires an absolute path on one line' 2
+    valid_utf8 "${1#x}" || fail '--existing-store requires a UTF-8 path' 2
+  fi
   [[ -n "${W_JOB}" && -n "${W_HOLDER}" ]] || usage
   ((${#command[@]} > 1)) || usage
   ((${#W_SEM_NAMES[@]} + ${#W_PATHS[@]} > 0)) || usage
@@ -162,7 +175,13 @@ cmd_with() {
   paths_valid "${W_PATHS[@]}"
   ttl_in_range "${W_TTL}"
 
-  resolve_store
+  if [[ -z "$1" ]]; then
+    resolve_store
+  else
+    bind_existing_store "${1#x}"
+    # The caller's temporary directory can be inside the store that moves.
+    local TMPDIR=/tmp
+  fi
 
   local work result rc verify_rc status=0 input_fd error_fd supervisor_body report_lost=1 uncertain=0
   local pass_pid='' pass_interrupted=0
@@ -218,8 +237,16 @@ cmd_with() {
         # Reset the asynchronous shell's INT disposition before exec. Sharing
         # the caller's group lets fg restore the terminal to that same group.
         trap - INT TERM TSTP
-        exec env BASH_ENV=/dev/null "${BASH}" --noprofile --norc -c "${supervisor_body}; with_supervise \"\$@\"" \
-          git-locks-supervisor "$$" "${work}" "${input_fd}" "${error_fd}" "${command[@]}" 2>/dev/null
+        set -- "$2" "$3" "${BASH}" --noprofile --norc -c "${supervisor_body}; with_supervise \"\$@\"" \
+          git-locks-supervisor "$$" "${work}" "${input_fd}" "${error_fd}" "${1#x}" "${command[@]}"
+        if [[ "${STORE}" != . ]]; then
+          shift 2
+          exec env BASH_ENV=/dev/null "$@" 2>/dev/null
+        elif [[ -n "$1" ]]; then
+          exec env BASH_ENV=/dev/null "TMPDIR=$2" "${@:3}" 2>/dev/null
+        else
+          exec env -u TMPDIR BASH_ENV=/dev/null "${@:3}" 2>/dev/null
+        fi
       ) &
       W_SUPERVISOR=$!
       exec {input_fd}<&-
@@ -248,6 +275,9 @@ cmd_with() {
       if [[ -e "${work}/failure" ]]; then
         with_failed launch
         status=125
+      elif [[ -e "${work}/store-moved" ]]; then
+        with_failed verification
+        status=125
       else
         W_COMMAND_STATUS="${status}"
       fi
@@ -263,6 +293,11 @@ cmd_with() {
       ((rc == 125)) || with_failed cleanup
       status=125
     fi
+    result="$(bound_store_current 2>&1)" || {
+      printf '%s\n' "${result}" >&2
+      with_failed verification
+      status=125
+    }
   fi
   ((W_SIGNAL == 0)) || status="${W_SIGNAL}"
   trap - INT TERM TSTP
@@ -270,7 +305,7 @@ cmd_with() {
   return "${status}"
 }
 
-with_supervise() { # wrapper-pid work input-fd error-fd option-snapshot command...; fresh Bash
+with_supervise() { # wrapper-pid work input-fd error-fd expected-store option-snapshot command...; fresh Bash
   local parent_pid="$1" work="$2" input_fd="$3" error_fd="$4"
   shift 4
   exec 2>&"${error_fd}"
@@ -290,14 +325,20 @@ with_supervise() { # wrapper-pid work input-fd error-fd option-snapshot command.
     input_fd="$1"
     work="$2"
     shift 2
-    # $1 is the option snapshot; do not bind caller_shellopts — that name may
-    # already be an exported application variable (#546).
+    # $1 is the expected store and $2 the option snapshot; do not bind
+    # caller_shellopts - that name may already be an exported application
+    # variable (#546).
     exec {input_fd}<&-
     trap '\''result=$?; printf "%s\n" "${result}" >"${work}/status"'\'' EXIT
     trap '\''exit 130'\'' INT
     trap '\''exit 143'\'' TERM
     kill -STOP "${BASHPID}"
     while [[ ! -e "${work}/run" ]]; do sleep 0.01; done
+    if [[ -n "$1" && ! "$1" -ef . ]]; then
+      : >"${work}/store-moved"
+      exit 125
+    fi
+    shift
     exec {command_error}>&2
     # Bash prefixes a command-lookup error with this launcher and its line
     # number. Report known lookup failures before running the command. The
@@ -533,6 +574,7 @@ with_acquire_once() { # one root publication owns every requested resource: 0 ad
     if ((attempt > 0)); then
       replan_allowed || return
     fi
+    bound_store_current
     snapshot
     claim_reset
     sem_lines=()
@@ -561,6 +603,7 @@ with_acquire_once() { # one root publication owns every requested resource: 0 ad
       plan_sem_acquire "${name}" "${W_JOB}" "${W_HOLDER}" "${W_TTL}" "${W_ACQUISITION}" "${W_SEM_COUNTS[${name}]}" || return 1
       sem_lines+=("${SEM_ACQUIRED_LINE}")
     done
+    bound_store_current
     if transact; then
       ((${#sem_lines[@]} == 0)) || printf '%s\n' "${sem_lines[@]}"
       ((${#W_PATHS[@]} == 0)) || printf '%s\n' "${CLAIM_LINE}"
@@ -671,6 +714,7 @@ with_failed() { # cleanup|verification|launch -> lifecycle failed independently 
 
 with_verify() { # check ownership and liveness once more before launching the command
   local ref lost=0 name
+  bound_store_current
   GIT_ADMISSION_BUDGET=1 snapshot
   if ((${#W_PATHS[@]})); then
     ref="$(job_ref "${W_JOB}")"
@@ -688,6 +732,7 @@ with_verify() { # check ownership and liveness once more before launching the co
       lost=1
     fi
   done
+  bound_store_current
   return "${lost}"
 }
 
