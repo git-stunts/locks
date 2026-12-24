@@ -18,6 +18,7 @@ All notable changes to this project are recorded here. The format follows Keep a
 - Offline GC now reports a store-write error when the packed count differs from the reachable count or when loose objects, garbage files or objects outside the published root remain after repacking (#262).
 - Refuse Bash and Rust preview offline GC on a linked object directory or a store configured with object alternates (#262).
 - Bound Git output in offline GC errors to a 1,024-byte excerpt with a truncation marker (#262).
+- Document the dedicated-store ref check for offline maintenance, the physical store path in its result, and the temporary directory used by object counting (#262).
 - Add `make doctor-dev` to report development tools, storage, and install path readiness (#83).
 - Replace the installed Bash executable atomically after staging a complete copy. A failed copy leaves the previous executable in place (#357).
 - Preserve the evidence from each local Linux parity run in its own directory on both worker Git and the supported floor (#514).
