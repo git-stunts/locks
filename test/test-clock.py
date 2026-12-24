@@ -26,7 +26,7 @@ import tempfile
 import threading
 
 import jsonschema
-from candidate import CLI  # bin/git-locks, or LOCKS_TEST_CANDIDATE
+from candidate import CLI, REFERENCE  # bin/git-locks, or LOCKS_TEST_CANDIDATE
 
 BASE = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
 VALIDATOR = jsonschema.Draft202012Validator(json.loads((ROOT / 'schema/git-locks.schema.json').read_text()))
@@ -664,9 +664,10 @@ def lost_status(base, command):
         assert json.loads(run(env, 'sem', 'show', 's').stdout)['slots'][0]['job'] == 'w', result
 
 
-for command in ('with', 'sem'):
-    case(f'a {command} publication that Git committed succeeds when Bash loses its exit status',
-         lambda base, c=command: lost_status(base, c))
+if CLI == REFERENCE:  # the Rust preview reads its child's status itself, so 255 there is Git's own
+    for command in ('with', 'sem'):
+        case(f'a {command} publication that Git committed succeeds when Bash loses its exit status',
+             lambda base, c=command: lost_status(base, c))
 
 
 BUDGET_DETAIL = ('could not publish the state root: the Git call exceeded its 10-second budget and was terminated; '
