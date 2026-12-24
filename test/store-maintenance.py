@@ -1568,6 +1568,9 @@ signal.sigwait({{signal.SIGTERM}})
 Path({str(receipt)!r}).write_text('TERM')
 signal.pause()
 """)
+        if interrupt:
+            # A suite started in the background inherits an ignored INT, which the CLI would honor.
+            signal.signal(signal.SIGINT, signal.default_int_handler)
         process = start(fixture, ['gc', '--offline'], env)
         try:
             until_ready(process, ready)
