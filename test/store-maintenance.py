@@ -1501,9 +1501,12 @@ with open({str(release)!r}, 'rb', buffering=0) as gate:
                       os.fdopen(os.pidfd_open(process.pid), 'rb') as cli_exit):
                     try:
                         if started:
+                            # Asleep at the gate, the anchor shows whether this kernel names what it waits in.
+                            while Path('/proc', str(anchor), 'stat').read_text().rsplit(')', 1)[1].split()[0] != 'S':
+                                os.sched_yield()
+                            named = Path('/proc', str(anchor), 'wchan').read_text() != '0'
                             gate.write_text('go\n')
-                            # Next the anchor waits for Git's status. A kernel that hides this answers 0.
-                            while Path('/proc', str(anchor), 'wchan').read_text() not in ('do_wait', '0'):
+                            while named and Path('/proc', str(anchor), 'wchan').read_text() != 'do_wait':
                                 os.sched_yield()
                         signal.pidfd_send_signal(anchor_exit.fileno(), signal.SIGKILL)
                         await_gc_exit(anchor_exit, 'killed anchor')
@@ -1519,6 +1522,8 @@ with open({str(release)!r}, 'rb', buffering=0) as gate:
                         detail = one_error(finish(process), 'store-write')['detail']
                         assert ('cancelled' in detail) == cancel, detail
                         assert 'SIGKILL' not in detail, detail
+                        if started and named:
+                            assert 'exited before it reported the status of git gc' in detail, detail
                         assert 'git gc exited' not in detail, 'the CLI invented a status for Git: ' + detail
                         assert not list(fixture.base.glob('git-locks-gc.*'))
                     finally:
@@ -1591,6 +1596,21 @@ signal.pause()
             stop(process)
 
 
+def lost_inspector_status():
+    """An inspector that always ends with 255, Bash's lost status, is refused instead of asked forever."""
+    with tempfile.TemporaryDirectory(prefix='locks-maintenance-') as tmp:
+        fixture = Store(Path(tmp))
+        fixture.ok('claim', '--job', 'keep', '--holder', 'alice', 'dir/file')
+        env = fixture.shimmed('ps', '#!/bin/sh\nexit 255\n')
+        process = start(fixture, ['gc', '--offline'], env)
+        try:
+            detail = one_error(finish(process), 'store-write')['detail']
+        finally:
+            stop(process)
+        assert detail == 'cannot inspect GC process groups with ps; nothing was written', detail
+
+
+case('an inspector that always loses its status is refused')(lost_inspector_status)
 case('a stalled pgrep cannot withhold TERM or escalation')(lambda: stalled_inspector('pgrep'))
 case('a stalled ps cannot withhold escalation')(lambda: stalled_inspector('ps'))
 case('Ctrl-C during a lookup cancels instead of failing the inspection')(

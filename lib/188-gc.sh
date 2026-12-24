@@ -103,7 +103,19 @@ gc_ps() { # replaces the calling subshell; procps reports only the leader state 
   fi
 }
 
-gc_inspect_v() { # VAR COMMAND...: an inspector's output and status, or 124 past GC_INSPECT_TICKS (gc_ticks empty: no limit)
+gc_inspect_v() { # as gc_inspect_once_v
+  # Bash can lose the status of a process substitution it has already reaped
+  # and report 255, which neither tool returns. Ask again, but not forever.
+  local _gi_try _gi_status
+  for ((_gi_try = 0; _gi_try < 3; _gi_try++)); do
+    gc_inspect_once_v "$@"
+    _gi_status=$?
+    ((_gi_status == 255)) || break
+  done
+  return "${_gi_status}"
+}
+
+gc_inspect_once_v() { # VAR COMMAND...: an inspector's output and status, or 124 past GC_INSPECT_TICKS (gc_ticks empty: no limit)
   # Reading a process substitution keeps this shell in a builtin while the
   # tool stalls: a trap can still run, and each timed read counts one tick.
   # Counting reads, unlike reading a clock, survives a wall-clock step.
@@ -131,12 +143,6 @@ gc_inspect_v() { # VAR COMMAND...: an inspector's output and status, or 124 past
   wait "${GC_INSPECTOR}" 2>/dev/null
   _gi_rc=$?
   GC_INSPECTOR=''
-  # Bash can lose the status of a process substitution it has already reaped
-  # and report 255, which neither tool returns. Ask again.
-  if ((_gi_rc == 255)); then
-    gc_inspect_v "$@"
-    return "$?"
-  fi
   while [[ "${_gi_text}" == *$'\n' ]]; do _gi_text="${_gi_text%$'\n'}"; done
   printf -v "$1" '%s' "${_gi_text}"
   return "${_gi_rc}"
@@ -267,6 +273,7 @@ gc_force_group() { # PGID: observe only after the final group signal, which incl
 } 2>/dev/null # Bash may report the killed coprocess while waiting; the caller emits the JSON failure.
 
 gc_cancel_error() { # completed shutdown detail, including its trailing separator
+  trap '' INT TERM  # one cancellation prints one line
   store_write_error "maintenance was cancelled by a signal; ${1}the store keeps its published root and may still hold unreachable objects: run git locks doctor, then git locks gc --offline again" 2>&"${GC_STDERR}"
 }
 
@@ -387,6 +394,7 @@ gc_run() { # a private group leader holds its identity until all cancellation si
     # A deferred signal can interrupt read before the ready record arrives.
     # Otherwise this is EOF: the anchor, Git and every helper have exited.
     if [[ -z "${GC_ANCHOR_PID:-}" ]]; then
+      trap '' INT TERM
       gc_release_anchor
       rm -f -- "${scratch}"
       store_write_error 'the GC group exited before launch acknowledgement' 2>&"${GC_STDERR}"
