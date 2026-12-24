@@ -85,7 +85,7 @@ one coordinated runner, and observable failure. Spawning detached GC from every
 release would not satisfy those requirements. No automatic maintenance policy is
 introduced here.
 
-Maintenance is explicit and offline instead: `git locks gc --offline`, run by an operator after every client stops, refuses self mode, lock files, an unreadable or unhealthy store and too little free space before any write; retires the `dirs/` entries whose records nothing else in the root names, through one expected-root publication; and runs `git gc --prune=now`. A dedicated store then holds exactly the objects its root reaches, within the decision's growth bound. `git locks store --objects` reports the loose, packed and unreachable counts that tell an operator when to run it ([usage](usage.md#maintenance)).
+Maintenance is explicit and offline instead: `git locks gc --offline`, run by an operator after every client stops, refuses self mode, refs outside `refs/locks/`, lock files, an unreadable or unhealthy store and too little free space before any write; retires the `dirs/` entries whose records nothing else in the root names, through one expected-root publication; and runs `git gc --prune=now`. A dedicated store then holds exactly the objects its root reaches, within the decision's growth bound. `git locks store --objects` reports the loose, packed and unreachable counts that tell an operator when to run it ([usage](usage.md#maintenance)).
 
 ### Would an empty parent commit retain old state?
 

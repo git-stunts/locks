@@ -158,6 +158,8 @@ Each row is a place where the Bash reference intentionally does not meet the con
 | D7 | `with --renew` is an unknown option: the whole usage object on stderr, exit 2, before anything is claimed or run. The output-contract value `with-failed` reason `renewal` therefore never comes from the Bash reference. | `--renew` renews every member and stops the command when it loses one ([reservation lifecycle](decisions/reservation-lifecycle.md#opt-in-renewal-with---renew)); a TTL below 3 is a usage error naming `--ttl`. The command’s own help lists `--renew`. | The decision implements renewal only in the Rust preview's supervisor ([#78](https://github.com/git-stunts/locks/issues/78)) and rules out a second Bash supervision project; refusing the flag keeps a Bash client from starting an unrenewed command that asked for renewal. | Permanent. |
 | D8 | `claim --parent ''` and `with --parent ''` read the empty value as no parent: they exit 0 and claim without a `parent`, as if `--parent` were left out ([#211](https://github.com/git-stunts/locks/issues/211)). | An explicitly supplied empty identifier is an invalid name, not an absent one: a usage error, exit 2, before the store is discovered, created or changed. | The owner ruled that the contract and the Rust preview keep refusing the empty name, and that the Bash reference keeps its historical behavior for the rest of its supported lifecycle, because refusing it there narrows accepted input, which is breaking under the [version policy](#version-and-upgrade-policy). The fixtures witness the Bash behavior without making it part of the contract. | Transitional: accepted for the Bash-to-Rust transition only. The installed CLI starts refusing `--parent ''` at the Rust cutover ([#155](https://github.com/git-stunts/locks/issues/155)), a breaking change stated in the [Rust cutover migration guide](rust-cutover-migration.md#an-empty---parent-is-a-usage-error). |
 | D9 | `list --no-init --no-init` exits 2 with the whole usage object. `migrate --offline --offline` exits 2 with a usage error naming `--offline`. Both leave the store unchanged. | Each repetition has the effect of a single flag. | The contract follows the preview's argument parsing and preserves the Bash reference's released behavior ([#212](https://github.com/git-stunts/locks/issues/212)). | Permanent in the Bash reference. |
+| X20 | `gc --offline` refuses a healthy store whose directory name ends in `.lock`. | Maintain that store while refusing a real Git lock inside it. | The store directory itself is not a Git lock. See [offline maintenance](#offline-maintenance-of-a-store-whose-name-ends-in-lock) and `F-gc-store-dot-lock`. | Permanent in the Bash fallback. |
+| X43 | `with` can run a Bash builtin or imported function directly. | Launch an executable. | The caller chooses the shell when shell command resolution is required. See [commands supplied to with](#commands-supplied-to-with) and `F-with-shell-builtin`. | Permanent in the Bash fallback. |
 
 ### Terminal ownership when ps is unavailable
 
@@ -207,6 +209,26 @@ input capture error from `mktemp`. The Rust preview names the directory
 that failed the preflight check. The shared `test/nul-streams.py` fixture
 verifies the stable error fields, root, and object inventory on an
 initialized empty store ([#353](https://github.com/git-stunts/locks/issues/353)).
+
+### Offline maintenance of a store whose name ends in `.lock`
+
+X20 is a permanent difference in the Bash fallback. Bash `gc --offline`
+refuses a selected store directory whose name ends in `.lock`. The Rust
+implementation permits maintenance of that directory when it is a healthy
+store. A Git lock file inside the store still blocks maintenance and is left
+in place. The paired `gc_accepts_a_store_named_lock_and_refuses_a_lock_inside_it`
+fixture checks the fallback refusal, the Rust maintenance result, and the
+actual Git lock case.
+
+### Commands supplied to `with`
+
+X43 is a permanent difference in the Bash fallback. Bash recognizes its
+builtins and imported functions as commands. The Rust supervisor starts an
+executable, looked up on `PATH` or named by a path. A builtin or imported
+function without a matching executable therefore exits 127 in Rust. Both
+implementations release the reservation. The
+`shell_builtins_and_exported_functions_need_an_explicit_shell_in_the_preview`
+fixture covers both implementations and an explicit Bash invocation.
 
 ### Backward clock samples between admission replans
 

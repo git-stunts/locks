@@ -4,7 +4,23 @@ All notable changes to this project are recorded here. The format follows Keep a
 
 ## [Unreleased]
 
-- Cancelling offline Bash GC sends TERM to Git and its repack process group, waits for Git and removes its diagnostic scratch file (#262).
+- Cancelling offline GC (Bash and the Rust preview) sends one TERM to Git's process group, sends SIGKILL if a member remains after a bounded interval or the group cannot be inspected, waits for the group to exit, removes its diagnostic scratch file, and names any escalation in the error. A stalled `ps` or `pgrep` cannot hold up cancellation, and losing the Bash anchor process no longer lets the CLI return while Git still runs. `gc --offline` now refuses before any write when `ps` cannot report process IDs, groups and states (#262).
+- Preserve application variables named `caller_shellopts` and `W_CALLER_SHELLOPTS` when the Bash wrapper restores caller options (#546).
+- Apply the Bash wrapper’s 10-second Git budget to snapshot reads during verification and cleanup (#533).
+- Accept a verified signed Linux executable as an opt-in parity candidate and retain its signed provenance separately from source-level Rust tests (#451).
+- Guarded `extend` (Bash and the Rust preview) renews weighted semaphore slots together with the job and its paths, preserving slot counts and reporting the renewed semaphores (#392).
+- Keep guarded Python lint silent on success and disable its on-disk cache (#307).
+- Normalize Bash wrapper diagnostics for overlong paths, unresolved symlinks, and missing script interpreters, including Linux `Text file busy` when a missing-interpreter script stays open for writing (#306).
+- Check the opened file descriptor before reading retained evidence and checksum manifests (#267).
+- Check for ShellCheck 0.9.0 and shfmt 3.6.0 in the host hooks and guarded CI shell lint (#249).
+- Keep Bash scratch-file creation failures within the structured diagnostics for object counting, offline garbage collection, and recovery (#262).
+- Register the Bash fallback differences for offline GC on a store named with a `.lock` suffix (X20) and for shell builtins passed to `with` (X43) in the executable input catalogue (#285).
+- Record native macOS Rust preview terminal ownership after an ungated failed launch, including a negative control with restoration removed (#289).
+- Offline GC now reports a store-write error when the packed count differs from the reachable count or when loose objects, garbage files or objects outside the published root remain after repacking (#262).
+- Refuse Bash and Rust preview offline GC on a linked object directory or a store configured with object alternates (#262).
+- Bound Git output in offline GC errors to a 1,024-byte excerpt with a truncation marker (#262).
+- Document the dedicated-store ref check for offline maintenance, the physical store path in its result, and the temporary directory used by object counting (#262).
+- Add `make doctor-dev` to report development tools, storage, and install path readiness (#83).
 - Replace the installed Bash executable atomically after staging a complete copy. A failed copy leaves the previous executable in place (#357).
 - Preserve the evidence from each local Linux parity run in its own directory on both worker Git and the supported floor (#514).
 - Retain repeated publication, cancellation, and stale-owner schedule results in the guarded Linux parity report (#173).

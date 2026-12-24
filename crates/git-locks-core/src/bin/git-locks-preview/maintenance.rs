@@ -23,11 +23,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::fs;
-use std::io::Read as _;
+use std::io::{Read as _, Seek as _};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::ExitStatusExt as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use git_locks_core::{
@@ -84,6 +85,16 @@ pub(crate) fn validated(store: &Store, snapshot: &Snapshot, now: u64) -> Result<
 /// minus those a ref, a reflog or the index reaches, what a prune horizon
 /// of now removes.
 pub(crate) fn objects(store: &Store) -> Result<String, Decision> {
+    measure_objects(store, Reachability::Store)
+}
+
+#[derive(Clone, Copy)]
+enum Reachability<'a> {
+    Store,
+    Maintained(Option<&'a str>),
+}
+
+fn measure_objects(store: &Store, scope: Reachability<'_>) -> Result<String, Decision> {
     let read = |detail: String| Decision::error(Reason::StoreRead, &detail);
     let output = store
         .object_statistics()
@@ -98,7 +109,7 @@ pub(crate) fn objects(store: &Store) -> Result<String, Decision> {
     for line in rows.lines() {
         let (key, value) = line.split_once(": ").unwrap_or((line, ""));
         let key = match key {
-            "count" | "in-pack" | "size" | "size-pack" | "size-garbage" => key,
+            "count" | "in-pack" | "size" | "size-pack" | "garbage" | "size-garbage" => key,
             _ => continue,
         };
         let value = crate::grammar::decimal(value.as_bytes())
@@ -112,38 +123,55 @@ pub(crate) fn objects(store: &Store) -> Result<String, Decision> {
             .ok_or_else(|| read(format!("count-objects did not report every count: {rows}")))
     };
     let (loose, packed) = (count("count")?, count("in-pack")?);
+    let garbage = count("garbage")?;
     let kib = count("size")?
         .saturating_add(count("size-pack")?)
         .saturating_add(count("size-garbage")?);
-    let total = count_lines(store, ObjectInventory::All)?;
-    let reach = count_lines(store, ObjectInventory::Reachable)?;
+    let total = count_lines("cat-file", store.count_inventory(ObjectInventory::All))?;
+    let reach = match scope {
+        Reachability::Store => count_lines(
+            "rev-list",
+            store.count_inventory(ObjectInventory::Reachable),
+        )?,
+        Reachability::Maintained(Some(root)) => {
+            count_lines("rev-list", store.count_root_inventory(root))?
+        }
+        Reachability::Maintained(None) => 0,
+    };
     if reach > total {
         return Err(read(format!(
             "the store reaches {reach} objects but holds {total}"
         )));
     }
+    let unreachable = total - reach;
+    if matches!(scope, Reachability::Maintained(_))
+        && (loose != 0 || unreachable != 0 || packed != reach || garbage != 0)
+    {
+        return Err(Decision::error(
+            Reason::StoreWrite,
+            &format!(
+                "maintenance growth bound failed: {loose} loose objects, {packed} packed copies for {reach} reachable objects, {garbage} garbage files, {unreachable} objects unreachable from the published root; inspect reflogs, kept packs and store-local gc configuration"
+            ),
+        ));
+    }
     Ok(format!(
-        "{{\"loose\":{loose},\"packed\":{packed},\"unreachable\":{},\"kib\":{kib}}}",
-        total - reach
+        "{{\"loose\":{loose},\"packed\":{packed},\"unreachable\":{unreachable},\"kib\":{kib}}}"
     ))
 }
 
 /// `count_lines_v`: the number of lines Git prints; `store-read` with Git's
 /// own diagnostic when it fails.
-fn count_lines(store: &Store, inventory: ObjectInventory) -> Result<u64, Decision> {
-    let command = match inventory {
-        ObjectInventory::All => "cat-file",
-        ObjectInventory::Reachable => "rev-list",
-    };
+fn count_lines(
+    command: &str,
+    result: std::io::Result<(u64, std::process::ExitStatus, Vec<u8>)>,
+) -> Result<u64, Decision> {
     let failed = |detail: &str| {
         Decision::error(
             Reason::StoreRead,
             &format!("git {command} failed while counting objects: {detail}"),
         )
     };
-    let (lines, status, stderr) = store
-        .count_inventory(inventory)
-        .map_err(|error| failed(&error.to_string()))?;
+    let (lines, status, stderr) = result.map_err(|error| failed(&error.to_string()))?;
     if !status.success() {
         return Err(failed(&display(stderr.trim_ascii_end())));
     }
@@ -380,15 +408,18 @@ fn maintain(environment: &Environment) -> Result<Decision, Decision> {
     };
     let physical = physical(environment, &selected)?;
     let store = Store::with_environment(&physical, environment.variables().iter().cloned());
+    check_object_directory(&physical, &store)?;
     foreign_refs(&store)?;
     no_lock_files(&physical)?;
-    ps_group_members(std::process::id(), true).map_err(|_| {
+    let inspected = ps_group_members(std::process::id(), true, Patience::UntilSignal(&channel));
+    // A signal ends a stalled inspection; report it as the cancellation it is.
+    stop()?;
+    inspected.map_err(|_| {
         Decision::error(
             Reason::StoreWrite,
             "cannot inspect GC process groups with ps; nothing was written",
         )
     })?;
-    stop()?;
     let source = Traced::new(&store, environment);
     let mut planner = Maintenance {
         environment,
@@ -444,7 +475,7 @@ fn maintain(environment: &Environment) -> Result<Decision, Decision> {
             ));
         }
         stop()?;
-        objects(&store)
+        measure_objects(&store, Reachability::Maintained(next.as_deref()))
     })();
     // An interrupted Git read may report a failure before we observe the signal.
     stop()?;
@@ -479,6 +510,103 @@ fn physical(environment: &Environment, selected: &SelectedStore) -> Result<PathB
         ));
     }
     Ok(physical)
+}
+
+fn check_object_directory(physical: &Path, store: &Store) -> Result<(), Decision> {
+    let output = store
+        .maintenance_directories()
+        .ok()
+        .filter(|output| output.status.success())
+        .ok_or_else(|| {
+            Decision::error(Reason::StoreRead, "cannot resolve the GC object directory")
+        })?;
+    let mut expected = physical.as_os_str().as_bytes().to_vec();
+    expected.push(b'\n');
+    expected.extend_from_slice(physical.join("objects").as_os_str().as_bytes());
+    expected.push(b'\n');
+    if output.stdout != expected {
+        return Err(Decision::error(
+            Reason::Usage,
+            "gc requires a dedicated object directory: Git resolves a different store layout",
+        ));
+    }
+    for relative in [
+        "objects",
+        "objects/pack",
+        "objects/info",
+        "objects/info/alternates",
+    ] {
+        let path = physical.join(relative);
+        let unreadable = || {
+            Decision::error(
+                Reason::StoreRead,
+                &format!("cannot inspect the GC object layout at {}", path.display()),
+            )
+        };
+        let metadata = match fs::symlink_metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                if relative == "objects/pack" {
+                    continue;
+                }
+                return Ok(());
+            }
+            Err(_) => return Err(unreadable()),
+        };
+        let metadata = if metadata.is_symlink() {
+            if relative != "objects/info/alternates" {
+                return Err(Decision::error(
+                    Reason::Usage,
+                    &format!(
+                        "gc requires a dedicated object directory: {relative} is a symbolic link"
+                    ),
+                ));
+            }
+            fs::metadata(&path).map_err(|_| unreadable())?
+        } else {
+            metadata
+        };
+        if relative == "objects/info/alternates" {
+            if !metadata.is_file() {
+                return Err(unreadable());
+            }
+            if metadata.len() > 0 {
+                return Err(Decision::error(
+                    Reason::Usage,
+                    "gc requires a dedicated object directory: objects/info/alternates is configured",
+                ));
+            }
+        } else if !metadata.is_dir() {
+            return Err(unreadable());
+        } else if relative == "objects" {
+            let linked_bucket = || {
+                Decision::error(
+                    Reason::Usage,
+                    "gc requires a dedicated object directory: a loose-object directory is a symbolic link",
+                )
+            };
+            for bucket in 0..=u8::MAX {
+                match fs::symlink_metadata(path.join(format!("{bucket:02x}"))) {
+                    Ok(metadata) if metadata.is_symlink() => return Err(linked_bucket()),
+                    Ok(_) => (),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+                    Err(_) => return Err(unreadable()),
+                }
+            }
+            for entry in fs::read_dir(&path).map_err(|_| unreadable())? {
+                let entry = entry.map_err(|_| unreadable())?;
+                let name = entry.file_name();
+                let bytes = name.as_encoded_bytes();
+                if bytes.len() == 2
+                    && bytes.iter().all(u8::is_ascii_hexdigit)
+                    && entry.file_type().map_err(|_| unreadable())?.is_symlink()
+                {
+                    return Err(linked_bucket());
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// A lock file is a writer that is running or was killed; `recover`, not
@@ -569,11 +697,90 @@ fn gc_ps(inspect_threads: bool) -> Command {
     ps
 }
 
+/// How long one group observation phase waits for its process inspectors.
+const INSPECTION_LIMIT: Duration = Duration::from_secs(3);
+
+/// What ends the wait for an inspector that does not answer.
+#[derive(Clone, Copy)]
+enum Patience<'c> {
+    /// Cancellation is under way: the phase ends at this instant.
+    Until(Instant),
+    /// Nothing is being cancelled yet: wait, but not past INT or TERM.
+    UntilSignal(&'c SignalChannel),
+}
+
+impl Patience<'_> {
+    /// One cancellation phase, starting now.
+    fn phase() -> Self {
+        Self::Until(Instant::now() + INSPECTION_LIMIT)
+    }
+
+    fn exhausted(self) -> bool {
+        match self {
+            Self::Until(limit) => Instant::now() >= limit,
+            Self::UntilSignal(channel) => channel.received().is_some(),
+        }
+    }
+}
+
+/// Run `ps` or `pgrep` for its output. One that outlasts `patience` is killed
+/// and reaped, and reported as [`std::io::ErrorKind::TimedOut`].
+fn inspect(command: &mut Command, patience: Patience<'_>) -> std::io::Result<Output> {
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let mut pipe = child.stdout.take();
+    let (sender, receiver) = mpsc::channel();
+    // The reader ends with the pipe. It is not joined: a descendant of a
+    // killed inspector could still hold the other end.
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let read = pipe
+            .as_mut()
+            .map_or(Ok(0), |pipe| pipe.read_to_end(&mut bytes));
+        let _ = sender.send(read.map(|_| bytes));
+    });
+    let mut output = None;
+    loop {
+        if output.is_none() {
+            output = receiver.recv_timeout(Duration::from_millis(20)).ok();
+        } else {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let status = child.try_wait()?;
+        match (status, output.take()) {
+            (Some(status), Some(stdout)) => {
+                return Ok(Output {
+                    status,
+                    stdout: stdout?,
+                    stderr: Vec::new(),
+                });
+            }
+            (_, pending) => output = pending,
+        }
+        if patience.exhausted() {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "the process inspector did not answer",
+            ));
+        }
+    }
+}
+
 /// POSIX ps supplies group membership on hosts without pgrep.
-fn ps_group_members(leader: u32, live_only: bool) -> std::io::Result<Vec<u32>> {
-    let output = gc_ps(live_only)
-        .args(["-A", "-o", "pid=", "-o", "stat=", "-o", "pgid="])
-        .output()?;
+fn ps_group_members(
+    leader: u32,
+    live_only: bool,
+    patience: Patience<'_>,
+) -> std::io::Result<Vec<u32>> {
+    let output = inspect(
+        gc_ps(live_only).args(["-A", "-o", "pid=", "-o", "stat=", "-o", "pgid="]),
+        patience,
+    )?;
     if !output.status.success() || output.stdout.is_empty() {
         return Err(std::io::Error::other("cannot read GC group membership"));
     }
@@ -601,12 +808,18 @@ fn ps_group_members(leader: u32, live_only: bool) -> std::io::Result<Vec<u32>> {
 
 /// Keep the Git leader unreaped while inspecting its group. This reserves
 /// the group ID until the last broadcast, even when only zombies remain.
-fn observe_gc_group(group: Group, leader: u32, send_term: bool) -> std::io::Result<GcGroup> {
+/// `term_due` is cleared once this observation sends the group its TERM.
+fn observe_gc_group(
+    group: Group,
+    leader: u32,
+    term_due: &mut bool,
+    patience: Patience<'_>,
+) -> std::io::Result<GcGroup> {
     let id = leader.to_string();
     let members = || {
-        let output = match Command::new("pgrep").args(["-g", &id, ".*"]).output() {
+        let output = match inspect(Command::new("pgrep").args(["-g", &id, ".*"]), patience) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return ps_group_members(leader, false);
+                return ps_group_members(leader, false, patience);
             }
             result => result?,
         };
@@ -624,7 +837,7 @@ fn observe_gc_group(group: Group, leader: u32, send_term: bool) -> std::io::Resu
                 pids.sort_unstable();
                 Ok(pids)
             }
-            Some(1) => ps_group_members(leader, false),
+            Some(1) => ps_group_members(leader, false, patience),
             _ => Err(std::io::Error::other("cannot read GC group membership")),
         }
     };
@@ -634,7 +847,7 @@ fn observe_gc_group(group: Group, leader: u32, send_term: bool) -> std::io::Resu
         return Ok(GcGroup::Settled);
     }
     // A group snapshot cannot identify every recipient of a broadcast.
-    if send_term {
+    if std::mem::take(term_due) {
         group.signal(GroupSignal::Forward(Signal::Terminate))?;
     }
     let list = current
@@ -642,9 +855,10 @@ fn observe_gc_group(group: Group, leader: u32, send_term: bool) -> std::io::Resu
         .map(u32::to_string)
         .collect::<Vec<_>>()
         .join(",");
-    let ps = gc_ps(true)
-        .args(["-p", &list, "-o", "pgid=", "-o", "stat="])
-        .output()?;
+    let ps = inspect(
+        gc_ps(true).args(["-p", &list, "-o", "pgid=", "-o", "stat="]),
+        patience,
+    )?;
     let mut running = false;
     if ps.status.success() {
         let states = std::str::from_utf8(&ps.stdout).map_err(std::io::Error::other)?;
@@ -674,9 +888,20 @@ fn observe_gc_group(group: Group, leader: u32, send_term: bool) -> std::io::Resu
 }
 
 fn settle_gc_group(group: Group, leader: u32) -> std::io::Result<GcGroup> {
-    for observation in 0..50 {
-        if let GcGroup::Settled = observe_gc_group(group, leader, observation == 0)? {
-            return Ok(GcGroup::Settled);
+    let mut term_due = true;
+    let mut patience = Patience::phase();
+    for _ in 0..50 {
+        match observe_gc_group(group, leader, &mut term_due, patience) {
+            Ok(GcGroup::Settled) => return Ok(GcGroup::Settled),
+            Ok(GcGroup::Pending) => {}
+            // A stalled inspector must not withhold TERM. The group still
+            // gets one cooperative interval before a second stall escalates.
+            Err(error) if term_due && error.kind() == std::io::ErrorKind::TimedOut => {
+                group.signal(GroupSignal::Forward(Signal::Terminate))?;
+                term_due = false;
+                patience = Patience::phase();
+            }
+            Err(error) => return Err(error),
         }
     }
     Ok(GcGroup::Pending)
@@ -686,7 +911,7 @@ fn settle_gc_group(group: Group, leader: u32) -> std::io::Result<GcGroup> {
 /// waitable until every remaining member has exited or observation fails.
 fn force_gc_group(group: Group, leader: u32) -> std::io::Result<()> {
     group.signal(GroupSignal::Kill)?;
-    while !ps_group_members(leader, true)?.is_empty() {
+    while !ps_group_members(leader, true, Patience::phase())?.is_empty() {
         std::thread::sleep(Duration::from_millis(20));
     }
     Ok(())
@@ -736,7 +961,7 @@ fn prune(
     channel: &SignalChannel,
 ) -> Result<PruneOutcome, Decision> {
     let failed = |detail: &str| Decision::error(Reason::StoreWrite, detail);
-    let scratch =
+    let mut scratch =
         Scratch::create(environment).map_err(|()| failed("cannot create a temporary file"))?;
     let (Ok(stdout), Ok(stderr)) = (scratch.file.try_clone(), scratch.file.try_clone()) else {
         return Err(failed("cannot create a temporary file"));
@@ -780,9 +1005,12 @@ fn prune(
                 }
                 // No live group member can outlast the reserved identity,
                 // including when cancellation races the final wait.
-                match observe_gc_group(group, child.id(), false) {
+                let patience = Patience::UntilSignal(channel);
+                match observe_gc_group(group, child.id(), &mut false, patience) {
                     Ok(GcGroup::Settled) => {}
                     Ok(GcGroup::Pending) => continue,
+                    // A signal ended the wait: cancel at the top of the loop.
+                    Err(error) if error.kind() == std::io::ErrorKind::TimedOut => continue,
                     Err(_) => {
                         return Ok(forced_handoff(
                             group,
@@ -809,7 +1037,6 @@ fn prune(
         let _ = channel.wait(Some(Duration::from_secs(1)));
         exited = group.leader_exited();
     };
-    let detail = scratch.read();
     let code = status
         .code()
         .or_else(|| status.signal().map(|signal| 128 + signal))
@@ -817,7 +1044,7 @@ fn prune(
     if code != 0 {
         return Err(failed(&format!(
             "git gc exited {code}; the store keeps its published root: {}",
-            detail.trim_end_matches('\n')
+            scratch.diagnostic()
         )));
     }
     Ok(PruneOutcome::Finished)
@@ -851,10 +1078,24 @@ impl Scratch {
         Err(())
     }
 
-    fn read(&self) -> String {
-        let mut bytes = Vec::new();
-        let _ = fs::File::open(&self.path).and_then(|mut file| file.read_to_end(&mut bytes));
-        display(&bytes)
+    fn diagnostic(&mut self) -> String {
+        const LIMIT: usize = 1024;
+        let mut bytes = Vec::with_capacity(LIMIT + 1);
+        if self.file.rewind().is_err() {
+            return String::new();
+        }
+        // One extra byte distinguishes an exact fit, even if NUL ends the displayed text.
+        let _ = (&self.file)
+            .take((LIMIT + 1) as u64)
+            .read_to_end(&mut bytes);
+        let truncated = bytes.len() > LIMIT;
+        bytes.truncate(LIMIT);
+        let text = bytes.split(|&byte| byte == 0).next().unwrap_or_default();
+        let mut detail = display(text).trim_end_matches('\n').to_owned();
+        if truncated {
+            detail.push_str(" [truncated]");
+        }
+        detail
     }
 }
 

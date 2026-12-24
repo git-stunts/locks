@@ -40,6 +40,7 @@ use std::fmt;
 
 use crate::claim::{NewRecord, View, delete_job, descendants, job_entry, path_entry, record_text};
 use crate::decode::lock_record;
+use crate::semaphore::{SemPlanError, rewrite_slot_expiry};
 use crate::{
     After, LockRecord, Plan, PlanConflict, Record, RecordProblem, State, is_live, lease_expiry,
     lease_room,
@@ -115,6 +116,8 @@ pub struct ExtendPlanned {
     pub plan: Plan,
     /// The decision.
     pub decision: ExtendDecision,
+    /// Names of renewed semaphores in acknowledgement order.
+    pub semaphores: Vec<String>,
     /// The bytes of every blob a planned write names, by object ID.
     pub blobs: BTreeMap<String, Vec<u8>>,
 }
@@ -258,6 +261,8 @@ impl SweepListing {
 /// command, not a refusal.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LifecycleError {
+    /// A slot record could not be renewed.
+    Slot(SemPlanError),
     /// Two statements about one entry contradict each other.
     Conflict(PlanConflict),
     /// `now + ttl` passes `INTEGER_MAX`: the Bash `expiry_v` usage error.
@@ -287,6 +292,7 @@ impl From<PlanConflict> for LifecycleError {
 impl fmt::Display for LifecycleError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Slot(error) => write!(f, "{error}"),
             Self::Conflict(conflict) => write!(f, "{conflict}"),
             Self::Expiry { now, .. } => write!(
                 f,
@@ -323,6 +329,7 @@ pub fn plan_extend(
     let job = request.job.as_str();
     let view = View::new(state);
     let decided = |decision| ExtendPlanned {
+        semaphores: Vec::new(),
         plan: Plan::new(state.root.clone()),
         decision,
         blobs: BTreeMap::new(),
@@ -356,6 +363,37 @@ pub fn plan_extend(
     })?;
     let mut plan = Plan::new(state.root.clone());
     let (new, bytes) = rewrite_expiry(&view, &mut plan, lock, expires, &hash)?;
+    let mut blobs = BTreeMap::from([(new.clone(), bytes)]);
+    let mut semaphores = Vec::new();
+    if request.acquisition.is_some() {
+        for entry in &state.entries {
+            let Record::Slot(slot) = &entry.record else {
+                continue;
+            };
+            if slot.job() != job {
+                continue;
+            }
+            if slot.acquisition().as_str() != acquisition {
+                return Ok(refused(RenewalRefusal::Superseded));
+            }
+            if !is_live(slot.expires(), now) {
+                return Ok(refused(RenewalRefusal::Expired));
+            }
+            let (oid, bytes) = rewrite_slot_expiry(&mut plan, slot, expires, &hash)
+                .map_err(LifecycleError::Slot)?;
+            blobs.insert(oid, bytes);
+            let name = slot.semaphore();
+            let generation = format!("sem/{name}/gen").into_bytes();
+            let previous = view.oid(&generation);
+            // Include the preceding generation so repeated renewals at the same clock still advance.
+            let bytes = format!("generation {}\n", previous.unwrap_or("initial")).into_bytes();
+            let oid = hash(&bytes);
+            plan.set(&generation, previous, After::Write(oid.clone()))?;
+            blobs.insert(oid, bytes);
+            semaphores.push(name.to_owned());
+        }
+        semaphores.sort();
+    }
     Ok(ExtendPlanned {
         plan,
         decision: ExtendDecision::Extended {
@@ -364,7 +402,8 @@ pub fn plan_extend(
             record: new.clone(),
             acquisition: acquisition.to_owned(),
         },
-        blobs: BTreeMap::from([(new, bytes)]),
+        blobs,
+        semaphores,
     })
 }
 

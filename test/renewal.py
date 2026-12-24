@@ -11,6 +11,7 @@ import os
 import select
 import signal
 import tempfile
+from contextlib import contextmanager
 
 import jsonschema
 from candidate import CLI  # bin/git-locks, or LOCKS_TEST_CANDIDATE
@@ -124,6 +125,91 @@ def race(base, mode):
                 child.wait()
 
 
+@contextmanager
+def weighted_wrapper(base, expected_status=0):
+    env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
+    env.update(GIT_LOCKS_STORE=str(base / 'store.git'), GIT_LOCKS_TEST_HOOKS='1', GIT_LOCKS_NOW='100')
+    for name in ('cpu', 'cpu-b'):
+        created = run(env, 'sem', 'create', name, '--capacity', '2')
+        assert created.returncode == 0, created
+    args = [CLI, 'with', '--job', 'j', '--holder', 'alice', '--ttl', '20', '--sem', 'cpu*2', '--sem', 'cpu-b', 'x.md',
+            '--', 'sh', '-c', 'echo ready; cat >/dev/null']
+    with subprocess.Popen(args, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, text=True) as wrapper:
+        try:
+            assert wrapper.stdout.readline() == 'ready\n'
+            yield env
+        finally:
+            _, diagnostics = wrapper.communicate()
+    assert wrapper.returncode == expected_status, diagnostics
+
+
+def reorder_slot_expiry(base, env):
+    # Build a valid weighted record with expires last in a private fixture index.
+    git = ['git', '--git-dir=' + env['GIT_LOCKS_STORE']]
+    index_env = dict(env, GIT_INDEX_FILE=str(base / 'fixture-index'))
+    root = state(env).strip()
+    path = 'sem/cpu/slots/j'
+    data = subprocess.check_output([*git, 'cat-file', 'blob', root + ':' + path])
+    lines = data.splitlines(keepends=True)
+    expiry, = [line for line in lines if line.startswith(b'expires: ')]
+    lines.remove(expiry)
+    expiry = expiry.replace(b'expires: ', b'expires: 000', 1)
+    reordered = b'\n'.join(line.rstrip(b'\n') for line in [*lines, expiry]) + b'\n'
+    oid = subprocess.check_output([*git, 'hash-object', '-w', '--stdin'], input=reordered).decode().strip()
+    subprocess.run([*git, 'read-tree', root], env=index_env, check=True)
+    subprocess.run([*git, 'update-index', '--cacheinfo', f'100644,{oid},{path}'], env=index_env, check=True)
+    tree = subprocess.check_output([*git, 'write-tree'], env=index_env, text=True).strip()
+    subprocess.run([*git, 'update-ref', 'refs/locks/state', tree, root], check=True)
+
+
+def generation(env, name):
+    return subprocess.check_output(['git', '--git-dir=' + env['GIT_LOCKS_STORE'], 'rev-parse',
+                                    f'refs/locks/state:sem/{name}/gen'])
+
+
+def weighted_slots(base):
+    with weighted_wrapper(base) as env:
+        reorder_slot_expiry(base, env)
+        generations = {name: generation(env, name) for name in ('cpu', 'cpu-b')}
+        original = record(env)
+        env['GIT_LOCKS_NOW'] = '105'
+        result = run(env, 'extend', '--job', 'j', '--ttl', '30', '--acquisition', original['acquisition'])
+        assert result.returncode == 0, result
+        job = record(env)
+        for name, count in (('cpu', 2), ('cpu-b', 1)):
+            slot = json.loads(run(env, 'sem', 'show', name).stdout)['slots'][0]
+            assert job['expires'] == slot['expires'] == 135, (job, slot)
+            assert job['acquisition'] == slot['acquisition'] == original['acquisition']
+            assert slot.get('count', 1) == count
+            assert generation(env, name) != generations[name]
+        assert json.loads(result.stdout)['semaphores'] == ['cpu', 'cpu-b']
+    for name in ('cpu', 'cpu-b'):
+        assert json.loads(run(env, 'sem', 'show', name).stdout)['slots'] == []
+    assert run(env, 'show', '--job', 'j').returncode != 0
+
+
+def refused_slots(base, mode):
+    with weighted_wrapper(base, expected_status=125 if mode == 'superseded' else 0) as env:
+        acquisition = record(env)['acquisition']
+        env['GIT_LOCKS_NOW'] = '105'
+        if mode == 'superseded':
+            assert run(env, 'sem', 'release', 'cpu-b', '--job', 'j').returncode == 0
+            replacement = run(env, 'sem', 'acquire', 'cpu-b', '--job', 'j', '--holder', 'alice')
+            assert json.loads(replacement.stdout)['acquisition'] != acquisition
+        elif mode == 'expired':
+            refreshed = run(env, 'sem', 'acquire', 'cpu-b', '--job', 'j', '--holder', 'alice', '--ttl', '1')
+            slot = json.loads(refreshed.stdout)
+            assert slot['expires'] == 106 and slot['acquisition'] == acquisition
+            env['GIT_LOCKS_NOW'] = '106'
+        else:
+            acquisition = 'wrong-acquisition'
+        before = state(env)
+        result = run(env, 'extend', '--job', 'j', '--ttl', '30', '--acquisition', acquisition)
+        refusal(result, 'expired' if mode == 'expired' else 'superseded')
+        assert state(env) == before, 'refused renewal modified the authoritative root'
+
+
 failures = []
 checks = 0
 
@@ -141,6 +227,9 @@ def case(label, body):
 case('expired unguarded', lambda base: expired(base, False))
 case('expired guarded', lambda base: expired(base, True))
 case('live acquisition guard', guard)
+case('guarded renewal of weighted slots', weighted_slots)
+for slot_mode in ('superseded', 'expired', 'wrong-guard'):
+    case(f'refuse weighted renewal: {slot_mode}', lambda base, mode=slot_mode: refused_slots(base, mode))
 for value in ('', 'bad\nacquisition', 'bad\racquisition'):
     case(f'invalid guard {value!r}', lambda base, v=value: invalid_guard(base, v))
 for mode in ('expired', 'superseded'):
