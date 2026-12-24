@@ -21,13 +21,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - runner: ubuntu-22.04
-            target: x86_64-unknown-linux-gnu
-            rustflags: -C target-feature=+crt-static # runs in the worker's older C library
-          - runner: macos-15
-            target: aarch64-apple-darwin
-            rustflags: ''
+        # macOS runners can stay unavailable long enough to fail the job, so a pull request does not wait for one.
+        runner: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["ubuntu-22.04", "macos-15"]' || '["ubuntu-22.04"]') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     steps:
@@ -38,12 +33,12 @@ jobs:
       - name: Build the preview with and without the fix
         shell: bash
         env:
-          TARGET: ${{ matrix.target }}
-          RUSTFLAGS: ${{ matrix.rustflags }}
+          # A static binary runs in the worker's older C library.
+          RUSTFLAGS: ${{ runner.os == 'Linux' && '-C target-feature=+crt-static' || '' }}
           MACOSX_DEPLOYMENT_TARGET: '11.0'
         run: |
           set -euo pipefail
-          test "$(rustc -vV | sed -n 's/^host: //p')" = "$TARGET"
+          TARGET="$(rustc -vV | sed -n 's/^host: //p')"
           for name in fixed unfixed; do
             if [ "$name" = fixed ]; then commit="$FIXED"; else commit="$UNFIXED"; fi
             git checkout --detach "$commit"
@@ -58,10 +53,9 @@ jobs:
           shasum -a 256 fixed/git-locks-preview unfixed/git-locks-preview | tee SHA256SUMS
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
-          name: witness-${{ matrix.target }}
+          name: witness-${{ matrix.runner }}
           path: ${{ runner.temp }}/witness/
           if-no-files-found: error
-
       - name: Run the probe in the guarded worker, without host mounts or networking
         if: runner.os == 'Linux'
         shell: bash
@@ -81,7 +75,8 @@ jobs:
             exit 1
           fi
           report="$(find .test-results -name linux-x86-64-tostop-unfixed-report.json)"
-          jq -e '[.results[] | select(.checks | all | not) | .condition] == [range(3) | "tostop, Ctrl-Z, fg, failed renewal"]' "$report"
+          jq -e '[.results[] | select(.checks | all | not) | [.condition, .error]] == [range(3) | ["tostop, Ctrl-Z, fg, failed renewal",
+            "AssertionError('\''the wrapper stopped itself before it told the command to stop'\'')"]]' "$report"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         if: always() && runner.os == 'Linux'
         with:

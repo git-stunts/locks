@@ -86,7 +86,7 @@ Build each binary statically as [development](../../development.md#rust-preview-
 python3 scripts/docker-run.py python3 docs/studies/rust-with-renew/probe.py --executable <candidate>/git-locks-preview --commit <commit> --out /work/artifacts/renew --label linux-tostop --repeat 3
 ```
 
-The [terminal witness workflow](../../../.github/workflows/terminal-witness.yml) does this on Linux x86-64 whenever the probe or the workflow changes. It also builds both macOS binaries.
+The [terminal witness workflow](../../../.github/workflows/terminal-witness.yml) does this on Linux x86-64 whenever the probe or the workflow changes. On request, it also builds both macOS binaries.
 
 The macOS run used those binaries and the probe's files fetched from GitHub by commit, in an empty directory under `/private/tmp`, so no Git Locks code ran from a working repository. `env -i` gave it its own home directory and no Git configuration, hooks or templates. `sandbox-exec` refused network access, reads under `/Users`, signals to other processes, and writes outside that directory other than to terminal devices; each refusal was checked first. Only `/bin/ps`, which is setuid, ran outside the sandbox.
 
