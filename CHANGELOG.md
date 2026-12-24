@@ -5,6 +5,7 @@ All notable changes to this project are recorded here. The format follows Keep a
 ## [Unreleased]
 
 - Stop reporting a committed `with` or `sem acquire` publication as `store-write` when Bash loses the exit status of the Git process it already reaped. The error named Git's own `commit: ok`, and the reservation stayed held until it expired.
+- Bound Rust preview renewal publication by the earlier of the wrapper's cycle deadline and the observed members' earliest expiry (#305). A manual `extend` can shorten the same acquisition, so the wrapper's original TTL alone is insufficient. An elapsed bound stops publication at the gate and triggers a fresh read for loss reporting. An in-flight Git update can still commit before timeout is observed. The renewal tests cover a shortened lease and a competing acquisition, and record the Bash reference's snapshot-time behavior when no competing write changes the root.
 - Preserve application variables named `caller_shellopts` and `W_CALLER_SHELLOPTS` when the Bash wrapper restores caller options (#546).
 - Apply the Bash wrapper’s 10-second Git budget to snapshot reads during verification and cleanup (#533).
 - Accept a verified signed Linux executable as an opt-in parity candidate and retain its signed provenance separately from source-level Rust tests (#451).
