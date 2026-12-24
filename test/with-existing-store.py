@@ -122,6 +122,11 @@ def refused_path_never_initializes_a_store(base):
     assert wrong_cwd.returncode == 2 and not wrong_cwd.stdout, wrong_cwd
     assert wrong_path.returncode == 2 and not wrong_path.stdout, wrong_path
     assert not missing.exists() and refs(store) == before
+    ordinary = base / 'ordinary'
+    ordinary.mkdir()
+    result = wrap(ordinary, env, 'true')
+    assert result.returncode == 2 and 'requires an existing bare repository' in result.stderr, result
+    assert not list(ordinary.iterdir()), result
 
 
 def refused_redirected_refs(base):
@@ -276,6 +281,7 @@ os.execv(git, [git, *args])
         assert not store.exists(), result
     assert_no_grant(moved, env)
     assert 'changed' in result.stderr, result
+    assert result.stderr.count('"with-failed"') == 1, result
 
 
 def tree(store):
