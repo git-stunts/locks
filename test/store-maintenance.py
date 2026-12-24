@@ -24,7 +24,7 @@ import stat
 import tempfile
 
 import jsonschema
-from candidate import CLI  # bin/git-locks, or LOCKS_TEST_CANDIDATE
+from candidate import CANDIDATE, CLI  # bin/git-locks, or LOCKS_TEST_CANDIDATE
 
 VALIDATOR = jsonschema.Draft202012Validator(json.loads((ROOT / 'schema/git-locks.schema.json').read_text()))
 ENV = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
@@ -126,7 +126,9 @@ def tree_state(top):
             path = Path(directory) / name
             info = path.lstat()
             key = str(path.relative_to(top))
-            if stat.S_ISDIR(info.st_mode):
+            if stat.S_ISLNK(info.st_mode):
+                out[key] = ('symlink', stat.S_IMODE(info.st_mode), os.readlink(path))
+            elif stat.S_ISDIR(info.st_mode):
                 out[key] = ('dir', stat.S_IMODE(info.st_mode))
             else:
                 out[key] = ('file', stat.S_IMODE(info.st_mode), path.read_bytes())
@@ -354,6 +356,71 @@ def _():
                                                                         'kib': 0}, line
 
 
+for retention in ('reflog', 'kept pack', 'store-local retention'):
+    @case(f'gc reports a broken growth bound with {retention}')
+    def _(retention=retention):
+        with tempfile.TemporaryDirectory(prefix='locks-maintenance-') as tmp:
+            fixture = Store(Path(tmp))
+            if retention != 'kept pack':
+                git(fixture.store, 'config', 'core.logAllRefUpdates', 'always')
+            if retention == 'store-local retention':
+                git(fixture.store, 'config', 'gc.reflogExpire', 'never')
+                git(fixture.store, 'config', 'gc.reflogExpireUnreachable', 'never')
+                fixture.env = fixture.shimmed('git', '#!/bin/sh\nexport GIT_COMMITTER_DATE=2001-01-01T00:00:00Z\n'
+                                              f'exec "{REAL_GIT}" "$@"\n')
+            fixture.ok('claim', '--job', 'old', '--holder', 'alice', 'a.md')
+            old_root = git(fixture.store, 'rev-parse', 'refs/locks/state')
+            if retention == 'kept pack':
+                git(fixture.store, 'repack', '-ad')
+                pack, = (fixture.store / 'objects/pack').glob('*.pack')
+                pack.with_suffix('.keep').touch()
+            fixture.ok('release', '--job', 'old')
+            detail = one_error(fixture.gc(), 'store-write')['detail']
+            assert 'growth bound' in detail, detail
+            assert git(fixture.store, 'cat-file', '-t', old_root) == 'tree'
+            doctor_reads(fixture)
+
+
+for residue in ('duplicate live pack', 'empty garbage file'):
+    @case(f'gc refuses a compact live store with a remaining {residue}')
+    def _(residue=residue):
+        with tempfile.TemporaryDirectory(prefix='locks-maintenance-') as tmp:
+            fixture = Store(Path(tmp))
+            fixture.ok('claim', '--job', 'live', '--holder', 'alice', 'a.md')
+            root = maintained(fixture, 'compact live store')['root']
+            pack_dir = fixture.store / 'objects/pack'
+            if residue == 'duplicate live pack':
+                original, = pack_dir.glob('*.pack')
+                original.with_suffix('.keep').touch()
+                suffix = git(fixture.store, 'pack-objects', str(pack_dir / 'pack'), data=root + '\n')
+                assert original.stem != 'pack-' + suffix
+                (pack_dir / f'pack-{suffix}.keep').touch()
+            else:
+                (pack_dir / 'unused-file').touch()
+            result = fixture.gc()
+            counts = fixture.count_objects()
+            reachable = len(fixture.reachable())
+            assert int(counts['in-pack']) == reachable + int(residue == 'duplicate live pack'), counts
+            assert int(counts['garbage']) == int(residue == 'empty garbage file'), counts
+            assert counts['size-garbage'] == counts['count'] == '0', counts
+            assert 'growth bound' in one_error(result, 'store-write')['detail']
+
+
+@case('gc refuses remaining loose objects even when all are reachable')
+def _():
+    with tempfile.TemporaryDirectory(prefix='locks-maintenance-') as tmp:
+        fixture = Store(Path(tmp))
+        fixture.ok('claim', '--job', 'live', '--holder', 'alice', 'a.md')
+        root = git(fixture.store, 'rev-parse', 'refs/locks/state')
+        git(fixture.store, 'prune', '--expire=now')
+        before = rows(fixture.ok('store', '--objects').stdout)[0]['objects']
+        assert before['loose'] > 0 and before['unreachable'] == 0, before
+        env = fixture.shimmed('git', '#!/bin/sh\ncase " $* " in *" gc "*) exit 0;; esac\n'
+                              f'exec "{REAL_GIT}" "$@"\n')
+        detail = one_error(fixture.gc(env=env), 'store-write')['detail']
+        assert 'growth bound' in detail and git(fixture.store, 'rev-parse', 'refs/locks/state') == root
+
+
 @case('without the offline assertion nothing is read or written')
 def _():
     with tempfile.TemporaryDirectory(prefix='locks-maintenance-') as tmp:
@@ -369,6 +436,100 @@ def _():
         result = fixture.gc(env=env)
         assert result.returncode == 1 and rows(result.stderr) == [{'event': 'store-missing', 'store': str(missing)}]
         assert not missing.exists(), 'gc created a store'
+
+
+if Path(CLI).resolve() == ROOT / 'bin/git-locks':
+    @case('a failed loose-object scan emits one structured error before mutation')
+    def _():
+        with tempfile.TemporaryDirectory(prefix='locks-maintenance-') as tmp:
+            fixture = Store(Path(tmp))
+            real_find = shutil.which('find')
+            env = fixture.shimmed('find', '#!/bin/sh\ncase " $* " in *" -type l "*) '
+                                  f'echo "unreadable buckets" >&2; exit 1;; esac\nexec "{real_find}" "$@"\n')
+            before = tree_state(fixture.store)
+            assert 'inspect' in one_error(fixture.gc(env=env), 'store-read')['detail']
+            assert tree_state(fixture.store) == before
+
+
+for layout in ('symlink', 'linked pack', 'linked info', 'linked loose directory', 'mixed-case loose directory', 'alternates', 'alternates loop', 'dangling alternates'):
+    @case(f'gc refuses a non-dedicated object directory: {layout}')
+    def _(layout=layout):
+        with tempfile.TemporaryDirectory(prefix='locks-maintenance-') as tmp:
+            fixture = Store(Path(tmp))
+            objects = fixture.store / 'objects'
+            external = fixture.base / 'external'
+            if layout == 'symlink':
+                objects.rename(external)
+                objects.symlink_to(external, target_is_directory=True)
+            elif layout in ('linked pack', 'linked info'):
+                component = objects / ('pack' if layout == 'linked pack' else 'info')
+                component.rename(external)
+                (external / 'fixture-marker').write_text('owned by the fixture\n')
+                component.symlink_to(external, target_is_directory=True)
+            elif layout in ('linked loose directory', 'mixed-case loose directory'):
+                external.mkdir()
+                (external / 'fixture-marker').write_text('owned by the fixture\n')
+                names = (f'{a}{b}' for a in 'abcdef' for b in 'abcdef')
+                name = next(name for name in names if not (objects / name).exists())
+                spelling = name.capitalize() if layout == 'mixed-case loose directory' else name
+                unused = objects / spelling
+                unused.symlink_to(external, target_is_directory=True)
+            elif layout == 'alternates':
+                external.mkdir()
+                (objects / 'info' / 'alternates').write_text(str(external) + '\n')
+            else:
+                target = 'alternates' if layout == 'alternates loop' else 'absent'
+                (objects / 'info' / 'alternates').symlink_to(target)
+            called = fixture.base / 'gc-called'
+            env = fixture.shimmed('git', '#!/bin/sh\ncase " $* " in *" gc "*) '
+                                  f'touch "{called}"; exit 0;; esac\nexec "{REAL_GIT}" "$@"\n')
+            before = tree_state(fixture.store)
+            external_before = tree_state(external)
+            result = fixture.gc(env=env)
+            assert tree_state(fixture.store) == before
+            assert tree_state(external) == external_before
+            assert not called.exists(), 'Git GC ran on a non-dedicated object directory'
+            if layout in ('alternates loop', 'dangling alternates'):
+                assert 'inspect' in one_error(result, 'store-read')['detail']
+            else:
+                assert 'dedicated object directory' in one_error(result, 'usage')['detail']
+
+
+@case('gc refuses a different resolved store layout before reaching Git GC')
+def _():
+    with tempfile.TemporaryDirectory(prefix='locks-maintenance-') as tmp:
+        fixture = Store(Path(tmp))
+        other_base = Path(tmp) / 'other'
+        other_base.mkdir()
+        other = Store(other_base)
+        # Isolate the path comparison: only the read-only discovery command
+        # consults the second empty store. Neither fixture shares storage.
+        gc_called = fixture.base / 'gc-called'
+        env = fixture.shimmed('git', '#!/bin/sh\ncase " $* " in\n'
+                              f'  *" --git-common-dir --git-path objects "*) exec "{REAL_GIT}" '
+                              f'--git-dir="{other.store}" rev-parse --path-format=absolute '
+                              '--git-common-dir --git-path objects;;\n'
+                              f'  *" gc "*) touch "{gc_called}"; exit 1;;\nesac\nexec "{REAL_GIT}" "$@"\n')
+        before = [tree_state(store) for store in (fixture.store, other.store)]
+        refused = one_error(fixture.gc(env=env), 'usage')
+        assert 'dedicated object directory' in refused['detail'], refused
+        assert not gc_called.exists()
+        assert [tree_state(store) for store in (fixture.store, other.store)] == before
+        env = fixture.shimmed('git', '#!/bin/sh\ncase " $* " in\n'
+                              '  *" --git-common-dir --git-path objects "*) echo unavailable >&2; exit 1;;\n'
+                              f'  *" gc "*) touch "{gc_called}"; exit 1;;\nesac\nexec "{REAL_GIT}" "$@"\n')
+        refused = one_error(fixture.gc(env=env), 'store-read')
+        assert 'cannot resolve the GC object directory' in refused['detail'], refused
+        assert not gc_called.exists()
+        assert [tree_state(store) for store in (fixture.store, other.store)] == before
+
+
+@case('gc accepts an empty alternates file in a dedicated store')
+def _():
+    with tempfile.TemporaryDirectory(prefix='locks-maintenance-') as tmp:
+        fixture = Store(Path(tmp))
+        (fixture.store / 'objects' / 'info' / 'alternates').touch()
+        assert rows(fixture.ok('gc', '--offline').stdout)[0]['event'] == 'maintained'
 
 
 @case('self mode is refused, and the project keeps its refs and dangling objects')
@@ -417,6 +578,39 @@ def _():
         record = fixture.entries()['jobs/a']
         (fixture.store / 'objects' / record[:2] / record[2:]).unlink()
         assert 'git rev-list' in one_error(fixture.run('store', '--objects'), 'store-read')['detail']
+
+
+# The Bash implementation delegates temporary file creation to mktemp.
+if not CANDIDATE:
+    @case('scratch file failures emit a single JSON diagnostic')
+    def scratch_file_failures():
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            fixture = Store(base)
+            fixture.ok('claim', '--job', 'kept', '--holder', 'alice', 'kept.md')
+            env = fixture.shimmed('mktemp', """#!/bin/sh
+case "$*" in
+    *"/git-locks-$FAIL_SCRATCH."*) echo 'cannot create scratch file' >&2; exit 1 ;;
+esac
+exec /usr/bin/mktemp "$@"
+""")
+            for scratch, command, reason in (
+                ('count', ['store', '--objects'], 'store-read'),
+                ('gc', ['gc', '--offline'], 'store-write'),
+                ('recover', ['recover', '--offline', '--backup', str(base / 'backup')], 'store-read'),
+            ):
+                result = fixture.run(*command, env=dict(env, FAIL_SCRATCH=scratch))
+                assert 'cannot create a temporary file' in one_error(result, reason)['detail']
+
+            # A stale lock makes recovery require a verified backup before repair.
+            (fixture.store / 'packed-refs.lock').touch()
+            backup = base / 'backup'
+            result = fixture.run('recover', '--offline', '--backup', str(backup),
+                                 env=dict(env, FAIL_SCRATCH='manifest'))
+            assert result.returncode == 1 and not result.stdout, result
+            [refusal] = rows(result.stderr)
+            assert (refusal['event'], refusal['reason'], refusal['class']) == ('refused', 'recovery', 'backup')
+            assert not backup.exists() and (fixture.store / 'packed-refs.lock').exists()
 
 
 @case('retiring the last directory token publishes the empty tree')
@@ -537,9 +731,30 @@ def _():
         listed = fixture.ok('list').stdout
         env = fixture.shimmed('git', '#!/bin/sh\ncase " $* " in *" gc "*) echo "fatal: gc failed" >&2; exit 128;; esac\n'
                               f'exec {REAL_GIT} "$@"\n')
-        assert 'gc failed' in one_error(fixture.gc(env=env), 'store-write')['detail']
+        assert one_error(fixture.gc(env=env), 'store-write')['detail'] == (
+            'git gc exited 128; the store keeps its published root: fatal: gc failed')
         doctor_reads(fixture)
         assert fixture.ok('list').stdout == listed
+
+
+@case('a long git gc diagnostic stays bounded and valid UTF-8')
+def _():
+    with tempfile.TemporaryDirectory(prefix='locks-maintenance-') as tmp:
+        fixture = Store(Path(tmp))
+        fixture.ok('claim', '--job', 'j', '--holder', 'h', 'x')
+        diagnostic = fixture.base / 'diagnostic'
+        env = fixture.shimmed('git', '#!/bin/sh\ncase " $* " in *" gc "*) cat "$GC_DIAGNOSTIC" >&2; '
+                              f'exit 79;; esac\nexec {REAL_GIT} "$@"\n')
+        env['GC_DIAGNOSTIC'] = str(diagnostic)
+        prefix = 'fatal: "pack"\n' + 'x' * (1023 - len('fatal: "pack"\n'))
+        for payload, expected in (
+                (prefix.encode() + b'!', prefix + '!'),
+                (b'fatal\x00ignored', 'fatal'),
+                (b'fatal\x00' + b'x' * 4096, 'fatal [truncated]'),
+                (prefix.encode() + '€'.encode() + b'x' * 4096, prefix + '� [truncated]')):
+            diagnostic.write_bytes(payload)
+            detail = one_error(fixture.gc(env=env), 'store-write')['detail']
+            assert detail == 'git gc exited 79; the store keeps its published root: ' + expected
 
 
 @case('SIGTERM during git gc exits 2 and leaves a healthy store')

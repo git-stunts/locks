@@ -1142,6 +1142,7 @@ fn only_the_unix_boundary_uses_or_enables_unsafe_code() {
     let boundary = [
         source.join("unix/supervisor.rs"),
         source.join("unix/group.rs"),
+        source.join("unix/pipe.rs"),
     ];
     let files = rust_files(&source);
     assert!(

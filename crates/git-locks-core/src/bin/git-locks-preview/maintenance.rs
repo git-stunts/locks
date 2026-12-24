@@ -23,7 +23,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::fs;
-use std::io::Read as _;
+use std::io::{Read as _, Seek as _};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::ExitStatusExt as _;
 use std::path::{Path, PathBuf};
@@ -84,6 +84,16 @@ pub(crate) fn validated(store: &Store, snapshot: &Snapshot, now: u64) -> Result<
 /// minus those a ref, a reflog or the index reaches, what a prune horizon
 /// of now removes.
 pub(crate) fn objects(store: &Store) -> Result<String, Decision> {
+    measure_objects(store, Reachability::Store)
+}
+
+#[derive(Clone, Copy)]
+enum Reachability<'a> {
+    Store,
+    Maintained(Option<&'a str>),
+}
+
+fn measure_objects(store: &Store, scope: Reachability<'_>) -> Result<String, Decision> {
     let read = |detail: String| Decision::error(Reason::StoreRead, &detail);
     let output = store
         .object_statistics()
@@ -98,7 +108,7 @@ pub(crate) fn objects(store: &Store) -> Result<String, Decision> {
     for line in rows.lines() {
         let (key, value) = line.split_once(": ").unwrap_or((line, ""));
         let key = match key {
-            "count" | "in-pack" | "size" | "size-pack" | "size-garbage" => key,
+            "count" | "in-pack" | "size" | "size-pack" | "garbage" | "size-garbage" => key,
             _ => continue,
         };
         let value = crate::grammar::decimal(value.as_bytes())
@@ -112,38 +122,55 @@ pub(crate) fn objects(store: &Store) -> Result<String, Decision> {
             .ok_or_else(|| read(format!("count-objects did not report every count: {rows}")))
     };
     let (loose, packed) = (count("count")?, count("in-pack")?);
+    let garbage = count("garbage")?;
     let kib = count("size")?
         .saturating_add(count("size-pack")?)
         .saturating_add(count("size-garbage")?);
-    let total = count_lines(store, ObjectInventory::All)?;
-    let reach = count_lines(store, ObjectInventory::Reachable)?;
+    let total = count_lines("cat-file", store.count_inventory(ObjectInventory::All))?;
+    let reach = match scope {
+        Reachability::Store => count_lines(
+            "rev-list",
+            store.count_inventory(ObjectInventory::Reachable),
+        )?,
+        Reachability::Maintained(Some(root)) => {
+            count_lines("rev-list", store.count_root_inventory(root))?
+        }
+        Reachability::Maintained(None) => 0,
+    };
     if reach > total {
         return Err(read(format!(
             "the store reaches {reach} objects but holds {total}"
         )));
     }
+    let unreachable = total - reach;
+    if matches!(scope, Reachability::Maintained(_))
+        && (loose != 0 || unreachable != 0 || packed != reach || garbage != 0)
+    {
+        return Err(Decision::error(
+            Reason::StoreWrite,
+            &format!(
+                "maintenance growth bound failed: {loose} loose objects, {packed} packed copies for {reach} reachable objects, {garbage} garbage files, {unreachable} objects unreachable from the published root; inspect reflogs, kept packs and store-local gc configuration"
+            ),
+        ));
+    }
     Ok(format!(
-        "{{\"loose\":{loose},\"packed\":{packed},\"unreachable\":{},\"kib\":{kib}}}",
-        total - reach
+        "{{\"loose\":{loose},\"packed\":{packed},\"unreachable\":{unreachable},\"kib\":{kib}}}"
     ))
 }
 
 /// `count_lines_v`: the number of lines Git prints; `store-read` with Git's
 /// own diagnostic when it fails.
-fn count_lines(store: &Store, inventory: ObjectInventory) -> Result<u64, Decision> {
-    let command = match inventory {
-        ObjectInventory::All => "cat-file",
-        ObjectInventory::Reachable => "rev-list",
-    };
+fn count_lines(
+    command: &str,
+    result: std::io::Result<(u64, std::process::ExitStatus, Vec<u8>)>,
+) -> Result<u64, Decision> {
     let failed = |detail: &str| {
         Decision::error(
             Reason::StoreRead,
             &format!("git {command} failed while counting objects: {detail}"),
         )
     };
-    let (lines, status, stderr) = store
-        .count_inventory(inventory)
-        .map_err(|error| failed(&error.to_string()))?;
+    let (lines, status, stderr) = result.map_err(|error| failed(&error.to_string()))?;
     if !status.success() {
         return Err(failed(&display(stderr.trim_ascii_end())));
     }
@@ -376,6 +403,7 @@ fn maintain(environment: &Environment) -> Result<Decision, Decision> {
     };
     let physical = physical(environment, &selected)?;
     let store = Store::with_environment(&physical, environment.variables().iter().cloned());
+    check_object_directory(&physical, &store)?;
     foreign_refs(&store)?;
     no_lock_files(&physical)?;
     stop()?;
@@ -435,7 +463,7 @@ fn maintain(environment: &Environment) -> Result<Decision, Decision> {
             ));
         }
         stop()?;
-        objects(&store)
+        measure_objects(&store, Reachability::Maintained(next.as_deref()))
     })();
     // An interrupted Git read may report a failure before we observe the signal.
     stop()?;
@@ -470,6 +498,103 @@ fn physical(environment: &Environment, selected: &SelectedStore) -> Result<PathB
         ));
     }
     Ok(physical)
+}
+
+fn check_object_directory(physical: &Path, store: &Store) -> Result<(), Decision> {
+    let output = store
+        .maintenance_directories()
+        .ok()
+        .filter(|output| output.status.success())
+        .ok_or_else(|| {
+            Decision::error(Reason::StoreRead, "cannot resolve the GC object directory")
+        })?;
+    let mut expected = physical.as_os_str().as_bytes().to_vec();
+    expected.push(b'\n');
+    expected.extend_from_slice(physical.join("objects").as_os_str().as_bytes());
+    expected.push(b'\n');
+    if output.stdout != expected {
+        return Err(Decision::error(
+            Reason::Usage,
+            "gc requires a dedicated object directory: Git resolves a different store layout",
+        ));
+    }
+    for relative in [
+        "objects",
+        "objects/pack",
+        "objects/info",
+        "objects/info/alternates",
+    ] {
+        let path = physical.join(relative);
+        let unreadable = || {
+            Decision::error(
+                Reason::StoreRead,
+                &format!("cannot inspect the GC object layout at {}", path.display()),
+            )
+        };
+        let metadata = match fs::symlink_metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                if relative == "objects/pack" {
+                    continue;
+                }
+                return Ok(());
+            }
+            Err(_) => return Err(unreadable()),
+        };
+        let metadata = if metadata.is_symlink() {
+            if relative != "objects/info/alternates" {
+                return Err(Decision::error(
+                    Reason::Usage,
+                    &format!(
+                        "gc requires a dedicated object directory: {relative} is a symbolic link"
+                    ),
+                ));
+            }
+            fs::metadata(&path).map_err(|_| unreadable())?
+        } else {
+            metadata
+        };
+        if relative == "objects/info/alternates" {
+            if !metadata.is_file() {
+                return Err(unreadable());
+            }
+            if metadata.len() > 0 {
+                return Err(Decision::error(
+                    Reason::Usage,
+                    "gc requires a dedicated object directory: objects/info/alternates is configured",
+                ));
+            }
+        } else if !metadata.is_dir() {
+            return Err(unreadable());
+        } else if relative == "objects" {
+            let linked_bucket = || {
+                Decision::error(
+                    Reason::Usage,
+                    "gc requires a dedicated object directory: a loose-object directory is a symbolic link",
+                )
+            };
+            for bucket in 0..=u8::MAX {
+                match fs::symlink_metadata(path.join(format!("{bucket:02x}"))) {
+                    Ok(metadata) if metadata.is_symlink() => return Err(linked_bucket()),
+                    Ok(_) => (),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+                    Err(_) => return Err(unreadable()),
+                }
+            }
+            for entry in fs::read_dir(&path).map_err(|_| unreadable())? {
+                let entry = entry.map_err(|_| unreadable())?;
+                let name = entry.file_name();
+                let bytes = name.as_encoded_bytes();
+                if bytes.len() == 2
+                    && bytes.iter().all(u8::is_ascii_hexdigit)
+                    && entry.file_type().map_err(|_| unreadable())?.is_symlink()
+                {
+                    return Err(linked_bucket());
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// A lock file is a writer that is running or was killed; `recover`, not
@@ -554,7 +679,7 @@ fn prune(
     channel: &SignalChannel,
 ) -> Result<(), Decision> {
     let failed = |detail: &str| Decision::error(Reason::StoreWrite, detail);
-    let scratch =
+    let mut scratch =
         Scratch::create(environment).map_err(|()| failed("cannot create a temporary file"))?;
     let (Ok(stdout), Ok(stderr)) = (scratch.file.try_clone(), scratch.file.try_clone()) else {
         return Err(failed("cannot create a temporary file"));
@@ -589,7 +714,6 @@ fn prune(
         // wake-up.
         let _ = channel.wait(Some(Duration::from_secs(1)));
     };
-    let detail = scratch.read();
     let code = status
         .code()
         .or_else(|| status.signal().map(|signal| 128 + signal))
@@ -597,7 +721,7 @@ fn prune(
     if code != 0 {
         return Err(failed(&format!(
             "git gc exited {code}; the store keeps its published root: {}",
-            detail.trim_end_matches('\n')
+            scratch.diagnostic()
         )));
     }
     Ok(())
@@ -631,10 +755,24 @@ impl Scratch {
         Err(())
     }
 
-    fn read(&self) -> String {
-        let mut bytes = Vec::new();
-        let _ = fs::File::open(&self.path).and_then(|mut file| file.read_to_end(&mut bytes));
-        display(&bytes)
+    fn diagnostic(&mut self) -> String {
+        const LIMIT: usize = 1024;
+        let mut bytes = Vec::with_capacity(LIMIT + 1);
+        if self.file.rewind().is_err() {
+            return String::new();
+        }
+        // One extra byte distinguishes an exact fit, even if NUL ends the displayed text.
+        let _ = (&self.file)
+            .take((LIMIT + 1) as u64)
+            .read_to_end(&mut bytes);
+        let truncated = bytes.len() > LIMIT;
+        bytes.truncate(LIMIT);
+        let text = bytes.split(|&byte| byte == 0).next().unwrap_or_default();
+        let mut detail = display(text).trim_end_matches('\n').to_owned();
+        if truncated {
+            detail.push_str(" [truncated]");
+        }
+        detail
     }
 }
 
