@@ -1483,8 +1483,8 @@ def await_pipe_read(process, exited):
         assert not events.poll(0), 'the CLI returned while Git still ran'
         state = Path('/proc', str(process.pid), 'stat').read_text().rsplit(')', 1)[1].split()[0]
         wchan = Path('/proc', str(process.pid), 'wchan').read_text()
-        # A kernel that hides wait channels answers 0; sleeping is then the best evidence there is.
-        if state == 'S' and ('pipe_read' in wchan or wchan == '0'):
+        # Kernels before 5.6 call it pipe_wait. One that hides wait channels answers 0; sleeping is then the best evidence there is.
+        if state == 'S' and (wchan == '0' or 'pipe_read' in wchan or 'pipe_wait' in wchan):
             return
         os.sched_yield()
 
