@@ -38,7 +38,7 @@ count_lines_v() { # VAR COMMAND...: the number of lines COMMAND prints; store-re
 
 objects_json_v() { # VAR: the store's object counts and size as the objects JSON object
   local _oj_rows _oj_line _oj_var _oj_total _oj_reach
-  local _oj_loose='' _oj_packed='' _oj_size='' _oj_pack_size='' _oj_garbage_size=''
+  local _oj_loose='' _oj_packed='' _oj_size='' _oj_pack_size='' _oj_garbage='' _oj_garbage_size=''
   _oj_rows="$(g count-objects -v 2>&1)" || store_error "count-objects failed: ${_oj_rows}"
   while IFS= read -r _oj_line; do
     case "${_oj_line%%: *}" in
@@ -46,17 +46,30 @@ objects_json_v() { # VAR: the store's object counts and size as the objects JSON
       in-pack) _oj_var=_oj_packed ;;
       size) _oj_var=_oj_size ;;
       size-pack) _oj_var=_oj_pack_size ;;
+      garbage) _oj_var=_oj_garbage ;;
       size-garbage) _oj_var=_oj_garbage_size ;;
       *) continue ;;
     esac
     decimal_uint "${_oj_var}" "${_oj_line#*: }" || store_error "count-objects line does not parse: ${_oj_line}"
   done <<<"${_oj_rows}"
-  [[ -n "${_oj_loose}" && -n "${_oj_packed}" && -n "${_oj_size}" && -n "${_oj_pack_size}" && -n "${_oj_garbage_size}" ]] \
+  [[ -n "${_oj_loose}" && -n "${_oj_packed}" && -n "${_oj_size}" && -n "${_oj_pack_size}" && -n "${_oj_garbage}" && -n "${_oj_garbage_size}" ]] \
     || store_error "count-objects did not report every count: ${_oj_rows}"
   # Distinct objects, against those a ref, a reflog or the index reaches: what a prune horizon of now removes.
   count_lines_v _oj_total g cat-file --batch-all-objects --batch-check='%(objectname)'
-  count_lines_v _oj_reach g rev-list --objects --all --reflog --indexed-objects
+  if [[ ${2:-} == maintained ]]; then
+    # Only the published state belongs in a maintained store. A reflog or
+    # index can keep historical objects that an ordinary store count reaches.
+    _oj_reach=0
+    if [[ -n "${STATE_OID}" ]]; then
+      count_lines_v _oj_reach g rev-list --objects "${STATE_OID}"
+    fi
+  else
+    count_lines_v _oj_reach g rev-list --objects --all --reflog --indexed-objects
+  fi
   ((_oj_reach <= _oj_total)) || store_error "the store reaches ${_oj_reach} objects but holds ${_oj_total}"
+  if [[ ${2:-} == maintained ]] && ((_oj_loose != 0 || _oj_total != _oj_reach || _oj_packed != _oj_reach || _oj_garbage != 0)); then
+    store_write_error "maintenance growth bound failed: ${_oj_loose} loose objects, ${_oj_packed} packed copies for ${_oj_reach} reachable objects, ${_oj_garbage} garbage files, $((_oj_total - _oj_reach)) objects unreachable from the published root; inspect reflogs, kept packs and store-local gc configuration"
+  fi
   printf -v "$1" '{"loose":%s,"packed":%s,"unreachable":%s,"kib":%s}' "${_oj_loose}" "${_oj_packed}" \
     "$((_oj_total - _oj_reach))" "$((_oj_size + _oj_pack_size + _oj_garbage_size))"
 }
@@ -89,7 +102,7 @@ gc_cancel() { # INT or TERM: end a running git gc, then fail closed
 }
 
 gc_run() { # git gc with a prune horizon of now, in the background so a signal ends it
-  local scratch rc detail=''
+  local scratch rc size detail='' suffix='' limit=1024
   scratch="$(mktemp "${TMPDIR:-/tmp}/git-locks-gc.XXXXXX" 2>/dev/null)" || store_write_error 'cannot create a temporary file'
   # The subshell becomes Git, so the PID is Git's. A kept or largest pack would keep unreachable objects.
   (
@@ -100,10 +113,57 @@ gc_run() { # git gc with a prune horizon of now, in the background so a signal e
   wait "${GC_PID}"
   rc=$?
   GC_PID=''
-  IFS= read -r -d '' detail <"${scratch}"
+  if ((rc != 0)); then
+    # Size counts raw bytes even when a NUL ends the text that Bash can display.
+    size="$(wc -c <"${scratch}")"
+    IFS= read -r -d '' -n "${limit}" detail <"${scratch}"
+    if ((size > limit)); then suffix=' [truncated]'; fi
+    while [[ "${detail}" == *$'\n' ]]; do detail="${detail%$'\n'}"; done
+  fi
   rm -f -- "${scratch}"
-  while [[ "${detail}" == *$'\n' ]]; do detail="${detail%$'\n'}"; done
-  ((rc == 0)) || store_write_error "git gc exited ${rc}; the store keeps its published root: ${detail}"
+  ((rc == 0)) || store_write_error "git gc exited ${rc}; the store keeps its published root: ${detail}${suffix}"
+}
+
+gc_check_object_directory() {
+  local parent name relative path entry layout bucket
+  # Compare the paths Git will use with the dedicated store before any write.
+  layout="$(g rev-parse --path-format=absolute --git-common-dir --git-path objects 2>/dev/null && printf x)" \
+    || store_error 'cannot resolve the GC object directory'
+  [[ "${layout}" == "${RV_DIR}"$'\n'"${RV_DIR}/objects"$'\n'x ]] \
+    || fail 'gc requires a dedicated object directory: Git resolves a different store layout' 2
+  for relative in objects objects/pack objects/info objects/info/alternates; do
+    path="${RV_DIR}/${relative}"
+    parent="${path%/*}"
+    name="${relative##*/}"
+    if [[ "${name}" != alternates && -L "${path}" ]]; then
+      fail "gc requires a dedicated object directory: ${relative} is a symbolic link" 2
+    fi
+    if [[ ! -e "${path}" ]]; then
+      # Bash file tests cannot distinguish ENOENT from an inspection error.
+      # Confirm absence in the parent before accepting a missing component.
+      entry="$(find -H "${parent}" -mindepth 1 -maxdepth 1 -name "${name}" -print 2>/dev/null)" \
+        || store_error "cannot inspect the GC object layout at ${path}"
+      [[ -z "${entry}" ]] || store_error "cannot inspect the GC object layout at ${path}"
+      [[ "${name}" != pack ]] || continue # an unpacked store still needs its alternates check
+      return 0
+    fi
+    if [[ "${name}" == alternates ]]; then
+      [[ -f "${path}" ]] || store_error "cannot inspect the GC object layout at ${path}"
+      [[ ! -s "${path}" ]] || fail 'gc requires a dedicated object directory: objects/info/alternates is configured' 2
+    else
+      [[ -d "${path}" && -x "${path}" ]] || store_error "cannot inspect the GC object layout at ${path}"
+      if [[ "${relative}" == objects ]]; then
+        entry="$(LC_ALL=C find "${path}" -mindepth 1 -maxdepth 1 -name '[0-9a-fA-F][0-9a-fA-F]' -type l -print -quit 2>/dev/null)" \
+          || store_error "cannot inspect the GC object layout at ${path}"
+        [[ -z "${entry}" ]] || fail 'gc requires a dedicated object directory: a loose-object directory is a symbolic link' 2
+        # Ask the filesystem to resolve the canonical names Git opens as well.
+        for ((bucket = 0; bucket < 256; bucket++)); do
+          printf -v name '%02x' "${bucket}"
+          [[ ! -L "${path}/${name}" ]] || fail 'gc requires a dedicated object directory: a loose-object directory is a symbolic link' 2
+        done
+      fi
+    fi
+  done
 }
 
 cmd_gc() {
@@ -113,6 +173,7 @@ cmd_gc() {
   if ((RV_SELF)); then # self, or any other name of the subject's own Git directory
     fail "gc refuses self mode: the store is the project's own Git directory, whose other refs and objects it must not prune; maintain a dedicated store" 2
   fi
+  gc_check_object_directory
   # A store the tool creates holds no other ref. Another ref means another repository's history (for example a
   # project's bare repository selected from outside it, which RV_SELF cannot see), whose objects gc must not prune.
   local refs other
@@ -152,7 +213,7 @@ cmd_gc() {
   snapshot
   [[ "${STATE_OID}" == "${next}" ]] || store_write_error 'the root moved during maintenance: a client is running; run git locks doctor'
   recover_healthy || store_error 'after maintenance git locks doctor reports findings: run git locks doctor'
-  objects_json_v after
+  objects_json_v after maintained
   trap - INT TERM
   json_str _j1 "${STORE}"
   [[ -z "${next}" ]] || root="\"${next}\""
